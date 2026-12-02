@@ -170,7 +170,9 @@ class StateTest(Base):
         self.tool("state.py", "open", "s203001020304", scratch)
         self.tool("state.py", "open", "s203001020304", self.scratch("j2"), code=1)
         self.tool("state.py", "open", "s203001020305", self.scratch("j2"), code=1)
-        self.assertEqual(self.tool("state.py", "close").stdout, "closed: s203001020304\n")
+        self.assertEqual(self.tool("state.py", "close").stdout,
+                         "closed: s203001020304\nrecord: no backup is configured, so no "
+                         "copy's record to write\n")
         self.tool("state.py", "close", code=1)
         self.tool("state.py", "scratch", code=1)
         # a new sitting's scratch is new
@@ -781,7 +783,12 @@ class ContinuityTest(Base):
                 ("agrees. A reason.\nstatus: failed", None),
                 ("agreesome words\nstatus: ok", None),
                 ("I could not read the answer.\nstatus: failed", None),
-                ("agrees.", None)):
+                ("agrees.", None),
+                ("The grade is `agrees`: the same reason.\nstatus: ok", "agrees"),
+                ("**Grade:** agrees. The same reason.\nstatus: ok", "agrees"),
+                ("agrees in general but gives no verdict: short of the edge.\nstatus: ok",
+                 None),
+                ("agrees with the verdict only; another reason.\nstatus: ok", None)):
             self.assertEqual(continuity.grade_of(words), grade, words)
 
     def sitting_with_seals(self):
@@ -1150,8 +1157,9 @@ class PersistTest(Base):
         self.assertIn("a restore into %s is under way or was cut off" % self.state, done.stdout)
         self.assertIs(persist.mirror, real)
         said = self.tool("persist.py", "restore", "state", "--now", LATER).stdout
-        self.assertEqual(said, "restored %s from the copy of %s: 3 file(s), 0 link(s) or "
-                         "special file(s) not copied\n" % (self.state, T))
+        self.assertEqual(said.splitlines()[0], "restored %s from the copy of %s: 3 file(s), 0 "
+                         "link(s) or special file(s) not copied" % (self.state, T))
+        self.assertTrue(os.path.isfile(os.path.join(self.state, "UNRECONCILED")))
         self.assertFalse(os.path.lexists(persist.restoring(self.state)))
         self.assertFalse(os.path.exists(os.path.join(self.state, "half")))
         with open(os.path.join(self.state, "RESTORED")) as fh:
@@ -1227,16 +1235,122 @@ class PersistTest(Base):
         said = self.tool("persist.py", "restore", "config", "--destination", self.dest).stdout
         self.assertEqual(said.splitlines(), [
             "recorded: state %s" % self.state,
-            "recorded: sitting s203001020304, scratch %s" % scratch,
+            "recorded: sitting s203001020304, scratch %s, restored and to be confirmed "
+            "(tools/state.py confirm)" % scratch,
             "recorded: the backup's config at %s" % self.config])
         self.tool("state.py", "where", code=1)
         self.tool("persist.py", "restore", "state")
         self.tool("persist.py", "restore", "scratch")
+        self.tool("state.py", "confirm")
         self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.state)
         with open(os.path.join(scratch, "sealed", "review-1.md")) as fh:
             self.assertEqual(fh.read(), "sealed\n")
         self.tool("persist.py", "backup", "--now", LATER)
         self.assertEqual(len(os.listdir(os.path.join(self.copy, "state", "rows"))), 5)
+
+    def test_a_close_writes_the_copy_s_record_and_a_restore_never_reopens_it(self):
+        self.configure(sources=[])
+        scratch = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.tool("state.py", "open", "s203001020304", scratch)
+        self.write(os.path.join(scratch, "a.md"), "x\n")
+        self.tool("persist.py", "backup", "--now", T)
+        said = self.tool("state.py", "close", "--now", LATER).stdout.splitlines()
+        self.assertEqual(said[0], "closed: s203001020304")
+        with open(os.path.join(self.copy, "record.json")) as fh:
+            record = json.load(fh)
+        self.assertEqual((record["sitting"], record["closed"], record["state"]),
+                         (None, "s203001020304", self.state))
+        # a new home: the closed sitting stays closed
+        shutil.rmtree(os.path.join(self.tmp, "home"))
+        said = self.tool("persist.py", "restore", "config", "--destination", self.dest).stdout
+        self.assertNotIn("sitting", said)
+        self.tool("state.py", "scratch", code=1)
+
+    def test_a_sitting_a_restore_records_open_waits_to_be_confirmed(self):
+        self.configure(sources=[])
+        scratch = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.tool("state.py", "open", "s203001020304", scratch)
+        self.write(os.path.join(scratch, "a.md"), "x\n")
+        self.tool("persist.py", "backup", "--now", T)
+        shutil.rmtree(os.path.join(self.tmp, "home"))
+        said = self.tool("persist.py", "restore", "config", "--destination", self.dest).stdout
+        self.assertIn("restored and to be confirmed", said)
+        self.tool("persist.py", "restore", "scratch")
+        done = self.tool("state.py", "scratch", "--now", LATER, code=1)
+        self.assertIn("is not confirmed (opened 2030-01-02T03:04Z, 24.0 hours ago)",
+                      done.stderr)
+        self.tool("state.py", "open", "s203001020304", scratch, code=1)
+        self.assertEqual(self.tool("state.py", "confirm", "--now", LATER).stdout,
+                         "confirmed: s203001020304, opened 2030-01-02T03:04Z, 24.0 hours ago\n")
+        self.tool("state.py", "confirm", code=1)
+        self.assertEqual(self.tool("state.py", "scratch").stdout.splitlines()[0],
+                         "s203001020304")
+
+    def test_restore_config_refuses_a_record_not_of_this_project_or_unfit(self):
+        from hypo import state
+        self.configure(sources=[])
+        self.tool("persist.py", "backup", "--now", T)
+        path = os.path.join(self.copy, "record.json")
+        with open(path) as fh:
+            good = json.load(fh)
+        for bad in (dict(good, key="notebook:other#"),
+                    dict(good, state=os.path.join(self.project, "inside")),
+                    dict(good, sitting={"id": "s203001020304",
+                                        "scratch": os.path.join(self.tmp, "elsewhere")})):
+            self.write(path, bad)
+            self.tool("persist.py", "restore", "config", "--destination", self.dest, code=1)
+        self.write(path, good)
+        other = os.path.join(self.tmp, "durable", "other-state")
+        with self.assertRaises(state.Refused):
+            state.adopt_record(self.project, dict(good, state=other), self.env)
+        self.tool("persist.py", "restore", "config", "--destination", "relative", code=1)
+        os.chmod(self.dest, 0o750)
+        self.assertIn("not private", self.tool("persist.py", "restore", "config",
+                                               "--destination", self.dest, code=1).stderr)
+
+    def test_a_restored_list_is_reconciled_with_the_record_and_never_exported_first(self):
+        self.configure(sources=[])
+        add = lambda words: self.tool("inhand.py", "add", self.state, words, "--at", OLD,
+                                      "--session", "a").stdout.strip()
+        self.write(os.path.join(self.state, "inhand.json"),
+                   json.dumps({"in_hand": [], "schedule": [], "next": 1, "rev": 0,
+                               "jobs": {}}))
+        self.assertEqual((add("one"), add("two")), ("w1", "w2"))
+        self.tool("persist.py", "backup", "--now", T)
+        # after the copy: w1 finished, w3 and w4 added, the record sent
+        self.tool("inhand.py", "done", self.state, "w1", "--session", "a")
+        add("three")
+        add("four")
+        out = os.path.join(self.tmp, "out")
+        self.tool("inhand.py", "export", self.state, "--at", "2030-01-02T04:00:00Z",
+                  "--out", out, "--session", "a")
+        record = os.path.join(out, "session.json")
+        shutil.rmtree(self.state)
+        said = self.tool("persist.py", "restore", "state", "--now", LATER).stdout
+        self.assertIn("not yet reconciled", said)
+        # an ordinary write after the restore keeps the mark
+        self.assertEqual(add("five"), "w3")
+        found = [l for l in self.tool("continuity.py", "check", "--now", LATER, "--state",
+                                      self.state, "--session-record", record, "--session",
+                                      "a", code=1).stdout.splitlines()
+                 if l.startswith("FAULT: work in hand")]
+        self.assertEqual(found, ["FAULT: work in hand: restored from a copy of %s, not yet "
+                                 "reconciled with the session record; reconcile it (inhand.py "
+                                 "reconcile), then export it" % T])
+        self.assertIn("not yet reconciled",
+                      self.tool("inhand.py", "export", self.state, code=1).stderr)
+        self.assertIn("reconcile it", self.tool("inhand.py", "seed", self.state, record,
+                                                code=1).stderr)
+        said = self.tool("inhand.py", "reconcile", self.state, record, "--at", LATER,
+                         "--session", "a").stdout
+        self.assertTrue(said.startswith("reconciled: "), said)
+        with open(os.path.join(self.state, "inhand.json")) as fh:
+            kept = json.load(fh)
+        self.assertEqual(sorted((e["id"], e["text"]) for e in kept["in_hand"]),
+                         [("w2", "two"), ("w3", "three"), ("w4", "four"), ("w5", "five")])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "UNRECONCILED")))
+        self.tool("inhand.py", "export", self.state)
+        self.tool("inhand.py", "reconcile", self.state, record, code=1)
 
     def test_a_backup_never_removes_another_sitting_s_copy(self):
         self.configure(sources=[])

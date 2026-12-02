@@ -275,6 +275,9 @@ def open_sitting(root: str, sid: str, scratch: str, env, adopt: Optional[str] = 
     held = sitting(root, env)
     if held and held.get("id") != sid:
         raise Refused("the sitting %s is still recorded open; close it first" % held["id"])
+    if held and "restored" in held:
+        raise Refused("the sitting %s was recorded open by a restore and is not confirmed: "
+                      "confirm it (tools/state.py confirm) or close it" % sid)
     if held:
         if held.get("scratch") != scratch:
             raise Refused("the sitting %s is recorded with the scratch %s, not %s"
@@ -316,6 +319,10 @@ def adopt_record(root: str, record: dict, env) -> dict:
     home, open_ = record.get("state"), record.get("sitting")
     if not isinstance(home, str) or not os.path.isabs(home):
         raise Refused("the copy's record names no state directory")
+    if _inside(home, root):
+        raise Refused("the copy's record names a state directory inside the project")
+    if isinstance(open_, dict) and isinstance(open_.get("scratch"), str):
+        _scratch_ok(open_["scratch"], root, env)
 
     def change(data):
         held = data["projects"].get(key)
@@ -329,8 +336,25 @@ def adopt_record(root: str, record: dict, env) -> dict:
             if now not in (None, open_):
                 raise Refused("the config already records the sitting %s open"
                               % now.get("id"))
-            data["sittings"][key] = {"id": open_["id"], "scratch": open_["scratch"]}
+            data["sittings"][key] = {"id": open_["id"], "scratch": open_["scratch"],
+                                     "restored": record.get("at") or "-"}
         return {"state": home, "sitting": data["sittings"].get(key)}
+    return _change(env, change)
+
+
+def confirm_sitting(root: str, env) -> dict:
+    """Confirm a sitting a restore recorded open, so that a session resumes
+    it: the speaker does so on resuming, having said its age."""
+    key = project_key(root)
+
+    def change(data):
+        held = data["sittings"].get(key)
+        if not isinstance(held, dict):
+            raise Refused("no sitting is recorded open for this project")
+        if "restored" not in held:
+            raise Refused("the sitting %s needs no confirming" % held.get("id"))
+        held.pop("restored")
+        return held
     return _change(env, change)
 
 

@@ -21,7 +21,9 @@ an argument that is wrong.
   as `get` saves it): the list and the record disagree, by their content
   and their times, the newer named and its remedy given: the record sent
   again where the list is newer, the list seeded from the record where the
-  record is; a `$STATE` or `$SCRATCH` with no marker of its tool; a note
+  record is; a list restored from a copy and not yet reconciled with the
+  record, whose remedy is the reconcile and never an export; a `$STATE` or
+  `$SCRATCH` with no marker of its tool; a note
   while one restored stands unchanged since, with the time of its copy; the last backup (`$STATE/LAST-BACKUP`) missing, ahead of
   the clock, or older than `--backup-age` hours (24 by default).
 - `--session-record` with `--session` (the session's id, by default
@@ -230,7 +232,12 @@ def _check(args, now) -> int:
             except (inhand.Refused, ValueError, OSError) as exc:
                 raise Missing("work in hand: %s cannot be read: %s"
                               % (inhand.path_of(args.state), exc))
-            if args.session_record and record is not None:
+            mark = inhand.unreconciled(args.state)
+            if mark is not None:
+                faults.append("work in hand: restored from a copy of %s, not yet reconciled "
+                              "with the session record; reconcile it (inhand.py reconcile), "
+                              "then export it" % (mark.get("copy_at") or "an unknown time"))
+            elif args.session_record and record is not None:
                 faults.extend(continuity.work_in_hand(kept, record))
             try:
                 with open(os.path.join(args.state, state.LAST_BACKUP), encoding="utf-8") as fh:

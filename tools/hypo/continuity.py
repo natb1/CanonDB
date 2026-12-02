@@ -216,10 +216,13 @@ def grade_of(words: str) -> Optional[str]:
     rows = [r.strip() for r in (words or "").splitlines() if r.strip()]
     if not rows or rows[-1] != "status: ok":
         return None
-    head = re.sub(r"^[\s`*_\"'>#-]+", "", rows[0]).lower()
-    head = re.sub(r"^grade\s*:\s*[`*_\"']*", "", head)
+    head = re.sub(r"[`*_\"']", "", rows[0]).lower().strip()
+    head = re.sub(r"^[\s>#-]+", "", head)
+    head = re.sub(r"^(the\s+)?grade(\s+is)?\s*:?\s*", "", head)
     for grade in GRADES:
-        if head.startswith(grade) and not head[len(grade):len(grade) + 1].isalpha():
+        rest = head[len(grade):]
+        if head.startswith(grade) and (not rest or re.match(r"^\s*[.:;,)\u2014-]|^\s*$",
+                                                            rest)):
             return grade
     return None
 

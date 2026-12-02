@@ -16,6 +16,8 @@
     inhand.py comments DIR --read T                record when the page's comments
                                                    were last read
     inhand.py import DIR OLD                       take a list kept before into DIR
+    inhand.py reconcile DIR FILE [--at T]          reconcile a list restored from a
+                                                   copy with the stored ordo/session
 
 Every mode takes `--session ID`, the session's id, which defaults to
 `$CLAUDE_CODE_SESSION_ID`, the id the harness gives the session's shell and
@@ -51,7 +53,13 @@ changed after the record was written.
 by this session, which then holds them (refused while another holds
 them), or with `--gone` no longer standing; `hold` makes this session the holder and drops the record of the
 jobs another made, so that each of those, reading `holds`, does nothing.
-`import` takes OLD, a list kept before at `<a sitting's
+After `persist.py restore state` the list carries the mark of a restore not
+yet reconciled (`DIR/UNRECONCILED`): every writing mode still works and
+keeps the mark, `export` and `seed` refuse, and only `reconcile` clears it,
+entry by entry against the stored `ordo/session` where that was written
+after the copy: what the record holds is in hand, what the copy held and
+the record does not was finished and stays finished, and what was written
+after the restore is kept. `import` takes OLD, a list kept before at `<a sitting's
 scratch>/speaker/inhand.json` (or that directory), into DIR, each entry with
 its words, its time and the session given. Exit 1 on a refusal.
 """
@@ -119,7 +127,7 @@ def _lost(directory: str) -> Optional[str]:
     return None
 
 
-WRITING = ("add", "done", "job", "timed", "hold", "comments", "import", "seed")
+WRITING = ("add", "done", "job", "timed", "hold", "comments", "import", "seed", "reconcile")
 
 
 def main(argv=None) -> int:
@@ -164,6 +172,10 @@ def main(argv=None) -> int:
     p.add_argument("dir")
     p.add_argument("file")
     p.add_argument("--at")
+    p = sub.add_parser("reconcile")
+    p.add_argument("dir")
+    p.add_argument("file")
+    p.add_argument("--at")
     for sp in sub.choices.values():
         sp.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     args = ap.parse_args(argv)
@@ -194,6 +206,12 @@ def main(argv=None) -> int:
                     return 0
                 print("no: the timed jobs are held by session %s" % (data.get("holder") or "-"))
                 return 1
+            mark = inhand.unreconciled(args.dir)
+            if mark is not None:
+                raise inhand.Refused(
+                    "the list was restored from a copy of %s and is not yet reconciled with the "
+                    "session record; an export now would drop what the record holds: reconcile "
+                    "it first (inhand.py reconcile)" % (mark.get("copy_at") or "an unknown time"))
             write = inhand.export(data, args.at, args.if_version)
             if not args.out:
                 print(json.dumps(write, sort_keys=True))
@@ -237,6 +255,22 @@ def main(argv=None) -> int:
                     stored = json.load(fh)
                 if not isinstance(stored, dict):
                     raise inhand.Refused("%s is not a stored ordo/session" % args.file)
+                mark = inhand.unreconciled(args.dir)
+                if args.mode == "reconcile":
+                    if mark is None:
+                        raise inhand.Refused("the list carries no mark of a restore; nothing "
+                                             "to reconcile")
+                    added = inhand.reconcile(data, stored, mark, args.at, args.session)
+                    inhand.changed(data, getattr(args, "at", None) or inhand.now())
+                    inhand.save(args.dir, data)
+                    os.remove(os.path.join(args.dir, inhand.UNRECONCILED))
+                    print("reconciled: %d entry(ies) taken back%s" % (
+                        len(added), ": " + " ".join(added) if added else ""))
+                    _register(args.dir, args.session)
+                    return 0
+                if mark is not None:
+                    raise inhand.Refused("the list was restored and is not yet reconciled: "
+                                         "reconcile it (inhand.py reconcile), not seed")
                 added = inhand.seed(data, stored, args.at, args.session)
                 print("%d entry(ies) taken back%s" % (len(added),
                                                      ": " + " ".join(added) if added else ""))

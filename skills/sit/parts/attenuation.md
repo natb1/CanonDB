@@ -334,7 +334,7 @@ What no tool decides. Hold these by reading.
   it, and nothing else reads the copy. A copy holds what the last backup found: what changed after
   it is lost with the directory, and the restore says the copy's time. A source missing, empty,
   without its tool's marker, or marked otherwise than its copy is never mirrored, nor one whose
-  mirror would remove more than half of its copy, so that a directory made again after a loss
+  mirror would remove more than three files and more than half of its copy, so that a directory made again after a loss
   never empties the copy of the one lost; the project's record and the backup's config are kept in
   the copy too (`restore config`), so that a new home finds them. That the principal names the
   destination on a new home is held by reading. `persist.py` refuses a destination not owned by the account, open to the group or others

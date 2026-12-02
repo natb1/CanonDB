@@ -520,6 +520,105 @@ def stored(doc) -> dict:
     return doc if isinstance(doc, dict) else {}
 
 
+#: the mark a restore of `$STATE` leaves beside the list: the list is the
+#: copy's and not yet reconciled with the page's session record
+UNRECONCILED = "UNRECONCILED"
+
+
+def unreconciled(directory: str) -> Optional[dict]:
+    """The restore's mark in ``directory``: {copy_at, restored_at, ids},
+    the ids being the entries the list held as restored; None where none."""
+    path = os.path.join(directory, UNRECONCILED)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"copy_at": None, "restored_at": None, "ids": []}
+    return got if isinstance(got, dict) else {"copy_at": None, "restored_at": None, "ids": []}
+
+
+def mark_unreconciled(directory: str, copy_at: Optional[str], restored_at: str) -> None:
+    """Leave the restore's mark beside a list just restored."""
+    try:
+        data = load(directory)
+    except Refused:
+        data = empty()
+    ids = sorted(e.get("id") for kind in KINDS for e in data[kind] if e.get("id"))
+    atomic.write_json(os.path.join(directory, UNRECONCILED),
+                      {"copy_at": copy_at, "restored_at": restored_at, "ids": ids})
+
+
+def reconcile(data, stored_doc: dict, mark: dict, at: str, session=None) -> List[str]:
+    """Reconcile a list restored from a copy with the page's session record,
+    entry by entry. Where the record was written after the copy was made,
+    it is the newer of the two on what the copy held: an entry the copy
+    held and the record does not was finished since, and stays finished;
+    an entry the record holds is in hand, under its own id; and an entry
+    written to the list after the restore is kept, under a new id where
+    the record's holds its own. Where the record is not the newer, the list
+    stands as it is. The record's timed jobs, their holder and the comments
+    read are taken where the list records none. Returns the ids the list
+    did not hold before."""
+    doc = stored(stored_doc)
+    theirs, copy = when(doc.get("at")), when((mark or {}).get("copy_at"))
+    if theirs is None:
+        raise Refused("the record holds no time it was written at")
+    before = {e.get("id") for kind in KINDS for e in data[kind]}
+    restored = set((mark or {}).get("ids") or [])
+    if copy is not None and theirs <= copy:
+        return []
+    out = {kind: [] for kind in KINDS}
+    used = set()
+    texts = {kind: set() for kind in KINDS}
+    for kind in KINDS:
+        for item in doc.get(kind) or []:
+            words = item.get("text") if isinstance(item, dict) else item
+            if not (isinstance(words, str) and words.strip()):
+                continue
+            entry = {"text": _one_line(words),
+                     "at": item.get("at") if isinstance(item, dict) and item.get("at") else at}
+            who = item.get("session") if isinstance(item, dict) else None
+            if who or session:
+                entry["session"] = who or session
+            eid = item.get("id") if isinstance(item, dict) else None
+            if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid[0] == KINDS[kind] \
+                    and eid not in used:
+                entry["id"] = eid
+                used.add(eid)
+                data["next"] = max(data["next"], int(eid[1:]) + 1)
+            out[kind].append(entry)
+            texts[kind].add(entry["text"])
+    for kind in KINDS:
+        for e in data[kind]:
+            if e.get("id") in restored or e.get("text") in texts[kind]:
+                continue
+            kept = dict(e)
+            if kept.get("id") in used:
+                kept.pop("id")
+            out[kind].append(kept)
+    for kind in KINDS:
+        for e in out[kind]:
+            if not e.get("id"):
+                while "%s%d" % (KINDS[kind], data["next"]) in used:
+                    data["next"] += 1
+                e["id"] = "%s%d" % (KINDS[kind], data["next"])
+                data["next"] += 1
+                used.add(e["id"])
+        data[kind] = [{k: e[k] for k in ("id", "text", "at", "session") if k in e}
+                      for e in out[kind]]
+    if not data["jobs"] and not data.get("holder"):
+        jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
+        data["jobs"] = {n: m for n, m in jobs.items() if n in JOBS and isinstance(m, dict)}
+        for key in ("holder", "scheduler"):
+            if doc.get(key) is not None:
+                data[key] = doc[key]
+    if data.get("comments_read") is None and doc.get("comments_read") is not None:
+        data["comments_read"] = doc["comments_read"]
+    return [e["id"] for kind in KINDS for e in data[kind] if e["id"] not in before]
+
+
 def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
     """Take a stored `ordo/session` back where it is the newer: its `at`
     not before the list's `changed` (or the list never changed). The list

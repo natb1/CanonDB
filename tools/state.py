@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""state.py where|set|scratch|open|close: the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
+"""state.py where|set|scratch|open|confirm|close: the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
 
     state.py where          print the state directory recorded for this
                             project; refuse where none is, and where the
@@ -27,7 +27,15 @@
                             gone (it is lost: restore it), and where it
                             carries no marker of the sitting (made again
                             after a loss: move it aside and restore it)
-    state.py close          take the open sitting off the record
+    state.py close [--now T]
+                            take the open sitting off the record, and
+                            write the copy's record (persist.py) anew
+                            with no sitting open, so that no restore
+                            records it open again
+    state.py confirm [--now T]
+                            confirm a sitting a restore recorded open, on
+                            resuming it, printing its age; until then
+                            `scratch` and `open` refuse it
 
 The record is kept in `<config home>/principal/state.json`, outside every
 repository, keyed by the project's notebook (`hypo.state.project_key`), so
@@ -75,7 +83,10 @@ def main(argv=None) -> int:
     p.add_argument("--adopt")
     p = sub.add_parser("scratch")
     p.add_argument("--now")
-    sub.add_parser("close")
+    p = sub.add_parser("close")
+    p.add_argument("--now")
+    p = sub.add_parser("confirm")
+    p.add_argument("--now")
     args = ap.parse_args(argv)
     root = brief.project_root(os.getcwd(), os.environ)
     if not root:
@@ -93,12 +104,39 @@ def main(argv=None) -> int:
             print("%s\n%s" % (got["id"], got["scratch"]))
             return 0
         if args.mode == "close":
-            print("closed: %s" % state.close_sitting(root, os.environ)["id"])
+            sid = state.close_sitting(root, os.environ)["id"]
+            print("closed: %s" % sid)
+            from hypo import inhand, persist
+            path = persist.config_path(os.environ)
+            if not os.path.exists(path):
+                print("record: no backup is configured, so no copy's record to write")
+                return 0
+            try:
+                where = persist.close_record(persist.load(path), state.project_name(root),
+                                             state.project_key(root),
+                                             state.recorded(root, os.environ), sid,
+                                             args.now or inhand.now())
+            except (persist.Refused, OSError) as exc:
+                print("REFUSED: the sitting is closed, and the copy's record still names it "
+                      "open: %s; run tools/persist.py backup" % exc, file=sys.stderr)
+                return 1
+            print("record: %s names no sitting open" % where)
+            return 0
+        if args.mode == "confirm":
+            got = state.confirm_sitting(root, os.environ)
+            print("confirmed: %s, %s" % (got["id"], _age(got["id"], args.now)))
             return 0
         if args.mode == "scratch":
             got = state.sitting(root, os.environ)
             if not got:
                 print("REFUSED: no sitting is recorded open for %s" % root, file=sys.stderr)
+                return 1
+            if "restored" in got:
+                print("REFUSED: the sitting %s was recorded open by a restore of the record of "
+                      "%s and is not confirmed (%s): a sitting closed since may be among them; "
+                      "confirm it on resuming (tools/state.py confirm), or close it"
+                      % (got["id"], got["restored"], _age(got["id"], args.now)),
+                      file=sys.stderr)
                 return 1
             if not os.path.isdir(got["scratch"]):
                 print("REFUSED: the scratch %s of the sitting %s is gone: it is lost, and is "

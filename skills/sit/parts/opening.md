@@ -4,7 +4,10 @@ Read this part at the opening, once the board is exported as procedure 1 in `par
 never from what a session before it held in its context (**Continuity**). First, `tools/state.py
 scratch`: where it prints a sitting's id, its `$SCRATCH` and how old the sitting is, the session
 resumes that sitting, under that id, in that `$SCRATCH`, however old it is, and says on the page,
-in the action context, how old it is; its jobs on the board stand. Where it refuses because that
+in the action context, how old it is; its jobs on the board stand. Where it refuses because a
+restore of the record recorded the sitting open and it is not confirmed, the speaker says on the
+page that sitting's id and age, and confirms it, `tools/state.py confirm`, only where it is the
+sitting under way; one closed since is closed with `tools/state.py close`. Where it refuses because that
 `$SCRATCH` is gone, the scratch is lost: `tools/persist.py restore scratch` copies the backup's copy
 back, whole or not at all, and nothing is written to `$SCRATCH` before it has; where it refuses
 because that `$SCRATCH` was made again without its marker, the speaker moves the remade directory
@@ -30,7 +33,12 @@ restore config --destination <the backup's destination>` takes the record back, 
 and `restore scratch` then bring each back by its recorded name; only where no record stands does
 the speaker set the project's own, `tools/state.py set --default`, and say so on the page. Where it
 refuses because the one recorded is gone, `$STATE` is lost: `tools/persist.py restore state` copies
-it back, and no entry is written before it has.
+it back, and no entry is written before it has. A restored list is the copy's and is marked not
+yet reconciled: before anything else, the session record is read with a `get` as above and the
+list reconciled with it, `tools/inhand.py reconcile $STATE $SCRATCH/speaker/ordo/session.json`,
+entry by entry (what the record holds is in hand, what the copy held and the record does not was
+finished and stays finished, what was written after the restore is kept); until it is, the export
+refuses, and nothing writes over the record.
 
 **The timed jobs.** The sitting has two timed jobs, the bell check and the evening seal
 (`bells.md` says what each does). They are jobs of the harness's scheduler, made with a scheduler

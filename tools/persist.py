@@ -87,8 +87,9 @@ def main(argv=None) -> int:
             got = state.adopt_record(root, rec, os.environ)
             print("recorded: state %s" % got["state"])
             if got.get("sitting"):
-                print("recorded: sitting %s, scratch %s" % (got["sitting"]["id"],
-                                                            got["sitting"]["scratch"]))
+                print("recorded: sitting %s, scratch %s, restored and to be confirmed "
+                      "(tools/state.py confirm)" % (got["sitting"]["id"],
+                                                    got["sitting"]["scratch"]))
             path = args.config or persist.config_path(os.environ)
             if not os.path.exists(path) and isinstance(rec.get("persist"), dict):
                 state.private(os.path.dirname(path))
@@ -113,6 +114,10 @@ def main(argv=None) -> int:
             print("restored %s from the copy of %s: %d file(s), %d link(s) or special "
                   "file(s) not copied" % (target, when or "an unknown time", c["copied"],
                                           c["links"]))
+            if args.what == "state":
+                print("not yet reconciled: what the page's session record gained after that "
+                      "copy is taken back with tools/inhand.py reconcile %s <the stored "
+                      "ordo/session>, before the list is exported" % target)
             return 0
         home = args.state or state.recorded(root, os.environ)
         if not home:

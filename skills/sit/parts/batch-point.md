@@ -67,9 +67,14 @@ the open sitting's `$SCRATCH` and the sources its config names (`<config home>/p
 "sources", "require_mount"}`, outside every repository) into the project's own directory of the
 destination, and writes the time to `$STATE/LAST-BACKUP`; a refusal, a mount required and absent
 among them, and a source skipped, as missing or empty, made again after a loss, under a restore,
-or one whose mirror would remove more than half of its copy, are said on the page. A source skipped is
-never mended by running the backup again: where `$STATE` or `$SCRATCH` is lost, it is restored
-first (`tools/persist.py restore`, `opening.md`).
+or one whose mirror would remove more than three files and more than half of its copy, are said
+on the page. A source skipped is never mended by running the backup again: where `$STATE` or
+`$SCRATCH` is lost, it is restored first (`tools/persist.py restore`, `opening.md`). The way out
+of the last of these is the principal's, put as an action on the page: where the loss is meant,
+a source tidied or renamed on purpose, the principal removes those files from the copy by hand
+and the backup is run again; where it is not, the source is moved aside and restored. A leftover
+`.<name>.restoring` beside a directory that stands is removed by hand once the directory is read
+as whole.
 Then `ordo/current` and `ordo/session` are read with a `get`, `out_dir` set to `$SCRATCH/speaker`,
 the open lines and the board exported again, and the check of continuity run over them:
 `tools/continuity.py check --state $STATE --session-record $SCRATCH/speaker/ordo/session.json
@@ -90,7 +95,7 @@ not make, and a `NOTE:` line a standing state that is no fault: a session with n
 card held by a carried office, a directory restored from a copy of the time it names. The speaker reads what it printed whole and puts every line of it
 on the page, in the action context, and mends none silently, save what this skill gives it to
 mend itself: the export sent again where the list is the newer, the list seeded from the record
-where the record is (`opening.md`), the timed jobs taken and made again (`opening.md`), a resolved
+where the record is, a restored list reconciled with the record (`opening.md`), the timed jobs taken and made again (`opening.md`), a resolved
 card written clear (`page.md`), and the worktree, branch and checkout of a build this sitting
 made, by rule 9 of the round; a worktree or branch it did not make, a main checkout on another
 branch or holding changes, and a lost directory with no copy are put to the principal. Each
@@ -118,8 +123,9 @@ each clean reader's sealed reply, whose grade is recorded: an agreeing one once 
 a failed one only once its note stands on the notebook, never on a note still waiting in
 `$SCRATCH/predictions/`; it prints each left `ungraded:`, and those left are named on the page. Last,
 once the line doc is emptied and the last backup run, which takes the removed texts out of the
-backup's copy too, the sitting is taken off the record with `tools/state.py close`, so that the
-next session opens a sitting of its own; a hand-over takes nothing off, and the next session
+backup's copy too, the sitting is taken off the record with `tools/state.py close`, which writes
+the copy's record anew with no sitting open, so that no restore records the closed sitting open
+again (a refusal of that write is said on the page), and the next session opens a sitting of its own; a hand-over takes nothing off, and the next session
 resumes the sitting.
 
 The order is: the line doc is read for what would be lost, by the `review` of the last chain,

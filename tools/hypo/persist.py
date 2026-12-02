@@ -40,7 +40,10 @@ restore is filling, and one whose mirror would remove from its copy more
 than REMOVE_FLOOR files and more than half of those it holds. `restore`
 copies a copy back into a directory that is missing, never over one that
 stands, by a temporary sibling renamed into place once whole, and writes
-into it RESTORED, the copy's time and the restore's.
+into it RESTORED, the copy's time and the restore's; a restored `$STATE`
+also carries the mark of a list not yet reconciled with the page's session
+record (`hypo.inhand.UNRECONCILED`), which only `inhand.py reconcile`
+clears.
 
 Where `require_mount` is given, the backup is refused unless it is a mount
 point and the destination's parent is it or under it, so that nothing is
@@ -63,7 +66,7 @@ import shutil
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
-from . import atomic, brief, state as state_mod
+from . import atomic, brief, inhand, state as state_mod
 
 CONFIG = "persist.json"
 STATE_NAME = "state"
@@ -251,8 +254,10 @@ def too_many_removed(src: str, copy: str) -> Optional[str]:
     gone = held - _files(src)
     if len(gone) > REMOVE_FLOOR and len(gone) * 2 > len(held):
         return ("mirroring %s would remove %d of the %d files of its copy %s, more than "
-                "half: a source that lost so much is not mirrored; restore it, or remove "
-                "the copy's files by hand" % (src, len(gone), len(held), copy))
+                "half: a source that lost so much is not mirrored. Where the loss is meant, "
+                "the principal removes those files from the copy by hand and the backup is "
+                "run again; where it is not, the source is moved aside and restored"
+                % (src, len(gone), len(held), copy))
     return None
 
 
@@ -384,8 +389,30 @@ def copy_time(config: dict, project: str, name: str) -> Optional[str]:
         return None
 
 
+def close_record(config: dict, project: str, key: str, state_dir: Optional[str],
+                 sid: str, at: str) -> str:
+    """Write the project's record in its copy anew with no sitting open,
+    naming the one just closed, so that no restore records it open again.
+    Returns the record's path."""
+    base = os.path.join(destination(config), project)
+    if not os.path.isdir(base):
+        raise Refused("no copy of the project stands at %s" % base)
+    _private_dest(os.path.dirname(base))
+    path = os.path.join(base, RECORD)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            old = json.load(fh)
+    except (OSError, ValueError):
+        old = {}
+    atomic.write_json(path, {"key": key, "state": state_dir or (old or {}).get("state"),
+                             "sitting": None, "closed": sid, "persist": config, "at": at})
+    return path
+
+
 def read_record(dest: str, project: str) -> dict:
     """The project's record as the backup kept it at ``dest``."""
+    if os.path.isdir(dest):
+        _private_dest(dest)
     path = os.path.join(dest, project, RECORD)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -431,8 +458,10 @@ def restore(config: dict, project: str, name: str, target: str, now: str
         with open(os.path.join(tmp, RESTORED), "w", encoding="utf-8") as fh:
             fh.write("%s %s\n" % (at or "-", now))
         os.chmod(os.path.join(tmp, RESTORED), 0o600)
-        if at and name == STATE_NAME:
-            stamp(os.path.join(tmp, LAST_BACKUP), at)
+        if name == STATE_NAME:
+            if at:
+                stamp(os.path.join(tmp, LAST_BACKUP), at)
+            inhand.mark_unreconciled(tmp, at, now)
         os.rename(tmp, target)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
