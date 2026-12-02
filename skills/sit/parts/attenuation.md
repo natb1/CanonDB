@@ -74,7 +74,10 @@ What no tool decides. Hold these by reading.
 - **Whether a job's kind fits its helper is read.** `status` counts failures and retries by kind;
   what the count means, a helper too small for its work or a job badly drawn, is read, and a
   kind that keeps failing is said to the principal on the page, in the action context.
-- **A sealed text lives for the sitting.** It is in `$SCRATCH` and goes with the session. A
+- **A sealed text lives for the sitting.** It is in `$SCRATCH`, which outlives a session so that
+  a session resuming the sitting finds it, and closes with the sitting. The backup's copy of
+  `$SCRATCH` is kept for recovery and is read by no helper and by no step as a store of
+  predictions; a sealed text in it is not read again for a later sitting. A
   sitting that ends with one unstated carries its question to the notebook as an open note of
   kind `case`, with the case and without the prediction, so that the next sitting draws it again.
 - **The count of open lines grows.** That is the pattern of the work and not a fault. What is
@@ -317,7 +320,9 @@ What no tool decides. Hold these by reading.
   next backup, and a source changed while it is copied is copied as it stood file by file; that
   the destination is private and kept is the config's and the reader's, and `require_mount` is
   what keeps a backup off the disk under an absent mount. What of `$SCRATCH` a new session cannot
-  take up stays there by the standing rules that keep it there: the questions, the sealed texts,
-  the answers as restated, the rows files and the lines' directories go with the session; a
-  sealed text unstated is carried as **A sealed text lives for the sitting** gives, and the rest
-  is drawn again from the notebook, the board and the store.
+  take up is none while `$SCRATCH` stands where `tools/state.py scratch` names it: that the
+  harness never removes `~/.claude/jobs/<the sitting's id>/tmp` is untested, and where it does,
+  the backup's copy is what the principal may restore it from, by hand, since no step reads the
+  copy. `persist.py` refuses a destination not owned by the account, open to the group or others
+  by its mode, or granting access by an access list it can read; one it cannot read, a share's
+  own rules or a remote store's, is the config's and the reader's.

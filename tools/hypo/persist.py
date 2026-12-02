@@ -9,7 +9,9 @@ is a file outside every repository, `<config home>/principal/persist.json`:
      "sources": ["<an absolute directory>", {"path": "<…>", "name": "<…>"}],
      "require_mount": "<an absolute mount point>"}
 
-`$STATE` is mirrored to `<destination>/state`, each other source to
+`$STATE` is mirrored to `<destination>/state`, the open sitting's `$SCRATCH`
+(`hypo.state.sitting`), where one is recorded, to `<destination>/scratch`,
+each other source to
 `<destination>/<its name>`, its name being the last part of its path where
 none is given. A mirror is what `rsync -a --delete --chmod=D700,F600` would
 leave: every directory and regular file of the source, the files' times
@@ -18,7 +20,12 @@ removed; directories are made 0700 and files 0600. A symbolic link is not
 followed and not copied, and is counted. Where `require_mount` is given, the
 backup is refused unless it is a mount point and the destination's parent
 is it or under it, so that nothing is written to the disk under an absent
-mount. On success the time is written to `<destination>/LAST-BACKUP` and to
+mount. The destination must be private to the account that runs the
+backup, since it holds what the sitting's private places hold: it is
+refused where it is not owned by that account, where its mode gives the
+group or others any access, or where an access list it can read
+(`system.posix_acl_access` or `system.posix_acl_default`) grants a named
+user or group, or the group or others, anything. On success the time is written to `<destination>/LAST-BACKUP` and to
 `$STATE/LAST-BACKUP`. Nothing here names a machine or a user: the config
 carries the paths.
 """
@@ -34,6 +41,7 @@ from . import brief
 
 CONFIG = "persist.json"
 STATE_NAME = "state"
+SCRATCH_NAME = "scratch"
 LAST_BACKUP = "LAST-BACKUP"
 
 
@@ -50,7 +58,45 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def plan(config: dict, state_dir: str) -> Tuple[str, List[Tuple[str, str]]]:
+#: the tags of a POSIX access list's entries
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = \
+    0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+
+
+def acl_grants(raw: bytes) -> List[str]:
+    """What an access list, as its extended attribute holds it, grants
+    beyond its owner: one word an entry."""
+    out = []
+    if len(raw) < 4:
+        return out
+    for at in range(4, len(raw) - 7, 8):
+        tag = int.from_bytes(raw[at:at + 2], "little")
+        perm = int.from_bytes(raw[at + 2:at + 4], "little")
+        if perm and tag in (_ACL_USER, _ACL_GROUP, _ACL_GROUP_OBJ, _ACL_OTHER):
+            out.append({_ACL_USER: "a named user", _ACL_GROUP: "a named group",
+                        _ACL_GROUP_OBJ: "the group", _ACL_OTHER: "others"}[tag])
+    return out
+
+
+def private_check(path: str) -> List[str]:
+    """Why ``path`` is not private to this account; empty where it is."""
+    out = []
+    st = os.stat(path)
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        out.append("it is not owned by this account")
+    if st.st_mode & 0o077:
+        out.append("its mode %o gives the group or others access" % (st.st_mode & 0o777))
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            raw = os.getxattr(path, attr)
+        except (OSError, AttributeError):
+            continue
+        for who in acl_grants(raw):
+            out.append("its access list (%s) grants %s access" % (attr, who))
+    return out
+
+
+def plan(config: dict, state_dir: str, scratch: str = None) -> Tuple[str, List[Tuple[str, str]]]:
     """The destination and each (name, source) to mirror, or Refused."""
     if not isinstance(config, dict):
         raise Refused("the config is not an object")
@@ -73,6 +119,8 @@ def plan(config: dict, state_dir: str) -> Tuple[str, List[Tuple[str, str]]]:
             raise Refused("the destination's parent %s is not under the required mount %s"
                           % (os.path.dirname(os.path.abspath(dest)), mount))
     pairs: List[Tuple[str, str]] = [(STATE_NAME, state_dir)]
+    if scratch:
+        pairs.append((SCRATCH_NAME, scratch))
     sources = config.get("sources", [])
     if not isinstance(sources, list):
         raise Refused("the config's sources are not a list")
@@ -161,10 +209,15 @@ def stamp(path: str, at: str) -> None:
     os.replace(path + ".tmp", path)
 
 
-def backup(config: dict, state_dir: str, at: str) -> List[str]:
+def backup(config: dict, state_dir: str, at: str, scratch: str = None) -> List[str]:
     """Mirror every source; write LAST-BACKUP. Returns a line a source."""
-    dest, pairs = plan(config, state_dir)
-    _private_dir(dest)
+    dest, pairs = plan(config, state_dir, scratch)
+    if not os.path.isdir(dest):
+        _private_dir(dest)
+    found = private_check(dest)
+    if found:
+        raise Refused("the destination %s is not private to this account: %s"
+                      % (dest, "; ".join(found)))
     said = []
     for name, src in pairs:
         c = mirror(src, os.path.join(dest, name))

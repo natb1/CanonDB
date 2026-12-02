@@ -72,7 +72,8 @@ class StateTest(Base):
         config = os.path.join(self.env["HOME"], ".claude", "principal", "state.json")
         with open(config) as fh:
             self.assertEqual(json.load(fh), {"projects": {os.path.realpath(self.project):
-                                                          os.path.realpath(self.state)}})
+                                                          os.path.realpath(self.state)},
+                                             "sittings": {}})
         self.assertEqual(stat.S_IMODE(os.stat(config).st_mode), 0o600)
 
     def test_set_refuses_a_place_in_a_checkout_the_project_or_relative(self):
@@ -83,6 +84,27 @@ class StateTest(Base):
         said = self.tool("state.py", "set", os.path.join(checkout, "state"), code=1).stderr
         self.assertIn("checkout", said)
         self.tool("state.py", "where", code=1)
+
+    def test_the_open_sitting_s_scratch_is_recorded_and_found_again(self):
+        self.tool("state.py", "scratch", code=1)
+        scratch = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.assertEqual(self.tool("state.py", "open", "s203001020304", scratch).stdout,
+                         "s203001020304\n%s\n" % scratch)
+        self.assertEqual(self.tool("state.py", "scratch").stdout,
+                         "s203001020304\n%s\n" % scratch)
+        # the same sitting again is a resume; another is refused while it is open
+        self.tool("state.py", "open", "s203001020304", scratch)
+        self.tool("state.py", "open", "s203001020305", scratch, code=1)
+        self.assertEqual(self.tool("state.py", "close").stdout, "closed: s203001020304\n")
+        self.tool("state.py", "close", code=1)
+        self.tool("state.py", "scratch", code=1)
+
+    def test_a_scratch_the_harness_may_clear_is_refused(self):
+        for bad in (os.path.join(self.tmp, "claude-1", "p", "scratchpad", "s"),
+                    os.path.join(self.project, "s"), "relative/s",
+                    os.path.join(self.tmp, "a b")):
+            self.tool("state.py", "open", "s203001020304", bad, code=1)
+        self.tool("state.py", "open", "s1", os.path.join(self.tmp, "s"), code=1)
 
     def test_outside_a_project_it_refuses(self):
         other = os.path.join(self.tmp, "elsewhere")
@@ -481,6 +503,39 @@ class PersistTest(Base):
         self.assertEqual(said[0], "state: 1 copied, 1 unchanged, 1 removed")
         self.assertFalse(os.path.exists(os.path.join(self.dest, "state", "lines", "a.json")))
         self.assertTrue(os.path.exists(os.path.join(self.dest, "state", "LAST-BACKUP")))
+
+    def test_the_open_sitting_s_scratch_is_backed_up(self):
+        self.configure(sources=[])
+        scratch = os.path.join(self.tmp, "jobs", "j1", "tmp", "s")
+        self.write(os.path.join(scratch, "sealed", "review-1.md"), "sealed\n")
+        self.tool("state.py", "open", "s203001020304", scratch)
+        said = self.tool("persist.py", "backup", "--now", T).stdout.splitlines()
+        self.assertEqual(said[1], "scratch: 1 copied, 0 unchanged, 0 removed")
+        self.assertTrue(os.path.isfile(os.path.join(self.dest, "scratch", "sealed",
+                                                    "review-1.md")))
+
+    def test_a_destination_open_to_others_is_refused(self):
+        self.configure()
+        os.makedirs(self.dest)
+        os.chmod(self.dest, 0o750)
+        said = self.tool("persist.py", "backup", "--now", T, code=1).stderr
+        self.assertIn("is not private to this account", said)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "LAST-BACKUP")))
+        os.chmod(self.dest, 0o700)
+        self.tool("persist.py", "backup", "--now", T)
+
+    def test_an_access_list_that_grants_another_is_read(self):
+        from hypo import persist
+
+        def entry(tag, perm):
+            return tag.to_bytes(2, "little") + perm.to_bytes(2, "little") + \
+                (0).to_bytes(4, "little")
+        head = (2).to_bytes(4, "little")
+        owner_only = head + entry(1, 7) + entry(4, 0) + entry(0x20, 0)
+        self.assertEqual(persist.acl_grants(owner_only), [])
+        shared = head + entry(1, 7) + entry(2, 5) + entry(4, 0) + entry(0x10, 5) \
+            + entry(0x20, 0)
+        self.assertEqual(persist.acl_grants(shared), ["a named user"])
 
     def test_a_required_mount_that_is_absent_refuses_and_writes_nothing(self):
         self.configure(require_mount=os.path.join(self.tmp, "backup"))

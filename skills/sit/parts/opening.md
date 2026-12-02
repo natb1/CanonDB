@@ -1,8 +1,12 @@
 Read this part at the opening, once the board is exported as procedure 1 in `parts/board.md` gives it, and whenever a session resumes a sitting: what a session resuming reads, the timed jobs and the page's comments, the rest of procedure 1 and procedure 2.
 
 **Resuming.** A session may end at any time, and the next resumes from durable state alone,
-never from what a session before it held in its context or its `$SCRATCH` (**Continuity**). At
-the opening, and at every resume, the speaker reads, in this order: the card, `ordo/current`;
+never from what a session before it held in its context (**Continuity**). First, `tools/state.py
+scratch`: where it prints a sitting's id and `$SCRATCH`, the session resumes that sitting, under
+that id, in that `$SCRATCH`, and its jobs on the board stand; where it refuses, no sitting is
+open, and the session opens one, making its `$SCRATCH` and recording it with `tools/state.py open`
+(**The arrangement**). Then, at the opening and at every resume, the speaker reads, in this
+order: the card, `ordo/current`;
 the open lines, the open documents of `lines` (**The open lines**); the session record,
 `ordo/session`, read with a `get`, `out_dir` set to `$SCRATCH/speaker`; and the work in hand in
 `$STATE`, `tools/inhand.py list $STATE`, which holds the entries of every session before this

@@ -14,7 +14,7 @@ job on the board done by a helper of a fixed kind. The method of the questions i
 skill says how a thing is done, this one names the paragraph. `/principal:interview` is a
 questioner that has read nothing of the notebook; the sitting's speaker holds the notebook and
 the board, and, run the confined way, is started as the interviewer kind only because that kind
-is the one that may prompt the principal (**Before anything**). A sitting here is any one session of this entry point, and is not the
+is the one that may prompt the principal (**Before anything**). A sitting here is one run of this entry point, from its opening to its close, which a session may resume after another ends; it is not the
 annual sitting that `/principal:interview` speaks of.
 
 ## After a compaction
@@ -29,8 +29,8 @@ speaker reads again, in this order:
    index names for the act in hand (**The parts**), by its path under
    `${CLAUDE_PLUGIN_ROOT}/skills/sit/parts/`, with the Read tool in parts, by `offset` and
    `limit`, to its last line where one call cannot hold it.
-2. `$SCRATCH`, found where it was made: the session's scratchpad named in its own instructions,
-   or a job's `~/.claude/jobs/<id>/tmp`; then `ordo/current`, the open documents of `lines`,
+2. `$SCRATCH`, found where it was made, as `tools/state.py scratch` prints it with the sitting's
+   id (**The arrangement**); then `ordo/current`, the open documents of `lines`,
    exported to `$SCRATCH/speaker/lines`, `ordo/session`, and the work in hand in `$STATE`
    (**The open lines**, **Continuity**). The store stands over anything remembered.
 3. The record of predictions: `tools/predictions.py stamp $SCRATCH/graph.json --added
@@ -95,13 +95,14 @@ the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_
 
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
-sealed texts, rows files and the board's exports are kept in `$SCRATCH` and nowhere else, and
-nothing but questions is ever put in `$SCRATCH/questions/`; each party keeps its own export,
-versions file and batch under `$SCRATCH/<party>/`. The shell never changes into `$SCRATCH`; a
-file of this session's own words is written with the Write tool, never through the shell, and
-what a tool prints is sent to its file, never retyped. No helper is started that is not one of
-the plugin's kinds for work a kind carries. `$STATE`, the project's durable state directory
-(`tools/state.py where`), keeps the work in hand, the timed jobs and the last backup's time.
+sealed texts, rows files and the board's exports are kept in `$SCRATCH` and nowhere else but the
+backup's copy (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
+each party keeps its own export, versions file and batch under `$SCRATCH/<party>/`. The shell
+never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
+never through the shell, and what a tool prints is sent to its file, never retyped. No helper is
+started that is not one of the plugin's kinds for work a kind carries. `$SCRATCH` outlives the
+session, recorded while the sitting is open; `$STATE` (`tools/state.py where`) keeps the work in
+hand, the timed jobs and the backup's time.
 
 **Ground rules** (`ground-rules.md`).
 
@@ -132,7 +133,7 @@ the plugin's kinds for work a kind carries. `$STATE`, the project's durable stat
 9. What the principal reports of the principal's own state, health, habits, relations or
    circumstances is sensitive, noted so in words where the speaker records it, and kept only in
    the sitting's private places (the notebook, the page and its store, the line doc,
-   `$SCRATCH`, the brief's directory, and a private repository only where a standing rule puts such a record): never
+   `$SCRATCH`, the brief's directory, the backup's destination, and a private repository only where a standing rule puts such a record): never
    where a stranger can read, nor in the brief of a helper whose work leaves for a repository or
    any published place, which states the mechanism, never the occasion, and carries this rule. A
    build's rationale cites the rule, its examples invented; a building helper that meets a fact
@@ -211,11 +212,10 @@ project's, kept in `$STATE` with each entry's session, so that a new session see
 the one before; at the end of every round that changed it, its export is sent to `ordo/session`.
 
 **Continuity** (`opening.md`, `bells.md`, `batch-point.md`). Nothing a sitting needs rests on one
-session's context or scratch: a new session resumes from the card, the open lines, the session
-record and the work in hand in `$STATE`, read in that order. At each batch point, and before a
-sitting is closed or handed over, the speaker runs `tools/persist.py backup` and
-`tools/continuity.py check` and puts every fault on the page, mending none silently save the timed
-jobs, a resolved card, a merged build's worktree, branch and checkout (rule 9), and the backup.
+session's context: a new session resumes from the card, the open lines, the session record and the
+work in hand, in that order. At each batch point, and before a close or a hand-over,
+`tools/persist.py backup` copies `$STATE` and `$SCRATCH`, and every fault `tools/continuity.py
+check` prints goes on the page, none mended silently but those the parts name.
 
 **The page and the board** (`page.md`, `bells.md`, `board.md`). The page changes only by data
 writes with `ArtifactData`, never by republishing; a refusal is read and the document read

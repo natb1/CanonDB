@@ -13,9 +13,12 @@ The notebook is the document `.principal/notebook.json` names at the project's r
 `/principal:dictate` says. The board is the page published from `web/board.html`, with its own
 store, and it is named by `board` in the same file; the page the round is put on is named by
 `page` there (**The page**). `tools/` is the plugin's own, at
-`${CLAUDE_PLUGIN_ROOT}/tools/`. `$SCRATCH` is the sitting's scratch directory, the session's own
-and outside the checkout: the questions, the sealed texts, the rows files and the board's exports
-are kept there and nowhere else, and they go with the session. Each question is a file of its
+`${CLAUDE_PLUGIN_ROOT}/tools/`. `$SCRATCH` is the sitting's scratch directory, outside the
+checkout, and it outlives the session that made it, so that a session resuming the sitting finds
+it again: the questions, the sealed texts, the rows files and the board's exports are kept there
+and nowhere else, save the copy the backup makes of it (**Continuity**), which is kept for
+recovery, read by no helper, and never a store that a prediction or anything else of the sitting
+is read from. Each question is a file of its
 own in `$SCRATCH/questions/`, the one directory the clean reader's read gate opens to it; the
 principal's answers are in `$SCRATCH/answers/`, what the speaker seals of its own in
 `$SCRATCH/sealed/`, the rows files in `$SCRATCH/rows/`, and nothing else is ever put in
@@ -27,7 +30,13 @@ removes a batch the other wrote; everything the coordinator writes is under
 gates refuse it every other path. `$SCRATCH` is an absolute path spelled in letters, digits and
 `_ . + -`, outside the project, outside the plugin's root, and outside `~/.claude` save a
 session's own `~/.claude/jobs/<id>/tmp`: the session's scratchpad, `/tmp/claude-*/…/scratchpad/…`,
-is one, a job's `~/.claude/jobs/<id>/tmp/…` another, and the gates recognise no other root. No directory on it is named `questions`, `answers`,
+is one, a job's `~/.claude/jobs/<id>/tmp/…` another, and the gates recognise no other root. Since
+the harness may clear a session's scratchpad, it is not used for a sitting's `$SCRATCH`: the
+speaker makes `~/.claude/jobs/<the sitting's id>/tmp/s` when the sitting opens, a root the gates
+recognise that no session's end removes, and records it, with the sitting's id, `tools/state.py
+open <the sitting's id> $SCRATCH`, which refuses a path holding a part named `scratchpad`. A
+session resuming the sitting reads both back with `tools/state.py scratch`, and the close takes
+them off the record with `tools/state.py close` (`batch-point.md`). No directory on it is named `questions`, `answers`,
 `replies`, `results`, `sealed`, `rows`, `check` or `coordinator`, since the gates read those
 names as the sitting's own, nor `speaker`. A local file an `ArtifactData` call of the speaker's
 writes or sends, an `out_dir` or a `file_path`, is under `$SCRATCH/speaker/`, and the
@@ -47,17 +56,16 @@ helper is started that is not one of them for work a kind carries: the guard on 
 knows these kinds and no other.
 
 `$STATE` is the project's durable state directory: nothing a sitting needs may depend on one
-session's context or scratch surviving, so what must outlive a session and is not on the notebook,
-the board or the page's store is kept there, and backed up (**Continuity**, `batch-point.md`).
+session's context surviving, so what must outlive the sitting and is not on the notebook, the
+board, the page's store or in `$SCRATCH` is kept there, and backed up (**Continuity**, `batch-point.md`).
 Where it is, is recorded outside every repository, in `<config home>/principal/state.json` keyed
-by the project's root, the config home being `$CLAUDE_CONFIG_DIR` or else `~/.claude`;
+by the project's root, beside the open sitting's `$SCRATCH` and id, the config home being `$CLAUDE_CONFIG_DIR` or else `~/.claude`;
 `tools/state.py where` prints it, and refuses where none is set, and `tools/state.py set <an
 absolute directory>` records it once, outside every checkout and outside the project, and makes
 it with private modes. It holds the work in hand, `$STATE/inhand.json`, with the record of the
 sitting's timed jobs (**The brief and the neighbourhood**, `bells.md`), and `$STATE/LAST-BACKUP`,
-the time of the last backup. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` and the backup's
-destination are not among the private places of ground rule 9. `$SCRATCH` holds the rest, which
-goes with the session: the questions, the sealed texts, the answers as restated, the rows files,
-the lines' directories and the board's exports stay there and nowhere else, as above, and what of
-them a new session cannot take up is said in **Attenuation**. The speaker writes `$STATE` by the
+the time of the last backup. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` is not among the
+private places of ground rule 9, though the backup's destination is. `$SCRATCH` holds the rest:
+the questions, the sealed texts, the answers as restated, the rows files, the lines' directories
+and the board's exports stay there and nowhere else but the backup's copy, as above. The speaker writes `$STATE` by the
 tools alone, never with the Write tool.

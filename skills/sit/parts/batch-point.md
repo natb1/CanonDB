@@ -62,8 +62,8 @@ nothing not so resolved or carried. Then the line doc is emptied of what is now 
 **Continuity at a batch point.** At each batch point, after the line doc is emptied, and before a
 sitting is closed or handed over, nothing is left for the next session to clean up by hand. The
 work in hand is exported and sent if this round changed it (**The brief and the neighbourhood**);
-then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, which mirrors `$STATE`
-and the sources its config names (`<config home>/principal/persist.json`, `{"destination",
+then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, which mirrors `$STATE`,
+the open sitting's `$SCRATCH` and the sources its config names (`<config home>/principal/persist.json`, `{"destination",
 "sources", "require_mount"}`, outside every repository) into the destination, and writes the time
 to `$STATE/LAST-BACKUP`; a refusal, a mount required and absent among them, is said on the page.
 Then `ordo/current` and `ordo/session` are read with a `get`, `out_dir` set to `$SCRATCH/speaker`,
@@ -94,10 +94,12 @@ would be of those tabs alone: it is the opening's listing, plus the notes this s
 less those it took off, and it is again said to be a count not driven to nothing. Write that
 count, with the numbers this sitting took off and added, at the head of the line doc, for the
 next brief. Each job of this sitting still `queued` or `waiting` is failed `superseded` under
-the sitting's id with `fail` as step 1 gives it, which needs no claim, since its files go with
-the session; a job still `claimed` is first let end or, once its claimant is read as gone, put
+the sitting's id with `fail` as step 1 gives it, which needs no claim, since its files close with
+the sitting; a job still `claimed` is first let end or, once its claimant is read as gone, put
 back by `release` (step 1) and failed the same way; what it was for, if still owed, goes in an
-open note of kind `work`.
+open note of kind `work`. Last, once the line doc is emptied and the last backup run, the
+sitting is taken off the record with `tools/state.py close`, so that the next session opens a
+sitting of its own; a hand-over takes nothing off, and the next session resumes the sitting.
 
 The order is: the line doc is read for what would be lost, by the `review` of the last chain,
 whose `owed` file is everything the line doc still holds; what it finds is resolved or carried

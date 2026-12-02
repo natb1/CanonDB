@@ -847,7 +847,7 @@ class StopgapTest(unittest.TestCase):
                       "`ordo/current`", "the open documents of `lines`",
                       "`tools/predictions.py stamp $SCRATCH/graph.json --added "
                       "$SCRATCH/predictions --at <time> > $SCRATCH/speaker/stamp.txt`",
-                      "the session's scratchpad named in its own instructions, or a job's",
+                      "as `tools/state.py scratch` prints it with the sitting's id",
                       "whose answer is not yet in `$SCRATCH/answers/` stands: it is not sealed "
                       "again",
                       "nothing is done from what survives of it"):
@@ -2496,6 +2496,8 @@ class SensitiveRuleTest(unittest.TestCase):
                  "records carry is not yet defined.",
                  "the notebook, the page and its store, the line doc, the sitting's `$SCRATCH`, "
                  "the brief's directory under the config home (`tools/brief.py where`), "
+                 "the destination `tools/persist.py backup` is configured with, which it "
+                 "refuses unless it is private to the principal's account, "
                  "and a project's own private repository only where a standing rule already "
                  "places such a record there",
                  "Whether a private repository may hold more is the principal's to decide.",
@@ -2527,7 +2529,7 @@ class SensitiveRuleTest(unittest.TestCase):
         self.has(core, "**Ground rules** 1 to 9 in full",
                  "9. What the principal reports of the principal's own state",
                  "the notebook, the page and its store, the line doc, `$SCRATCH`, the brief's "
-                 "directory, and a private "
+                 "directory, the backup's destination, and a private "
                  "repository only where a standing rule puts such a record",
                  "a helper of the notebook handles it as its work",
                  "Before a merge the speaker and the full tier's reviewer read the pull "

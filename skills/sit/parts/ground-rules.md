@@ -91,7 +91,8 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    it notes there, in words, that the fact is sensitive; a form for a mark that records carry is
    not yet defined. Such a fact is kept only in the private places the sitting already uses: the
    notebook, the page and its store, the line doc, the sitting's `$SCRATCH`, the brief's directory under the config home
-   (`tools/brief.py where`), and a project's own
+   (`tools/brief.py where`), the destination `tools/persist.py backup` is configured with, which
+   it refuses unless it is private to the principal's account, and a project's own
    private repository only where a standing rule already places such a record there (an
    observation, by ground rule 4; a figure of the ledger, in that project's own repository and
    thread). Whether a private repository may hold more is the principal's to decide. It never
