@@ -2379,26 +2379,37 @@ class BriefLinesTest(unittest.TestCase):
         self.assertEqual(self.run_line("state.py", "set", values={
             "<an absolute directory>": state}).strip(), os.path.realpath(state))
         self.assertEqual(self.run_line("state.py", "where").strip(), os.path.realpath(state))
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        self.env = env
         self.assertEqual(self.run_line("inhand.py", "add", values={
             "<what is in hand>": "a coordinator for the seal", "<time>": T,
             "$STATE": state}).strip(), "w1")
         self.assertEqual(self.run_line("inhand.py", values={
             "<a time to come back>": "the evening bell", "<time>": T, "$STATE": state},
             having="--schedule").strip(), "s2")
+        self.run_line("inhand.py", "hold", values={"$STATE": state})
         self.run_line("inhand.py", "job", values={
-            "<bell-check or evening-seal>": "bell-check", "<time>": T, "$STATE": state})
+            "<bell-check or evening-seal>": "bell-check", "$STATE": state})
+        self.assertEqual(self.run_line("inhand.py", "holds", values={"$STATE": state}),
+                         "yes\n")
         said = self.run_line("inhand.py", "list", values={"$STATE": state})
         self.assertIn("a coordinator for the seal", said)
-        self.assertIn("- bell-check (made %s" % T, said)
+        self.assertIn("- bell-check (made ", said)
+        self.assertIn("Timed jobs held by session s1.", said)
+        self.run_line("inhand.py", "comments", values={"$STATE": state,
+                                                       "<time>": "2020-01-02T03:04:05Z"})
         batch = self.run_line("inhand.py", "export", values={"<time>": T, "$STATE": state})
         with open(batch.strip()) as fh:
             write = json.load(fh)[0]
         self.assertEqual((write["collection"], write["doc_id"]), ("ordo", "session"))
         with open(write["file_path"]) as fh:
-            self.assertEqual(json.load(fh)["rev"], 3)
+            doc = json.load(fh)
+        self.assertEqual((doc["rev"], doc["holder"], doc["comments_read"]),
+                         (5, "s1", "2020-01-02T03:04:05Z"))
         os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
         with open(os.path.join(self.scratch, "speaker", "ordo", "session.json"), "w") as fh:
-            json.dump({"at": T, "in_hand": [], "schedule": ["the morning bell"]}, fh)
+            json.dump({"at": "2999-01-01T00:00:00Z", "in_hand": [],
+                       "schedule": ["the morning bell"]}, fh)
         self.assertIn("1 entry", self.run_line("inhand.py", "seed", values={
             "<time>": T, "$STATE": state}))
         self.run_line("inhand.py", "done", values={"<entry id>": "w1", "$STATE": state})
@@ -2410,9 +2421,42 @@ class BriefLinesTest(unittest.TestCase):
                        "schedule": [], "next": 2}, fh)
         self.assertIn("1 entry(ies) taken in", self.run_line("inhand.py", "import", values={
             "<that list>": os.path.join(old, "inhand.json"), "$STATE": state}))
+        self.run_line("inhand.py", "timed", values={"$STATE": state})
+        self.run_line("state.py", "set", "--default")
+
+    def test_the_sitting_s_scratch_recorded_resumed_and_restored(self):
+        state = os.path.join(self.base, "durable", "state")
+        self.run_line("state.py", "set", values={"<an absolute directory>": state})
+        shutil.rmtree(self.scratch)
+        opening = [t for t in lines(SKILL, "state.py") if t.startswith("tools/state.py open")]
+        self.assertEqual(len(opening), 3, opening)
+        self.run_line("state.py", values={"<the sitting's id>": "s203001020304"},
+                      having=opening[0])
+        self.assertIn("--adopt <its scratchpad's directory>", opening[1])
+        said = self.run_line("state.py", "scratch").splitlines()
+        self.assertEqual(said[:2], ["s203001020304", self.scratch])
+        self.assertTrue(said[2].startswith("opened 2030-01-02T03:04Z, "))
+        with open(os.path.join(self.scratch, "answers.md"), "w") as fh:
+            fh.write("x\n")
+        config = os.path.join(self.base, "home", ".claude", "principal", "persist.json")
+        with open(config, "w") as fh:
+            json.dump({"destination": os.path.join(self.base, "backup"), "sources": []}, fh)
+        with open(os.path.join(state, "inhand.json"), "w") as fh:
+            fh.write("{}\n")
+        os.makedirs(os.path.join(self.scratch, "speaker"))
+        self.run_line("persist.py", having="backup.txt")
+        shutil.rmtree(self.scratch)
+        self.run_line("persist.py", "restore", "scratch")
+        with open(os.path.join(self.scratch, "answers.md")) as fh:
+            self.assertEqual(fh.read(), "x\n")
+        shutil.rmtree(state)
+        self.run_line("persist.py", "restore", "state")
+        self.assertTrue(os.path.isfile(os.path.join(state, "inhand.json")))
+        self.run_line("state.py", "close")
 
     def test_the_continuity_check_and_the_backup(self):
         state = os.path.join(self.base, "durable", "state")
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
         self.run_line("state.py", "set", values={"<an absolute directory>": state})
         self.run_line("inhand.py", "add", values={
             "<what is in hand>": "a fetch", "<time>": T, "$STATE": state})
@@ -2421,28 +2465,28 @@ class BriefLinesTest(unittest.TestCase):
             json.dump({"destination": os.path.join(self.base, "backup"), "sources": []}, fh)
         self.run_line("persist.py", having="backup.txt")
         with open(os.path.join(self.scratch, "speaker", "backup.txt")) as fh:
-            self.assertEqual(fh.read(), "state: 1 copied, 0 unchanged, 0 removed\n")
+            self.assertEqual(fh.read(), "state: 3 copied, 0 unchanged, 0 removed\n")
         os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
         with open(os.path.join(self.scratch, "speaker", "ordo", "session.json"), "w") as fh:
-            json.dump({"at": T, "rev": 0, "in_hand": [], "schedule": [], "jobs": {}}, fh)
+            json.dump({"at": T, "rev": 0, "in_hand": [], "schedule": [], "jobs": {},
+                       "holder": "s1"}, fh)
         with open(os.path.join(self.scratch, "speaker", "ordo", "current.json"), "w") as fh:
             json.dump({"next": {"kind": "work", "prompt": "Water.", "put_at": T,
                                 "resolved_at": T}, "updated": T}, fh)
         os.makedirs(os.path.join(self.scratch, "speaker", "board", "jobs"))
+        with open(os.path.join(self.scratch, "speaker", "board", "board.json"), "w") as fh:
+            fh.write("{}\n")
         text = [s for s in lines(SKILL, "continuity.py") if "--state" in s][0] \
-            .replace("$STATE", state) \
-            .replace("$SCRATCH", self.scratch).replace(
-                "--repo <the main checkout of the plugin's repository> --fetch ", "")
+            .replace("$STATE", state).replace("$SCRATCH", self.scratch)
         text = TOOLS + text[len("tools"):]
         self.assertIsNone(UNFILLED.search(text), text)
         done = subprocess.run(["bash", "-c", text], cwd=self.project, capture_output=True,
-                              text=True, env=dict(self.env, CLAUDE_CODE_SESSION_ID="s1"),
-                              timeout=60)
+                              text=True, env=self.env, timeout=60)
         self.assertEqual(done.returncode, 1, done.stderr)
         with open(os.path.join(self.scratch, "speaker", "continuity.txt")) as fh:
             said = fh.read().splitlines()
         self.assertEqual(len(said), 4, said)
-        self.assertTrue(said[0].startswith("FAULT: work in hand: change 1"))
+        self.assertTrue(said[0].startswith("FAULT: work in hand: the list in $STATE"))
         self.assertTrue(all(s.startswith("FAULT: timed job") for s in said[1:3]))
         self.assertTrue(said[3].startswith("FAULT: card:"))
         clear = line(SKILL, "card.py", "clear").replace("$SCRATCH", self.scratch) \
@@ -2451,7 +2495,18 @@ class BriefLinesTest(unittest.TestCase):
                               capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         with open(os.path.join(self.scratch, "speaker", "clear.json")) as fh:
-            self.assertEqual(json.load(fh)["next"], {"prompt": {"__delete__": True}})
+            self.assertEqual(json.load(fh)["next"], {"kind": {"__delete__": True},
+                                                     "prompt": {"__delete__": True}})
+        # the close's removal of graded sealed texts
+        prune = [s for s in lines(SKILL, "continuity.py") if "prune" in s][0] \
+            .replace("$SCRATCH", self.scratch).replace("<this sitting's id>", "s203001020304")
+        self.assertIsNone(UNFILLED.search(prune), prune)
+        os.makedirs(os.path.join(self.scratch, "predictions"))
+        with open(os.path.join(self.scratch, "sealed.md"), "w") as fh:
+            fh.write("x\n")
+        done = subprocess.run(["bash", "-c", TOOLS + prune[len("tools"):]], cwd=self.project,
+                              capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_skill_says_who_receives_a_brief_and_the_order(self):
         skill = flat(SKILL)

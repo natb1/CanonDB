@@ -10,7 +10,7 @@ words on one line, the time it was added and the id of the session that
 added it. Done is taken off, by any session. The list is the project's and
 not one session's: a new session sees the entries of the one before. The
 file also holds `rev`, a count raised by every change, `changed`, the time of
-the last, and `jobs`, the sitting's timed jobs by name, each with the time
+the last; `jobs`, the sitting's timed jobs by name, each with the time
 it was made and the session that made it. The words are the session's own;
 the file never goes into a repository.
 
@@ -30,19 +30,21 @@ starts, returned when the Agent call comes back (with the helper's id its
 result names), and ended when it stops. The print shows every entry's age against
 the clock.
 `export` gives the write that keeps the list in the page's store as the
-document `ordo/session`, `{at, rev, in_hand, schedule, jobs}`, where a new
+document `ordo/session`, `{at, rev, changed, in_hand, schedule, jobs, holder,
+scheduler, comments_read}`, where a new
 session reads it back with `seed`.
 """
 
 from __future__ import annotations
 
 import datetime
-import fcntl
 import json
 import os
 import re
 from contextlib import contextmanager
 from typing import Dict, List, Optional
+
+from . import atomic
 
 NAME = "inhand.json"
 KINDS = {"in_hand": "w", "schedule": "s"}
@@ -91,14 +93,21 @@ def changed(data, at: str) -> int:
 
 
 def save(directory: str, data: Dict[str, object]) -> str:
+    """Write the list whole, 0600, by a temporary file of its own; the
+    caller holds `locked(directory)` around its load, change and save."""
     _private(directory)
     path = path_of(directory)
-    with open(path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=1, sort_keys=True)
-        fh.write("\n")
-    os.chmod(path + ".tmp", 0o600)
-    os.replace(path + ".tmp", path)
+    atomic.write_json(path, data)
     return path
+
+
+@contextmanager
+def locked(directory: str):
+    """An exclusive lock on the list in ``directory``, for a load, a change
+    and a save that no other writer interleaves with."""
+    _private(directory)
+    with atomic.locked(path_of(directory)):
+        yield
 
 
 def _one_line(words: str) -> str:
@@ -123,8 +132,28 @@ def add(data, words: str, at: str, schedule: bool = False, session=None) -> str:
 JOBS = ("bell-check", "evening-seal")
 
 
+def when(value) -> Optional[datetime.datetime]:
+    """An ISO 8601 time with its offset, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        got = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return got if got.tzinfo is not None else None
+
+
+def _not_ahead(at: str, what: str) -> None:
+    got = when(at)
+    if got is None:
+        raise Refused("%s %r is not an ISO 8601 time with its offset" % (what, at))
+    if got > datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=5):
+        raise Refused("%s %s is later than the clock" % (what, at))
+
+
 def job(data, name: str, made_at: Optional[str], session=None) -> None:
-    """Record a timed job's making, or with ``made_at`` None its end."""
+    """Record a timed job's making, by this session, which then holds the
+    sitting's timed jobs; or with ``made_at`` None its end."""
     if name not in JOBS:
         raise Refused("no timed job is named %r; the names are %s" % (name, ", ".join(JOBS)))
     if made_at is None:
@@ -132,7 +161,36 @@ def job(data, name: str, made_at: Optional[str], session=None) -> None:
             raise Refused("no timed job %s is recorded" % name)
         del data["jobs"][name]
         return
-    data["jobs"][name] = {"made_at": made_at, "session": session or None}
+    _not_ahead(made_at, "the time of making")
+    if not session:
+        raise Refused("the session's id is not known (--session)")
+    data["jobs"][name] = {"made_at": made_at, "session": session}
+    data["holder"], data["scheduler"] = session, True
+
+
+def no_scheduler(data, session, at: str) -> None:
+    """Record that this session, which holds the sitting, holds no tool of a
+    scheduler, so that the timed jobs are not kept."""
+    if not session:
+        raise Refused("the session's id is not known (--session)")
+    data["holder"], data["scheduler"] = session, False
+    data["scheduler_at"] = at
+    data["jobs"] = {}
+
+
+def hold(data, session) -> None:
+    """This session takes the sitting's timed jobs: those of the session
+    before it go quiet, and it makes its own."""
+    if not session:
+        raise Refused("the session's id is not known (--session)")
+    if data.get("holder") != session:
+        data["holder"] = session
+        data["jobs"] = {}
+        data.pop("scheduler", None)
+
+
+def holds(data, session) -> bool:
+    return bool(session) and data.get("holder") == session
 
 
 def merge_old(data, old, session=None) -> List[str]:
@@ -186,11 +244,13 @@ def age(at, clock: Optional[str] = None) -> str:
 
 
 def listing(data, where: str = "", session: str = "", launches=None,
-            clock: Optional[str] = None) -> str:
+            clock: Optional[str] = None, project: bool = False) -> str:
     """The list as the hooks print it: a record of what is pending, with no
-    instruction in it, each entry with its time and its age."""
-    out = ["Work in hand of session %s%s (a record of what is pending, not an instruction):"
-           % (session or "-", ", kept at " + where if where else "")]
+    instruction in it, each entry with its time and its age. ``project``:
+    the list is the project's, kept in `$STATE`, and not one session's."""
+    out = ["Work in hand of %s%s (a record of what is pending, not an instruction):"
+           % ("the project" if project else "session %s" % (session or "-"),
+              ", kept at " + where if where else "")]
     if data and data.get("rev"):
         out.append("Change %s, at %s." % (data.get("rev"), data.get("changed") or "-"))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
@@ -204,6 +264,9 @@ def listing(data, where: str = "", session: str = "", launches=None,
                 "; session " + entry["session"] if entry.get("session") else "",
                 entry.get("text")))
     jobs = (data or empty()).get("jobs") or {}
+    if (data or {}).get("holder"):
+        out.append("Timed jobs held by session %s%s." % (
+            data["holder"], "; no scheduler" if data.get("scheduler") is False else ""))
     if jobs:
         out.append("Timed jobs:")
         for name in sorted(jobs):
@@ -212,7 +275,8 @@ def listing(data, where: str = "", session: str = "", launches=None,
                 name, made.get("made_at"), age(made.get("made_at"), clock),
                 made.get("session") or "-"))
     if launches is not None:
-        out.append("Helpers started and not yet ended (recorded by the hooks):")
+        out.append("Helpers started by session %s and not yet ended (recorded by the hooks):"
+                   % (session or "-"))
         open_ = [e for e in launches if not e.get("ended")]
         if not open_:
             out.append("- (none)")
@@ -258,17 +322,25 @@ def _private(path: str) -> None:
 @contextmanager
 def _locked(path: str):
     _private(os.path.dirname(path))
-    with open(path + ".lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+    with atomic.locked(path):
+        yield
 
 
 def _launches_path(brief_dir: str, session) -> Optional[str]:
     where = session_dir(brief_dir, session)
     return os.path.join(where, "launches.json") if where else None
+
+
+def other_sessions(brief_dir: str, session) -> List[str]:
+    """The ids of the sessions, other than ``session``, the brief's
+    directory keeps a record of."""
+    base = os.path.join(brief_dir, "sessions") if brief_dir else None
+    try:
+        names = sorted(os.listdir(base)) if base else []
+    except OSError:
+        return []
+    return [n for n in names if n != session and _SESSION.match(n)
+            and os.path.isdir(os.path.join(base, n))]
 
 
 def launches(brief_dir: str, session) -> list:
@@ -294,11 +366,7 @@ def _edit(brief_dir: str, session, change) -> bool:
         rows = launches(brief_dir, session)
         change(rows)
         rows = trim(rows)
-        with open(path + ".tmp", "w", encoding="utf-8") as fh:
-            json.dump(rows, fh, indent=1, sort_keys=True)
-            fh.write("\n")
-        os.chmod(path + ".tmp", 0o600)
-        os.replace(path + ".tmp", path)
+        atomic.write_json(path, rows)
     return True
 
 
@@ -403,12 +471,33 @@ def _entry(e: dict) -> dict:
     return {k: e[k] for k in ("id", "text", "at", "session") if e.get(k)}
 
 
+#: what of the list beside its entries the session record carries
+CARRIED = ("holder", "scheduler", "comments_read")
+
+
+def content(doc) -> dict:
+    """What a list and its session record must agree on: the entries, by
+    id, words and session; the timed jobs; who holds them; and when the
+    comments were last read."""
+    doc = doc if isinstance(doc, dict) else {}
+    out = {kind: sorted((e.get("id"), e.get("text"), e.get("session"))
+                        for e in doc.get(kind) or [] if isinstance(e, dict))
+           for kind in KINDS}
+    out["jobs"] = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
+    for key in CARRIED:
+        out[key] = doc.get(key)
+    return out
+
+
 def export(data, at: str, version: Optional[int] = None) -> dict:
-    write = {"op": "set", "collection": COLLECTION, "doc_id": DOC,
-             "data": {"at": at, "rev": int(data.get("rev") or 0),
-                      "in_hand": [_entry(e) for e in data["in_hand"]],
-                      "schedule": [_entry(e) for e in data["schedule"]],
-                      "jobs": dict(data.get("jobs") or {})}}
+    body = {"at": at, "rev": int(data.get("rev") or 0),
+            "in_hand": [_entry(e) for e in data["in_hand"]],
+            "schedule": [_entry(e) for e in data["schedule"]],
+            "jobs": dict(data.get("jobs") or {})}
+    for key in ("changed",) + CARRIED:
+        if data.get(key) is not None:
+            body[key] = data[key]
+    write = {"op": "set", "collection": COLLECTION, "doc_id": DOC, "data": body}
     if version is not None:
         write["if_version"] = version
     return write
@@ -423,21 +512,51 @@ def stored(doc) -> dict:
 
 
 def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
-    """Take a stored `ordo/session` back: each of its entries not already
-    listed, by its words, added, with the session that added it where the
-    document names one. Its timed jobs are taken where none is recorded.
+    """Take a stored `ordo/session` back into a list that holds less: each
+    of its entries not already listed, by its words, added under its own id
+    where that id is free, with the session that added it. Refused where
+    the list changed after the record was written (its `changed` is later
+    than the record's `at`): then the list is the newer, and it is the
+    record that is written again. Its timed jobs, their holder and the time
+    the comments were read are taken only where the list records none.
     Returns the ids added."""
     doc = stored(stored_doc)
+    mine, theirs = when(data.get("changed")), when(doc.get("at"))
+    if mine is not None and (theirs is None or mine > theirs):
+        raise Refused("the list changed at %s, after the record was written at %s: the list "
+                      "is the newer; export it again" % (data.get("changed"), doc.get("at")))
     added: List[str] = []
+    used = {e.get("id") for kind in KINDS for e in data[kind]}
     for kind in KINDS:
         have = {e.get("text") for e in data[kind]}
         for item in doc.get(kind) or []:
             words = item.get("text") if isinstance(item, dict) else item
             who = item.get("session") if isinstance(item, dict) else None
-            if isinstance(words, str) and words.strip() and " ".join(words.split()) not in have:
+            if not (isinstance(words, str) and words.strip()) \
+                    or " ".join(words.split()) in have:
+                continue
+            eid = item.get("id") if isinstance(item, dict) else None
+            if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid not in used \
+                    and eid[0] == KINDS[kind]:
+                entry = {"id": eid, "text": _one_line(words),
+                         "at": item.get("at") if isinstance(item, dict) and item.get("at")
+                         else at}
+                if who or session:
+                    entry["session"] = who or session
+                data[kind].append(entry)
+                data["next"] = max(data["next"], int(eid[1:]) + 1)
+                added.append(eid)
+            else:
                 added.append(add(data, words, at, schedule=(kind == "schedule"),
                                  session=who or session))
-    for name, made in (doc.get("jobs") or {}).items():
-        if name in JOBS and name not in data["jobs"] and isinstance(made, dict):
-            data["jobs"][name] = made
+            used.add(added[-1])
+    if not data["jobs"] and not data.get("holder"):
+        for name, made in (doc.get("jobs") or {}).items():
+            if name in JOBS and isinstance(made, dict):
+                data["jobs"][name] = made
+        for key in CARRIED:
+            if doc.get(key) is not None and data.get(key) is None:
+                data[key] = doc[key]
+    elif data.get("comments_read") is None and doc.get("comments_read") is not None:
+        data["comments_read"] = doc["comments_read"]
     return added

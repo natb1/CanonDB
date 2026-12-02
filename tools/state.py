@@ -1,29 +1,42 @@
 #!/usr/bin/env python3
-"""state.py where|set|scratch|open|close — the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
+"""state.py where|set|scratch|open|close: the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
 
     state.py where          print the state directory recorded for this
-                            project; refuse where none is
-    state.py set DIR        record DIR, an absolute path outside every
+                            project; refuse where none is, and where the
+                            one recorded is gone (it is lost: restore it
+                            with tools/persist.py restore)
+    state.py set DIR|--default
+                            record DIR, an absolute path outside every
                             checkout and outside the project, as this
-                            project's state directory, and make it
-    state.py open ID SCRATCH
-                            record the sitting ID open with its scratch,
-                            an absolute path no part of which is named
-                            `scratchpad`, outside the project; refuse
-                            while another sitting is recorded open
-    state.py scratch        print the open sitting's id and its scratch,
-                            one line each; refuse where none is open
+                            project's state directory, and make it; one
+                            that stands is taken only where private;
+                            --default names <config home>/principal/state/
+                            <the project's name>
+    state.py open ID SCRATCH [--adopt OLD]
+                            record the sitting ID open with its scratch, a
+                            directory below ~/.claude/jobs/<id>/tmp/, made
+                            new, or filled from OLD, the scratch of a
+                            sitting under way carried into it; the open
+                            sitting opened again is a resume and needs its
+                            recorded scratch standing; refuse while another
+                            sitting is recorded open
+    state.py scratch [--now T]
+                            print the open sitting's id, its scratch, and
+                            how old the sitting is, one line each; refuse
+                            where none is open, and where its scratch is
+                            gone (it is lost: restore it)
     state.py close          take the open sitting off the record
 
 The record is kept in `<config home>/principal/state.json`, outside every
-repository, keyed by the project's root (the nearest of
-`CLAUDE_PROJECT_DIR`, the cwd and its ancestors that holds
-`.principal/notebook.json`). Exit 1 on a refusal, one `REFUSED:` line.
+repository, keyed by the project's notebook (`hypo.state.project_key`), so
+that every checkout of one project finds it. A recorded directory that is
+gone is never made again here. Exit 1 on a refusal, one `REFUSED:` line.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
 import sys
 
@@ -34,16 +47,30 @@ from hypo import brief, cli, state  # noqa: E402
 cli.quiet_pipe()
 
 
+def _age(sid: str, now) -> str:
+    """How old the sitting is, by its id: `opened <time>, <n> hours ago`."""
+    opened = state.opened_at(sid)
+    at = datetime.datetime.fromisoformat(now.replace("Z", "+00:00")) if now \
+        else datetime.datetime.now(datetime.timezone.utc)
+    if at.tzinfo is None:
+        raise state.Refused("--now %s has no offset" % now)
+    hours = (at - opened).total_seconds() / 3600
+    return "opened %s, %.1f hours ago" % (opened.strftime("%Y-%m-%dT%H:%MZ"), hours)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="mode", required=True)
     sub.add_parser("where")
     p = sub.add_parser("set")
-    p.add_argument("dir")
+    p.add_argument("dir", nargs="?")
+    p.add_argument("--default", action="store_true")
     p = sub.add_parser("open")
     p.add_argument("id")
     p.add_argument("scratch")
-    sub.add_parser("scratch")
+    p.add_argument("--adopt")
+    p = sub.add_parser("scratch")
+    p.add_argument("--now")
     sub.add_parser("close")
     args = ap.parse_args(argv)
     root = brief.project_root(os.getcwd(), os.environ)
@@ -52,10 +79,13 @@ def main(argv=None) -> int:
         return 1
     try:
         if args.mode == "set":
-            print(state.record(root, args.dir, os.environ))
+            if bool(args.dir) == bool(args.default):
+                raise state.Refused("name the directory, or --default, and not both")
+            print(state.record(root, state.default_dir(root, os.environ) if args.default
+                               else args.dir, os.environ))
             return 0
         if args.mode == "open":
-            got = state.open_sitting(root, args.id, args.scratch, os.environ)
+            got = state.open_sitting(root, args.id, args.scratch, os.environ, args.adopt)
             print("%s\n%s" % (got["id"], got["scratch"]))
             return 0
         if args.mode == "close":
@@ -66,15 +96,25 @@ def main(argv=None) -> int:
             if not got:
                 print("REFUSED: no sitting is recorded open for %s" % root, file=sys.stderr)
                 return 1
-            print("%s\n%s" % (got["id"], got["scratch"]))
+            if not os.path.isdir(got["scratch"]):
+                print("REFUSED: the scratch %s of the sitting %s is gone: it is lost, and is "
+                      "not made again empty; restore it (tools/persist.py restore)"
+                      % (got["scratch"], got["id"]), file=sys.stderr)
+                return 1
+            print("%s\n%s\n%s" % (got["id"], got["scratch"], _age(got["id"], args.now)))
             return 0
-        found = state.find(root, os.environ)
+        found = state.recorded(root, os.environ)
+        if found and not os.path.isdir(found):
+            print("REFUSED: the state directory %s is recorded and is gone: it is lost, and is "
+                  "not made again empty; restore it (tools/persist.py restore)" % found,
+                  file=sys.stderr)
+            return 1
         if not found:
             print("REFUSED: no state directory is recorded for %s in %s; set one with "
                   "tools/state.py set" % (root, state.config_path(os.environ)), file=sys.stderr)
             return 1
         print(found)
-    except (state.Refused, OSError) as exc:
+    except (state.Refused, OSError, ValueError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1
     return 0

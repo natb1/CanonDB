@@ -101,17 +101,20 @@ every other act begun and not yet done is an entry the speaker adds:
 and taken off with `tools/inhand.py done $STATE <entry id>` when it reports or is done, by
 whichever session that is; `tools/inhand.py list $STATE` prints it. The sitting's own schedule,
 its bell ticks and what it set to come back to, is kept the same way, `tools/inhand.py add $STATE
-"<a time to come back>" --schedule --at <time>`, and so is the record of its timed jobs, `tools/inhand.py job $STATE <bell-check or evening-seal> --made <time>` (`bells.md`). Every change raises the list's
-count, `rev`. The list is kept in the page's store as `ordo/session`, the session record, and
+"<a time to come back>" --schedule --at <time>`, and so is the record of its timed jobs, `tools/inhand.py job $STATE <bell-check or evening-seal>`
+(`bells.md`). Every change is made under the list's lock and stamps the list's time of change. The list is kept in the page's store as `ordo/session`, the session record, and
 its `ordo/session.schedule` among it: at the end of every round that changed the work in hand,
 `tools/inhand.py export $STATE --at <time> --out $SCRATCH/speaker/session`, with `--if-version`
-once the document exists, writes the document, `{at, rev, in_hand, schedule, jobs}`, and the batch
+once the document exists, writes the document, `{at, rev, changed, in_hand, schedule, jobs, holder, scheduler,
+comments_read}`, and the batch
 that names it, `$SCRATCH/speaker/session/batch.json`, which the speaker sends with `ArtifactData`
 as written. A new session reads `ordo/session` with a `get`, `out_dir` set to `$SCRATCH/speaker`,
-at the opening (`opening.md`), and where `$STATE` holds less than the record takes it back with
-`tools/inhand.py seed $STATE $SCRATCH/speaker/ordo/session.json --at <time>`. A list kept before
+at the opening (`opening.md`), and where the list did not change after the record was written and
+holds less than it, takes it back with
+`tools/inhand.py seed $STATE $SCRATCH/speaker/ordo/session.json --at <time>`, which refuses where
+the list is the newer. A list kept before
 in a session's scratch, `<that scratch>/speaker/inhand.json`, is taken into `$STATE` once with
-`tools/inhand.py import $STATE <that list>`; the hook that prints the work in hand names such a
-list where it still stands. Before a compaction a hook prints the list's path, the list and the
+`tools/inhand.py import $STATE <that list>`; the hook that prints the work in hand records such a
+list, of any session, where it still stands. Before a compaction a hook prints the list's path, the list and the
 helpers not yet ended, each with its age, into what the compaction reads, and after it and at
 every session's start another prints them back from the files.

@@ -1,31 +1,48 @@
-"""persist: the backup of the durable state.
+"""persist: the backup of the durable state, and its restore.
 
 What a sitting needs to resume in a new session is kept in `$STATE`
-(`hypo.state`), and `$STATE` is backed up: `$STATE` and the other sources a
-config names are mirrored into a destination the config names. The config
-is a file outside every repository, `<config home>/principal/persist.json`:
+(`hypo.state`) and in the open sitting's `$SCRATCH`, and both are backed
+up: they and the other sources a config names are mirrored into a
+destination the config names. The config is a file outside every
+repository, `<config home>/principal/persist.json`:
 
     {"destination": "<an absolute directory>",
      "sources": ["<an absolute directory>", {"path": "<…>", "name": "<…>"}],
      "require_mount": "<an absolute mount point>"}
 
-`$STATE` is mirrored to `<destination>/state`, the open sitting's `$SCRATCH`
-(`hypo.state.sitting`), where one is recorded, to `<destination>/scratch`,
-each other source to
-`<destination>/<its name>`, its name being the last part of its path where
-none is given. A mirror is what `rsync -a --delete --chmod=D700,F600` would
-leave: every directory and regular file of the source, the files' times
-kept, nothing else; what the destination held that the source does not is
-removed; directories are made 0700 and files 0600. A symbolic link is not
-followed and not copied, and is counted. Where `require_mount` is given, the
-backup is refused unless it is a mount point and the destination's parent
-is it or under it, so that nothing is written to the disk under an absent
-mount. The destination must be private to the account that runs the
-backup, since it holds what the sitting's private places hold: it is
-refused where it is not owned by that account, where its mode gives the
-group or others any access, or where an access list it can read
-(`system.posix_acl_access` or `system.posix_acl_default`) grants a named
-user or group, or the group or others, anything. On success the time is written to `<destination>/LAST-BACKUP` and to
+Every copy stands under the project's own directory, `<destination>/<project>`,
+`<project>` being `hypo.state.project_name`, so that two projects backed up
+to one destination never touch each other's copies: `$STATE` is mirrored to
+`<destination>/<project>/state`, the open sitting's `$SCRATCH` to
+`<destination>/<project>/sittings/<the sitting's id>`, and each other source
+to `<destination>/<project>/<its name>`, its name being the last part of its
+path where none is given.
+
+A mirror is what `rsync -a --delete --chmod=D700,F600` would leave: every
+directory and regular file of the source, the files' times kept, nothing
+else; a file is copied again where its size or its time differs; what the
+copy held that the source does not is removed; directories are made 0700
+and files 0600. A symbolic link is not followed and not copied, and is
+counted.
+
+A source that is missing, or empty (no regular file in it, its marker
+aside), is never mirrored: it is skipped, the others are mirrored, and the
+run fails saying so, with no time written. `$STATE` and a sitting's scratch
+carry a marker their tool writes (`hypo.state.MARKER`); one without its
+marker was made again by something else after a loss, and is refused the
+same way, so that a remade directory never empties the copy of the lost
+one. `restore` copies a copy back into a directory that is missing, never
+over one that stands.
+
+Where `require_mount` is given, the backup is refused unless it is a mount
+point and the destination's parent is it or under it, so that nothing is
+written to the disk under an absent mount. The destination must be private
+to the account that runs the backup, since it holds what the sitting's
+private places hold: it is refused where it is not owned by that account,
+where its mode gives the group or others any access, or where an access
+list it can read (`system.posix_acl_access` or `system.posix_acl_default`)
+grants a named user or group, or the group or others, anything. On success
+the time is written to `<destination>/<project>/LAST-BACKUP` and to
 `$STATE/LAST-BACKUP`. Nothing here names a machine or a user: the config
 carries the paths.
 """
@@ -35,14 +52,16 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from typing import Dict, List, Tuple
+import tempfile
+from typing import Dict, List, Optional, Tuple
 
-from . import brief
+from . import brief, state as state_mod
 
 CONFIG = "persist.json"
 STATE_NAME = "state"
-SCRATCH_NAME = "scratch"
+SITTINGS = "sittings"
 LAST_BACKUP = "LAST-BACKUP"
+RESERVED = (LAST_BACKUP, SITTINGS)
 
 
 class Refused(ValueError):
@@ -96,8 +115,8 @@ def private_check(path: str) -> List[str]:
     return out
 
 
-def plan(config: dict, state_dir: str, scratch: str = None) -> Tuple[str, List[Tuple[str, str]]]:
-    """The destination and each (name, source) to mirror, or Refused."""
+def destination(config: dict) -> str:
+    """The config's destination, checked; or Refused."""
     if not isinstance(config, dict):
         raise Refused("the config is not an object")
     dest = config.get("destination")
@@ -118,9 +137,25 @@ def plan(config: dict, state_dir: str, scratch: str = None) -> Tuple[str, List[T
         if not _inside(os.path.dirname(os.path.abspath(dest)), mount):
             raise Refused("the destination's parent %s is not under the required mount %s"
                           % (os.path.dirname(os.path.abspath(dest)), mount))
-    pairs: List[Tuple[str, str]] = [(STATE_NAME, state_dir)]
-    if scratch:
-        pairs.append((SCRATCH_NAME, scratch))
+    return dest
+
+
+def plan(config: dict, state_dir: str, project: str, sitting: Optional[dict] = None
+         ) -> Tuple[str, List[Tuple[str, str, Optional[str]]]]:
+    """The project's copy, `<destination>/<project>`, and each (the copy's
+    path under it, the source, the marker it must carry) to mirror; or
+    Refused."""
+    dest = destination(config)
+    if not project or os.sep in project or project in (".", ".."):
+        raise Refused("the project's name %r cannot stand in the destination" % project)
+    base = os.path.join(dest, project)
+    pairs: List[Tuple[str, str, Optional[str]]] = [(STATE_NAME, state_dir, state_mod.STATE_KIND)]
+    if sitting:
+        sid = sitting.get("id")
+        if not isinstance(sid, str) or state_mod.opened_at(sid) is None:
+            raise Refused("the open sitting's id %r is no sitting's id" % (sid,))
+        pairs.append((os.path.join(SITTINGS, sid), sitting.get("scratch"),
+                      state_mod.SITTING_KIND))
     sources = config.get("sources", [])
     if not isinstance(sources, list):
         raise Refused("the config's sources are not a list")
@@ -130,19 +165,38 @@ def plan(config: dict, state_dir: str, scratch: str = None) -> Tuple[str, List[T
         if not isinstance(path, str) or not os.path.isabs(path):
             raise Refused("a source %r is not an absolute path" % (item,))
         name = name or os.path.basename(os.path.normpath(path))
-        pairs.append((name, path))
-    seen: Dict[str, str] = {}
-    for name, path in pairs:
-        if not name or name in (".", "..") or os.sep in name or name == LAST_BACKUP:
+        if not name or name in (".", "..", STATE_NAME) or os.sep in name or name in RESERVED:
             raise Refused("a source's name %r cannot stand in the destination" % name)
+        pairs.append((name, path, None))
+    seen: Dict[str, str] = {}
+    for name, path, _ in pairs:
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise Refused("the source %r is not an absolute path" % (path,))
         if name in seen:
             raise Refused("two sources are named %s" % name)
         seen[name] = path
-        if not os.path.isdir(path):
-            raise Refused("the source %s is not a directory" % path)
         if _inside(dest, path) or _inside(path, dest):
             raise Refused("the source %s and the destination %s overlap" % (path, dest))
-    return dest, pairs
+    return base, pairs
+
+
+def unfit(path: str, kind: Optional[str]) -> Optional[str]:
+    """Why the source ``path`` is not mirrored: missing, not a directory,
+    without its marker, or empty; None where it is mirrored."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        return "the source %s is missing or not a directory: it is lost; restore it " \
+               "(tools/persist.py restore)" % path
+    if kind and not state_mod.marked(path, kind):
+        return ("the source %s carries no marker of its tool: it was made again after a "
+                "loss; restore the copy (tools/persist.py restore) before anything else "
+                "writes there" % path)
+    for here, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+        for name in files:
+            full = os.path.join(here, name)
+            if name != state_mod.MARKER and not os.path.islink(full) and os.path.isfile(full):
+                return None
+    return "the source %s is empty: an empty source is never mirrored" % path
 
 
 def _private_dir(path: str) -> None:
@@ -172,13 +226,13 @@ def mirror(src: str, dst: str) -> Dict[str, int]:
                 continue
             wanted.add(name)
             target = os.path.join(there, name)
-            st = os.stat(source)
+            st = os.lstat(source)
             if os.path.isdir(target) and not os.path.islink(target):
                 shutil.rmtree(target)
             try:
                 tt = os.lstat(target)
                 same = (not os.path.islink(target) and tt.st_size == st.st_size
-                        and int(tt.st_mtime) == int(st.st_mtime))
+                        and tt.st_mtime_ns == st.st_mtime_ns)
             except FileNotFoundError:
                 same = False
             if same:
@@ -186,8 +240,8 @@ def mirror(src: str, dst: str) -> Dict[str, int]:
             else:
                 if os.path.lexists(target):
                     os.remove(target)
-                shutil.copyfile(source, target)
-                os.utime(target, (st.st_atime, st.st_mtime))
+                shutil.copyfile(source, target, follow_symlinks=False)
+                os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
                 counts["copied"] += 1
             os.chmod(target, 0o600)
         for name in os.listdir(there):
@@ -203,30 +257,65 @@ def mirror(src: str, dst: str) -> Dict[str, int]:
 
 
 def stamp(path: str, at: str) -> None:
-    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+    where = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=where)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(at + "\n")
-    os.chmod(path + ".tmp", 0o600)
-    os.replace(path + ".tmp", path)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
 
 
-def backup(config: dict, state_dir: str, at: str, scratch: str = None) -> List[str]:
-    """Mirror every source; write LAST-BACKUP. Returns a line a source."""
-    dest, pairs = plan(config, state_dir, scratch)
-    if not os.path.isdir(dest):
-        _private_dir(dest)
+def _private_dest(dest: str) -> None:
     found = private_check(dest)
     if found:
         raise Refused("the destination %s is not private to this account: %s"
                       % (dest, "; ".join(found)))
-    said = []
-    for name, src in pairs:
-        c = mirror(src, os.path.join(dest, name))
+
+
+def backup(config: dict, state_dir: str, at: str, project: str,
+           sitting: Optional[dict] = None) -> Tuple[List[str], List[str]]:
+    """Mirror every source fit to be mirrored; write LAST-BACKUP only where
+    every one was. Returns a line a source mirrored, and a line a source
+    skipped (the run then fails)."""
+    base, pairs = plan(config, state_dir, project, sitting)
+    dest = os.path.dirname(base)
+    if not os.path.isdir(dest):
+        _private_dir(dest)
+    _private_dest(dest)
+    _private_dir(base)
+    said, skipped = [], []
+    for name, src, kind in pairs:
+        why = unfit(src, kind)
+        if why:
+            skipped.append("%s: skipped: %s" % (name, why))
+            continue
+        target = os.path.join(base, name)
+        _private_dir(os.path.dirname(target))
+        c = mirror(src, target)
         said.append("%s: %d copied, %d unchanged, %d removed%s" % (
             name, c["copied"], c["kept"], c["removed"],
             ", %d link(s) or special file(s) not copied" % c["links"] if c["links"] else ""))
-    stamp(os.path.join(dest, LAST_BACKUP), at)
-    stamp(os.path.join(state_dir, LAST_BACKUP), at)
-    return said
+    if not skipped:
+        stamp(os.path.join(base, LAST_BACKUP), at)
+        stamp(os.path.join(state_dir, LAST_BACKUP), at)
+    return said, skipped
+
+
+def restore(config: dict, project: str, name: str, target: str) -> Dict[str, int]:
+    """Copy `<destination>/<project>/<name>` back into ``target``, which
+    must be missing: a restore never writes over a directory that stands."""
+    base = os.path.join(destination(config), project)
+    source = os.path.join(base, name)
+    if os.path.islink(source) or not os.path.isdir(source):
+        raise Refused("no copy stands at %s" % source)
+    _private_dest(os.path.dirname(base))
+    if os.path.lexists(target):
+        raise Refused("%s stands: a restore copies only into a directory that is missing, "
+                      "never over one" % target)
+    parent = os.path.dirname(os.path.abspath(target))
+    if not os.path.isdir(parent):
+        raise Refused("the parent %s of the directory to restore is missing" % parent)
+    return mirror(source, target)
 
 
 def load(path: str) -> dict:

@@ -34,9 +34,13 @@ is one, a job's `~/.claude/jobs/<id>/tmp/…` another, and the gates recognise n
 the harness may clear a session's scratchpad, it is not used for a sitting's `$SCRATCH`: the
 speaker makes `~/.claude/jobs/<the sitting's id>/tmp/s` when the sitting opens, a root the gates
 recognise that no session's end removes, and records it, with the sitting's id, `tools/state.py
-open <the sitting's id> $SCRATCH`, which refuses a path holding a part named `scratchpad`. A
-session resuming the sitting reads both back with `tools/state.py scratch`, and the close takes
-them off the record with `tools/state.py close` (`batch-point.md`). No directory on it is named `questions`, `answers`,
+open <the sitting's id> $SCRATCH`, which makes it, marks it as the sitting's, and refuses a path
+holding a part named `scratchpad` or not below `~/.claude/jobs/<id>/tmp/`. A sitting already under
+way in a session's scratchpad is carried into a durable one once, `tools/state.py open <the
+sitting's id> $SCRATCH --adopt <its scratchpad's directory>`, which copies it there. A session
+resuming the sitting reads both back with `tools/state.py scratch`, which refuses where that
+`$SCRATCH` is gone (it is lost, restored with `tools/persist.py restore scratch`, `opening.md`), and
+the close takes them off the record with `tools/state.py close` (`batch-point.md`). No directory on it is named `questions`, `answers`,
 `replies`, `results`, `sealed`, `rows`, `check` or `coordinator`, since the gates read those
 names as the sitting's own, nor `speaker`. A local file an `ArtifactData` call of the speaker's
 writes or sends, an `out_dir` or a `file_path`, is under `$SCRATCH/speaker/`, and the
@@ -59,10 +63,14 @@ knows these kinds and no other.
 session's context surviving, so what must outlive the sitting and is not on the notebook, the
 board, the page's store or in `$SCRATCH` is kept there, and backed up (**Continuity**, `batch-point.md`).
 Where it is, is recorded outside every repository, in `<config home>/principal/state.json` keyed
-by the project's root, beside the open sitting's `$SCRATCH` and id, the config home being `$CLAUDE_CONFIG_DIR` or else `~/.claude`;
-`tools/state.py where` prints it, and refuses where none is set, and `tools/state.py set <an
-absolute directory>` records it once, outside every checkout and outside the project, and makes
-it with private modes. It holds the work in hand, `$STATE/inhand.json`, with the record of the
+by the notebook and project `.principal/notebook.json` names, so that every checkout and worktree
+of the project finds the same, beside the open sitting's `$SCRATCH` and id, the config home being
+`$CLAUDE_CONFIG_DIR` or else `~/.claude`; `tools/state.py where` prints it, and refuses where none
+is set and where the one recorded is gone, which is lost and restored, never made again empty;
+`tools/state.py set <an absolute directory>`, or `--default` for `<config home>/principal/state/<the
+project's name>`, records it once, outside every checkout and outside the project, makes it with
+private modes where it is new and takes one that stands only where it is private already. Every
+write of it, and of the config, is under an exclusive lock and whole. It holds the work in hand, `$STATE/inhand.json`, with the record of the
 sitting's timed jobs (**The brief and the neighbourhood**, `bells.md`), and `$STATE/LAST-BACKUP`,
 the time of the last backup. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` is not among the
 private places of ground rule 9, though the backup's destination is. `$SCRATCH` holds the rest:

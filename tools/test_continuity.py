@@ -10,15 +10,20 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
-from hypo import card, lines
+from hypo import card, continuity, lines
+from support import fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 HOOKS = os.path.join(ROOT, "hooks")
 T = "2030-01-02T03:04:05Z"
 LATER = "2030-01-03T03:04:05Z"
+#: a time before the clock, for what refuses a time ahead of it
+OLD = "2020-01-02T03:04:05Z"
 
 
 class Base(unittest.TestCase):
@@ -61,7 +66,13 @@ class Base(unittest.TestCase):
         return path
 
 
+KEY = "notebook:x#"
+
+
 class StateTest(Base):
+    def scratch(self, job="j1"):
+        return os.path.join(self.tmp, "home", ".claude", "jobs", job, "tmp", "s")
+
     def test_where_refuses_until_set_and_then_prints_it(self):
         self.assertIn("REFUSED:", self.tool("state.py", "where", code=1).stderr)
         self.assertEqual(self.tool("state.py", "set", self.state).stdout.strip(),
@@ -69,12 +80,34 @@ class StateTest(Base):
         self.assertEqual(self.tool("state.py", "where").stdout.strip(),
                          os.path.realpath(self.state))
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
+        with open(os.path.join(self.state, ".principal-dir")) as fh:
+            self.assertEqual(fh.read(), "state\n")
         config = os.path.join(self.env["HOME"], ".claude", "principal", "state.json")
         with open(config) as fh:
-            self.assertEqual(json.load(fh), {"projects": {os.path.realpath(self.project):
-                                                          os.path.realpath(self.state)},
+            self.assertEqual(json.load(fh), {"projects": {KEY: os.path.realpath(self.state)},
                                              "sittings": {}})
         self.assertEqual(stat.S_IMODE(os.stat(config).st_mode), 0o600)
+
+    def test_set_default_names_a_directory_under_the_config_home(self):
+        got = self.tool("state.py", "set", "--default").stdout.strip()
+        self.assertTrue(got.startswith(os.path.join(self.env["HOME"], ".claude", "principal",
+                                                    "state", "")), got)
+        self.assertTrue(os.path.isdir(got))
+        self.tool("state.py", "set", "--default", self.state, code=1)
+        self.tool("state.py", "set", code=1)
+
+    def test_every_checkout_of_one_notebook_finds_the_same_state(self):
+        self.tool("state.py", "set", self.state)
+        other = os.path.join(self.tmp, "worktree")
+        os.makedirs(os.path.join(other, ".principal"))
+        shutil.copy(os.path.join(self.project, ".principal", "notebook.json"),
+                    os.path.join(other, ".principal", "notebook.json"))
+        self.assertEqual(self.tool("state.py", "where", cwd=other).stdout.strip(),
+                         os.path.realpath(self.state))
+        # a notebook of another project is another project
+        with open(os.path.join(other, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "x", "project": "two"}, fh)
+        self.tool("state.py", "where", code=1, cwd=other)
 
     def test_set_refuses_a_place_in_a_checkout_the_project_or_relative(self):
         self.tool("state.py", "set", "relative/state", code=1)
@@ -85,31 +118,101 @@ class StateTest(Base):
         self.assertIn("checkout", said)
         self.tool("state.py", "where", code=1)
 
+    def test_set_takes_a_directory_that_stands_only_where_it_is_private(self):
+        shared = os.path.join(self.tmp, "shared")
+        os.makedirs(shared)
+        os.chmod(shared, 0o755)
+        self.assertIn("not private", self.tool("state.py", "set", shared, code=1).stderr)
+        self.assertEqual(stat.S_IMODE(os.stat(shared).st_mode), 0o755)
+        os.chmod(shared, 0o700)
+        self.tool("state.py", "set", shared)
+
+    def test_a_lost_state_directory_is_refused_and_never_made_again(self):
+        self.tool("state.py", "set", self.state)
+        shutil.rmtree(self.state)
+        self.assertIn("is lost", self.tool("state.py", "where", code=1).stderr)
+        said = self.tool("inhand.py", "add", os.path.realpath(self.state), "x", "--at", T,
+                         "--session", "a", code=1).stderr
+        self.assertIn("restore it", said)
+        self.assertFalse(os.path.exists(self.state))
+
     def test_the_open_sitting_s_scratch_is_recorded_and_found_again(self):
         self.tool("state.py", "scratch", code=1)
-        scratch = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        scratch = self.scratch()
         self.assertEqual(self.tool("state.py", "open", "s203001020304", scratch).stdout,
                          "s203001020304\n%s\n" % scratch)
-        self.assertEqual(self.tool("state.py", "scratch").stdout,
-                         "s203001020304\n%s\n" % scratch)
+        self.assertEqual(stat.S_IMODE(os.stat(scratch).st_mode), 0o700)
+        self.assertEqual(self.tool("state.py", "scratch", "--now", LATER).stdout,
+                         "s203001020304\n%s\nopened 2030-01-02T03:04Z, 24.0 hours ago\n"
+                         % scratch)
         # the same sitting again is a resume; another is refused while it is open
         self.tool("state.py", "open", "s203001020304", scratch)
-        self.tool("state.py", "open", "s203001020305", scratch, code=1)
+        self.tool("state.py", "open", "s203001020304", self.scratch("j2"), code=1)
+        self.tool("state.py", "open", "s203001020305", self.scratch("j2"), code=1)
         self.assertEqual(self.tool("state.py", "close").stdout, "closed: s203001020304\n")
         self.tool("state.py", "close", code=1)
         self.tool("state.py", "scratch", code=1)
+        # a new sitting's scratch is new
+        self.write(os.path.join(self.scratch("j3"), "x"), "x")
+        self.tool("state.py", "open", "s203001020306", self.scratch("j3"), code=1)
 
-    def test_a_scratch_the_harness_may_clear_is_refused(self):
+    def test_a_lost_scratch_is_refused_and_never_made_again(self):
+        scratch = self.scratch()
+        self.tool("state.py", "open", "s203001020304", scratch)
+        shutil.rmtree(scratch)
+        self.assertIn("is lost", self.tool("state.py", "scratch", code=1).stderr)
+        self.assertIn("is lost", self.tool("state.py", "open", "s203001020304", scratch,
+                                           code=1).stderr)
+        self.assertFalse(os.path.exists(scratch))
+
+    def test_a_sitting_under_way_is_carried_into_a_durable_scratch(self):
+        old = os.path.join(self.tmp, "claude-1", "p", "scratchpad", "s")
+        self.write(os.path.join(old, "sealed", "review-1.md"), "sealed\n")
+        scratch = self.scratch()
+        self.tool("state.py", "open", "s203001020304", scratch, "--adopt", old)
+        with open(os.path.join(scratch, "sealed", "review-1.md")) as fh:
+            self.assertEqual(fh.read(), "sealed\n")
+        self.tool("state.py", "open", "s203001020304", scratch, "--adopt", old, code=1)
+
+    def test_a_scratch_the_gates_do_not_recognise_or_the_harness_may_clear_is_refused(self):
         for bad in (os.path.join(self.tmp, "claude-1", "p", "scratchpad", "s"),
                     os.path.join(self.project, "s"), "relative/s",
-                    os.path.join(self.tmp, "a b")):
+                    os.path.join(self.tmp, "a b"), os.path.join(self.tmp, "elsewhere"),
+                    os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "s")):
             self.tool("state.py", "open", "s203001020304", bad, code=1)
-        self.tool("state.py", "open", "s1", os.path.join(self.tmp, "s"), code=1)
+        self.tool("state.py", "open", "s1", self.scratch(), code=1)
+        self.tool("state.py", "open", "s203013020304", self.scratch(), code=1)
 
     def test_outside_a_project_it_refuses(self):
         other = os.path.join(self.tmp, "elsewhere")
         os.makedirs(other)
         self.tool("state.py", "where", code=1, cwd=other)
+
+    def test_concurrent_writers_of_the_config_lose_nothing(self):
+        from hypo import state
+        roots = []
+        for i in range(12):
+            root = os.path.join(self.tmp, "p%d" % i)
+            os.makedirs(os.path.join(root, ".principal"))
+            with open(os.path.join(root, ".principal", "notebook.json"), "w") as fh:
+                json.dump({"artifact": "x", "project": "p%d" % i}, fh)
+            roots.append(root)
+        env = dict(self.env)
+        errors = []
+
+        def record(i):
+            try:
+                state.record(roots[i], os.path.join(self.tmp, "durable", "s%d" % i), env)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+        threads = [threading.Thread(target=record, args=(i,)) for i in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        with open(state.config_path(env)) as fh:
+            self.assertEqual(len(json.load(fh)["projects"]), 12)
 
 
 class InhandStateTest(Base):
@@ -118,18 +221,28 @@ class InhandStateTest(Base):
         self.tool("state.py", "set", self.state)
         self.state = os.path.realpath(self.state)
 
+    def kept(self):
+        with open(os.path.join(self.state, "inhand.json")) as fh:
+            return json.load(fh)
+
     def test_the_list_is_the_project_s_and_a_new_session_sees_it(self):
         self.assertEqual(self.tool("inhand.py", "add", self.state, "a reviewer of the build",
                                    "--at", T, "--session", "sess-a").stdout.strip(), "w1")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.state, "inhand.json"))
+                                      .st_mode), 0o600)
         self.tool("inhand.py", "add", self.state, "the evening bell", "--schedule", "--at", T,
                   "--session", "sess-a")
         call = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "sess-b"}
         said = self.hook("brief-session.py", call, "inhand")
-        self.assertIn("Work in hand of session sess-b", said)
+        self.assertIn("Work in hand of the project, kept at", said)
         self.assertIn("- w1 (since %s, " % T, said)
         self.assertIn("; session sess-a) a reviewer of the build", said)
         self.assertIn("- s2 (since %s, " % T, said)
         self.assertIn(os.path.join(self.state, "inhand.json"), said)
+        # with no session's id the project's list is still shown
+        said = self.hook("brief-session.py", {"hook_event_name": "SessionStart",
+                                              "source": "startup"}, "inhand")
+        self.assertIn("a reviewer of the build", said)
         # the new session takes off what the old one left
         self.tool("inhand.py", "done", self.state, "w1", "--session", "sess-b")
         said = self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
@@ -137,12 +250,33 @@ class InhandStateTest(Base):
         self.assertNotIn("a reviewer of the build", said)
         self.assertIn("the evening bell", said)
 
-    def test_every_change_raises_the_count_and_the_export_carries_it(self):
+    def test_concurrent_sessions_lose_no_entry(self):
+        procs = [subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "inhand.py"),
+                                   "add", self.state, "entry %d" % i, "--at", T,
+                                   "--session", "sess-%d" % (i % 2)],
+                                  cwd=self.project, env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+                 for i in range(40)]
+        for p in procs:
+            self.assertEqual(p.wait(timeout=120), 0, p.stderr.read())
+            p.stdout.close()
+            p.stderr.close()
+        kept = self.kept()
+        self.assertEqual(sorted(e["text"] for e in kept["in_hand"]),
+                         sorted("entry %d" % i for i in range(40)))
+        self.assertEqual(len({e["id"] for e in kept["in_hand"]}), 40)
+        self.assertEqual(kept["rev"], 40)
+        self.assertEqual([n for n in os.listdir(self.state) if n.endswith(".tmp")], [])
+
+    def test_the_export_carries_the_list_whole(self):
         self.tool("inhand.py", "add", self.state, "one", "--at", T, "--session", "sess-a")
         self.tool("inhand.py", "add", self.state, "two", "--at", T, "--session", "sess-a")
         self.tool("inhand.py", "done", self.state, "w1", "--session", "sess-a")
-        self.tool("inhand.py", "job", self.state, "bell-check", "--made", T,
+        self.tool("inhand.py", "job", self.state, "bell-check", "--made", OLD,
                   "--session", "sess-a")
+        self.tool("inhand.py", "comments", self.state, "--read", OLD,
+                  "--session", "sess-a")
+        changed = self.kept()["changed"]
         out = os.path.join(self.tmp, "scratch", "speaker", "session")
         printed = self.tool("inhand.py", "export", self.state, "--at", LATER, "--if-version",
                             "4", "--out", out, "--session", "sess-a").stdout.strip()
@@ -154,33 +288,64 @@ class InhandStateTest(Base):
                                   "file_path": os.path.join(out, "session.json")}])
         with open(os.path.join(out, "session.json")) as fh:
             doc = json.load(fh)
-        self.assertEqual(doc, {"at": LATER, "rev": 4,
+        self.assertEqual(doc, {"at": LATER, "rev": 5, "changed": changed,
                                "in_hand": [{"id": "w2", "text": "two", "at": T,
                                             "session": "sess-a"}],
                                "schedule": [],
-                               "jobs": {"bell-check": {"made_at": T, "session": "sess-a"}}})
+                               "jobs": {"bell-check": {"made_at": OLD, "session": "sess-a"}},
+                               "holder": "sess-a", "scheduler": True,
+                               "comments_read": OLD})
         self.tool("inhand.py", "export", self.state, "--out", "relative", code=1)
 
-    def test_a_timed_job_made_and_gone(self):
-        self.tool("inhand.py", "job", self.state, "evening-seal", "--made", T,
+    def test_a_timed_job_made_held_and_gone(self):
+        said = self.tool("inhand.py", "job", self.state, "evening-seal",
+                         "--session", "sess-a").stdout
+        self.assertTrue(said.startswith("evening-seal: made 20"), said)
+        self.tool("inhand.py", "job", self.state, "nightly", "--made", OLD,
+                  "--session", "sess-a", code=1)
+        self.assertIn("later than the clock",
+                      self.tool("inhand.py", "job", self.state, "bell-check", "--made",
+                                "2999-01-01T00:00:00Z", "--session", "sess-a", code=1).stderr)
+        for bad in ("tomorrow-ish", "2030-01-02T03:04:05"):
+            self.tool("inhand.py", "job", self.state, "bell-check", "--made", bad,
+                      "--session", "sess-a", code=1)
+        self.tool("inhand.py", "job", self.state, "bell-check", "--made", OLD, code=1)
+        self.assertEqual(self.tool("inhand.py", "holds", self.state, "--session",
+                                   "sess-a").stdout, "yes\n")
+        self.assertIn("held by session sess-a",
+                      self.tool("inhand.py", "holds", self.state, "--session", "sess-b",
+                                code=1).stdout)
+        self.tool("inhand.py", "job", self.state, "evening-seal", "--gone",
                   "--session", "sess-a")
-        self.tool("inhand.py", "job", self.state, "nightly", "--made", T, code=1)
-        self.tool("inhand.py", "job", self.state, "evening-seal", "--gone")
-        self.tool("inhand.py", "job", self.state, "evening-seal", "--gone", code=1)
-        with open(os.path.join(self.state, "inhand.json")) as fh:
-            self.assertEqual(json.load(fh)["jobs"], {})
+        self.tool("inhand.py", "job", self.state, "evening-seal", "--gone",
+                  "--session", "sess-a", code=1)
+        self.assertEqual(self.kept()["jobs"], {})
 
-    def test_an_old_session_s_list_is_imported_once(self):
+    def test_a_new_holder_quiets_the_jobs_of_the_one_before(self):
+        self.tool("inhand.py", "job", self.state, "bell-check", "--made", OLD,
+                  "--session", "sess-a")
+        self.tool("inhand.py", "hold", self.state, "--session", "sess-b")
+        kept = self.kept()
+        self.assertEqual((kept["holder"], kept["jobs"]), ("sess-b", {}))
+        self.tool("inhand.py", "holds", self.state, "--session", "sess-a", code=1)
+        self.tool("inhand.py", "timed", self.state, "--no-scheduler", "--session", "sess-b")
+        self.assertIs(self.kept()["scheduler"], False)
+        self.tool("inhand.py", "hold", self.state, code=1)
+
+    def test_an_old_session_s_list_is_imported_once_and_the_hook_only_records_it(self):
         old = os.path.join(self.tmp, "scratch", "speaker")
         self.tool("inhand.py", "add", old, "awaiting the sheet", "--at", T,
                   "--session", "sess-old")
         self.tool("inhand.py", "add", old, "the morning bell", "--schedule", "--at", T,
                   "--session", "sess-old")
+        # a session of another id is shown the list, as a record and no instruction
         call = {"hook_event_name": "SessionStart", "source": "startup",
-                "session_id": "sess-old"}
+                "session_id": "sess-new"}
         said = self.hook("brief-session.py", call, "inhand")
-        self.assertIn("tools/inhand.py import %s %s" % (self.state, os.path.realpath(
-            os.path.join(old, "inhand.json"))), said)
+        self.assertIn("A list session sess-old kept apart from the project's stands at %s."
+                      % os.path.realpath(os.path.join(old, "inhand.json")), said)
+        self.assertNotIn("inhand.py import", said)
+        self.assertNotIn("take it in", said)
         self.assertIn("2 entry(ies) taken in: w1 s2",
                       self.tool("inhand.py", "import", self.state, old,
                                 "--session", "sess-old").stdout)
@@ -188,11 +353,19 @@ class InhandStateTest(Base):
                       self.tool("inhand.py", "import", self.state,
                                 os.path.join(old, "inhand.json"),
                                 "--session", "sess-old").stdout)
-        with open(os.path.join(self.state, "inhand.json")) as fh:
-            kept = json.load(fh)
-        self.assertEqual(kept["in_hand"], [{"id": "w1", "text": "awaiting the sheet",
-                                            "at": T, "session": "sess-old"}])
+        self.assertEqual(self.kept()["in_hand"], [{"id": "w1", "text": "awaiting the sheet",
+                                                   "at": T, "session": "sess-old"}])
         self.tool("inhand.py", "import", self.state, self.state, code=1)
+
+    def test_the_hook_records_the_helpers_of_another_session(self):
+        from hypo import brief, inhand
+        where = brief.brief_dir(self.project, self.env)
+        inhand.launched(where, "sess-a", "principal:grader", "grade it", T)
+        said = self.hook("brief-session.py", {"hook_event_name": "SessionStart",
+                                              "source": "startup", "session_id": "sess-b"},
+                         "inhand")
+        self.assertIn("Helpers session sess-a recorded as started and not ended: "
+                      "h1 principal:grader.", said)
 
     def test_with_no_state_set_the_hook_says_so(self):
         os.remove(os.path.join(self.env["HOME"], ".claude", "principal", "state.json"))
@@ -200,42 +373,62 @@ class InhandStateTest(Base):
                                               "source": "startup", "session_id": "s"},
                          "inhand")
         self.assertIn("No state directory is recorded for this project", said)
+        self.assertNotIn("state.py set", said)
 
-    def test_seed_takes_entries_and_jobs_back(self):
-        record = self.write(os.path.join(self.tmp, "scratch", "speaker", "ordo",
-                                         "session.json"),
-                            {"data": {"at": T, "rev": 3,
-                                      "in_hand": [{"id": "w9", "text": "a fetch", "at": T,
-                                                   "session": "sess-a"}, "a plain one"],
-                                      "schedule": [],
-                                      "jobs": {"bell-check": {"made_at": T,
-                                                              "session": "sess-a"}}}})
-        self.assertIn("2 entry(ies) taken back",
+    def record(self, **data):
+        return self.write(os.path.join(self.tmp, "scratch", "speaker", "ordo", "session.json"),
+                          {"data": data})
+
+    def test_seed_takes_entries_and_jobs_back_under_their_ids(self):
+        record = self.record(at=T, rev=3,
+                             in_hand=[{"id": "w9", "text": "a fetch", "at": T,
+                                       "session": "sess-a"}, "a plain one"],
+                             schedule=[], holder="sess-a",
+                             jobs={"bell-check": {"made_at": T, "session": "sess-a"}})
+        self.assertIn("2 entry(ies) taken back: w9 w10",
                       self.tool("inhand.py", "seed", self.state, record, "--at", LATER,
                                 "--session", "sess-b").stdout)
-        with open(os.path.join(self.state, "inhand.json")) as fh:
-            kept = json.load(fh)
-        self.assertEqual([(e["text"], e["session"]) for e in kept["in_hand"]],
-                         [("a fetch", "sess-a"), ("a plain one", "sess-b")])
+        kept = self.kept()
+        self.assertEqual([(e["id"], e["text"], e["session"]) for e in kept["in_hand"]],
+                         [("w9", "a fetch", "sess-a"), ("w10", "a plain one", "sess-b")])
         self.assertEqual(kept["jobs"], {"bell-check": {"made_at": T, "session": "sess-a"}})
+        self.assertEqual(kept["holder"], "sess-a")
+
+    def test_seed_refuses_where_the_list_is_the_newer_and_keeps_jobs_recorded(self):
+        self.tool("inhand.py", "job", self.state, "bell-check", "--made", OLD,
+                  "--session", "sess-b")
+        record = self.record(at="2000-01-01T00:00:00Z", in_hand=[{"id": "w1", "text": "gone"}],
+                             schedule=[])
+        self.assertIn("the list is the newer",
+                      self.tool("inhand.py", "seed", self.state, record, "--at", LATER,
+                                "--session", "sess-b", code=1).stderr)
+        record = self.record(at="2999-01-01T00:00:00Z", in_hand=[], schedule=[],
+                             jobs={"bell-check": {"made_at": T, "session": "sess-a"}},
+                             holder="sess-a")
+        self.tool("inhand.py", "seed", self.state, record, "--at", LATER,
+                  "--session", "sess-b")
+        kept = self.kept()
+        self.assertEqual(kept["jobs"], {"bell-check": {"made_at": OLD, "session": "sess-b"}})
+        self.assertEqual(kept["holder"], "sess-b")
 
 
 class CardClearTest(unittest.TestCase):
-    RESOLVED = {"next": {"kind": "review", "prompt": "Approve the rows?", "case": "A case.",
-                         "line": "Line: x", "recommendation": "Approve.",
+    RESOLVED = {"next": {"kind": "work", "prompt": "Approve the rows?", "case": "A case.",
+                         "line": "Line: x", "recommendation": "Approve.", "how": "Say so.",
+                         "lead_review": "y", "asks": True,
                          "put_at": T, "resolved_at": LATER},
                 "updated": LATER}
 
-    def test_clear_removes_what_the_card_showed(self):
+    def test_clear_removes_every_field_but_what_the_page_reads_for_a_carry(self):
         write, found = card.clear(self.RESOLVED, LATER)
         self.assertEqual(found, [])
         self.assertEqual(write, {"next": {k: {"__delete__": True}
-                                          for k in ("prompt", "case", "line",
+                                          for k in ("prompt", "case", "line", "how",
+                                                    "kind", "lead_review",
                                                     "recommendation")},
                                  "updated": LATER})
         self.assertEqual(card.check(write), [])
-        partial = {"next": {"kind": "work", "prompt": "Water.", "put_at": T,
-                            "resolved_at": LATER}}
+        partial = {"next": {"prompt": "Water.", "put_at": T, "resolved_at": LATER}}
         self.assertEqual(card.clear(partial, LATER)[0]["next"],
                          {"prompt": {"__delete__": True}})
 
@@ -245,14 +438,21 @@ class CardClearTest(unittest.TestCase):
         self.assertEqual(card.clear(pending, LATER)[0], None)
         self.assertEqual(card.clear({"next": {"kind": "work", "prompt": "x"}}, LATER)[0],
                          None)
-        self.assertEqual(card.clear({"next": {"put_at": T, "resolved_at": LATER}},
-                                    LATER)[0], None)
+        self.assertEqual(card.clear({"next": {"put_at": T, "resolved_at": LATER,
+                                              "asks": False}}, LATER)[0], None)
         self.assertEqual(card.clear(self.RESOLVED, "now")[0], None)
         self.assertEqual(card.clear({"data": self.RESOLVED}, LATER)[1], [])
 
-    def test_check_refuses_a_resolved_card_that_carries_a_prompt(self):
+    def test_check_refuses_a_resolved_card_that_carries_a_prompt_and_no_other(self):
         self.assertEqual(len(card.check(self.RESOLVED)), 1)
         self.assertEqual(card.check({"next": {"resolved_at": LATER}, "updated": LATER}), [])
+        # a new action put after a stale resolution is not resolved
+        newer = {"next": {"kind": "work", "prompt": "Water.", "put_at": LATER,
+                          "resolved_at": T}, "updated": LATER}
+        self.assertEqual(card.check(newer), [])
+        bare = {"next": {"kind": "work", "prompt": "Water.", "resolved_at": T},
+                "updated": LATER}
+        self.assertEqual(len(card.check(bare)), 1)
 
     def test_the_command(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,7 +467,7 @@ class CardClearTest(unittest.TestCase):
             done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "card.py"),
                                    "check", path], capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 1)
-            self.assertIn("resolved_at and a prompt", done.stderr)
+            self.assertIn("a resolved action is written clear", done.stderr)
 
 
 class LinePrTest(unittest.TestCase):
@@ -291,72 +491,145 @@ def git(*args, cwd):
 
 
 class ContinuityTest(Base):
-    def check(self, *args, code=None):
-        done = self.tool("continuity.py", "check", "--now", LATER, *args,
-                         code=code if code is not None else 0)
-        return done.stdout
-
-    def faults(self, *args):
-        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "continuity.py"),
+    def run_check(self, *args, env=None):
+        return subprocess.run([sys.executable, "-B", os.path.join(HERE, "continuity.py"),
                                "check", "--now", LATER] + list(args), cwd=self.project,
-                              capture_output=True, text=True, env=self.env, timeout=120)
-        self.assertIn(done.returncode, (0, 1), done.stderr)
-        return [l for l in done.stdout.splitlines() if l.startswith(("FAULT:", "UNCHECKED:"))]
+                              capture_output=True, text=True, env=env or self.env,
+                              timeout=120)
+
+    def faults(self, *args, code=None, env=None):
+        """The FAULT and UNCHECKED lines; the exit is 1 where there are any and
+        0 where there are none, unless ``code`` says otherwise."""
+        done = self.run_check(*args, env=env)
+        found = [l for l in done.stdout.splitlines() if l.startswith(("FAULT:", "UNCHECKED:"))]
+        self.assertEqual(done.returncode, code if code is not None else (1 if found else 0),
+                         (done.stdout, done.stderr))
+        return found
+
+    def notes(self, *args):
+        done = self.run_check(*args)
+        return [l for l in done.stdout.splitlines() if l.startswith("NOTE:")]
 
     def record(self, **data):
         return self.write(os.path.join(self.tmp, "record.json"), {"data": data})
 
-    def kept(self, rev):
+    def kept(self, **more):
         os.makedirs(self.state, exist_ok=True)
-        self.write(os.path.join(self.state, "inhand.json"),
-                   {"in_hand": [], "schedule": [], "next": 1, "rev": rev, "jobs": {}})
+        data = dict({"in_hand": [], "schedule": [], "next": 1, "rev": 1, "jobs": {},
+                     "changed": T}, **more)
+        self.write(os.path.join(self.state, "inhand.json"), data)
+        self.write(os.path.join(self.state, "LAST-BACKUP"), LATER + "\n")
+        return data
 
     def test_nothing_given_is_ok(self):
-        self.assertEqual(self.check(), "ok: nothing was given to check\n")
+        done = self.run_check()
+        self.assertEqual((done.returncode, done.stdout), (0, "ok: nothing was given to check\n"))
 
-    def test_work_in_hand_newer_than_its_export(self):
-        self.kept(5)
-        self.write(os.path.join(self.state, "LAST-BACKUP"), LATER + "\n")
-        jobs = {"bell-check": {"made_at": T, "session": "s1"},
-                "evening-seal": {"made_at": T, "session": "s1"}}
+    def test_every_input_named_and_missing_or_empty_is_a_fault(self):
+        absent = os.path.join(self.tmp, "absent")
+        empty_file = self.write(os.path.join(self.tmp, "empty.json"), "")
+        empty_doc = self.write(os.path.join(self.tmp, "empty-doc.json"), "{}")
+        bad = self.write(os.path.join(self.tmp, "bad.json"), "{")
+        empty_dir = os.path.join(self.tmp, "empty-dir")
+        os.makedirs(empty_dir)
+        for args in (("--current", absent), ("--current", empty_file), ("--current", bad),
+                     ("--current", empty_doc), ("--session-record", absent, "--session", "a"),
+                     ("--state", absent), ("--state", empty_dir), ("--lines", absent),
+                     ("--lines", empty_dir), ("--board", absent, "--scratch", empty_dir),
+                     ("--board", empty_dir, "--scratch", absent), ("--board", empty_dir),
+                     ("--prs", bad)):
+            found = self.faults(*args)
+            self.assertTrue(found and all(f.startswith("FAULT:") for f in found), (args, found))
+        # a state directory with no list in it is a fault too
+        os.makedirs(self.state)
+        self.write(os.path.join(self.state, "LAST-BACKUP"), LATER)
+        self.assertIn("inhand.json is missing", self.faults("--state", self.state)[0])
+        self.assertIn("is lost: restore it (persist.py restore state)",
+                      self.faults("--state", absent)[0])
+        self.tool("continuity.py", "check", "--now", "soon", code=2)
+        self.tool("continuity.py", "check", "--now", "2030-01-02T03:04:05", code=2)
+
+    def test_work_in_hand_and_its_record_compared_by_content_and_time(self):
+        entry = {"id": "w1", "text": "a fetch", "at": T, "session": "s1"}
+        kept = self.kept(in_hand=[entry], rev=40, holder="s1", scheduler=False)
+        same = dict(at=LATER, rev=40, in_hand=[entry], schedule=[], jobs={}, holder="s1",
+                    scheduler=False)
         self.assertEqual(self.faults("--state", self.state, "--session-record",
-                                     self.record(rev=5, jobs=jobs), "--session", "s1"), [])
-        found = self.faults("--state", self.state, "--session-record",
-                            self.record(rev=4, jobs=jobs), "--session", "s1")
+                                     self.record(**same), "--session", "s1"), [])
+        # a list rebuilt after a loss counts again from one: the count is never read
+        self.kept(in_hand=[entry, dict(entry, id="w2", text="new")], rev=3, holder="s1",
+                  scheduler=False)
+        found = self.faults("--state", self.state, "--session-record", self.record(**same),
+                            "--session", "s1")
         self.assertEqual(len(found), 1)
-        self.assertIn("change 5 in $STATE is newer than the session record's change 4",
-                      found[0])
+        self.assertIn("work in hand: the list in $STATE and the session record", found[0])
+        # the list changed after the record was written
+        self.kept(**dict(kept, changed="2030-01-04T00:00:00Z"))
+        found = self.faults("--state", self.state, "--session-record", self.record(**same),
+                            "--session", "s1")
+        self.assertEqual(len(found), 1)
+        self.assertIn("changed at 2030-01-04T00:00:00Z, after", found[0])
+        self.kept(**kept)
         found = self.faults("--state", self.state, "--session-record",
-                            os.path.join(self.tmp, "absent.json"), "--session", "s1")
-        self.assertTrue(any("no session record" in f for f in found))
+                            self.record(**dict(same, at=None)), "--session", "s1")
+        self.assertIn("no time it was written at", found[0])
 
     def test_timed_jobs(self):
         old = "2029-12-27T03:04:05Z"
+        base = dict(at=T, in_hand=[], schedule=[], holder="s1")
         found = self.faults("--session-record", self.record(
-            rev=1, jobs={"bell-check": {"made_at": old, "session": "s1"},
-                         "evening-seal": {"made_at": T, "session": "s0"}}),
-                            "--session", "s1")
-        self.assertEqual(len(found), 2)
-        self.assertIn("timed job bell-check: made %s, more than 5 days ago" % old, found[0])
-        self.assertIn("timed job evening-seal: made by session s0", found[1])
-        found = self.faults("--session-record", self.record(rev=1), "--session", "s1")
+            jobs={"bell-check": {"made_at": old, "session": "s1"},
+                  "evening-seal": {"made_at": T, "session": "s0"}}, **base), "--session", "s1")
+        self.assertEqual(found, [
+            "FAULT: timed job bell-check: made %s, more than 5 days ago; make it again" % old,
+            "FAULT: timed job evening-seal: made by session s0, and ended with it"])
+        found = self.faults("--session-record", self.record(**base), "--session", "s1")
         self.assertEqual(len(found), 2)
         self.assertTrue(all("no time of its making" in f for f in found))
+        found = self.faults("--session-record", self.record(
+            jobs={"bell-check": {"made_at": "2031-01-01T00:00:00Z", "session": "s1"},
+                  "evening-seal": {"made_at": "tomorrow-ish", "session": "s1"}}, **base),
+                            "--session", "s1")
+        self.assertIn("ahead of the clock", found[0])
+        self.assertIn("is no time", found[1])
+        self.assertIn("is no time", self.faults("--session-record", self.record(
+            jobs={"bell-check": {"made_at": "2030-01-02T03:04:05", "session": "s1"},
+                  "evening-seal": {"made_at": T, "session": "s1"}}, **base),
+            "--session", "s1")[0])
+        # held by another session, or no session known
+        found = self.faults("--session-record", self.record(**base), "--session", "s2")
+        self.assertEqual(found, ["FAULT: timed jobs: held by session s1, not by this one; take "
+                                 "them (inhand.py hold) and make them"])
+        found = self.faults("--session-record", self.record(**base))
+        self.assertIn("the session's id is not known", found[0])
+        # no scheduler: a standing note, and no fault
+        quiet = self.record(scheduler=False, **base)
+        self.assertEqual(self.faults("--session-record", quiet, "--session", "s1"), [])
+        self.assertEqual(len(self.notes("--session-record", quiet, "--session", "s1")), 1)
 
     def test_backup_age(self):
-        os.makedirs(self.state)
-        self.assertEqual(len(self.faults("--state", self.state)), 1)
+        self.kept()
+        os.remove(os.path.join(self.state, "LAST-BACKUP"))
+        self.assertIn("no LAST-BACKUP", self.faults("--state", self.state)[0])
         self.write(os.path.join(self.state, "LAST-BACKUP"), "2030-01-02T02:00:00Z\n")
         self.assertIn("more than 24 hours ago", self.faults("--state", self.state)[0])
         self.assertEqual(self.faults("--state", self.state, "--backup-age", "48"), [])
         self.write(os.path.join(self.state, "LAST-BACKUP"), "yesterday")
         self.assertIn("holds no time", self.faults("--state", self.state)[0])
+        self.write(os.path.join(self.state, "LAST-BACKUP"), "2031-01-01T00:00:00Z")
+        self.assertIn("ahead of the clock", self.faults("--state", self.state)[0])
 
     def test_a_resolved_card_with_a_prompt(self):
         cur = self.write(os.path.join(self.tmp, "current.json"),
                          {"next": {"kind": "work", "prompt": "Water.", "put_at": T,
                                    "resolved_at": LATER}, "updated": LATER})
         self.assertEqual(len(self.faults("--current", cur)), 1)
+        # held by a carried office: a note, and no fault
+        self.assertEqual(self.faults("--current", cur, "--office-carried"), [])
+        self.assertEqual(len(self.notes("--current", cur, "--office-carried")), 1)
+        self.write(cur, {"next": {"kind": "work", "prompt": "Water.", "put_at": T,
+                                  "resolved_at": LATER, "asks": False}, "updated": LATER})
+        self.assertEqual(len(self.faults("--current", cur, "--office-carried")), 1)
         self.write(cur, {"next": {"kind": "work", "put_at": T, "resolved_at": LATER},
                          "updated": LATER})
         self.assertEqual(self.faults("--current", cur), [])
@@ -364,9 +637,14 @@ class ContinuityTest(Base):
                                   "resolved_at": T}, "updated": LATER})
         self.assertEqual(self.faults("--current", cur), [])
 
-    def test_a_sealed_prediction_left_ungraded(self):
+    def board(self):
         scratch = os.path.join(self.tmp, "scratch")
         board = os.path.join(scratch, "speaker", "board")
+        os.makedirs(os.path.join(scratch, "questions"), exist_ok=True)
+        return scratch, board
+
+    def test_a_sealed_prediction_left_ungraded(self):
+        scratch, board = self.board()
         reply = os.path.join(scratch, "coordinator", "replies", "s1-b1-1-seal")
         self.write(os.path.join(board, "jobs", "s1-b1-1-seal.json"),
                    {"id": "s1-b1-1-seal", "kind": "seal", "state": "done",
@@ -391,12 +669,70 @@ class ContinuityTest(Base):
         self.write(os.path.join(scratch, "answers", "review-3.md"), "restated\n")
         self.assertEqual(self.faults("--board", board, "--scratch", scratch), [])
 
-    def test_an_open_line_whose_pull_request_is_merged(self):
+    def test_a_seal_is_matched_to_its_grade_only_by_a_grade_done(self):
+        now = continuity.when(LATER)
+        seal = {"id": "a-seal", "kind": "seal", "state": "done",
+                "inputs": {"question": "/q/1.md"}, "result": {"reply": "/r/1"}, "updated": T}
+        grade = {"id": "a-grade", "kind": "grade", "state": "done",
+                 "inputs": {"sealed": "/r/1"}, "result": {"reply": "agrees"}}
+        self.assertEqual(continuity.sealed([seal, grade], {}, [], now, 1), [])
+        self.assertEqual(len(continuity.sealed([seal, dict(grade, state="failed")], {}, [],
+                                               now, 1)), 1)
+        self.assertEqual(len(continuity.sealed([seal, dict(grade, inputs={"sealed": "/r/2"})],
+                                               {}, [], now, 1)), 1)
+        self.assertEqual(continuity.sealed([dict(seal, state="claimed")], {}, [], now, 1), [])
+        # a seal with no time is a fault whatever the age
+        self.assertEqual(len(continuity.sealed([dict(seal, updated=None)], {}, [], now,
+                                               1e9)), 1)
+
+    def test_graded_sealed_texts_and_those_left(self):
+        jobs = [{"kind": "grade", "state": "done", "inputs": {"sealed": "/s/sealed/a.md"},
+                 "result": {"reply": "agrees"}},
+                {"kind": "grade", "state": "done", "inputs": {"sealed": "/s/sealed/b.md"},
+                 "result": {"reply": "diverges"}},
+                {"kind": "grade", "state": "failed", "inputs": {"sealed": "/s/sealed/c.md"},
+                 "result": {"reply": "agrees"}}]
+        files = ["/s/sealed/%s.md" % n for n in "abcd"]
+        done, left = continuity.graded(jobs, files, ["s9-b", "s8-d"], "s9")
+        self.assertEqual(done, ["/s/sealed/a.md", "/s/sealed/b.md"])
+        self.assertEqual(left, ["/s/sealed/c.md", "/s/sealed/d.md"])
+        # a failed grade whose note is not yet on the notebook is left
+        self.assertEqual(continuity.graded(jobs, files, [], "s9")[0], ["/s/sealed/a.md"])
+
+    def test_prune_removes_what_is_graded_and_names_what_is_left(self):
+        scratch, board = self.board()
+        agreed = self.write(os.path.join(scratch, "sealed", "a.md"), "x\n")
+        failed = self.write(os.path.join(scratch, "sealed", "b.md"), "x\n")
+        left = self.write(os.path.join(scratch, "sealed", "c.md"), "x\n")
+        self.write(os.path.join(board, "jobs", "g.json"),
+                   {"id": "g", "kind": "grade", "state": "done", "inputs": {"sealed": agreed},
+                    "result": {"reply": "silent"}})
+        with open(fixture("valid"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        q = next(x for x in data["questions"] if x["id"] == "canon")
+        q["notes"] = [{"section": "hinge", "body":
+                       "divergence: prediction s203001020304-b by speaker of a review, graded "
+                       "diverges, direction other · action: read more · whose: ai · price: "
+                       "none · budget: none"}]
+        graph = self.write(os.path.join(self.tmp, "graph.json"), data)
+        done = self.tool("continuity.py", "prune", "--scratch", scratch, "--board", board,
+                         "--graph", graph, "--sitting", "s203001020304")
+        self.assertEqual(done.stdout, "removed: %s\nremoved: %s\nungraded: %s\n"
+                         % (agreed, failed, left))
+        self.assertEqual(os.listdir(os.path.join(scratch, "sealed")), ["c.md"])
+        self.tool("continuity.py", "prune", "--scratch", scratch, "--board", board,
+                  "--graph", graph, "--sitting", "s1", code=1)
+
+    def lines_with(self, url):
         base = os.path.join(self.tmp, "lines")
-        url = "https://example.invalid/o/r/pull/7"
         self.write(os.path.join(base, "lines", "l1.json"),
                    {"id": "l1", "title": "A build", "kind": "work", "state": "open",
                     "pr": url})
+        return base
+
+    def test_an_open_line_whose_pull_request_is_merged(self):
+        url = "https://example.invalid/o/r/pull/7"
+        base = self.lines_with(url)
         self.write(os.path.join(base, "lines", "l2.json"),
                    {"id": "l2", "title": "Done", "kind": "work", "state": "closed",
                     "closed_by": {"sentence": "Done."}, "pr": url})
@@ -409,7 +745,22 @@ class ContinuityTest(Base):
         self.write(prs, [{"url": url, "state": "OPEN"}])
         self.assertEqual(self.faults("--lines", base, "--prs", prs), [])
 
-    def test_the_repository(self):
+    def test_a_pull_request_that_cannot_be_read_is_unchecked_and_exits_one(self):
+        url = "https://example.invalid/o/r/pull/7"
+        base = self.lines_with(url)
+        prs = self.write(os.path.join(self.tmp, "prs.json"), [{"url": "other", "state": "OPEN"}])
+        self.assertEqual(self.faults("--lines", base, "--prs", prs, code=1),
+                         ["UNCHECKED: line pull request %s: not among --prs" % url])
+        fake = os.path.join(self.tmp, "bin")
+        self.write(os.path.join(fake, "gh"), "#!/bin/sh\necho 'not logged in' >&2\nexit 1\n")
+        os.chmod(os.path.join(fake, "gh"), 0o755)
+        env = dict(self.env, PATH=fake + os.pathsep + self.env.get("PATH", ""))
+        found = self.faults("--lines", base, code=1, env=env)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("UNCHECKED: line pull request %s: gh pr view"
+                                            % url), found[0])
+
+    def repo(self):
         remote = os.path.join(self.tmp, "remote.git")
         git("init", "--bare", "-b", "main", remote, cwd=self.tmp)
         main = os.path.join(self.tmp, "main")
@@ -419,6 +770,11 @@ class ContinuityTest(Base):
         git("add", "f", cwd=main)
         git("commit", "-q", "-m", "one", cwd=main)
         git("push", "-q", "-u", "origin", "main", cwd=main)
+        git("remote", "set-head", "origin", "main", cwd=main)
+        return remote, main
+
+    def test_the_repository(self):
+        remote, main = self.repo()
         # a merged build in a worktree, a merged branch, and a branch still open
         tree = os.path.join(self.tmp, "tree")
         git("worktree", "add", "-q", "-b", "build", tree, cwd=main)
@@ -426,19 +782,28 @@ class ContinuityTest(Base):
         git("add", "g", cwd=tree)
         git("commit", "-q", "-m", "two", cwd=tree)
         build_tip = git("rev-parse", "HEAD", cwd=tree)
+        # a branch whose tip comes before the merged head is merged too
+        git("branch", "early", "main", cwd=main)
         git("branch", "done", "main", cwd=main)
         git("branch", "open", "main", cwd=main)
+        git("branch", "fork", "main", cwd=main)
         done_tip = git("rev-parse", "done", cwd=main)
+        main_tip = git("rev-parse", "main", cwd=main)
         prs = self.write(os.path.join(self.tmp, "prs.json"), [
             {"url": "u/1", "state": "MERGED", "headRefName": "build", "headRefOid": build_tip},
             {"url": "u/2", "state": "MERGED", "headRefName": "done", "headRefOid": done_tip},
-            {"url": "u/3", "state": "MERGED", "headRefName": "open", "headRefOid": "f" * 40}])
+            {"url": "u/3", "state": "MERGED", "headRefName": "open", "headRefOid": "f" * 40},
+            {"url": "u/4", "state": "MERGED", "headRefName": "early", "headRefOid": build_tip},
+            {"url": "u/5", "state": "MERGED", "headRefName": "fork", "headRefOid": main_tip,
+             "isCrossRepository": True},
+            {"url": "u/6", "state": "MERGED", "headRefName": "main", "headRefOid": main_tip}])
         found = self.faults("--repo", main, "--prs", prs)
         self.assertEqual(found, [
-            "FAULT: worktree %s: its branch build is the head of u/1, merged; remove the "
-            "worktree" % os.path.realpath(tree),
-            "FAULT: branch build: the head of u/1, merged; delete it",
-            "FAULT: branch done: the head of u/2, merged; delete it"])
+            "FAULT: worktree %s: its branch build is the head of u/1, merged"
+            % os.path.realpath(tree),
+            "FAULT: branch build: the head of u/1, merged",
+            "FAULT: branch done: the head of u/2, merged",
+            "FAULT: branch early: the head of u/4, merged"])
         # the remote moves on: the main checkout is behind
         other = os.path.join(self.tmp, "other")
         git("clone", "-q", remote, other, cwd=self.tmp)
@@ -447,25 +812,43 @@ class ContinuityTest(Base):
         git("commit", "-q", "-m", "three", cwd=other)
         git("push", "-q", cwd=other)
         git("worktree", "remove", "--force", tree, cwd=main)
-        git("branch", "-q", "-D", "build", "done", cwd=main)
+        git("branch", "-q", "-D", "build", "done", "early", cwd=main)
         self.assertEqual(self.faults("--repo", main, "--prs", prs), [])
         found = self.faults("--repo", main, "--prs", prs, "--fetch")
-        self.assertEqual(len(found), 1)
-        self.assertIn("1 commit(s) behind its upstream", found[0])
+        self.assertEqual(found, ["FAULT: main checkout %s: 1 commit(s) behind its upstream"
+                                 % os.path.realpath(main)])
         git("merge", "-q", "--ff-only", "origin/main", cwd=main)
-        self.assertIn("ok: repository", self.check("--repo", main, "--prs", prs))
+        done = self.run_check("--repo", main, "--prs", prs)
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, "ok: repository %s\n" % main))
+        # changes not committed, another branch, no upstream
+        self.write(os.path.join(main, "f"), "changed\n")
+        self.assertEqual(self.faults("--repo", main, "--prs", prs),
+                         ["FAULT: main checkout %s: holds changes not committed"
+                          % os.path.realpath(main)])
+        git("checkout", "-q", "--", "f", cwd=main)
+        git("checkout", "-q", "-b", "local", cwd=main)
+        found = self.faults("--repo", main, "--prs", prs)
+        self.assertEqual(found, [
+            "FAULT: main checkout %s: stands on local, not on main" % os.path.realpath(main),
+            "FAULT: main checkout %s: no upstream to compare with" % os.path.realpath(main)])
+
+    def test_the_main_checkout_s_own_branch_is_never_flagged(self):
+        trees = [{"path": "/m", "branch": "develop", "head": "a"}]
+        merged = [{"url": "u", "headRefName": "develop", "headRefOid": "a"},
+                  {"url": "v", "headRefName": "trunk", "headRefOid": "b"}]
+        self.assertEqual(continuity.repository(trees, {"develop": "a", "trunk": "b"}, merged,
+                                               lambda tip, oid: False, 0),
+                         ["branch trunk: the head of v, merged"])
+        self.assertEqual(continuity.repository(trees, {"develop": "a", "trunk": "b"}, merged,
+                                               lambda tip, oid: False, 0, default="trunk"),
+                         ["main checkout /m: stands on develop, not on trunk"])
 
     def test_a_repository_that_cannot_be_read_is_unchecked(self):
         prs = self.write(os.path.join(self.tmp, "prs.json"), [])
-        found = self.faults("--repo", os.path.join(self.tmp, "none"), "--prs", prs)
+        found = self.faults("--repo", os.path.join(self.tmp, "none"), "--prs", prs, code=1)
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0].startswith("UNCHECKED: repository"))
-
-    def test_an_input_that_cannot_be_read_is_refused(self):
-        bad = self.write(os.path.join(self.tmp, "bad.json"), "{")
-        self.assertIn("REFUSED:", self.tool("continuity.py", "check", "--current", bad,
-                                            code=2).stderr)
-        self.tool("continuity.py", "check", "--now", "soon", code=2)
 
 
 class PersistTest(Base):
@@ -479,6 +862,8 @@ class PersistTest(Base):
         self.write(os.path.join(self.state, "inhand.json"), "{}\n")
         self.write(os.path.join(self.state, "lines", "a.json"), "{}\n")
         self.write(os.path.join(self.other, "notes.txt"), "kept\n")
+        from hypo import state
+        self.copy = os.path.join(self.dest, state.project_name(self.project))
 
     def configure(self, **more):
         self.write(self.config, dict({"destination": self.dest, "sources": [self.other]},
@@ -487,32 +872,111 @@ class PersistTest(Base):
     def test_a_mirror_with_private_modes_and_the_time_written(self):
         self.configure()
         said = self.tool("persist.py", "backup", "--now", T).stdout.splitlines()
-        self.assertEqual(said, ["state: 2 copied, 0 unchanged, 0 removed",
+        self.assertEqual(said, ["state: 3 copied, 0 unchanged, 0 removed",
                                 "other: 1 copied, 0 unchanged, 0 removed"])
         for path in ("state/inhand.json", "state/lines/a.json", "other/notes.txt"):
-            full = os.path.join(self.dest, path)
+            full = os.path.join(self.copy, path)
             self.assertEqual(stat.S_IMODE(os.stat(full).st_mode), 0o600, path)
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dest, "state", "lines"))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.copy, "state", "lines"))
                                       .st_mode), 0o700)
-        for where in (self.dest, self.state):
+        for where in (self.copy, self.state):
             with open(os.path.join(where, "LAST-BACKUP")) as fh:
                 self.assertEqual(fh.read(), T + "\n")
-        # a file gone from the source goes from the mirror; one unchanged is kept
+        # file times are kept
+        self.assertEqual(os.stat(os.path.join(self.copy, "state", "inhand.json")).st_mtime_ns,
+                         os.stat(os.path.join(self.state, "inhand.json")).st_mtime_ns)
+        # a file gone from the source goes from the mirror; one unchanged is kept; one
+        # changed in place, of the same size, is copied again
         os.remove(os.path.join(self.state, "lines", "a.json"))
+        target = os.path.join(self.state, "inhand.json")
+        with open(target, "w") as fh:
+            fh.write("[]\n")
+        os.utime(target, (1e9, 1e9))
         said = self.tool("persist.py", "backup", "--now", LATER).stdout.splitlines()
-        self.assertEqual(said[0], "state: 1 copied, 1 unchanged, 1 removed")
-        self.assertFalse(os.path.exists(os.path.join(self.dest, "state", "lines", "a.json")))
-        self.assertTrue(os.path.exists(os.path.join(self.dest, "state", "LAST-BACKUP")))
+        self.assertEqual(said[0], "state: 2 copied, 1 unchanged, 1 removed")
+        self.assertFalse(os.path.exists(os.path.join(self.copy, "state", "lines", "a.json")))
+        with open(os.path.join(self.copy, "state", "inhand.json")) as fh:
+            self.assertEqual(fh.read(), "[]\n")
 
-    def test_the_open_sitting_s_scratch_is_backed_up(self):
+    def test_symbolic_links_are_neither_followed_nor_copied(self):
         self.configure(sources=[])
-        scratch = os.path.join(self.tmp, "jobs", "j1", "tmp", "s")
-        self.write(os.path.join(scratch, "sealed", "review-1.md"), "sealed\n")
-        self.tool("state.py", "open", "s203001020304", scratch)
+        outside = os.path.join(self.tmp, "outside")
+        self.write(os.path.join(outside, "secret.txt"), "not a source\n")
+        os.symlink(os.path.join(outside, "secret.txt"), os.path.join(self.state, "file-link"))
+        os.symlink(outside, os.path.join(self.state, "dir-link"))
         said = self.tool("persist.py", "backup", "--now", T).stdout.splitlines()
-        self.assertEqual(said[1], "scratch: 1 copied, 0 unchanged, 0 removed")
-        self.assertTrue(os.path.isfile(os.path.join(self.dest, "scratch", "sealed",
-                                                    "review-1.md")))
+        self.assertEqual(said, ["state: 3 copied, 0 unchanged, 0 removed, 2 link(s) or "
+                                "special file(s) not copied"])
+        for name in ("file-link", "dir-link"):
+            self.assertFalse(os.path.lexists(os.path.join(self.copy, "state", name)))
+
+    def test_two_projects_against_one_destination_keep_their_own_copies(self):
+        self.configure(sources=[])
+        second = os.path.join(self.tmp, "project2")
+        os.makedirs(os.path.join(second, ".principal"))
+        with open(os.path.join(second, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "y"}, fh)
+        state2 = os.path.join(self.tmp, "durable", "state2")
+        self.tool("state.py", "set", state2, cwd=second)
+        self.write(os.path.join(state2, "inhand.json"), "{\"b\": 1}\n")
+        self.tool("persist.py", "backup", "--now", T)
+        said = self.tool("persist.py", "backup", "--now", T, cwd=second).stdout
+        self.assertEqual(said, "state: 2 copied, 0 unchanged, 0 removed\n")
+        self.tool("persist.py", "backup", "--now", T)
+        from hypo import state
+        copy2 = os.path.join(self.dest, state.project_name(second))
+        self.assertNotEqual(copy2, self.copy)
+        self.assertTrue(os.path.isfile(os.path.join(self.copy, "state", "lines", "a.json")))
+        with open(os.path.join(copy2, "state", "inhand.json")) as fh:
+            self.assertEqual(fh.read(), "{\"b\": 1}\n")
+
+    def test_the_open_sitting_s_scratch_is_backed_up_under_its_id_and_restored(self):
+        self.configure(sources=[])
+        scratch = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.tool("state.py", "open", "s203001020304", scratch)
+        self.write(os.path.join(scratch, "sealed", "review-1.md"), "sealed\n")
+        said = self.tool("persist.py", "backup", "--now", T).stdout.splitlines()
+        self.assertEqual(said[1], "sittings/s203001020304: 2 copied, 0 unchanged, 0 removed")
+        kept = os.path.join(self.copy, "sittings", "s203001020304", "sealed", "review-1.md")
+        self.assertTrue(os.path.isfile(kept))
+        # the scratch is lost; a scratch made again by anything else is never mirrored
+        self.tool("persist.py", "restore", "scratch", code=1)
+        shutil.rmtree(scratch)
+        self.write(os.path.join(scratch, "stray.md"), "x\n")
+        done = self.tool("persist.py", "backup", "--now", LATER, code=1)
+        self.assertIn("carries no marker", done.stdout)
+        self.assertTrue(os.path.isfile(kept))
+        with open(os.path.join(self.state, "LAST-BACKUP")) as fh:
+            self.assertEqual(fh.read(), T + "\n")
+        shutil.rmtree(scratch)
+        self.assertIn("restored %s" % scratch,
+                      self.tool("persist.py", "restore", "scratch").stdout)
+        with open(os.path.join(scratch, "sealed", "review-1.md")) as fh:
+            self.assertEqual(fh.read(), "sealed\n")
+        self.tool("state.py", "scratch")
+
+    def test_a_lost_or_empty_state_never_empties_its_copy(self):
+        self.configure(sources=[])
+        self.tool("persist.py", "backup", "--now", T)
+        kept = os.path.join(self.copy, "state", "inhand.json")
+        # emptied: skipped, the run fails, no time written
+        for name in ("inhand.json", "LAST-BACKUP"):
+            os.remove(os.path.join(self.state, name))
+        shutil.rmtree(os.path.join(self.state, "lines"))
+        done = self.tool("persist.py", "backup", "--now", LATER, code=1)
+        self.assertIn("state: skipped: the source %s is empty" % self.state, done.stdout)
+        self.assertTrue(os.path.isfile(kept))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "LAST-BACKUP")))
+        # lost: skipped the same way, and restored only into the missing directory
+        shutil.rmtree(self.state)
+        done = self.tool("persist.py", "backup", "--now", LATER, code=1)
+        self.assertIn("is lost; restore it", done.stdout)
+        self.assertFalse(os.path.exists(self.state))
+        self.tool("persist.py", "restore", "state")
+        self.assertTrue(os.path.isfile(os.path.join(self.state, "inhand.json")))
+        self.assertIn("never over one", self.tool("persist.py", "restore", "state",
+                                                  code=1).stderr)
+        self.tool("state.py", "where")
 
     def test_a_destination_open_to_others_is_refused(self):
         self.configure()
@@ -524,35 +988,66 @@ class PersistTest(Base):
         os.chmod(self.dest, 0o700)
         self.tool("persist.py", "backup", "--now", T)
 
-    def test_an_access_list_that_grants_another_is_read(self):
+    def test_a_destination_of_another_owner_or_an_access_list_is_refused(self):
         from hypo import persist
+        os.makedirs(self.dest, mode=0o700)
+        self.assertEqual(persist.private_check(self.dest), [])
+        with mock.patch.object(persist.os, "getuid", return_value=os.getuid() + 1):
+            self.assertEqual(persist.private_check(self.dest),
+                             ["it is not owned by this account"])
 
         def entry(tag, perm):
             return tag.to_bytes(2, "little") + perm.to_bytes(2, "little") + \
                 (0).to_bytes(4, "little")
         head = (2).to_bytes(4, "little")
         owner_only = head + entry(1, 7) + entry(4, 0) + entry(0x20, 0)
+        for granted, who in ((entry(2, 5), "a named user"), (entry(8, 5), "a named group")):
+            shared = head + entry(1, 7) + granted + entry(4, 0) + entry(0x10, 5) \
+                + entry(0x20, 0)
+            self.assertEqual(persist.acl_grants(shared), [who])
         self.assertEqual(persist.acl_grants(owner_only), [])
-        shared = head + entry(1, 7) + entry(2, 5) + entry(4, 0) + entry(0x10, 5) \
-            + entry(0x20, 0)
-        self.assertEqual(persist.acl_grants(shared), ["a named user"])
+        self.assertEqual(persist.acl_grants(head + entry(1, 7) + entry(4, 5) + entry(0x20, 1)),
+                         ["the group", "others"])
+        for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+            def getxattr(path, name, _attr=attr):
+                if name == _attr:
+                    return head + entry(1, 7) + entry(2, 5) + entry(0x20, 0)
+                raise OSError(61, "no attribute")
+            with mock.patch.object(persist.os, "getxattr", getxattr, create=True):
+                self.assertEqual(persist.private_check(self.dest),
+                                 ["its access list (%s) grants a named user access" % attr])
+        self.configure()
+        with mock.patch.object(persist.os, "getuid", return_value=os.getuid() + 1):
+            with self.assertRaises(persist.Refused):
+                persist.backup(persist.load(self.config), self.state, T, "p")
+        self.assertFalse(os.path.exists(os.path.join(self.state, "LAST-BACKUP")))
 
-    def test_a_required_mount_that_is_absent_refuses_and_writes_nothing(self):
+    def test_a_required_mount_that_is_absent_or_not_above_refuses_and_writes_nothing(self):
         self.configure(require_mount=os.path.join(self.tmp, "backup"))
         said = self.tool("persist.py", "backup", "--now", T, code=1).stderr
         self.assertIn("is not mounted", said)
         self.assertFalse(os.path.exists(self.dest))
         self.assertFalse(os.path.exists(os.path.join(self.state, "LAST-BACKUP")))
+        elsewhere = next((m for m in ("/proc", "/sys", "/dev") if os.path.ismount(m)), None)
+        if elsewhere:
+            self.configure(require_mount=elsewhere)
+            self.assertIn("is not under the required mount",
+                          self.tool("persist.py", "backup", "--now", T, code=1).stderr)
+            self.assertFalse(os.path.exists(self.dest))
         self.configure(require_mount="/")
         self.tool("persist.py", "backup", "--now", T)
 
     def test_refusals(self):
         self.tool("persist.py", "backup", code=1)
         self.configure(sources=[os.path.join(self.tmp, "missing")])
-        self.tool("persist.py", "backup", code=1)
+        done = self.tool("persist.py", "backup", code=1)
+        self.assertIn("missing: skipped", done.stdout)
         self.configure(sources=[self.tmp])
         self.assertIn("overlap", self.tool("persist.py", "backup", code=1).stderr)
-        self.configure(sources=[{"path": self.other, "name": "state"}])
+        for name in ("state", "sittings", "LAST-BACKUP"):
+            self.configure(sources=[{"path": self.other, "name": name}])
+            self.assertIn("cannot stand", self.tool("persist.py", "backup", code=1).stderr)
+        self.configure(sources=[self.other, {"path": self.other, "name": "other"}])
         self.assertIn("two sources", self.tool("persist.py", "backup", code=1).stderr)
         checkout = os.path.join(self.tmp, "checkout")
         os.makedirs(os.path.join(checkout, ".git"))
@@ -560,19 +1055,38 @@ class PersistTest(Base):
         self.assertIn("checkout", self.tool("persist.py", "backup", code=1).stderr)
         self.write(self.config, {"destination": "relative", "sources": []})
         self.tool("persist.py", "backup", code=1)
+        self.configure()
+        os.remove(os.path.join(self.env["HOME"], ".claude", "principal", "state.json"))
+        self.assertIn("no state directory is recorded",
+                      self.tool("persist.py", "backup", code=1).stderr)
 
 
 class ManifestTest(unittest.TestCase):
+    FILES = {
+        ".principal/bootstrap.json", "README.md", "agents/interviewer.md",
+        ".claude/agents/interviewer.md", "hooks/brief-session.py", "hooks/hooks.json",
+        "hooks/inhand-precompact.py", "skills/sit/SKILL.md", "skills/sit/parts/ai-line.md",
+        "skills/sit/parts/arrangement.md", "skills/sit/parts/attenuation.md",
+        "skills/sit/parts/batch-point.md", "skills/sit/parts/bells.md",
+        "skills/sit/parts/board.md", "skills/sit/parts/brief.md",
+        "skills/sit/parts/departures.md", "skills/sit/parts/ground-rules.md",
+        "skills/sit/parts/open-lines.md", "skills/sit/parts/opening.md",
+        "skills/sit/parts/page.md", "skills/sit/parts/predictions.md",
+        "skills/sit/parts/round.md", "tools/card.py", "tools/continuity.py",
+        "tools/inhand.py", "tools/persist.py", "tools/state.py", "tools/hypo/atomic.py",
+        "tools/hypo/board.py", "tools/hypo/card.py", "tools/hypo/continuity.py",
+        "tools/hypo/inhand.py", "tools/hypo/lines.py", "tools/hypo/persist.py",
+        "tools/hypo/state.py", "tools/test_agents.py", "tools/test_brief.py",
+        "tools/test_cli.py", "tools/test_continuity.py", "tools/test_sit_skill.py"}
+
     def test_the_manifest_lists_the_files(self):
         with open(os.path.join(ROOT, ".principal", "bootstrap.json"), encoding="utf-8") as fh:
             apps = json.load(fh)["applications"]
         entry = [a for a in apps
                  if a["application"] == "the continuity of a sitting across sessions"]
         self.assertEqual(len(entry), 1)
-        for f in ("tools/state.py", "tools/continuity.py", "tools/persist.py",
-                  "tools/inhand.py", "hooks/brief-session.py", "tools/card.py",
-                  "skills/sit/SKILL.md", ".principal/bootstrap.json"):
-            self.assertIn(f, entry[0]["files"])
+        self.assertEqual(set(entry[0]["files"]), self.FILES)
+        self.assertEqual(len(entry[0]["files"]), len(self.FILES))
         for f in entry[0]["files"]:
             self.assertTrue(os.path.exists(os.path.join(ROOT, f)), f)
 

@@ -160,12 +160,14 @@ as **The record of predictions** gives for a prediction of the speaker's own, st
 shown while the office is open: once the principal has reported every item of that bell, it is
 read, shown on the page as `context.prediction` in its three parts, graded by a `grade` job
 against the marks written to `$SCRATCH/answers/office-<the Rule's day>.md`, and a failed one
-recorded as any other. Both belong to the session that made them and end with it, and the
-scheduler ends a recurring job seven days after making it. So the opening makes each that is
-absent and records its making (`opening.md`), and at each bell check the speaker reads the
-record, `tools/inhand.py list $STATE`, and makes both again once either is four days old, or
-was made by another session, so that neither reaches five days: it ends the old, makes the new,
-and records it with `tools/inhand.py job $STATE <bell-check or evening-seal> --made <time>`, from
-the clock, the session record exported after (**The brief and the neighbourhood**). A session
-that ends, or hands the sitting over, says on the page, in the action context, that its timed jobs
-end with it, so that the next session makes them again.
+recorded as any other. Each opens by running `tools/inhand.py holds $STATE` and does nothing more where it
+prints `no`: another session holds the sitting's timed jobs, and a job of a session that no longer
+holds them stays quiet. Both belong to the session that made them and end with it, and the
+scheduler ends a recurring job seven days after making it. So the opening takes them and makes
+each that is absent where the session holds a scheduler tool, or records that it holds none
+(`opening.md`), and at each bell check the speaker reads the record, `tools/inhand.py list
+$STATE`, and makes both again once either is four days old, so that neither reaches five days:
+it ends the old, makes the new, and records it with `tools/inhand.py job $STATE <bell-check or
+evening-seal>`, the clock giving its time, the session record exported after (**The brief and the
+neighbourhood**). A session that ends, or hands the sitting over, says on the page, in the action
+context, that its timed jobs end with it, so that the next session takes them.

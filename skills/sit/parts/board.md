@@ -72,7 +72,10 @@ a collection.
 
 Before anything else, the jobs of an earlier sitting are closed, since that sitting is closed and
 none of its jobs is ever run or retried; a session resuming a sitting keeps that sitting's id and
-its jobs, and closes none of them here: each one still `queued` or `waiting` is failed
+its jobs, and closes none of them here, but names in the action context each of its jobs still
+`claimed`, whose claimant may have ended with the session before (the start's record names the
+helpers another session started and did not see end), and puts one back by `release` once its
+claimant is read as gone: each one still `queued` or `waiting` is failed
 at once, `tools/board.py fail $SCRATCH/speaker/board <id> --versions
 $SCRATCH/speaker/versions.json --by <this sitting's id> --reason superseded --now <time> --out
 $SCRATCH/speaker/out`, which needs no claim and leaves its attempts as they were; each one still

@@ -75,7 +75,9 @@ What no tool decides. Hold these by reading.
   what the count means, a helper too small for its work or a job badly drawn, is read, and a
   kind that keeps failing is said to the principal on the page, in the action context.
 - **A sealed text lives for the sitting.** It is in `$SCRATCH`, which outlives a session so that
-  a session resuming the sitting finds it, and closes with the sitting. The backup's copy of
+  a session resuming the sitting finds it. At the close each one whose grade is recorded is
+  removed (`tools/continuity.py prune`, `batch-point.md`), and from the backup's copy by the backup
+  that follows; one left ungraded is named on the page, and stands until it is graded. The backup's copy of
   `$SCRATCH` is kept for recovery and is read by no helper and by no step as a store of
   predictions; a sealed text in it is not read again for a later sitting. A
   sitting that ends with one unstated carries its question to the notebook as an open note of
@@ -298,7 +300,7 @@ What no tool decides. Hold these by reading.
   entries the speaker adds itself, and that one is taken off only when its work is done, are
   read.
 - **Continuity is held in part by reading.** `tools/continuity.py check` sees only what it is
-  handed, as it stood when it was read, and only exact things: a count of changes, a pull
+  handed, as it stood when it was read, and only exact things: a list's content and times, a pull
   request's state and head, a commit count, a file's time, a recorded time. What it does not
   hold, and reading holds: that the speaker sends the session record at the end of every round
   that changed the work in hand, since the check sees a miss only at the next batch point; that it
@@ -312,8 +314,9 @@ What no tool decides. Hold these by reading.
   ending says its jobs end with it; that the speaker writes a line's `pr` when its build's pull
   request is opened, since a line with none is never checked; that the hygiene of rule 9 is done in
   the round of the merge; that a resolved card is written clear once the office it carried is
-  resolved, the check printing it as a fault while a carried office still holds the card; and that the
-  page's comment threads are read at the opening and an unanswered one named. A seal is matched
+  resolved, and that the speaker says `--office-carried` only while one is, the check taking its
+  word; that a job's prompt reads who holds the timed jobs before it acts; and that the page's
+  comments are read at the opening and at each resume and each left since the last reading named. A seal is matched
   to its answer by its question's file name or its own, and to its grade by the `grade` job naming
   it; one matched by neither is a fault once a day old, however it was settled. The backup is a
   mirror and not a history: a file removed from `$STATE` is removed from the destination at the
@@ -322,7 +325,10 @@ What no tool decides. Hold these by reading.
   what keeps a backup off the disk under an absent mount. What of `$SCRATCH` a new session cannot
   take up is none while `$SCRATCH` stands where `tools/state.py scratch` names it: that the
   harness never removes `~/.claude/jobs/<the sitting's id>/tmp` is untested, and where it does,
-  the backup's copy is what the principal may restore it from, by hand, since no step reads the
-  copy. `persist.py` refuses a destination not owned by the account, open to the group or others
+  `tools/persist.py restore scratch` copies the backup's copy back into the missing directory; the
+  restore copies and reads nothing of it, and nothing else reads the copy. A copy holds what the
+  last backup found: what changed after it is lost with the directory. A source missing, empty or
+  without its tool's marker is never mirrored, so that a directory made again after a loss never
+  empties the copy of the one lost. `persist.py` refuses a destination not owned by the account, open to the group or others
   by its mode, or granting access by an access list it can read; one it cannot read, a share's
   own rules or a remote store's, is the config's and the reader's.

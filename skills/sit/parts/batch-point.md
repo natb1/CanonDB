@@ -64,25 +64,35 @@ sitting is closed or handed over, nothing is left for the next session to clean 
 work in hand is exported and sent if this round changed it (**The brief and the neighbourhood**);
 then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, which mirrors `$STATE`,
 the open sitting's `$SCRATCH` and the sources its config names (`<config home>/principal/persist.json`, `{"destination",
-"sources", "require_mount"}`, outside every repository) into the destination, and writes the time
-to `$STATE/LAST-BACKUP`; a refusal, a mount required and absent among them, is said on the page.
+"sources", "require_mount"}`, outside every repository) into the project's own directory of the
+destination, and writes the time to `$STATE/LAST-BACKUP`; a refusal, a mount required and absent
+among them, and a source skipped as missing or empty, are said on the page. A source skipped is
+never mended by running the backup again: where `$STATE` or `$SCRATCH` is lost, it is restored
+first (`tools/persist.py restore`, `opening.md`).
 Then `ordo/current` and `ordo/session` are read with a `get`, `out_dir` set to `$SCRATCH/speaker`,
 the open lines and the board exported again, and the check of continuity run over them:
 `tools/continuity.py check --state $STATE --session-record $SCRATCH/speaker/ordo/session.json
 --current $SCRATCH/speaker/ordo/current.json --lines $SCRATCH/speaker/lines --board
-$SCRATCH/speaker/board --scratch $SCRATCH --repo <the main checkout of the plugin's repository>
---fetch > $SCRATCH/speaker/continuity.txt`, the session's id taken from its environment. It
-checks exact things only, and prints one `FAULT:` line for each: the work in hand newer than its
-export; a worktree or a local branch of the repository whose pull request is merged, and the main
-checkout behind its remote; a sealed prediction with no grade and no answer after a day; an open
-line whose `pr` is merged; a timed job made more than five days before, by another session, or not
-recorded; the last backup more than a day old; and a resolved card that still carries a prompt.
-An `UNCHECKED:` line is a check it could not make. The speaker reads what it printed whole and
-puts every line of it on the page, in the action context, and mends none silently, save what this
-skill gives it to mend itself: the export sent again, the timed jobs made again (`bells.md`), a
-resolved card written clear (`page.md`), a merged build's worktree, branch and checkout (rule 9 of
-the round), and the backup run again; each mended is said in the action context too, and the
-check run again after. A fault left is carried as an open line of kind `work`.
+$SCRATCH/speaker/board --scratch $SCRATCH > $SCRATCH/speaker/continuity.txt`, the session's id
+taken from its environment, with `--office-carried` added where an office the resolved action
+carried is unresolved (`page.md`), and `--repo <a main checkout> --fetch` added once for each
+repository a line of this sitting built in, where its main checkout stands on this machine. It
+checks exact things only, and prints one `FAULT:` line for each: an input missing, empty or
+unreadable; `$STATE` or `$SCRATCH` lost; the work in hand and its export differing; a worktree or
+a local branch whose pull request is merged, and a main checkout with no upstream, behind it, on
+another branch or holding changes; a sealed prediction with no grade and no answer after a day;
+an open line whose `pr` is merged; the timed jobs held by another session, or one made more than
+five days before, by another session, or not recorded; the last backup missing or more than a day
+old; and a resolved card that still carries a prompt. An `UNCHECKED:` line is a check it could
+not make, and a `NOTE:` line a standing state that is no fault: a session with no scheduler, a
+card held by a carried office. The speaker reads what it printed whole and puts every line of it
+on the page, in the action context, and mends none silently, save what this skill gives it to
+mend itself: the export sent again, the timed jobs taken and made again (`opening.md`), a resolved
+card written clear (`page.md`), and the worktree, branch and checkout of a build this sitting
+made, by rule 9 of the round; a worktree or branch it did not make, a main checkout on another
+branch or holding changes, and a lost directory with no copy are put to the principal. Each
+mended is said in the action context too, and the check run again after. A fault left is carried
+as an open line of kind `work`.
 
 **7 — Closing.** The close is a batch point like the others, its check of continuity among it.
 Before the close, and before a session hands the sitting over to another, the speaker says on the
@@ -97,9 +107,15 @@ next brief. Each job of this sitting still `queued` or `waiting` is failed `supe
 the sitting's id with `fail` as step 1 gives it, which needs no claim, since its files close with
 the sitting; a job still `claimed` is first let end or, once its claimant is read as gone, put
 back by `release` (step 1) and failed the same way; what it was for, if still owed, goes in an
-open note of kind `work`. Last, once the line doc is emptied and the last backup run, the
-sitting is taken off the record with `tools/state.py close`, so that the next session opens a
-sitting of its own; a hand-over takes nothing off, and the next session resumes the sitting.
+open note of kind `work`. Then the sealed texts whose grade is recorded are removed, the notebook
+read again for the purpose (`fetch`, as at the opening) to `$SCRATCH/graph.json`: `tools/continuity.py
+prune --scratch $SCRATCH --board $SCRATCH/speaker/board --graph $SCRATCH/graph.json --sitting
+<this sitting's id> --added $SCRATCH/predictions > $SCRATCH/speaker/prune.txt`, which removes each
+one graded and recorded and prints each left `ungraded:`; those left are named on the page. Last,
+once the line doc is emptied and the last backup run, which takes the removed texts out of the
+backup's copy too, the sitting is taken off the record with `tools/state.py close`, so that the
+next session opens a sitting of its own; a hand-over takes nothing off, and the next session
+resumes the sitting.
 
 The order is: the line doc is read for what would be lost, by the `review` of the last chain,
 whose `owed` file is everything the line doc still holds; what it finds is resolved or carried

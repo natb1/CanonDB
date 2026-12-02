@@ -71,7 +71,7 @@ STATES = ("queued", "claimed", "done", "failed", "waiting")
 QUEUED, CLAIMED, DONE, FAILED, WAITING = STATES
 REASONS = ("refused", "error", "timeout", "superseded", "helper")
 TIMEOUT = "timeout"
-#: the reason a job's files went with the session, which may close a job
+#: the reason a job of a sitting that closed is closed, which may close a job
 #: that no one claimed and which is no measure of how a helper fits its work
 SUPERSEDED = "superseded"
 

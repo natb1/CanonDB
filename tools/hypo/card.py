@@ -204,10 +204,13 @@ def _next(value) -> List[str]:
     for key in ("put_at", "resolved_at"):
         if _present(value, key) and not _time(value[key]):
             out.append("next.%s is not an ISO time with its offset" % key)
-    if _present(value, "resolved_at") and _filled(value.get("prompt")):
-        out.append("next carries resolved_at and a prompt; a resolved action is written "
-                   "clear (card.py clear), its prompt, recommendation, case and line removed, "
-                   "and resolved_at alone is an update of its own")
+    if _present(value, "resolved_at") and _filled(value.get("prompt")) \
+            and _time(value.get("resolved_at")) and not (
+                _time(value.get("put_at"))
+                and _when(value["resolved_at"]) < _when(value["put_at"])):
+        out.append("next carries a prompt and a resolved_at not before its put_at; a resolved "
+                   "action is written clear (card.py clear), every field but put_at, "
+                   "resolved_at and asks removed, and resolved_at alone is an update of its own")
     if _present(value, "deferred"):
         out.extend(_deferred(value["deferred"]))
     if _present(value, "reading"):
@@ -327,8 +330,9 @@ def check(update) -> List[str]:
     return out
 
 
-#: what a resolved action leaves behind it once it is written clear
-CLEARED = ("prompt", "recommendation", "case", "line")
+#: what of a resolved action stays once it is written clear: what the page
+#: reads for an office it carried
+KEPT = ("put_at", "resolved_at", "asks")
 
 
 def _when(value):
@@ -340,8 +344,8 @@ def _when(value):
 
 def clear(current, updated: str):
     """The update that writes a resolved action clear: the deletion marker
-    for each of its prompt, recommendation, case and line that the stored
-    ``ordo/current`` holds, with ``updated``. Returns (update, findings);
+    for each field of the stored ``ordo/current``'s `next` but those KEPT,
+    with ``updated``. Returns (update, findings);
     refuses a document whose `next` is not resolved, that is with no
     `resolved_at` at or after its `put_at`."""
     if isinstance(current, dict) and isinstance(current.get("data"), dict) \
@@ -362,7 +366,7 @@ def clear(current, updated: str):
                       "resolved"]
     if not _time(updated):
         return None, ["updated is not an ISO time with its offset"]
-    gone = {key: {"__delete__": True} for key in CLEARED if key in nxt}
+    gone = {key: {"__delete__": True} for key in sorted(nxt) if key not in KEPT}
     if not gone:
         return None, ["next is already clear"]
     return {"next": gone, "updated": updated}, []

@@ -117,30 +117,63 @@ def whole(b, directory: str) -> str:
     return "\n".join(words)
 
 
+def _others(inhand, directory: str, session, home) -> str:
+    """A record of what other sessions left: each list one kept before a
+    state directory was recorded, where it stands apart from the project's,
+    and each helper it recorded as started and not ended."""
+    words = []
+    for other in [session] + inhand.other_sessions(directory, session):
+        path = inhand.pointer(directory, other)
+        kept = ""
+        if path and os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    kept = fh.read().strip()
+            except OSError:
+                kept = ""
+        if kept and os.path.isfile(kept) and not (
+                home and os.path.realpath(kept) == os.path.realpath(inhand.path_of(home))):
+            words.append("A list session %s kept apart from the project's stands at %s.\n"
+                         % (other, kept))
+        if other == session:
+            continue
+        left = [e for e in inhand.launches(directory, other) if not e.get("ended")]
+        if left:
+            words.append("Helpers session %s recorded as started and not ended: %s.\n"
+                         % (other, ", ".join("%s %s" % (e.get("id"), e.get("kind"))
+                                             for e in left)))
+    return "".join(words)
+
+
 def inhand_words(b, directory: str, session, root=None) -> str:
-    """The project's work in hand, kept in its state directory, and the
-    helpers the hooks recorded as started by this session and not yet ended;
-    where no state directory is recorded, this session's own list kept
-    before in its scratch."""
+    """A record, never an instruction: the project's work in hand, kept in
+    its state directory; the helpers the hooks recorded as started and not
+    yet ended, this session's and the others'; and any list a session kept
+    apart from the project's. Where no state directory is recorded, this
+    session's own list kept before in its scratch."""
     from hypo import inhand, state
-    path = inhand.pointer(directory, session)
-    if not path:
-        return "No session's id was given, so no work in hand can be shown.\n"
-    kept = b.read(path).strip()
+    recorded = state.recorded(root, os.environ) if root else None
     home = state.find(root, os.environ) if root else None
+    if recorded and not home:
+        return ("The state directory recorded for this project, %s, is gone.\n" % recorded
+                + _others(inhand, directory, session, None))
     if home:
         where = inhand.path_of(home)
         try:
             data = inhand.load(home) if os.path.isfile(where) else None
         except inhand.Refused as exc:
             return "The work in hand kept in %s cannot be read: %s\n" % (home, exc)
-        words = inhand.listing(data, where, session, inhand.launches(directory, session))
+        words = inhand.listing(data, where, session,
+                               inhand.launches(directory, session) if session else None,
+                               project=True)
         if data is None:
             words += "No work in hand is kept in %s yet.\n" % home
-        if kept and os.path.isfile(kept) and os.path.realpath(kept) != os.path.realpath(where):
-            words += ("A list this session kept before stands at %s; take it in with "
-                      "tools/inhand.py import %s %s.\n" % (kept, home, kept))
-        return words
+        return words + _others(inhand, directory, session, home)
+    path = inhand.pointer(directory, session)
+    if not path:
+        return ("No session's id was given and no state directory is recorded for this "
+                "project, so no work in hand can be shown.\n")
+    kept = b.read(path).strip()
     data, where = None, ""
     if kept and os.path.isfile(kept):
         try:
@@ -151,8 +184,8 @@ def inhand_words(b, directory: str, session, root=None) -> str:
     if kept and not where:
         words += "Its list was last kept at %s, which is gone.\n" % kept
     elif not kept:
-        words += "The session has kept no list of its own (tools/inhand.py).\n"
-    words += "No state directory is recorded for this project (tools/state.py set).\n"
+        words += "The session has kept no list of its own.\n"
+    words += "No state directory is recorded for this project.\n"
     return words
 
 

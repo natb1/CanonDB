@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""card.py check UPDATE | clear CURRENT --at T — refuse a write of the page's ordo/current that the page would not draw as meant, or print the write that clears a resolved action.
+"""card.py check UPDATE | clear CURRENT --at T: refuse a write of the page's ordo/current that the page would not draw as meant, or print the write that clears a resolved action.
 
     check UPDATE                   read the object about to be written to
                                    ordo/current (a JSON file, `-` for stdin),
@@ -9,9 +9,9 @@
     clear CURRENT --at T           read ordo/current as stored (a JSON file,
                                    as `get` saves it) and print the update
                                    that writes its resolved action clear:
-                                   the deletion marker for each of
-                                   `next.prompt`, `recommendation`, `case`
-                                   and `line` it holds, and `updated` T;
+                                   the deletion marker for each field of
+                                   `next` but `put_at`, `resolved_at` and
+                                   `asks`, and `updated` T;
                                    refuse where `next` has no `resolved_at`
                                    at or after its `put_at`, or is clear
 
@@ -39,8 +39,9 @@ question for the AI's own record that a review shows, that is given on any
 kind but a review, cannot be read with the question's `question.md` beside
 it, was not written by `lead.py record`, is of another text than that file,
 does not say `does not lead`, or whose question is not the prompt word for
-word (white space aside); and a `next` carrying `resolved_at` beside a
-non-empty `prompt`, a resolved card that still shows its action. A
+word (white space aside); and a `next` carrying a non-empty `prompt`
+beside a `resolved_at` not before its `put_at`, a resolved card that still
+shows its action. A
 `next` holding only `resolved_at`, `asks`, `deferred` or deletion markers
 needs no kind or prompt. The deletion marker `{"__delete__": true}` is taken
 wherever a field may be removed. Nothing here reaches the network or writes the page.

@@ -104,8 +104,10 @@ session that added it, `hooks/inhand-log.py` records each helper's launch,
 start and end by the session's id, and `hooks/inhand-precompact.py` puts both into a compaction's
 input, which the session's start prints back. `tools/continuity.py check` checks, by exact
 things only, that a sitting's session could end now and the next resume from durable state alone,
-and `tools/persist.py backup` mirrors the state directory and the sources a config outside the
-repository names into the destination it names.
+and `tools/persist.py backup` mirrors the state directory, the open sitting's scratch and the
+sources a config outside the repository names into the project's own directory of the destination
+it names, never mirroring a source missing or empty, and `restore` copies one back only into a
+directory that is missing.
 
 The readings are projections over the record, computed and stored nowhere: `tools/frontier.py`
 (the frontier, and with `--principal` the questions only the user can answer whose lineage has

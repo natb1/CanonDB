@@ -178,8 +178,7 @@ hand, the timed jobs and the backup's time.
 8. Every time the speaker stamps is read from the clock, never typed.
 9. The speaker writes no code, page or tooling itself, and merges a pull request only on the
    conditions the full rule gives, in the open way. When a build's pull request is merged, in the
-   same round it removes the build's worktree and local branch, fast-forwards the main checkout,
-   writes the line's new state and names the reload owed. It never tells the principal that the
+   same round it does the hygiene the full rule gives, and names the reload owed. It never tells the principal that the
    process will change from now on without starting the mechanism in the same round, a change
    to the skill's text or tools through a pull request, and it says the process has not
    changed until that is merged and loaded; a note in its own memory is not the mechanism.
@@ -213,9 +212,9 @@ the one before; at the end of every round that changed it, its export is sent to
 
 **Continuity** (`opening.md`, `bells.md`, `batch-point.md`). Nothing a sitting needs rests on one
 session's context: a new session resumes from the card, the open lines, the session record and the
-work in hand, in that order. At each batch point, and before a close or a hand-over,
-`tools/persist.py backup` copies `$STATE` and `$SCRATCH`, and every fault `tools/continuity.py
-check` prints goes on the page, none mended silently but those the parts name.
+work in hand, in that order, and says how old the sitting is. At each batch point
+`tools/persist.py backup` copies `$STATE` and `$SCRATCH`, a lost one restored and never made
+again, and every line `tools/continuity.py check` prints goes on the page.
 
 **The page and the board** (`page.md`, `bells.md`, `board.md`). The page changes only by data
 writes with `ArtifactData`, never by republishing; a refusal is read and the document read

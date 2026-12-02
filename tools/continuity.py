@@ -1,40 +1,60 @@
 #!/usr/bin/env python3
-"""continuity.py check [inputs] — the exact checks that a session could end now and a new one resume from durable state alone.
+"""continuity.py check|prune: the exact checks that a session could end now and a new one resume from durable state alone, and the close's removal of graded sealed texts.
 
-    continuity.py check [--state DIR] [--session-record FILE] [--session ID]
-                        [--current FILE] [--lines DIR] [--board DIR]
-                        [--scratch DIR] [--repo DIR] [--fetch] [--prs FILE]
-                        [--seal-age HOURS] [--backup-age HOURS] [--now T]
+    continuity.py check --state DIR --session-record FILE [--session ID]
+                        --current FILE [--office-carried] --lines DIR
+                        --board DIR --scratch DIR [--repo DIR]... [--fetch]
+                        [--prs FILE] [--seal-age HOURS] [--backup-age HOURS]
+                        [--now T]
+    continuity.py prune --scratch DIR --board DIR --graph FILE --sitting ID
+                        [--added DIR]
 
-Each check runs only where its inputs are given, and prints one line per
-fault, `FAULT: …`; a check that could not be made prints `UNCHECKED: …`.
-Where neither is printed it prints `ok`, with the checks made. Exit 0 on
-`ok`, 1 otherwise, 2 on an input that cannot be read.
+`check` makes every check whose input is given, and prints one line per
+fault, `FAULT: …`; a check that could not be made prints `UNCHECKED: …`,
+and a standing state that is no fault `NOTE: …`. An input named and missing,
+empty or unreadable is a fault, never a pass; a named directory that is
+recorded and gone is a fault whose remedy is `persist.py restore`. Where no
+fault and nothing unchecked is printed it prints `ok`, with the checks made,
+after any notes. Exit 0 on `ok`, 1 on a fault or anything unchecked, 2 on
+an argument that is wrong.
 
 - `--state` (`$STATE`) with `--session-record` (the stored `ordo/session`,
-  as `get` saves it): the work in hand newer than its export. `--state`
-  alone: the last backup (`$STATE/LAST-BACKUP`) missing or older than
-  `--backup-age` hours (24 by default).
+  as `get` saves it): the list and the record disagree, by their content
+  and their times; the last backup (`$STATE/LAST-BACKUP`) missing, ahead of
+  the clock, or older than `--backup-age` hours (24 by default).
 - `--session-record` with `--session` (the session's id, by default
-  `$CLAUDE_CODE_SESSION_ID`): each timed job, `bell-check` and
-  `evening-seal`, with no time of making recorded, made by another session,
-  or made more than five days before now.
+  `$CLAUDE_CODE_SESSION_ID`, a fault where neither is given): the timed jobs
+  held by another session; where they are held with a scheduler, either
+  job, `bell-check` and `evening-seal`, with no time of making, one ahead
+  of the clock, made by another session, or made more than five days
+  before now; where the holder recorded no scheduler, a note.
 - `--current` (the stored `ordo/current`): a resolved card whose `next`
-  still carries a prompt.
+  still carries a prompt; with `--office-carried`, said by the speaker
+  where an office the action carried is unresolved, a note.
 - `--board` (`$SCRATCH/speaker/board`) with `--scratch` (`$SCRATCH`): a
-  sealed prediction with no grade job and no answer after `--seal-age`
+  sealed prediction with no grade job done and no answer after `--seal-age`
   hours (24 by default).
 - `--lines` (`$SCRATCH/speaker/lines`): an open or put line whose `pr` is a
   merged pull request.
-- `--repo` (the main checkout of the skill's repository): a worktree or a
-  local branch whose pull request is merged at its tip, and the main
-  checkout behind its upstream (`--fetch` runs `git fetch` first).
+- `--repo`, once for each repository a line of the sitting built in: a
+  worktree or a local branch whose pull request, of the repository and not
+  of a fork, is merged at its tip or after it, the default branch aside;
+  the main checkout with no upstream, behind it, on another branch than
+  the default, or with changes not committed (`--fetch` runs `git fetch`
+  in each first, the one thing written).
 
-The pull requests are read with `gh` in `--repo` (`gh pr list --state
+The pull requests are read with `gh` in each `--repo` (`gh pr list --state
 merged`, and `gh pr view` for a line's `pr` not among them), or from
-`--prs`, a JSON list of objects with `url`, `state`, `headRefName` and
-`headRefOid`, in place of `gh`. `--now` is an ISO 8601 time, the clock by
-default. Nothing is mended and nothing is written.
+`--prs`, a JSON list of objects with `url`, `state`, `headRefName`,
+`headRefOid` and `isCrossRepository`, in place of `gh`, which is then not
+run. `--now` is an ISO 8601 time with its offset, the clock by default.
+
+`prune` removes from `$SCRATCH/sealed/` each of the speaker's sealed texts
+whose grade is recorded (`hypo.continuity.graded`: a failed one whose note
+stands in the notebook's graph, `--graph`, or waits in `--added`; an
+agreeing one graded by a `grade` job done), prints `removed: <path>` for
+each and `ungraded: <path>` for each left, and exits 0; the page names
+those left.
 """
 
 from __future__ import annotations
@@ -48,22 +68,45 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, continuity, inhand, lines, state  # noqa: E402
+from hypo import cli, continuity, inhand, lines, predictions, state  # noqa: E402
 
 cli.quiet_pipe()
 
 
-class Unreadable(Exception):
-    pass
+class Missing(Exception):
+    """A named input that is missing, empty or unreadable."""
 
 
-def _load(path: str):
+def _load(path: str, what: str, empty: bool = False):
     try:
-        return continuity.load_json(path)
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
     except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as exc:
-        raise Unreadable("%s cannot be read: %s" % (path, exc))
+        raise Missing("%s: %s is missing" % (what, path))
+    except OSError as exc:
+        raise Missing("%s: %s cannot be read: %s" % (what, path, exc))
+    if not body.strip():
+        raise Missing("%s: %s is empty" % (what, path))
+    try:
+        got = json.loads(body)
+    except ValueError as exc:
+        raise Missing("%s: %s cannot be read: %s" % (what, path, exc))
+    if not isinstance(got, (dict, list)) or not (got or empty):
+        raise Missing("%s: %s is empty" % (what, path))
+    return got
+
+
+def _dir(path: str, what: str, recorded_as: str = "") -> None:
+    if not os.path.isdir(path):
+        raise Missing("%s: %s is missing%s" % (
+            what, path, "; it is lost: restore it (persist.py restore %s)" % recorded_as
+            if recorded_as else ""))
+    try:
+        names = os.listdir(path)
+    except OSError as exc:
+        raise Missing("%s: %s cannot be read: %s" % (what, path, exc))
+    if not [n for n in names if n != state.MARKER]:
+        raise Missing("%s: %s is empty" % (what, path))
 
 
 def _run(argv, cwd):
@@ -74,36 +117,32 @@ def _run(argv, cwd):
 
 
 class PullRequests:
-    """The pull requests, from `--prs` or from `gh` in the repository."""
+    """The pull requests, from `--prs` or from `gh` in each repository."""
 
-    FIELDS = "url,number,state,headRefName,headRefOid"
+    FIELDS = "url,number,state,headRefName,headRefOid,isCrossRepository"
 
-    def __init__(self, given, repo):
-        self.given, self.repo, self._merged, self.unchecked = given, repo, None, []
+    def __init__(self, given):
+        self.given, self._merged, self.unchecked = given, {}, []
 
-    def merged(self):
-        if self._merged is None:
-            if self.given is not None:
-                self._merged = [p for p in self.given if (p.get("state") or "").upper()
-                                == "MERGED"]
-            else:
-                self._merged = json.loads(_run(["gh", "pr", "list", "--state", "merged",
-                                                "--limit", "200", "--json", self.FIELDS],
-                                               self.repo))
-        return self._merged
+    def merged(self, repo):
+        if self.given is not None:
+            return [p for p in self.given if (p.get("state") or "").upper() == "MERGED"]
+        if repo not in self._merged:
+            self._merged[repo] = json.loads(_run(["gh", "pr", "list", "--state", "merged",
+                                                  "--limit", "1000", "--json", self.FIELDS],
+                                                 repo))
+        return self._merged[repo]
 
     def state_of(self, url):
         if self.given is not None:
             for p in self.given:
                 if p.get("url") == url:
                     return p.get("state")
+            self.unchecked.append("line pull request %s: not among --prs" % url)
             return None
         try:
-            for p in self.merged() if self.repo else []:
-                if p.get("url") == url:
-                    return p.get("state") or "MERGED"
             return json.loads(_run(["gh", "pr", "view", url, "--json", "url,state"],
-                                   self.repo or os.getcwd())).get("state")
+                                   os.getcwd())).get("state")
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
             self.unchecked.append("line pull request %s: %s" % (url, exc))
             return None
@@ -126,12 +165,172 @@ def _repository(repo, prs, fetch):
                           capture_output=True, text=True, timeout=60)
     if done.returncode == 0 and done.stdout.strip().isdigit():
         behind = int(done.stdout.strip())
+    default = None
+    done = subprocess.run(["git", "-C", main, "symbolic-ref", "--short",
+                           "refs/remotes/origin/HEAD"], capture_output=True, text=True,
+                          timeout=60)
+    if done.returncode == 0 and done.stdout.strip():
+        default = done.stdout.strip().split("/", 1)[-1]
+    dirty = bool(_run(["git", "-C", main, "status", "--porcelain"], main).strip())
 
     def contains(tip, oid):
         return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", tip, oid],
                               capture_output=True, timeout=60).returncode == 0
 
-    return continuity.repository(trees, branches, prs.merged(), contains, behind)
+    return continuity.repository(trees, branches, prs.merged(repo), contains, behind,
+                                 default, dirty)
+
+
+def _check(args, now) -> int:
+    faults, notes, unchecked, made = [], [], [], []
+
+    def guarded(name, fn):
+        try:
+            fn()
+            made.append(name)
+        except Missing as exc:
+            faults.append(str(exc))
+
+    record = {}
+
+    def get_record():
+        record.update(continuity.record_of(_load(args.session_record, "session record")))
+    if args.session_record:
+        try:
+            get_record()
+        except Missing as exc:
+            faults.append(str(exc))
+            record = None
+    if args.state:
+        def check_state():
+            _dir(args.state, "state directory", "state")
+            if not os.path.isfile(inhand.path_of(args.state)):
+                raise Missing("work in hand: %s is missing" % inhand.path_of(args.state))
+            try:
+                kept = inhand.load(args.state)
+            except (inhand.Refused, ValueError, OSError) as exc:
+                raise Missing("work in hand: %s cannot be read: %s"
+                              % (inhand.path_of(args.state), exc))
+            if args.session_record and record is not None:
+                faults.extend(continuity.work_in_hand(kept, record))
+            try:
+                with open(os.path.join(args.state, state.LAST_BACKUP), encoding="utf-8") as fh:
+                    stamp = fh.read()
+            except FileNotFoundError:
+                stamp = None
+            faults.extend(continuity.backup(stamp, now, args.backup_age))
+        guarded("work in hand and backup", check_state)
+    if args.session_record and record is not None:
+        got, said = continuity.timed_jobs(record, args.session, now)
+        faults.extend(got)
+        notes.extend(said)
+        made.append("timed jobs")
+    if args.current:
+        def check_card():
+            got, said = continuity.resolved_card(continuity.record_of(
+                _load(args.current, "card")), args.office_carried)
+            faults.extend(got)
+            notes.extend(said)
+        guarded("card", check_card)
+    if args.board or args.scratch:
+        def check_sealed():
+            if not (args.board and args.scratch):
+                raise Missing("sealed predictions: --board and --scratch are named together")
+            _dir(args.scratch, "scratch", "scratch")
+            _dir(args.board, "board")
+            base = os.path.join(args.board, "jobs")
+            jobs = []
+            for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+                if name.endswith(".json"):
+                    jobs.append(_load(os.path.join(base, name), "board job"))
+            files = {}
+            sealed_dir = os.path.join(args.scratch, "sealed")
+            for name in sorted(os.listdir(sealed_dir)) if os.path.isdir(sealed_dir) else []:
+                path = os.path.join(sealed_dir, name)
+                if os.path.isfile(path) and not os.path.islink(path):
+                    files[path] = datetime.datetime.fromtimestamp(os.path.getmtime(path),
+                                                                  datetime.timezone.utc)
+            answers_dir = os.path.join(args.scratch, "answers")
+            answers = os.listdir(answers_dir) if os.path.isdir(answers_dir) else []
+            faults.extend(continuity.sealed(jobs, files, answers, now, args.seal_age))
+        guarded("sealed predictions", check_sealed)
+    given = None
+    if args.prs:
+        try:
+            given = _load(args.prs, "pull requests", empty=True)
+            if not isinstance(given, list):
+                raise Missing("pull requests: %s is not a list" % args.prs)
+        except Missing as exc:
+            faults.append(str(exc))
+            given = []
+    prs = PullRequests(given)
+    if args.lines:
+        def check_lines():
+            _dir(lines.where(args.lines), "lines")
+            found = lines.read(args.lines)
+            bad = [f for f in found.found.faults if "cannot be read" in f]
+            if bad:
+                raise Missing("lines: %s" % "; ".join(bad))
+            faults.extend(continuity.open_lines(found.records.values(), prs.state_of))
+        guarded("open lines", check_lines)
+    for repo in args.repo or []:
+        try:
+            faults.extend(_repository(repo, prs, args.fetch))
+            made.append("repository %s" % repo)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            unchecked.append("repository %s: %s" % (repo, exc))
+    unchecked += prs.unchecked
+    for fault in faults:
+        print("FAULT: %s" % fault)
+    for what in unchecked:
+        print("UNCHECKED: %s" % what)
+    for note in notes:
+        print("NOTE: %s" % note)
+    if faults or unchecked:
+        return 1
+    print("ok: %s" % (", ".join(made) if made else "nothing was given to check"))
+    return 0
+
+
+def _prune(args) -> int:
+    graph = cli.load_graph(args.graph)
+    if graph is None:
+        print("REFUSED: the graph cannot be read", file=sys.stderr)
+        return 1
+    try:
+        found, _ = predictions.gather(graph, args.added)
+    except predictions.Refused as exc:
+        print("REFUSED: %s" % "; ".join(exc.args[0]), file=sys.stderr)
+        return 1
+    if state.opened_at(args.sitting) is None:
+        print("REFUSED: %r is no sitting's id" % args.sitting, file=sys.stderr)
+        return 1
+    try:
+        _dir(args.scratch, "scratch", "scratch")
+    except Missing as exc:
+        print("REFUSED: %s" % exc, file=sys.stderr)
+        return 1
+    base = os.path.join(args.board, "jobs")
+    jobs = []
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if name.endswith(".json"):
+            try:
+                jobs.append(_load(os.path.join(base, name), "board job"))
+            except Missing as exc:
+                print("REFUSED: %s" % exc, file=sys.stderr)
+                return 1
+    sealed_dir = os.path.join(args.scratch, "sealed")
+    files = [os.path.join(sealed_dir, n) for n in
+             (sorted(os.listdir(sealed_dir)) if os.path.isdir(sealed_dir) else [])
+             if os.path.isfile(os.path.join(sealed_dir, n))
+             and not os.path.islink(os.path.join(sealed_dir, n))]
+    done, left = continuity.graded(jobs, files, [p.seal for p in found], args.sitting)
+    for path in done:
+        os.remove(path)
+        print("removed: %s" % path)
+    for path in left:
+        print("ungraded: %s" % path)
+    return 0
 
 
 def main(argv=None) -> int:
@@ -142,90 +341,31 @@ def main(argv=None) -> int:
     p.add_argument("--session-record")
     p.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     p.add_argument("--current")
+    p.add_argument("--office-carried", action="store_true")
     p.add_argument("--lines")
     p.add_argument("--board")
     p.add_argument("--scratch")
-    p.add_argument("--repo")
+    p.add_argument("--repo", action="append")
     p.add_argument("--fetch", action="store_true")
     p.add_argument("--prs")
     p.add_argument("--seal-age", type=float, default=24.0)
     p.add_argument("--backup-age", type=float, default=24.0)
     p.add_argument("--now")
+    p = sub.add_parser("prune")
+    p.add_argument("--scratch", required=True)
+    p.add_argument("--board", required=True)
+    p.add_argument("--graph", required=True)
+    p.add_argument("--sitting", required=True)
+    p.add_argument("--added")
     args = ap.parse_args(argv)
+    if args.mode == "prune":
+        return _prune(args)
     now = continuity.when(args.now) if args.now else \
         datetime.datetime.now(datetime.timezone.utc)
     if now is None:
         print("REFUSED: --now is not an ISO 8601 time with its offset", file=sys.stderr)
         return 2
-    faults, unchecked, made = [], [], []
-    try:
-        record = None
-        if args.session_record:
-            got = _load(args.session_record)
-            record = continuity.record_of(got) if got is not None else None
-        if args.state:
-            kept = inhand.load(args.state) if os.path.isfile(inhand.path_of(args.state)) \
-                else None
-            if args.session_record:
-                faults += continuity.work_in_hand(kept, record)
-                made.append("work in hand")
-            try:
-                with open(os.path.join(args.state, state.LAST_BACKUP), encoding="utf-8") as fh:
-                    stamp = fh.read()
-            except FileNotFoundError:
-                stamp = None
-            faults += continuity.backup(stamp, now, args.backup_age)
-            made.append("backup")
-        if args.session_record:
-            faults += continuity.timed_jobs(record, args.session, now)
-            made.append("timed jobs")
-        if args.current:
-            got = _load(args.current)
-            faults += continuity.resolved_card(continuity.record_of(got))
-            made.append("card")
-        if args.board and args.scratch:
-            base = os.path.join(args.board, "jobs")
-            jobs = []
-            for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
-                if name.endswith(".json"):
-                    jobs.append(_load(os.path.join(base, name)))
-            files = {}
-            sealed_dir = os.path.join(args.scratch, "sealed")
-            for name in sorted(os.listdir(sealed_dir)) if os.path.isdir(sealed_dir) else []:
-                path = os.path.join(sealed_dir, name)
-                if os.path.isfile(path):
-                    files[path] = datetime.datetime.fromtimestamp(os.path.getmtime(path),
-                                                                  datetime.timezone.utc)
-            answers_dir = os.path.join(args.scratch, "answers")
-            answers = os.listdir(answers_dir) if os.path.isdir(answers_dir) else []
-            faults += continuity.sealed(jobs, files, answers, now, args.seal_age)
-            made.append("sealed predictions")
-        given = _load(args.prs) if args.prs else None
-        if args.prs and not isinstance(given, list):
-            raise Unreadable("%s is not a list of pull requests" % args.prs)
-        prs = PullRequests(given, args.repo)
-        if args.lines:
-            found = lines.read(args.lines)
-            faults += continuity.open_lines(found.records.values(), prs.state_of)
-            made.append("open lines")
-        if args.repo:
-            try:
-                faults += _repository(args.repo, prs, args.fetch)
-                made.append("repository")
-            except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-                unchecked.append("repository: %s" % exc)
-        unchecked += prs.unchecked
-    except (Unreadable, inhand.Refused) as exc:
-        print("REFUSED: %s" % exc, file=sys.stderr)
-        return 2
-    for fault in faults:
-        print("FAULT: %s" % fault)
-    for what in unchecked:
-        print("UNCHECKED: %s" % what)
-    if faults or unchecked:
-        return 1
-    print("ok: %s" % (", ".join(made) if made else "nothing was given to check"))
-    return 0
+    return _check(args, now)
 
 
 if __name__ == "__main__":

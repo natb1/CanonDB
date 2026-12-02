@@ -152,5 +152,10 @@ What this entry point says now that reverses what it said before:
   copied by the backup, where before a sitting was any one session and its `$SCRATCH` went with
   it; ground rule 9's private places gain the backup's destination.
 - A resolved action is written clear once no office it carried is unresolved and nothing is put,
-  and a write carrying `resolved_at` beside a prompt is refused, where before a resolved action
-  stayed on the card, drawn as resolved, until the next action replaced it.
+  and a write carrying a prompt beside a `resolved_at` not before its `put_at` is refused, where
+  before a resolved action stayed on the card, drawn as resolved, until the next action replaced it.
+- One session at a time holds the sitting's timed jobs, the record naming it, and a job of a
+  session that no longer holds them does nothing; a session with no scheduler tool says so and the
+  jobs are not kept, where before every session made its own.
+- At the close each sealed text whose grade is recorded is removed from `$SCRATCH`, where before
+  every sealed text went with the session.
