@@ -43,12 +43,13 @@ list in the page's store, `{"op": "set", "collection": "ordo", "doc_id":
 scheduler, comments_read}}`; with `--out OUT` it writes instead the
 document to `OUT/session.json` and the batch naming it by `file_path` to
 `OUT/batch.json`, for `ArtifactData` to send as written, and prints the
-batch's path. `seed` reads such a document back (as `get` saves it) into a
-list that did not change after it was written, and refuses one that did.
+batch's path. `seed` reads such a document back (as `get` saves it) where
+it is the newer, the list becoming the record's, and refuses where the list
+changed after the record was written.
 `job` records one of the sitting's timed jobs, `bell-check` or
 `evening-seal`, made at `--made` (the clock by default, never ahead of it)
-by this session, which then holds them, or with `--gone` no longer
-standing; `hold` makes this session the holder and drops the record of the
+by this session, which then holds them (refused while another holds
+them), or with `--gone` no longer standing; `hold` makes this session the holder and drops the record of the
 jobs another made, so that each of those, reading `holds`, does nothing.
 `import` takes OLD, a list kept before at `<a sitting's
 scratch>/speaker/inhand.json` (or that directory), into DIR, each entry with
@@ -179,10 +180,13 @@ def main(argv=None) -> int:
             data = inhand.load(args.dir)
             if args.mode == "list":
                 where, _ = _brief_dir()
-                sys.stdout.write(inhand.listing(data, inhand.path_of(args.dir),
-                                                args.session or "",
-                                                inhand.launches(where, args.session) if where
-                                                else None))
+                root = brief.project_root(os.getcwd(), os.environ)
+                home = state.recorded(root, os.environ) if root else None
+                sys.stdout.write(inhand.listing(
+                    data, inhand.path_of(args.dir), args.session or "",
+                    inhand.launches(where, args.session) if where else None,
+                    project=bool(home) and os.path.realpath(home)
+                    == os.path.realpath(args.dir)))
                 return 0
             if args.mode == "holds":
                 if inhand.holds(data, args.session):

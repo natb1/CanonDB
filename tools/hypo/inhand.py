@@ -164,6 +164,7 @@ def job(data, name: str, made_at: Optional[str], session=None) -> None:
     _not_ahead(made_at, "the time of making")
     if not session:
         raise Refused("the session's id is not known (--session)")
+    _held_by_another(data, session)
     data["jobs"][name] = {"made_at": made_at, "session": session}
     data["holder"], data["scheduler"] = session, True
 
@@ -173,9 +174,17 @@ def no_scheduler(data, session, at: str) -> None:
     scheduler, so that the timed jobs are not kept."""
     if not session:
         raise Refused("the session's id is not known (--session)")
+    _held_by_another(data, session)
     data["holder"], data["scheduler"] = session, False
     data["scheduler_at"] = at
     data["jobs"] = {}
+
+
+def _held_by_another(data, session) -> None:
+    holder = data.get("holder")
+    if holder and holder != session:
+        raise Refused("the timed jobs are held by session %s; take them first "
+                      "(inhand.py hold)" % holder)
 
 
 def hold(data, session) -> None:
@@ -512,51 +521,67 @@ def stored(doc) -> dict:
 
 
 def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
-    """Take a stored `ordo/session` back into a list that holds less: each
-    of its entries not already listed, by its words, added under its own id
-    where that id is free, with the session that added it. Refused where
-    the list changed after the record was written (its `changed` is later
-    than the record's `at`): then the list is the newer, and it is the
-    record that is written again. Its timed jobs, their holder and the time
-    the comments were read are taken only where the list records none.
-    Returns the ids added."""
+    """Take a stored `ordo/session` back where it is the newer: its `at`
+    not before the list's `changed` (or the list never changed). The list
+    then becomes the record's: its entries, each under its own id where it
+    has one and with the session that added it, the record's words for the
+    rest, and what the record carries of the timed jobs, their holder and
+    the comments read. Refused where the list changed after the record was
+    written: then the list is the newer, and it is the record that is
+    written again. Returns the ids the list did not hold before."""
     doc = stored(stored_doc)
     mine, theirs = when(data.get("changed")), when(doc.get("at"))
-    if mine is not None and (theirs is None or mine > theirs):
+    if theirs is None:
+        raise Refused("the record holds no time it was written at")
+    if mine is not None and mine > theirs:
         raise Refused("the list changed at %s, after the record was written at %s: the list "
                       "is the newer; export it again" % (data.get("changed"), doc.get("at")))
-    added: List[str] = []
-    used = {e.get("id") for kind in KINDS for e in data[kind]}
+    before = {e.get("id") for kind in KINDS for e in data[kind]}
+    fresh = {kind: [] for kind in KINDS}
+    used = set()
+    loose = []
     for kind in KINDS:
-        have = {e.get("text") for e in data[kind]}
         for item in doc.get(kind) or []:
             words = item.get("text") if isinstance(item, dict) else item
-            who = item.get("session") if isinstance(item, dict) else None
-            if not (isinstance(words, str) and words.strip()) \
-                    or " ".join(words.split()) in have:
+            if not (isinstance(words, str) and words.strip()):
                 continue
             eid = item.get("id") if isinstance(item, dict) else None
+            who = item.get("session") if isinstance(item, dict) else None
+            entry = {"text": _one_line(words),
+                     "at": item.get("at") if isinstance(item, dict) and item.get("at") else at}
+            if who or session:
+                entry["session"] = who or session
             if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid not in used \
                     and eid[0] == KINDS[kind]:
-                entry = {"id": eid, "text": _one_line(words),
-                         "at": item.get("at") if isinstance(item, dict) and item.get("at")
-                         else at}
-                if who or session:
-                    entry["session"] = who or session
-                data[kind].append(entry)
+                entry["id"] = eid
+                used.add(eid)
                 data["next"] = max(data["next"], int(eid[1:]) + 1)
-                added.append(eid)
+                fresh[kind].append(entry)
             else:
-                added.append(add(data, words, at, schedule=(kind == "schedule"),
-                                 session=who or session))
-            used.add(added[-1])
-    if not data["jobs"] and not data.get("holder"):
-        for name, made in (doc.get("jobs") or {}).items():
-            if name in JOBS and isinstance(made, dict):
-                data["jobs"][name] = made
-        for key in CARRIED:
-            if doc.get(key) is not None and data.get(key) is None:
-                data[key] = doc[key]
-    elif data.get("comments_read") is None and doc.get("comments_read") is not None:
-        data["comments_read"] = doc["comments_read"]
-    return added
+                loose.append((kind, entry))
+    for kind, entry in loose:
+        same = [e for e in data[kind] if e.get("text") == entry["text"]
+                and e.get("id") not in used]
+        if same:
+            entry["id"] = same[0]["id"]
+            entry["at"] = same[0].get("at", entry["at"])
+            used.add(entry["id"])
+            fresh[kind].append(entry)
+            continue
+        while "%s%d" % (KINDS[kind], data["next"]) in used:
+            data["next"] += 1
+        entry["id"] = "%s%d" % (KINDS[kind], data["next"])
+        data["next"] += 1
+        used.add(entry["id"])
+        fresh[kind].append(entry)
+    for kind in KINDS:
+        data[kind] = [{k: e[k] for k in ("id", "text", "at", "session") if k in e}
+                      for e in fresh[kind]]
+    jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
+    data["jobs"] = {n: m for n, m in jobs.items() if n in JOBS and isinstance(m, dict)}
+    for key in CARRIED:
+        if doc.get(key) is not None:
+            data[key] = doc[key]
+        else:
+            data.pop(key, None)
+    return [e["id"] for kind in KINDS for e in data[kind] if e["id"] not in before]

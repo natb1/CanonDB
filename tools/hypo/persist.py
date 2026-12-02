@@ -16,7 +16,11 @@ to one destination never touch each other's copies: `$STATE` is mirrored to
 `<destination>/<project>/state`, the open sitting's `$SCRATCH` to
 `<destination>/<project>/sittings/<the sitting's id>`, and each other source
 to `<destination>/<project>/<its name>`, its name being the last part of its
-path where none is given.
+path where none is given. Each copy's time is written beside it, `<the
+copy>.at`, and the project's record, its entry of the state config and the
+backup's config, to `<destination>/<project>/record.json`, so that a new
+home takes them back (`hypo.state.adopt_record`). Nothing outside the
+project's own directory, and no other sitting's copy, is ever removed.
 
 A mirror is what `rsync -a --delete --chmod=D700,F600` would leave: every
 directory and regular file of the source, the files' times kept, nothing
@@ -30,9 +34,13 @@ aside), is never mirrored: it is skipped, the others are mirrored, and the
 run fails saying so, with no time written. `$STATE` and a sitting's scratch
 carry a marker their tool writes (`hypo.state.MARKER`); one without its
 marker was made again by something else after a loss, and is refused the
-same way, so that a remade directory never empties the copy of the lost
-one. `restore` copies a copy back into a directory that is missing, never
-over one that stands.
+same way, and so is one whose marker's identity is not its copy's, so that a
+remade directory never empties the copy of the lost one; so is a source a
+restore is filling, and one whose mirror would remove from its copy more
+than REMOVE_FLOOR files and more than half of those it holds. `restore`
+copies a copy back into a directory that is missing, never over one that
+stands, by a temporary sibling renamed into place once whole, and writes
+into it RESTORED, the copy's time and the restore's.
 
 Where `require_mount` is given, the backup is refused unless it is a mount
 point and the destination's parent is it or under it, so that nothing is
@@ -55,13 +63,24 @@ import shutil
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
-from . import brief, state as state_mod
+from . import atomic, brief, state as state_mod
 
 CONFIG = "persist.json"
 STATE_NAME = "state"
 SITTINGS = "sittings"
 LAST_BACKUP = "LAST-BACKUP"
-RESERVED = (LAST_BACKUP, SITTINGS)
+#: the project's record in its copy: the state config's entry for the
+#: project, and the backup's config, so that a new home can take them back
+RECORD = "record.json"
+#: the file a restore writes into what it restored: the time of the copy
+#: and the time of the restore
+RESTORED = "RESTORED"
+#: a copy's time is written beside it, `<the copy>.at`
+AT = ".at"
+RESERVED = (LAST_BACKUP, SITTINGS, RECORD)
+#: a run never removes from one copy more files than this, nor more than
+#: half of those it holds, without failing
+REMOVE_FLOOR = 3
 
 
 class Refused(ValueError):
@@ -165,7 +184,8 @@ def plan(config: dict, state_dir: str, project: str, sitting: Optional[dict] = N
         if not isinstance(path, str) or not os.path.isabs(path):
             raise Refused("a source %r is not an absolute path" % (item,))
         name = name or os.path.basename(os.path.normpath(path))
-        if not name or name in (".", "..", STATE_NAME) or os.sep in name or name in RESERVED:
+        if not name or name in (".", "..", STATE_NAME) or os.sep in name or name in RESERVED \
+                or name.endswith(AT) or name.startswith("."):
             raise Refused("a source's name %r cannot stand in the destination" % name)
         pairs.append((name, path, None))
     seen: Dict[str, str] = {}
@@ -183,6 +203,9 @@ def plan(config: dict, state_dir: str, project: str, sitting: Optional[dict] = N
 def unfit(path: str, kind: Optional[str]) -> Optional[str]:
     """Why the source ``path`` is not mirrored: missing, not a directory,
     without its marker, or empty; None where it is mirrored."""
+    if os.path.lexists(restoring(path)):
+        return "a restore into %s is under way or was cut off (%s stands): restore it " \
+               "again before any backup" % (path, restoring(path))
     if os.path.islink(path) or not os.path.isdir(path):
         return "the source %s is missing or not a directory: it is lost; restore it " \
                "(tools/persist.py restore)" % path
@@ -197,6 +220,40 @@ def unfit(path: str, kind: Optional[str]) -> Optional[str]:
             if name != state_mod.MARKER and not os.path.islink(full) and os.path.isfile(full):
                 return None
     return "the source %s is empty: an empty source is never mirrored" % path
+
+
+def restoring(target: str) -> str:
+    """The temporary sibling a restore into ``target`` fills before it is
+    renamed into place."""
+    target = os.path.abspath(target)
+    return os.path.join(os.path.dirname(target), ".%s.restoring" % os.path.basename(target))
+
+
+def _files(root: str) -> set:
+    """Every regular file under ``root``, by its path relative to it,
+    symbolic links neither followed nor counted."""
+    out = set()
+    for here, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+        for name in files:
+            full = os.path.join(here, name)
+            if not os.path.islink(full) and os.path.isfile(full):
+                out.add(os.path.relpath(full, root))
+    return out
+
+
+def too_many_removed(src: str, copy: str) -> Optional[str]:
+    """Why mirroring ``src`` over ``copy`` would remove too much: more than
+    REMOVE_FLOOR files and more than half of the copy's."""
+    if not os.path.isdir(copy):
+        return None
+    held = _files(copy)
+    gone = held - _files(src)
+    if len(gone) > REMOVE_FLOOR and len(gone) * 2 > len(held):
+        return ("mirroring %s would remove %d of the %d files of its copy %s, more than "
+                "half: a source that lost so much is not mirrored; restore it, or remove "
+                "the copy's files by hand" % (src, len(gone), len(held), copy))
+    return None
 
 
 def _private_dir(path: str) -> None:
@@ -273,10 +330,13 @@ def _private_dest(dest: str) -> None:
 
 
 def backup(config: dict, state_dir: str, at: str, project: str,
-           sitting: Optional[dict] = None) -> Tuple[List[str], List[str]]:
+           sitting: Optional[dict] = None, record: Optional[dict] = None
+           ) -> Tuple[List[str], List[str]]:
     """Mirror every source fit to be mirrored; write LAST-BACKUP only where
-    every one was. Returns a line a source mirrored, and a line a source
-    skipped (the run then fails)."""
+    every one was. ``record`` is the project's entry of the state config,
+    kept beside the copies with the backup's config, again only where
+    every source was mirrored. Returns a line a
+    source mirrored, and a line a source skipped (the run then fails)."""
     base, pairs = plan(config, state_dir, project, sitting)
     dest = os.path.dirname(base)
     if not os.path.isdir(dest):
@@ -285,25 +345,69 @@ def backup(config: dict, state_dir: str, at: str, project: str,
     _private_dir(base)
     said, skipped = [], []
     for name, src, kind in pairs:
+        target = os.path.join(base, name)
         why = unfit(src, kind)
+        if not why and kind and os.path.isdir(target):
+            theirs, mine = state_mod.identity(target), state_mod.identity(src)
+            if theirs and theirs != mine:
+                why = ("the copy %s is of another directory than %s (their markers differ): "
+                       "the directory was made again after a loss; restore it from the copy "
+                       "(tools/persist.py restore) after moving it aside" % (target, src))
+        if not why:
+            why = too_many_removed(src, target)
         if why:
             skipped.append("%s: skipped: %s" % (name, why))
             continue
-        target = os.path.join(base, name)
         _private_dir(os.path.dirname(target))
         c = mirror(src, target)
+        stamp(target + AT, at)
         said.append("%s: %d copied, %d unchanged, %d removed%s" % (
             name, c["copied"], c["kept"], c["removed"],
             ", %d link(s) or special file(s) not copied" % c["links"] if c["links"] else ""))
+    if not skipped and record is not None:
+        atomic.write_json(os.path.join(base, RECORD),
+                          {"key": record.get("key"), "state": state_dir,
+                           "sitting": sitting, "persist": config, "at": at})
     if not skipped:
         stamp(os.path.join(base, LAST_BACKUP), at)
         stamp(os.path.join(state_dir, LAST_BACKUP), at)
     return said, skipped
 
 
-def restore(config: dict, project: str, name: str, target: str) -> Dict[str, int]:
+def copy_time(config: dict, project: str, name: str) -> Optional[str]:
+    """The time the copy `<destination>/<project>/<name>` was made, or None."""
+    try:
+        with open(os.path.join(destination(config), project, name) + AT,
+                  encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
+
+
+def read_record(dest: str, project: str) -> dict:
+    """The project's record as the backup kept it at ``dest``."""
+    path = os.path.join(dest, project, RECORD)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except FileNotFoundError:
+        raise Refused("no record of the project stands at %s" % path)
+    except (OSError, ValueError) as exc:
+        raise Refused("%s cannot be read: %s" % (path, exc))
+    if not isinstance(got, dict):
+        raise Refused("%s is not an object" % path)
+    return got
+
+
+def restore(config: dict, project: str, name: str, target: str, now: str
+            ) -> Tuple[Dict[str, int], Optional[str]]:
     """Copy `<destination>/<project>/<name>` back into ``target``, which
-    must be missing: a restore never writes over a directory that stands."""
+    must be missing: a restore never writes over a directory that stands.
+    It fills a temporary sibling (`restoring`) and renames it into place
+    only once whole, so that one cut off leaves nothing at ``target``; a
+    temporary left by one cut off is removed first. It writes RESTORED in
+    what it restored, `<the copy's time> <now>`. Returns the counts and the
+    copy's time."""
     base = os.path.join(destination(config), project)
     source = os.path.join(base, name)
     if os.path.islink(source) or not os.path.isdir(source):
@@ -314,8 +418,26 @@ def restore(config: dict, project: str, name: str, target: str) -> Dict[str, int
                       "never over one" % target)
     parent = os.path.dirname(os.path.abspath(target))
     if not os.path.isdir(parent):
-        raise Refused("the parent %s of the directory to restore is missing" % parent)
-    return mirror(source, target)
+        os.makedirs(parent, mode=0o700)
+    tmp = restoring(target)
+    if os.path.lexists(tmp):
+        if os.path.isdir(tmp) and not os.path.islink(tmp):
+            shutil.rmtree(tmp)
+        else:
+            os.remove(tmp)
+    at = copy_time(config, project, name)
+    try:
+        counts = mirror(source, tmp)
+        with open(os.path.join(tmp, RESTORED), "w", encoding="utf-8") as fh:
+            fh.write("%s %s\n" % (at or "-", now))
+        os.chmod(os.path.join(tmp, RESTORED), 0o600)
+        if at and name == STATE_NAME:
+            stamp(os.path.join(tmp, LAST_BACKUP), at)
+        os.rename(tmp, target)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return counts, at
 
 
 def load(path: str) -> dict:

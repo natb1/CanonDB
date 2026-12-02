@@ -66,7 +66,8 @@ then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, which 
 the open sitting's `$SCRATCH` and the sources its config names (`<config home>/principal/persist.json`, `{"destination",
 "sources", "require_mount"}`, outside every repository) into the project's own directory of the
 destination, and writes the time to `$STATE/LAST-BACKUP`; a refusal, a mount required and absent
-among them, and a source skipped as missing or empty, are said on the page. A source skipped is
+among them, and a source skipped, as missing or empty, made again after a loss, under a restore,
+or one whose mirror would remove more than half of its copy, are said on the page. A source skipped is
 never mended by running the backup again: where `$STATE` or `$SCRATCH` is lost, it is restored
 first (`tools/persist.py restore`, `opening.md`).
 Then `ordo/current` and `ordo/session` are read with a `get`, `out_dir` set to `$SCRATCH/speaker`,
@@ -78,16 +79,18 @@ taken from its environment, with `--office-carried` added where an office the re
 carried is unresolved (`page.md`), and `--repo <a main checkout> --fetch` added once for each
 repository a line of this sitting built in, where its main checkout stands on this machine. It
 checks exact things only, and prints one `FAULT:` line for each: an input missing, empty or
-unreadable; `$STATE` or `$SCRATCH` lost; the work in hand and its export differing; a worktree or
+unreadable; `$STATE` or `$SCRATCH` lost, or made again without its marker; the work in hand and
+its export differing, the newer named; a worktree or
 a local branch whose pull request is merged, and a main checkout with no upstream, behind it, on
 another branch or holding changes; a sealed prediction with no grade and no answer after a day;
 an open line whose `pr` is merged; the timed jobs held by another session, or one made more than
 five days before, by another session, or not recorded; the last backup missing or more than a day
 old; and a resolved card that still carries a prompt. An `UNCHECKED:` line is a check it could
 not make, and a `NOTE:` line a standing state that is no fault: a session with no scheduler, a
-card held by a carried office. The speaker reads what it printed whole and puts every line of it
+card held by a carried office, a directory restored from a copy of the time it names. The speaker reads what it printed whole and puts every line of it
 on the page, in the action context, and mends none silently, save what this skill gives it to
-mend itself: the export sent again, the timed jobs taken and made again (`opening.md`), a resolved
+mend itself: the export sent again where the list is the newer, the list seeded from the record
+where the record is (`opening.md`), the timed jobs taken and made again (`opening.md`), a resolved
 card written clear (`page.md`), and the worktree, branch and checkout of a build this sitting
 made, by rule 9 of the round; a worktree or branch it did not make, a main checkout on another
 branch or holding changes, and a lost directory with no copy are put to the principal. Each
@@ -110,8 +113,10 @@ back by `release` (step 1) and failed the same way; what it was for, if still ow
 open note of kind `work`. Then the sealed texts whose grade is recorded are removed, the notebook
 read again for the purpose (`fetch`, as at the opening) to `$SCRATCH/graph.json`: `tools/continuity.py
 prune --scratch $SCRATCH --board $SCRATCH/speaker/board --graph $SCRATCH/graph.json --sitting
-<this sitting's id> --added $SCRATCH/predictions > $SCRATCH/speaker/prune.txt`, which removes each
-one graded and recorded and prints each left `ungraded:`; those left are named on the page. Last,
+<this sitting's id> > $SCRATCH/speaker/prune.txt`, which removes each one, the speaker's own and
+each clean reader's sealed reply, whose grade is recorded: an agreeing one once its grade is done,
+a failed one only once its note stands on the notebook, never on a note still waiting in
+`$SCRATCH/predictions/`; it prints each left `ungraded:`, and those left are named on the page. Last,
 once the line doc is emptied and the last backup run, which takes the removed texts out of the
 backup's copy too, the sitting is taken off the record with `tools/state.py close`, so that the
 next session opens a sitting of its own; a hand-over takes nothing off, and the next session

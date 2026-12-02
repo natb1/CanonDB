@@ -7,7 +7,6 @@
                         [--prs FILE] [--seal-age HOURS] [--backup-age HOURS]
                         [--now T]
     continuity.py prune --scratch DIR --board DIR --graph FILE --sitting ID
-                        [--added DIR]
 
 `check` makes every check whose input is given, and prints one line per
 fault, `FAULT: …`; a check that could not be made prints `UNCHECKED: …`,
@@ -20,7 +19,10 @@ an argument that is wrong.
 
 - `--state` (`$STATE`) with `--session-record` (the stored `ordo/session`,
   as `get` saves it): the list and the record disagree, by their content
-  and their times; the last backup (`$STATE/LAST-BACKUP`) missing, ahead of
+  and their times, the newer named and its remedy given: the record sent
+  again where the list is newer, the list seeded from the record where the
+  record is; a `$STATE` or `$SCRATCH` with no marker of its tool; a note
+  while one restored stands unchanged since, with the time of its copy; the last backup (`$STATE/LAST-BACKUP`) missing, ahead of
   the clock, or older than `--backup-age` hours (24 by default).
 - `--session-record` with `--session` (the session's id, by default
   `$CLAUDE_CODE_SESSION_ID`, a fault where neither is given): the timed jobs
@@ -49,12 +51,15 @@ merged`, and `gh pr view` for a line's `pr` not among them), or from
 `headRefOid` and `isCrossRepository`, in place of `gh`, which is then not
 run. `--now` is an ISO 8601 time with its offset, the clock by default.
 
-`prune` removes from `$SCRATCH/sealed/` each of the speaker's sealed texts
-whose grade is recorded (`hypo.continuity.graded`: a failed one whose note
-stands in the notebook's graph, `--graph`, or waits in `--added`; an
-agreeing one graded by a `grade` job done), prints `removed: <path>` for
-each and `ungraded: <path>` for each left, and exits 0; the page names
-those left.
+`prune` removes each sealed text in `$SCRATCH` whose grade is recorded, the
+speaker's own in `$SCRATCH/sealed/` and each clean reader's, a `seal` job's
+reply (`hypo.continuity.graded`): a failed one only once its divergence
+note stands in the notebook's graph, `--graph`, never on a note still
+waiting in the scratch; an agreeing one once a `grade` job done gives
+`agrees` or `silent` by the leading words of the grader's reply. It prints
+`removed: <path>` for each and `ungraded: <path>` for each left, never
+follows a symbolic link nor removes anything outside `$SCRATCH`, and exits
+0; the page names those left.
 """
 
 from __future__ import annotations
@@ -65,6 +70,7 @@ import json
 import os
 import subprocess
 import sys
+from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -101,12 +107,25 @@ def _dir(path: str, what: str, recorded_as: str = "") -> None:
         raise Missing("%s: %s is missing%s" % (
             what, path, "; it is lost: restore it (persist.py restore %s)" % recorded_as
             if recorded_as else ""))
+    kind = {"state": state.STATE_KIND, "scratch": state.SITTING_KIND}.get(recorded_as)
+    if kind and not state.marked(path, kind):
+        raise Missing("%s: %s carries no marker of its tool: it was made again after a loss; "
+                      "move it aside and restore it (persist.py restore %s)"
+                      % (what, path, recorded_as))
     try:
         names = os.listdir(path)
     except OSError as exc:
         raise Missing("%s: %s cannot be read: %s" % (what, path, exc))
     if not [n for n in names if n != state.MARKER]:
         raise Missing("%s: %s is empty" % (what, path))
+
+
+def _words(path: str) -> Optional[str]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
 
 
 def _run(argv, cwd):
@@ -218,6 +237,8 @@ def _check(args, now) -> int:
                     stamp = fh.read()
             except FileNotFoundError:
                 stamp = None
+            notes.extend(continuity.restored(_words(os.path.join(args.state, "RESTORED")),
+                                             kept, "state", now, args.backup_age))
             faults.extend(continuity.backup(stamp, now, args.backup_age))
         guarded("work in hand and backup", check_state)
     if args.session_record and record is not None:
@@ -238,6 +259,8 @@ def _check(args, now) -> int:
                 raise Missing("sealed predictions: --board and --scratch are named together")
             _dir(args.scratch, "scratch", "scratch")
             _dir(args.board, "board")
+            notes.extend(continuity.restored(_words(os.path.join(args.scratch, "RESTORED")),
+                                             None, "scratch", now, args.backup_age))
             base = os.path.join(args.board, "jobs")
             jobs = []
             for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
@@ -298,7 +321,7 @@ def _prune(args) -> int:
         print("REFUSED: the graph cannot be read", file=sys.stderr)
         return 1
     try:
-        found, _ = predictions.gather(graph, args.added)
+        found, _ = predictions.gather(graph)
     except predictions.Refused as exc:
         print("REFUSED: %s" % "; ".join(exc.args[0]), file=sys.stderr)
         return 1
@@ -307,6 +330,7 @@ def _prune(args) -> int:
         return 1
     try:
         _dir(args.scratch, "scratch", "scratch")
+        _dir(args.board, "board")
     except Missing as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1
@@ -321,15 +345,21 @@ def _prune(args) -> int:
                 return 1
     sealed_dir = os.path.join(args.scratch, "sealed")
     files = [os.path.join(sealed_dir, n) for n in
-             (sorted(os.listdir(sealed_dir)) if os.path.isdir(sealed_dir) else [])
-             if os.path.isfile(os.path.join(sealed_dir, n))
-             and not os.path.islink(os.path.join(sealed_dir, n))]
+             (sorted(os.listdir(sealed_dir)) if os.path.isdir(sealed_dir) else [])]
     done, left = continuity.graded(jobs, files, [p.seal for p in found], args.sitting)
+    root = os.path.realpath(args.scratch)
+
+    def removable(path):
+        real = os.path.realpath(os.path.dirname(path))
+        return (real == root or real.startswith(root + os.sep)) \
+            and not os.path.islink(path) and os.path.isfile(path)
     for path in done:
-        os.remove(path)
-        print("removed: %s" % path)
+        if removable(path):
+            os.remove(path)
+            print("removed: %s" % path)
     for path in left:
-        print("ungraded: %s" % path)
+        if removable(path):
+            print("ungraded: %s" % path)
     return 0
 
 
@@ -356,7 +386,6 @@ def main(argv=None) -> int:
     p.add_argument("--board", required=True)
     p.add_argument("--graph", required=True)
     p.add_argument("--sitting", required=True)
-    p.add_argument("--added")
     args = ap.parse_args(argv)
     if args.mode == "prune":
         return _prune(args)

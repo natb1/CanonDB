@@ -14,7 +14,7 @@ import threading
 import unittest
 from unittest import mock
 
-from hypo import card, continuity, lines
+from hypo import card, continuity, lines, state
 from support import fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,7 +81,7 @@ class StateTest(Base):
                          os.path.realpath(self.state))
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
         with open(os.path.join(self.state, ".principal-dir")) as fh:
-            self.assertEqual(fh.read(), "state\n")
+            self.assertRegex(fh.read(), r"^state [0-9a-f]{32}\n$")
         config = os.path.join(self.env["HOME"], ".claude", "principal", "state.json")
         with open(config) as fh:
             self.assertEqual(json.load(fh), {"projects": {KEY: os.path.realpath(self.state)},
@@ -135,6 +135,27 @@ class StateTest(Base):
                          "--session", "a", code=1).stderr
         self.assertIn("restore it", said)
         self.assertFalse(os.path.exists(self.state))
+
+    def test_set_refuses_a_recorded_directory_that_is_gone(self):
+        self.tool("state.py", "set", self.state)
+        shutil.rmtree(self.state)
+        self.assertIn("restore it", self.tool("state.py", "set", self.state, code=1).stderr)
+        self.assertFalse(os.path.exists(self.state))
+        said = self.hook("brief-session.py", {"hook_event_name": "SessionStart",
+                                              "source": "startup", "session_id": "s"},
+                         "inhand")
+        self.assertIn("The state directory recorded for this project, %s, is gone."
+                      % os.path.realpath(self.state), said)
+
+    def test_a_scratch_made_again_without_its_marker_is_refused(self):
+        scratch = self.scratch()
+        self.tool("state.py", "open", "s203001020304", scratch)
+        os.remove(os.path.join(scratch, ".principal-dir"))
+        self.assertIn("move it aside and restore it",
+                      self.tool("state.py", "scratch", code=1).stderr)
+        self.tool("state.py", "close")
+        self.tool("state.py", "open", "s209901020304", self.scratch("j9"))
+        self.assertIn("ahead of the clock", self.tool("state.py", "scratch").stdout)
 
     def test_the_open_sitting_s_scratch_is_recorded_and_found_again(self):
         self.tool("state.py", "scratch", code=1)
@@ -332,6 +353,19 @@ class InhandStateTest(Base):
         self.assertIs(self.kept()["scheduler"], False)
         self.tool("inhand.py", "hold", self.state, code=1)
 
+    def test_no_session_takes_the_hold_but_by_hold(self):
+        self.tool("inhand.py", "holds", self.state, code=1)
+        self.assertIn("held by session -",
+                      self.tool("inhand.py", "holds", self.state, "--session", "",
+                                code=1).stdout)
+        self.tool("inhand.py", "hold", self.state, "--session", "sess-a")
+        for args in (("job", self.state, "bell-check"), ("timed", self.state,
+                                                         "--no-scheduler")):
+            self.assertIn("held by session sess-a",
+                          self.tool("inhand.py", *args, "--session", "sess-b",
+                                    code=1).stderr)
+        self.assertEqual(self.kept()["holder"], "sess-a")
+
     def test_an_old_session_s_list_is_imported_once_and_the_hook_only_records_it(self):
         old = os.path.join(self.tmp, "scratch", "speaker")
         self.tool("inhand.py", "add", old, "awaiting the sheet", "--at", T,
@@ -394,7 +428,7 @@ class InhandStateTest(Base):
         self.assertEqual(kept["jobs"], {"bell-check": {"made_at": T, "session": "sess-a"}})
         self.assertEqual(kept["holder"], "sess-a")
 
-    def test_seed_refuses_where_the_list_is_the_newer_and_keeps_jobs_recorded(self):
+    def test_seed_refuses_where_the_list_is_the_newer(self):
         self.tool("inhand.py", "job", self.state, "bell-check", "--made", OLD,
                   "--session", "sess-b")
         record = self.record(at="2000-01-01T00:00:00Z", in_hand=[{"id": "w1", "text": "gone"}],
@@ -402,14 +436,33 @@ class InhandStateTest(Base):
         self.assertIn("the list is the newer",
                       self.tool("inhand.py", "seed", self.state, record, "--at", LATER,
                                 "--session", "sess-b", code=1).stderr)
-        record = self.record(at="2999-01-01T00:00:00Z", in_hand=[], schedule=[],
-                             jobs={"bell-check": {"made_at": T, "session": "sess-a"}},
+        self.assertEqual(self.kept()["jobs"],
+                         {"bell-check": {"made_at": OLD, "session": "sess-b"}})
+        self.tool("inhand.py", "seed", self.state, self.record(in_hand=[], schedule=[]),
+                  "--at", LATER, "--session", "sess-b", code=1)
+
+    def test_seed_from_a_newer_record_makes_the_list_the_record_s(self):
+        # the list as a restore left it: an entry finished since, and none added since
+        self.tool("inhand.py", "add", self.state, "finished since", "--at", OLD,
+                  "--session", "sess-a")
+        self.tool("inhand.py", "add", self.state, "still in hand", "--at", OLD,
+                  "--session", "sess-a")
+        record = self.record(at="2999-01-01T00:00:00Z", schedule=[],
+                             in_hand=[{"id": "w2", "text": "still in hand", "at": OLD,
+                                       "session": "sess-a"},
+                                      {"id": "w3", "text": "added since", "at": OLD,
+                                       "session": "sess-a"}],
+                             jobs={"bell-check": {"made_at": OLD, "session": "sess-a"}},
                              holder="sess-a")
-        self.tool("inhand.py", "seed", self.state, record, "--at", LATER,
-                  "--session", "sess-b")
+        self.assertIn("1 entry(ies) taken back: w3",
+                      self.tool("inhand.py", "seed", self.state, record, "--at", OLD,
+                                "--session", "sess-b").stdout)
         kept = self.kept()
-        self.assertEqual(kept["jobs"], {"bell-check": {"made_at": OLD, "session": "sess-b"}})
-        self.assertEqual(kept["holder"], "sess-b")
+        self.assertEqual([e["text"] for e in kept["in_hand"]], ["still in hand", "added since"])
+        self.assertEqual((kept["holder"], kept["jobs"]),
+                         ("sess-a", {"bell-check": {"made_at": OLD, "session": "sess-a"}}))
+        self.assertEqual(self.tool("inhand.py", "add", self.state, "next", "--at", OLD,
+                                   "--session", "sess-b").stdout.strip(), "w4")
 
 
 class CardClearTest(unittest.TestCase):
@@ -515,6 +568,7 @@ class ContinuityTest(Base):
 
     def kept(self, **more):
         os.makedirs(self.state, exist_ok=True)
+        state.mark(self.state, state.STATE_KIND)
         data = dict({"in_hand": [], "schedule": [], "next": 1, "rev": 1, "jobs": {},
                      "changed": T}, **more)
         self.write(os.path.join(self.state, "inhand.json"), data)
@@ -540,9 +594,11 @@ class ContinuityTest(Base):
                      ("--prs", bad)):
             found = self.faults(*args)
             self.assertTrue(found and all(f.startswith("FAULT:") for f in found), (args, found))
-        # a state directory with no list in it is a fault too
+        # a state directory with no marker, or with no list in it, is a fault too
         os.makedirs(self.state)
         self.write(os.path.join(self.state, "LAST-BACKUP"), LATER)
+        self.assertIn("carries no marker", self.faults("--state", self.state)[0])
+        state.mark(self.state, state.STATE_KIND)
         self.assertIn("inhand.json is missing", self.faults("--state", self.state)[0])
         self.assertIn("is lost: restore it (persist.py restore state)",
                       self.faults("--state", absent)[0])
@@ -556,13 +612,25 @@ class ContinuityTest(Base):
                     scheduler=False)
         self.assertEqual(self.faults("--state", self.state, "--session-record",
                                      self.record(**same), "--session", "s1"), [])
-        # a list rebuilt after a loss counts again from one: the count is never read
+        # a list rebuilt after a loss counts again from one: the count is never read;
+        # the record, written after the list's change, is the newer: seed from it
         self.kept(in_hand=[entry, dict(entry, id="w2", text="new")], rev=3, holder="s1",
                   scheduler=False)
         found = self.faults("--state", self.state, "--session-record", self.record(**same),
                             "--session", "s1")
-        self.assertEqual(len(found), 1)
-        self.assertIn("work in hand: the list in $STATE and the session record", found[0])
+        self.assertEqual(found, [
+            "FAULT: work in hand: the session record (ordo/session), written at %s, is newer "
+            "than the list in $STATE, changed at %s, and they differ; seed the list from the "
+            "record (inhand.py seed), then export it" % (LATER, T)])
+        # the list changed after the record and differs: send the record again
+        self.kept(in_hand=[], rev=4, holder="s1", scheduler=False,
+                  changed="2030-01-04T00:00:00Z")
+        found = self.faults("--state", self.state, "--session-record", self.record(**same),
+                            "--session", "s1")
+        self.assertEqual(found, [
+            "FAULT: work in hand: the list in $STATE, changed at 2030-01-04T00:00:00Z, is newer "
+            "than the session record (ordo/session), written at %s, and they differ; export "
+            "it again and send it" % LATER])
         # the list changed after the record was written
         self.kept(**dict(kept, changed="2030-01-04T00:00:00Z"))
         found = self.faults("--state", self.state, "--session-record", self.record(**same),
@@ -573,6 +641,20 @@ class ContinuityTest(Base):
         found = self.faults("--state", self.state, "--session-record",
                             self.record(**dict(same, at=None)), "--session", "s1")
         self.assertIn("no time it was written at", found[0])
+
+    def test_a_restore_is_noted_with_the_time_of_its_copy(self):
+        self.kept(changed=T)
+        self.write(os.path.join(self.state, "RESTORED"), "%s %s\n" % (T, LATER))
+        done = self.run_check("--state", self.state)
+        self.assertEqual(done.stdout.splitlines()[0],
+                         "NOTE: state: restored at %s from a copy of %s; what changed after "
+                         "that copy is lost" % (LATER, T))
+        self.assertEqual(done.returncode, 0)
+        # once the list changes after the restore the note goes
+        self.kept(changed="2030-01-03T04:00:00Z")
+        self.write(os.path.join(self.state, "RESTORED"), "%s %s\n" % (T, LATER))
+        self.assertEqual(self.notes("--state", self.state, "--now", "2030-01-03T05:00:00Z"),
+                         [])
 
     def test_timed_jobs(self):
         old = "2029-12-27T03:04:05Z"
@@ -641,6 +723,7 @@ class ContinuityTest(Base):
         scratch = os.path.join(self.tmp, "scratch")
         board = os.path.join(scratch, "speaker", "board")
         os.makedirs(os.path.join(scratch, "questions"), exist_ok=True)
+        state.mark(scratch, state.SITTING_KIND)
         return scratch, board
 
     def test_a_sealed_prediction_left_ungraded(self):
@@ -674,7 +757,8 @@ class ContinuityTest(Base):
         seal = {"id": "a-seal", "kind": "seal", "state": "done",
                 "inputs": {"question": "/q/1.md"}, "result": {"reply": "/r/1"}, "updated": T}
         grade = {"id": "a-grade", "kind": "grade", "state": "done",
-                 "inputs": {"sealed": "/r/1"}, "result": {"reply": "agrees"}}
+                 "inputs": {"sealed": "/r/1"},
+                 "result": {"reply": "agrees. The same reason.\nstatus: ok"}}
         self.assertEqual(continuity.sealed([seal, grade], {}, [], now, 1), [])
         self.assertEqual(len(continuity.sealed([seal, dict(grade, state="failed")], {}, [],
                                                now, 1)), 1)
@@ -685,43 +769,103 @@ class ContinuityTest(Base):
         self.assertEqual(len(continuity.sealed([dict(seal, updated=None)], {}, [], now,
                                                1e9)), 1)
 
-    def test_graded_sealed_texts_and_those_left(self):
-        jobs = [{"kind": "grade", "state": "done", "inputs": {"sealed": "/s/sealed/a.md"},
-                 "result": {"reply": "agrees"}},
-                {"kind": "grade", "state": "done", "inputs": {"sealed": "/s/sealed/b.md"},
-                 "result": {"reply": "diverges"}},
-                {"kind": "grade", "state": "failed", "inputs": {"sealed": "/s/sealed/c.md"},
-                 "result": {"reply": "agrees"}}]
-        files = ["/s/sealed/%s.md" % n for n in "abcd"]
-        done, left = continuity.graded(jobs, files, ["s9-b", "s8-d"], "s9")
-        self.assertEqual(done, ["/s/sealed/a.md", "/s/sealed/b.md"])
-        self.assertEqual(left, ["/s/sealed/c.md", "/s/sealed/d.md"])
-        # a failed grade whose note is not yet on the notebook is left
-        self.assertEqual(continuity.graded(jobs, files, [], "s9")[0], ["/s/sealed/a.md"])
+    def test_a_grade_is_read_from_the_head_of_the_grader_s_reply(self):
+        for words, grade in (
+                ("agrees. The deciding reason is the same in both.\nstatus: ok\n", "agrees"),
+                ("`silent`: the record does not decide.\n\nstatus: ok", "silent"),
+                ("**diverges in part**, the second reason is missed.\nstatus: ok",
+                 "diverges in part"),
+                ("Grade: verdict only. Same verdict, other reason.\nstatus: ok",
+                 "verdict only"),
+                ("diverges: another verdict.\nstatus: ok", "diverges"),
+                ("agrees. A reason.\nstatus: failed", None),
+                ("agreesome words\nstatus: ok", None),
+                ("I could not read the answer.\nstatus: failed", None),
+                ("agrees.", None)):
+            self.assertEqual(continuity.grade_of(words), grade, words)
 
-    def test_prune_removes_what_is_graded_and_names_what_is_left(self):
+    def sitting_with_seals(self):
+        """A sitting's scratch and board, the grader's replies in its own form:
+        a speaker's seal agreed, one failed and noted, one failed and not
+        noted, one never graded; a clean reader's seal agreed, one failed and
+        noted, one whose grade job failed."""
         scratch, board = self.board()
-        agreed = self.write(os.path.join(scratch, "sealed", "a.md"), "x\n")
-        failed = self.write(os.path.join(scratch, "sealed", "b.md"), "x\n")
-        left = self.write(os.path.join(scratch, "sealed", "c.md"), "x\n")
-        self.write(os.path.join(board, "jobs", "g.json"),
-                   {"id": "g", "kind": "grade", "state": "done", "inputs": {"sealed": agreed},
-                    "result": {"reply": "silent"}})
+        replies = os.path.join(scratch, "coordinator", "replies")
+        sealed = {n: self.write(os.path.join(scratch, "sealed", n + ".md"), "x\n")
+                  for n in ("review-1", "review-2", "review-3", "review-4")}
+        seals = {}
+        for jid in ("s9-b1-1-seal", "s9-b1-2-seal", "s9-b1-3-seal"):
+            seals[jid] = self.write(os.path.join(replies, jid), "the sealed answer\n")
+            self.write(os.path.join(board, "jobs", jid + ".json"),
+                       {"id": jid, "kind": "seal", "state": "done",
+                        "inputs": {"question": os.path.join(scratch, "questions", jid)},
+                        "result": {"reply": seals[jid]}, "updated": T})
+
+        def grade(jid, target, words, state_="done"):
+            reply = self.write(os.path.join(replies, jid), words)
+            self.write(os.path.join(board, "jobs", jid + ".json"),
+                       {"id": jid, "kind": "grade", "state": state_,
+                        "inputs": {"sealed": target}, "result": {"reply": reply},
+                        "updated": T})
+        grade("g1", sealed["review-1"], "agrees. The same reason.\nstatus: ok\n")
+        grade("g2", sealed["review-2"], "diverges: another verdict.\nstatus: ok\n")
+        grade("g3", sealed["review-3"], "verdict only. Another reason.\nstatus: ok\n")
+        grade("g4", seals["s9-b1-1-seal"], "silent: the record does not decide.\nstatus: ok\n")
+        grade("g5", seals["s9-b1-2-seal"], "diverges in part: one reason.\nstatus: ok\n")
+        grade("g6", seals["s9-b1-3-seal"], "agrees.\nstatus: ok\n", state_="failed")
+        noted = ["s203001020304-review-2", "s9-b1-2-seal"]
+        return scratch, board, sealed, seals, noted
+
+    def test_graded_sealed_texts_and_those_left(self):
+        scratch, board, sealed, seals, noted = self.sitting_with_seals()
+        jobs = []
+        for name in sorted(os.listdir(os.path.join(board, "jobs"))):
+            with open(os.path.join(board, "jobs", name)) as fh:
+                jobs.append(json.load(fh))
+        done, left = continuity.graded(jobs, sealed.values(), noted, "s203001020304")
+        self.assertEqual(sorted(done), sorted([sealed["review-1"], sealed["review-2"],
+                                               seals["s9-b1-1-seal"], seals["s9-b1-2-seal"]]))
+        self.assertEqual(sorted(left), sorted([sealed["review-3"], sealed["review-4"],
+                                               seals["s9-b1-3-seal"]]))
+        # a failed grade whose note is not on the notebook is left
+        self.assertNotIn(sealed["review-2"],
+                         continuity.graded(jobs, sealed.values(), [], "s203001020304")[0])
+
+    def test_prune_removes_what_is_graded_and_recorded_and_names_what_is_left(self):
+        scratch, board, sealed, seals, noted = self.sitting_with_seals()
+        # a note that only waits in the scratch is not the notebook's
+        self.write(os.path.join(scratch, "predictions", "s203001020304-review-3.txt"),
+                   "divergence: prediction s203001020304-review-3 by speaker of a review, "
+                   "graded verdict only, direction other · action: x · whose: ai · price: "
+                   "none · budget: none")
+        outside = self.write(os.path.join(self.tmp, "outside.md"), "x\n")
+        os.symlink(outside, os.path.join(scratch, "sealed", "review-5.md"))
         with open(fixture("valid"), encoding="utf-8") as fh:
             data = json.load(fh)
         q = next(x for x in data["questions"] if x["id"] == "canon")
         q["notes"] = [{"section": "hinge", "body":
-                       "divergence: prediction s203001020304-b by speaker of a review, graded "
-                       "diverges, direction other · action: read more · whose: ai · price: "
-                       "none · budget: none"}]
+                       "divergence: prediction %s by speaker of a review, graded diverges, "
+                       "direction other · action: read more · whose: ai · price: none · "
+                       "budget: none" % seal} for seal in noted]
         graph = self.write(os.path.join(self.tmp, "graph.json"), data)
         done = self.tool("continuity.py", "prune", "--scratch", scratch, "--board", board,
                          "--graph", graph, "--sitting", "s203001020304")
-        self.assertEqual(done.stdout, "removed: %s\nremoved: %s\nungraded: %s\n"
-                         % (agreed, failed, left))
-        self.assertEqual(os.listdir(os.path.join(scratch, "sealed")), ["c.md"])
+        said = done.stdout.splitlines()
+        self.assertEqual(sorted(l for l in said if l.startswith("removed: ")), sorted(
+            "removed: %s" % p for p in (sealed["review-1"], sealed["review-2"],
+                                        seals["s9-b1-1-seal"], seals["s9-b1-2-seal"])))
+        self.assertEqual(sorted(l for l in said if l.startswith("ungraded: ")), sorted(
+            "ungraded: %s" % p for p in (sealed["review-3"], sealed["review-4"],
+                                         seals["s9-b1-3-seal"])))
+        self.assertEqual(sorted(os.listdir(os.path.join(scratch, "sealed"))),
+                         ["review-3.md", "review-4.md", "review-5.md"])
+        self.assertTrue(os.path.isfile(outside))
+        self.assertFalse(os.path.exists(seals["s9-b1-1-seal"]))
         self.tool("continuity.py", "prune", "--scratch", scratch, "--board", board,
                   "--graph", graph, "--sitting", "s1", code=1)
+        self.tool("continuity.py", "prune", "--scratch", scratch, "--board",
+                  os.path.join(self.tmp, "no-board"), "--graph", graph,
+                  "--sitting", "s203001020304", code=1)
 
     def lines_with(self, url):
         base = os.path.join(self.tmp, "lines")
@@ -977,6 +1121,137 @@ class PersistTest(Base):
         self.assertIn("never over one", self.tool("persist.py", "restore", "state",
                                                   code=1).stderr)
         self.tool("state.py", "where")
+
+    def test_a_restore_cut_off_leaves_nothing_and_the_next_one_completes(self):
+        self.configure(sources=[])
+        self.tool("persist.py", "backup", "--now", T)
+        shutil.rmtree(self.state)
+        from hypo import persist
+        real = persist.mirror
+        calls = []
+
+        def broken(src, dst):
+            calls.append(dst)
+            os.makedirs(dst)
+            with open(os.path.join(dst, "inhand.json"), "w") as fh:
+                fh.write("{}")
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(persist, "mirror", broken):
+            with self.assertRaises(OSError):
+                persist.restore(persist.load(self.config), self.project_name(), "state",
+                                self.state, LATER)
+        self.assertEqual(calls, [persist.restoring(self.state)])
+        self.assertFalse(os.path.lexists(self.state))
+        self.assertFalse(os.path.lexists(persist.restoring(self.state)))
+        # a temporary a killed restore left: the backup refuses, the next restore removes it
+        os.makedirs(persist.restoring(self.state))
+        self.write(os.path.join(persist.restoring(self.state), "half"), "x")
+        done = self.tool("persist.py", "backup", "--now", LATER, code=1)
+        self.assertIn("a restore into %s is under way or was cut off" % self.state, done.stdout)
+        self.assertIs(persist.mirror, real)
+        said = self.tool("persist.py", "restore", "state", "--now", LATER).stdout
+        self.assertEqual(said, "restored %s from the copy of %s: 3 file(s), 0 link(s) or "
+                         "special file(s) not copied\n" % (self.state, T))
+        self.assertFalse(os.path.lexists(persist.restoring(self.state)))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "half")))
+        with open(os.path.join(self.state, "RESTORED")) as fh:
+            self.assertEqual(fh.read(), "%s %s\n" % (T, LATER))
+        with open(os.path.join(self.state, "LAST-BACKUP")) as fh:
+            self.assertEqual(fh.read(), T + "\n")
+        self.tool("persist.py", "backup", "--now", LATER)
+
+    def project_name(self):
+        from hypo import state
+        return state.project_name(self.project)
+
+    def test_restore_refuses_where_no_copy_stands_or_the_destination_is_open(self):
+        self.configure(sources=[])
+        shutil.rmtree(self.state)
+        self.assertIn("no copy stands", self.tool("persist.py", "restore", "state",
+                                                  code=1).stderr)
+        self.assertFalse(os.path.lexists(self.state))
+        os.makedirs(self.state)
+        state_mod = __import__("hypo.state", fromlist=["state"])
+        state_mod.mark(self.state, state_mod.STATE_KIND)
+        self.write(os.path.join(self.state, "inhand.json"), "{}\n")
+        self.tool("persist.py", "backup", "--now", T)
+        shutil.rmtree(self.state)
+        os.chmod(self.dest, 0o750)
+        self.assertIn("not private", self.tool("persist.py", "restore", "state",
+                                               code=1).stderr)
+        self.assertFalse(os.path.lexists(self.state))
+
+    def test_a_backup_never_removes_more_than_half_of_a_copy(self):
+        self.configure(sources=[])
+        for i in range(8):
+            self.write(os.path.join(self.state, "rows", "%d.json" % i), "{}\n")
+        self.tool("persist.py", "backup", "--now", T)
+        for i in range(8):
+            os.remove(os.path.join(self.state, "rows", "%d.json" % i))
+        done = self.tool("persist.py", "backup", "--now", LATER, code=1)
+        self.assertIn("would remove 8 of the 11 files of its copy", done.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.copy, "state", "rows", "0.json")))
+        # three files, or fewer than half, go as a mirror's removals go
+        self.write(os.path.join(self.state, "lines", "a.json"), "{}\n")
+        for i in range(3):
+            self.write(os.path.join(self.state, "rows", "%d.json" % i), "{}\n")
+        said = self.tool("persist.py", "backup", "--now", LATER).stdout
+        self.assertIn("5 removed", said)
+
+    def test_a_new_home_against_an_old_destination_never_shrinks_the_copy(self):
+        self.configure(sources=[])
+        scratch = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.tool("state.py", "open", "s203001020304", scratch)
+        self.write(os.path.join(scratch, "sealed", "review-1.md"), "sealed\n")
+        for i in range(5):
+            self.write(os.path.join(self.state, "rows", "%d.json" % i), "{}\n")
+        self.tool("persist.py", "backup", "--now", T)
+        with open(os.path.join(self.copy, "record.json")) as fh:
+            record = json.load(fh)
+        self.assertEqual((record["state"], record["sitting"]["id"], record["at"]),
+                         (self.state, "s203001020304", T))
+        # the home is lost, with the state, the scratch and both configs
+        shutil.rmtree(os.path.join(self.tmp, "home"))
+        shutil.rmtree(self.state)
+        # a state made again at the same path is told apart by its marker
+        self.tool("state.py", "set", self.state)
+        self.write(os.path.join(self.state, "inhand.json"), "{\"new\": 1}\n")
+        self.configure(sources=[])
+        done = self.tool("persist.py", "backup", "--now", LATER, code=1)
+        self.assertIn("their markers differ", done.stdout)
+        self.assertEqual(len(os.listdir(os.path.join(self.copy, "state", "rows"))), 5)
+        # the home is taken back from the copy, and both directories by name
+        shutil.rmtree(os.path.join(self.tmp, "home"))
+        shutil.rmtree(self.state)
+        self.tool("persist.py", "restore", "config", code=1)
+        said = self.tool("persist.py", "restore", "config", "--destination", self.dest).stdout
+        self.assertEqual(said.splitlines(), [
+            "recorded: state %s" % self.state,
+            "recorded: sitting s203001020304, scratch %s" % scratch,
+            "recorded: the backup's config at %s" % self.config])
+        self.tool("state.py", "where", code=1)
+        self.tool("persist.py", "restore", "state")
+        self.tool("persist.py", "restore", "scratch")
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.state)
+        with open(os.path.join(scratch, "sealed", "review-1.md")) as fh:
+            self.assertEqual(fh.read(), "sealed\n")
+        self.tool("persist.py", "backup", "--now", LATER)
+        self.assertEqual(len(os.listdir(os.path.join(self.copy, "state", "rows"))), 5)
+
+    def test_a_backup_never_removes_another_sitting_s_copy(self):
+        self.configure(sources=[])
+        old = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.tool("state.py", "open", "s203001020304", old)
+        self.write(os.path.join(old, "a.md"), "x\n")
+        self.tool("persist.py", "backup", "--now", T)
+        self.tool("state.py", "close")
+        new = os.path.join(self.tmp, "home", ".claude", "jobs", "j2", "tmp", "s")
+        self.tool("state.py", "open", "s203001030304", new)
+        self.write(os.path.join(new, "b.md"), "x\n")
+        self.tool("persist.py", "backup", "--now", LATER)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.copy, "sittings"))),
+                         ["s203001020304", "s203001020304.at", "s203001030304",
+                          "s203001030304.at"])
 
     def test_a_destination_open_to_others_is_refused(self):
         self.configure()

@@ -23,8 +23,10 @@
     state.py scratch [--now T]
                             print the open sitting's id, its scratch, and
                             how old the sitting is, one line each; refuse
-                            where none is open, and where its scratch is
-                            gone (it is lost: restore it)
+                            where none is open, where its scratch is
+                            gone (it is lost: restore it), and where it
+                            carries no marker of the sitting (made again
+                            after a loss: move it aside and restore it)
     state.py close          take the open sitting off the record
 
 The record is kept in `<config home>/principal/state.json`, outside every
@@ -55,6 +57,8 @@ def _age(sid: str, now) -> str:
     if at.tzinfo is None:
         raise state.Refused("--now %s has no offset" % now)
     hours = (at - opened).total_seconds() / 3600
+    if hours < 0:
+        return "opened %s, ahead of the clock" % opened.strftime("%Y-%m-%dT%H:%MZ")
     return "opened %s, %.1f hours ago" % (opened.strftime("%Y-%m-%dT%H:%MZ"), hours)
 
 
@@ -100,6 +104,11 @@ def main(argv=None) -> int:
                 print("REFUSED: the scratch %s of the sitting %s is gone: it is lost, and is "
                       "not made again empty; restore it (tools/persist.py restore)"
                       % (got["scratch"], got["id"]), file=sys.stderr)
+                return 1
+            if not state.marked(got["scratch"], state.SITTING_KIND):
+                print("REFUSED: the scratch %s carries no marker of the sitting: it was made "
+                      "again after a loss; move it aside and restore it (tools/persist.py "
+                      "restore scratch)" % got["scratch"], file=sys.stderr)
                 return 1
             print("%s\n%s\n%s" % (got["id"], got["scratch"], _age(got["id"], args.now)))
             return 0

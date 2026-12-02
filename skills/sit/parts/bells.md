@@ -160,9 +160,9 @@ as **The record of predictions** gives for a prediction of the speaker's own, st
 shown while the office is open: once the principal has reported every item of that bell, it is
 read, shown on the page as `context.prediction` in its three parts, graded by a `grade` job
 against the marks written to `$SCRATCH/answers/office-<the Rule's day>.md`, and a failed one
-recorded as any other. Each opens by running `tools/inhand.py holds $STATE` and does nothing more where it
-prints `no`: another session holds the sitting's timed jobs, and a job of a session that no longer
-holds them stays quiet. Both belong to the session that made them and end with it, and the
+recorded as any other. Each opens by running `tools/inhand.py holds $STATE` and goes on only where it
+prints `yes`: where it prints anything else another session holds the sitting's timed jobs, or the
+record cannot be read, and the job stays quiet. Both belong to the session that made them and end with it, and the
 scheduler ends a recurring job seven days after making it. So the opening takes them and makes
 each that is absent where the session holds a scheduler tool, or records that it holds none
 (`opening.md`), and at each bell check the speaker reads the record, `tools/inhand.py list

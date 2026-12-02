@@ -76,8 +76,12 @@ What no tool decides. Hold these by reading.
   kind that keeps failing is said to the principal on the page, in the action context.
 - **A sealed text lives for the sitting.** It is in `$SCRATCH`, which outlives a session so that
   a session resuming the sitting finds it. At the close each one whose grade is recorded is
-  removed (`tools/continuity.py prune`, `batch-point.md`), and from the backup's copy by the backup
-  that follows; one left ungraded is named on the page, and stands until it is graded. The backup's copy of
+  removed (`tools/continuity.py prune`, `batch-point.md`), the speaker's own and each clean
+  reader's sealed reply, and from the backup's copy by the backup that follows; a grade is read
+  from the head of the grader's reply, and a failed one counts only once its note is on the
+  notebook. One left ungraded is named on the page at the close and stays in the closed sitting's
+  `$SCRATCH` and its copy, private places no step reads again, its question carried as an
+  unstated one is, below. The backup's copy of
   `$SCRATCH` is kept for recovery and is read by no helper and by no step as a store of
   predictions; a sealed text in it is not read again for a later sitting. A
   sitting that ends with one unstated carries its question to the notebook as an open note of
@@ -325,10 +329,14 @@ What no tool decides. Hold these by reading.
   what keeps a backup off the disk under an absent mount. What of `$SCRATCH` a new session cannot
   take up is none while `$SCRATCH` stands where `tools/state.py scratch` names it: that the
   harness never removes `~/.claude/jobs/<the sitting's id>/tmp` is untested, and where it does,
-  `tools/persist.py restore scratch` copies the backup's copy back into the missing directory; the
-  restore copies and reads nothing of it, and nothing else reads the copy. A copy holds what the
-  last backup found: what changed after it is lost with the directory. A source missing, empty or
-  without its tool's marker is never mirrored, so that a directory made again after a loss never
-  empties the copy of the one lost. `persist.py` refuses a destination not owned by the account, open to the group or others
+  `tools/persist.py restore scratch` copies the backup's copy back into the missing directory, by
+  a temporary sibling renamed into place only once whole; the restore copies and reads nothing of
+  it, and nothing else reads the copy. A copy holds what the last backup found: what changed after
+  it is lost with the directory, and the restore says the copy's time. A source missing, empty,
+  without its tool's marker, or marked otherwise than its copy is never mirrored, nor one whose
+  mirror would remove more than half of its copy, so that a directory made again after a loss
+  never empties the copy of the one lost; the project's record and the backup's config are kept in
+  the copy too (`restore config`), so that a new home finds them. That the principal names the
+  destination on a new home is held by reading. `persist.py` refuses a destination not owned by the account, open to the group or others
   by its mode, or granting access by an access list it can read; one it cannot read, a share's
   own rules or a remote store's, is the config's and the reader's.

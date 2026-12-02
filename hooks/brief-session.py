@@ -17,11 +17,12 @@ of the project: the list kept in the project's state directory, `$STATE`
 (`tools/state.py`, `tools/inhand.py`), every entry with the session that
 added it, so that a new session sees what the one before left in hand; and
 the helpers the hooks recorded as started by this session, by the session's
-id the harness gives it, and not yet ended, each with its age. Where no
-state directory is recorded for the project, it prints the list this
-session kept before in its own scratch, where one is recorded, and says
-that none is set; where such a list stands beside a state directory, it
-says so, with the command that takes it in.
+id the harness gives it, and not yet ended, each with its age, and those
+another session started and did not see end. Where no state directory is
+recorded for the project, it prints the list this session kept before in
+its own scratch, where one is recorded, and says that none is set; where a
+list any session kept stands apart from the project's, it records where.
+It prints a record and never an instruction.
 
 Staleness. The stamp of each part written is held against the graph copied
 beside it, and that copy against the graph it was made from: a graph that

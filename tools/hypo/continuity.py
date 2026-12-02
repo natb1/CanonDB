@@ -47,6 +47,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 #: the sitting's timed jobs, by the names `inhand.py job` records them under
@@ -83,20 +84,47 @@ def record_of(doc) -> dict:
 
 
 def work_in_hand(kept: dict, record: dict) -> List[str]:
-    """``kept``: the list in `$STATE`; ``record``: the stored `ordo/session`."""
+    """``kept``: the list in `$STATE`; ``record``: the stored `ordo/session`.
+    Where they differ, which is the newer is named by their times, the
+    list's `changed` against the record's `at`, and the remedy is the newer
+    one's: the record sent again where the list is newer, the list seeded
+    from the record where the record is; never an export that would drop
+    what the newer record holds."""
     from . import inhand
-    out = []
-    if inhand.content(kept) != inhand.content(record):
-        out.append("work in hand: the list in $STATE and the session record (ordo/session) "
-                   "differ; export it again and send it")
     changed, written = when(kept.get("changed")), when(record.get("at"))
     if written is None:
-        out.append("work in hand: the session record holds no time it was written at")
-    elif changed is not None and changed > written and not out:
-        out.append("work in hand: the list in $STATE changed at %s, after the session record "
-                   "was written at %s; export it again and send it"
-                   % (kept.get("changed"), record.get("at")))
-    return out
+        return ["work in hand: the session record holds no time it was written at"]
+    if inhand.content(kept) != inhand.content(record):
+        if changed is None or written >= changed:
+            return ["work in hand: the session record (ordo/session), written at %s, is newer "
+                    "than the list in $STATE, changed at %s, and they differ; seed the list "
+                    "from the record (inhand.py seed), then export it"
+                    % (record.get("at"), kept.get("changed") or "-")]
+        return ["work in hand: the list in $STATE, changed at %s, is newer than the session "
+                "record (ordo/session), written at %s, and they differ; export it again and "
+                "send it" % (kept.get("changed"), record.get("at"))]
+    if changed is not None and changed > written:
+        return ["work in hand: the list in $STATE changed at %s, after the session record "
+                "was written at %s; export it again and send it"
+                % (kept.get("changed"), record.get("at"))]
+    return []
+
+
+def restored(stamp: Optional[str], kept: Optional[dict], where: str,
+             now: datetime.datetime, hours: float) -> List[str]:
+    """A note while a restore is recent, within ``hours``, and, for the work
+    in hand ``kept``, while the list stands unchanged since: ``stamp`` is
+    RESTORED's words, `<the copy's time> <the restore's time>`."""
+    if not stamp:
+        return []
+    parts = stamp.split()
+    copy, done = (parts + ["-", "-"])[:2]
+    changed, at = when(kept.get("changed")) if kept else None, when(done)
+    if at is not None and (_hours(now, at) > hours
+                           or (changed is not None and changed > at)):
+        return []
+    return ["%s: restored at %s from a copy of %s; what changed after that copy is lost"
+            % (where, done, copy)]
 
 
 def timed_jobs(record: dict, session: Optional[str], now: datetime.datetime
@@ -175,12 +203,32 @@ def resolved_card(current: dict, office_carried: bool = False
 
 #: the grades of a prediction that did not fail
 AGREEING = ("agrees", "silent")
+#: every grade the grader gives, the longer first where one opens another
+GRADES = ("diverges in part", "diverges", "verdict only", "short of the edge",
+          "agrees", "silent")
 
 
-def _grades(jobs: List[dict]) -> Dict[str, str]:
+def grade_of(words: str) -> Optional[str]:
+    """The grade a grader's reply gives: its leading words, as the grader
+    writes them (the grade, a sentence of reason, a last line `status:
+    ok`), quotes and emphasis aside; None where it gives none, or does not
+    end `status: ok`."""
+    rows = [r.strip() for r in (words or "").splitlines() if r.strip()]
+    if not rows or rows[-1] != "status: ok":
+        return None
+    head = re.sub(r"^[\s`*_\"'>#-]+", "", rows[0]).lower()
+    head = re.sub(r"^grade\s*:\s*[`*_\"']*", "", head)
+    for grade in GRADES:
+        if head.startswith(grade) and not head[len(grade):len(grade) + 1].isalpha():
+            return grade
+    return None
+
+
+def _grades(jobs: List[dict]) -> Dict[str, Optional[str]]:
     """Each sealed text a `grade` job done names, by its path, with the
-    grade its reply gives (the reply's words, or the file it names)."""
-    out = {}
+    grade its reply gives: the reply file the board names, read by
+    `grade_of`, or the reply's own words where it names no file."""
+    out: Dict[str, Optional[str]] = {}
     for j in jobs:
         if j.get("kind") != "grade" or j.get("state") != "done":
             continue
@@ -189,13 +237,13 @@ def _grades(jobs: List[dict]) -> Dict[str, str]:
         if not isinstance(got, str) or not isinstance(reply, str):
             continue
         words = reply
-        if os.path.isabs(reply) and os.path.isfile(reply):
+        if os.path.isabs(reply):
             try:
                 with open(reply, encoding="utf-8") as fh:
                     words = fh.read()
             except OSError:
                 words = ""
-        out[os.path.normpath(got)] = " ".join(words.split()).lower()
+        out[os.path.normpath(got)] = grade_of(words)
     return out
 
 
@@ -230,17 +278,29 @@ def sealed(jobs: Iterable[dict], files: Dict[str, Optional[datetime.datetime]],
 
 def graded(jobs: Iterable[dict], files: Iterable[str], recorded: Iterable[str],
            sitting: str) -> Tuple[List[str], List[str]]:
-    """Of the speaker's sealed texts ``files`` (`$SCRATCH/sealed/<seal>.md`,
-    the seal's id in the notebook `<sitting>-<seal>`), those whose grade is
-    recorded, and those left ungraded or not yet recorded. ``recorded``: the
-    seals the notebook's prediction notes name."""
-    grades = _grades([j for j in jobs if isinstance(j, dict)])
+    """Of the sealed texts, those whose grade is recorded, and those left.
+    ``files``: the speaker's own, `$SCRATCH/sealed/<seal>.md`, whose seal
+    in the notebook is `<sitting>-<seal>`, and each clean reader's, the
+    reply of a `seal` job done, whose seal is the job's id. ``recorded``:
+    the seals the notebook's prediction notes name. A sealed text is
+    recorded where its seal's note stands in the notebook, or where a
+    `grade` job done over it gives `agrees` or `silent`, of which the
+    notebook records nothing."""
+    jobs = [j for j in jobs if isinstance(j, dict)]
+    grades = _grades(jobs)
     noted = set(recorded)
+    seals = {}
+    for path in files:
+        seals[os.path.normpath(path)] = "%s-%s" % (
+            sitting, os.path.splitext(os.path.basename(path))[0])
+    for j in jobs:
+        reply = (j.get("result") or {}).get("reply")
+        if j.get("kind") == "seal" and j.get("state") == "done" and isinstance(reply, str) \
+                and isinstance(j.get("id"), str):
+            seals[os.path.normpath(reply)] = j["id"]
     done, left = [], []
-    for path in sorted(files):
-        seal = "%s-%s" % (sitting, os.path.splitext(os.path.basename(path))[0])
-        grade = grades.get(os.path.normpath(path))
-        if seal in noted or (grade is not None and grade in AGREEING):
+    for path in sorted(seals):
+        if seals[path] in noted or grades.get(path) in AGREEING:
             done.append(path)
         else:
             left.append(path)

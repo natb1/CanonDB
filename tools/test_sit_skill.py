@@ -2408,7 +2408,8 @@ class BriefLinesTest(unittest.TestCase):
                          (5, "s1", "2020-01-02T03:04:05Z"))
         os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
         with open(os.path.join(self.scratch, "speaker", "ordo", "session.json"), "w") as fh:
-            json.dump({"at": "2999-01-01T00:00:00Z", "in_hand": [],
+            json.dump({"at": "2999-01-01T00:00:00Z",
+                       "in_hand": [{"id": "w1", "text": "a coordinator for the seal"}],
                        "schedule": ["the morning bell"]}, fh)
         self.assertIn("1 entry", self.run_line("inhand.py", "seed", values={
             "<time>": T, "$STATE": state}))
@@ -2474,6 +2475,8 @@ class BriefLinesTest(unittest.TestCase):
             json.dump({"next": {"kind": "work", "prompt": "Water.", "put_at": T,
                                 "resolved_at": T}, "updated": T}, fh)
         os.makedirs(os.path.join(self.scratch, "speaker", "board", "jobs"))
+        from hypo import state as state_mod
+        state_mod.mark(self.scratch, state_mod.SITTING_KIND)
         with open(os.path.join(self.scratch, "speaker", "board", "board.json"), "w") as fh:
             fh.write("{}\n")
         text = [s for s in lines(SKILL, "continuity.py") if "--state" in s][0] \
@@ -2486,7 +2489,9 @@ class BriefLinesTest(unittest.TestCase):
         with open(os.path.join(self.scratch, "speaker", "continuity.txt")) as fh:
             said = fh.read().splitlines()
         self.assertEqual(len(said), 4, said)
-        self.assertTrue(said[0].startswith("FAULT: work in hand: the list in $STATE"))
+        self.assertTrue(said[0].startswith("FAULT: work in hand: the session record "
+                                           "(ordo/session), written at"))
+        self.assertIn("seed the list from the record", said[0])
         self.assertTrue(all(s.startswith("FAULT: timed job") for s in said[1:3]))
         self.assertTrue(said[3].startswith("FAULT: card:"))
         clear = line(SKILL, "card.py", "clear").replace("$SCRATCH", self.scratch) \

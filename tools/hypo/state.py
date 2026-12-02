@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import uuid
 from typing import Dict, Optional
 
 from . import atomic, brief
@@ -110,25 +111,35 @@ def private(path: str) -> None:
 
 
 def mark(path: str, kind: str) -> None:
-    """Write the marker of ``kind`` into the directory ``path``."""
+    """Write the marker of ``kind`` into the directory ``path``, with an
+    identity of its own, so that a directory made again at the same path is
+    told apart from the one lost; one already marked of ``kind`` is kept."""
     target = os.path.join(path, MARKER)
     if os.path.islink(target):
         raise Refused("%s is a symbolic link" % target)
+    if marked(path, kind):
+        return
     with open(target, "w", encoding="utf-8") as fh:
-        fh.write(kind + "\n")
+        fh.write("%s %s\n" % (kind, uuid.uuid4().hex))
     os.chmod(target, 0o600)
+
+
+def identity(path: str) -> Optional[str]:
+    """The marker's words in the directory ``path``, or None."""
+    target = os.path.join(path, MARKER)
+    if os.path.islink(target):
+        return None
+    try:
+        with open(target, encoding="utf-8") as fh:
+            return " ".join(fh.read().split()) or None
+    except OSError:
+        return None
 
 
 def marked(path: str, kind: str) -> bool:
     """Whether the directory ``path`` carries the marker of ``kind``."""
-    target = os.path.join(path, MARKER)
-    if os.path.islink(target):
-        return False
-    try:
-        with open(target, encoding="utf-8") as fh:
-            return fh.read().strip() == kind
-    except OSError:
-        return False
+    got = identity(path)
+    return bool(got) and got.split()[0] == kind
 
 
 def _change(env, change):
@@ -185,6 +196,9 @@ def record(root: str, directory: str, env) -> str:
     if checkout:
         raise Refused("the state directory %s would stand in the checkout %s"
                       % (real, checkout))
+    if recorded(root, env) == real and not os.path.isdir(real):
+        raise Refused("the state directory %s is recorded and is gone: it is lost, and is not "
+                      "made again; restore it (tools/persist.py restore state)" % real)
     if os.path.isdir(real):
         if not is_private(real):
             raise Refused("the state directory %s stands and is not private to this account "
@@ -290,6 +304,34 @@ def open_sitting(root: str, sid: str, scratch: str, env, adopt: Optional[str] = 
         data["sittings"][project_key(root)] = entry
     _change(env, change)
     return entry
+
+
+def adopt_record(root: str, record: dict, env) -> dict:
+    """Take a project's record, as the backup copied it, into the config:
+    its state directory and its open sitting, each only where the config
+    records none for the project, and refused where it records another."""
+    key = project_key(root)
+    if not isinstance(record, dict) or record.get("key") != key:
+        raise Refused("the copy's record is not of this project (%s)" % key)
+    home, open_ = record.get("state"), record.get("sitting")
+    if not isinstance(home, str) or not os.path.isabs(home):
+        raise Refused("the copy's record names no state directory")
+
+    def change(data):
+        held = data["projects"].get(key)
+        if held not in (None, home):
+            raise Refused("the config already records %s for this project, not %s"
+                          % (held, home))
+        data["projects"][key] = home
+        if isinstance(open_, dict) and isinstance(open_.get("id"), str) \
+                and isinstance(open_.get("scratch"), str):
+            now = data["sittings"].get(key)
+            if now not in (None, open_):
+                raise Refused("the config already records the sitting %s open"
+                              % now.get("id"))
+            data["sittings"][key] = {"id": open_["id"], "scratch": open_["scratch"]}
+        return {"state": home, "sitting": data["sittings"].get(key)}
+    return _change(env, change)
 
 
 def close_sitting(root: str, env) -> dict:

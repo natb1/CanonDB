@@ -383,9 +383,12 @@ class InhandTest(unittest.TestCase):
         with self.assertRaises(inhand.Refused):
             inhand.done(data, "w1")
         fresh = inhand.empty()
-        self.assertEqual(inhand.seed(fresh, {"data": {"in_hand": [], "schedule":
+        self.assertEqual(inhand.seed(fresh, {"data": {"at": T, "in_hand": [], "schedule":
                                                       ["the evening bell"]}}, T), ["s1"])
-        self.assertEqual(inhand.seed(fresh, {"schedule": ["the evening bell"]}, T), [])
+        self.assertEqual(inhand.seed(fresh, {"at": T, "schedule": ["the evening bell"]}, T),
+                         [])
+        with self.assertRaises(inhand.Refused):
+            inhand.seed(fresh, {"schedule": ["the evening bell"]}, T)
 
 
 class CliTest(unittest.TestCase):
