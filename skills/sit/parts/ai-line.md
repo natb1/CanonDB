@@ -327,7 +327,7 @@ or its question, and a question or an answer holding `<<<` or `>>>`, which no te
    it came from until then; an `ai-draw` line is not put as the next action while its naming is
    held. For each question, drawer turn or back-brief read, the action context says that its
    draws yielded no new idea where they yielded none. A held naming, and an owed statement that
-   no new idea was found, are kept in the work in hand, `tools/inhand.py add $SCRATCH/speaker
+   no new idea was found, are kept in the work in hand, `tools/inhand.py add $STATE
    "<the naming owed>" --at <time>`, until given. Until the principal has answered the idea's
    line, the speaker carries no idea of a draw not of record anywhere, a build's brief among
    them, and no idea of any draw in its own drafting of a question or a redraw signal, so the

@@ -211,7 +211,17 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
    The first two conditions are mechanism, the speaker's and not the principal's words. Where
    the merge changes the plugin or a skill, the speaker puts the reload of the plugin to the
    principal as a `work` action on the page, naming what to run, since a session reads a skill
-   as it was loaded. A pull request of a round of `/principal:bootstrap` that a
+   as it was loaded. A build briefed is tied to the line it is for: the pull request's address is
+   written as that line's `pr` (**The open lines**) in the round the helper reports it opened.
+   When a build's pull request is merged, the speaker, in the same round and before the next
+   action is put, removes the worktree the build was made in (`git worktree remove`), deletes the
+   local branch the build made, fast-forwards the main checkout of the repository to its remote
+   where it stands on its default branch with nothing uncommitted (otherwise it says so on the page
+   and leaves it), writes the line's new state,
+   `pr` cleared, and, where its ask is answered, closed as **The open lines** closes a line, else
+   open with what is now owed, and names the reload owed as above. None of these waits for the
+   principal, and none is left for a later session to clean up by hand; `tools/continuity.py
+   check` (`batch-point.md`) is what catches one missed. A pull request of a round of `/principal:bootstrap` that a
    sitting carries is merged the same way, as that skill says.
    The speaker never tells the principal that the process will change from now on without
    starting the mechanism in the same round: a change to this skill's text or its tools, on a

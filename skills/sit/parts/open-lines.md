@@ -51,6 +51,10 @@ read, and each stamping `touched_at` from the clock. Its fields, an invented exa
   the session's work.
 - `owed_by`, on a line of work: `user`, the principal's to do, as where unset, or `session`,
   owed by the sitting and not by the principal.
+- `pr`, where set: the address of the pull request of a build briefed for the line, written in
+  the round its helper reports it opened, and cleared, `null`, in the round it is merged, when
+  the line's new state is written (rule 9 of the round); an open or put line whose `pr` is merged
+  is a fault `tools/continuity.py check` prints.
 - `project`, where set: the project the line belongs to, by its name or its root's id (no
   other question's id spells a project). It is
   read on every line, anchored or not, to place the line in its project, and gives the line

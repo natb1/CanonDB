@@ -1,4 +1,4 @@
-Read this part at each turn before the Rule and the day's marks are read, when a bell rings, when the principal says what became of an office item or sets an office aside, before an item run by the session is run, and at a sync of the calendar.
+Read this part at each turn before the Rule and the day's marks are read, when a bell rings, when the principal says what became of an office item or sets an office aside, before an item run by the session is run, at a sync of the calendar, when the bell check runs, and when a timed job is made.
 
 **`ordo/rule`**, the principal's. An invented example:
 
@@ -146,3 +146,28 @@ item is then the next thing put; the speaker never puts the office in place of a
 on its own. So the office waits behind an action put before the bell rang and still pending,
 and is resolved after it. At each sync the speaker
 reads the principal's calendar and `set`s `ordo/agenda` whole, with `fetched`.
+
+**The timed jobs.** Two jobs of the harness's scheduler bring the session back without the
+principal's word. The bell check runs some minutes after each bell of the Rule, and does what
+this part already gives the speaker to do at a bell: it reads the Rule and the day's marks; lists
+in the action context, as still due, the earlier bell's office items left unresolved; removes
+an `office_deferred` that a later bell or the turn of the Rule's day has made lapse; and runs the
+items of that bell marked `by: "session"`, writing their marks. The evening seal runs some
+minutes before the last bell of the Rule's day, and seals the speaker's prediction of that
+bell's office: which of its items of the principal's will be done, overruled or not due, written
+as **The record of predictions** gives for a prediction of the speaker's own, stamp and
+`check-seal` included, to `$SCRATCH/sealed/office-<the Rule's day>.md`, of kind `act`. It is not
+shown while the office is open: once the principal has reported every item of that bell, it is
+read, shown on the page as `context.prediction` in its three parts, graded by a `grade` job
+against the marks written to `$SCRATCH/answers/office-<the Rule's day>.md`, and a failed one
+recorded as any other. Each opens by running `tools/inhand.py holds $STATE` and goes on only where it
+prints `yes`: where it prints anything else another session holds the sitting's timed jobs, or the
+record cannot be read, and the job stays quiet. Both belong to the session that made them and end with it, and the
+scheduler ends a recurring job seven days after making it. So the opening takes them and makes
+each that is absent where the session holds a scheduler tool, or records that it holds none
+(`opening.md`), and at each bell check the speaker reads the record, `tools/inhand.py list
+$STATE`, and makes both again once either is four days old, so that neither reaches five days:
+it ends the old, makes the new, and records it with `tools/inhand.py job $STATE <bell-check or
+evening-seal>`, the clock giving its time, the session record exported after (**The brief and the
+neighbourhood**). A session that ends, or hands the sitting over, says on the page, in the action
+context, that its timed jobs end with it, so that the next session takes them.

@@ -1,7 +1,7 @@
 ---
 name: interviewer
 description: The speaking session of a sitting, the one that alone prompts the principal, writes its own record in a document of its own and never writes the notebook. Started only as the session that runs the sitting's entry point, by the command line that entry point gives. Never delegate to it for anything else, and never start it as a helper.
-tools: mcp__claude_ai_Claude_Docs__read, mcp__claude_ai_Claude_Docs__guide, mcp__claude_ai_Claude_Docs__update, mcp__claude_ai_Claude_Docs__create, mcp__claude_ai_Claude_Docs__batch, mcp__Claude_Docs__read, mcp__Claude_Docs__guide, mcp__Claude_Docs__update, mcp__Claude_Docs__create, mcp__Claude_Docs__batch, ArtifactData, Agent(principal:coordinator), Bash, Read, Skill, Write
+tools: mcp__claude_ai_Claude_Docs__read, mcp__claude_ai_Claude_Docs__guide, mcp__claude_ai_Claude_Docs__update, mcp__claude_ai_Claude_Docs__create, mcp__claude_ai_Claude_Docs__batch, mcp__Claude_Docs__read, mcp__Claude_Docs__guide, mcp__Claude_Docs__update, mcp__Claude_Docs__create, mcp__Claude_Docs__batch, ArtifactData, ArtifactComments, Agent(principal:coordinator), Bash, Read, Skill, Write
 disallowedTools: mcp__claude_ai_Claude_Docs__delete, mcp__Claude_Docs__delete
 omitClaudeMd: true
 model: fable

@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""persist.py backup|restore: mirror `$STATE`, the open sitting's `$SCRATCH` and the configured sources into the configured destination, and copy a lost one back.
+
+    persist.py backup [--config FILE] [--state DIR] [--now T]
+    persist.py restore config --destination DIR
+    persist.py restore state|scratch [--config FILE] [--now T]
+
+The config, `<config home>/principal/persist.json` unless `--config` names
+another, is `{"destination": …, "sources": […], "require_mount": …}`
+(`hypo/persist.py`). `$STATE` is the project's state directory as
+`tools/state.py where` would name it (recorded, standing or not) unless
+`--state` names it, and the open sitting's `$SCRATCH`, where one is
+recorded, is a source too. Every copy stands under
+`<destination>/<project>/`: `state`, `sittings/<the sitting's id>`, and
+each other source by its name, each with its time beside it,
+`<the copy>.at`; and `record.json`, the project's entry of the state config
+and the backup's config, so that a new home can take them back.
+
+`backup` mirrors each source, rsync's way: everything copied, a file
+copied again where its size or time differs, what the source no longer
+holds removed, directories 0700 and files 0600, symbolic links neither
+followed nor copied. A source is skipped and named, the others mirrored,
+and the run exits 1 with no time written, where it is missing, empty or
+without the marker its tool writes; where its marker is not the copy's (a
+directory made again after a loss); where a restore into it is under way
+or was cut off; and where mirroring it would remove from its copy more than
+three files and more than half of the copy's. It never removes another
+sitting's or another project's copy. Refused, with nothing written, where
+`require_mount` is given and is not mounted or the destination's parent is
+not under it, where a source and the destination overlap, or where the
+destination is not private to the account: not its own, or open to the
+group or others by its mode or an access list. On success it writes the
+time, `--now` or the clock, to `LAST-BACKUP` in the project's copy and in
+`$STATE`, and prints a line a source.
+
+`restore config --destination DIR` takes the project's record from the
+copy at DIR back into a home that has lost it: the state directory and the
+open sitting into the state config, each only where none is recorded, and
+the backup's config where none stands; then `restore state` and `restore
+scratch` bring each back by the name the record gives. `restore state`
+copies `<destination>/<project>/state` back to the recorded `$STATE`, and
+`restore scratch` copies `<destination>/<project>/sittings/<id>` back to the
+open sitting's recorded `$SCRATCH`; each only where that directory is
+missing, never over one that stands, into a temporary sibling renamed into
+place only once whole, so that a restore cut off leaves nothing there and
+the next removes what it left. Each prints the time of the copy it restored
+from, and records it in `RESTORED` in what it restored, with the time of
+the restore. Exit 1 on a refusal, one `REFUSED:` line.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from hypo import atomic, brief, cli, inhand, persist, state  # noqa: E402
+
+cli.quiet_pipe()
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("backup")
+    p.add_argument("--config")
+    p.add_argument("--state")
+    p.add_argument("--now")
+    p = sub.add_parser("restore")
+    p.add_argument("what", choices=("config", "state", "scratch"))
+    p.add_argument("--config")
+    p.add_argument("--destination")
+    p.add_argument("--now")
+    args = ap.parse_args(argv)
+    try:
+        root = brief.project_root(os.getcwd(), os.environ)
+        if not root:
+            raise persist.Refused("no project here names a notebook")
+        project = state.project_name(root)
+        at = args.now or inhand.now()
+        if args.mode == "restore" and args.what == "config":
+            if not args.destination or not os.path.isabs(args.destination):
+                raise persist.Refused("restore config takes --destination, an absolute path")
+            rec = persist.read_record(args.destination, project)
+            got = state.adopt_record(root, rec, os.environ)
+            print("recorded: state %s" % got["state"])
+            if got.get("sitting"):
+                print("recorded: sitting %s, scratch %s, restored and to be confirmed "
+                      "(tools/state.py confirm)" % (got["sitting"]["id"],
+                                                    got["sitting"]["scratch"]))
+            path = args.config or persist.config_path(os.environ)
+            if not os.path.exists(path) and isinstance(rec.get("persist"), dict):
+                state.private(os.path.dirname(path))
+                atomic.write_json(path, rec["persist"])
+                print("recorded: the backup's config at %s" % path)
+            return 0
+        open_ = state.sitting(root, os.environ)
+        config = persist.load(args.config or persist.config_path(os.environ))
+        if args.mode == "restore":
+            if args.what == "state":
+                target = state.recorded(root, os.environ)
+                if not target:
+                    raise persist.Refused("no state directory is recorded for this project "
+                                          "(tools/persist.py restore config)")
+                name = persist.STATE_NAME
+            else:
+                if not open_:
+                    raise persist.Refused("no sitting is recorded open for this project "
+                                          "(tools/persist.py restore config)")
+                target, name = open_["scratch"], os.path.join(persist.SITTINGS, open_["id"])
+            c, when = persist.restore(config, project, name, target, at)
+            print("restored %s from the copy of %s: %d file(s), %d link(s) or special "
+                  "file(s) not copied" % (target, when or "an unknown time", c["copied"],
+                                          c["links"]))
+            if args.what == "state":
+                print("not yet reconciled: what the page's session record gained after that "
+                      "copy is taken back with tools/inhand.py reconcile %s <the stored "
+                      "ordo/session>, before the list is exported" % target)
+            return 0
+        home = args.state or state.recorded(root, os.environ)
+        if not home:
+            raise persist.Refused("no state directory is recorded for this project "
+                                  "(tools/state.py set)")
+        if not os.path.isabs(home):
+            raise persist.Refused("the state directory is named by an absolute path")
+        said, skipped = persist.backup(config, home, at, project, open_,
+                                       {"key": state.project_key(root)})
+        for line in said:
+            print(line)
+        for line in skipped:
+            print(line)
+        if skipped:
+            print("FAILED: %d source(s) skipped; no time written" % len(skipped),
+                  file=sys.stderr)
+            return 1
+    except (persist.Refused, state.Refused, OSError) as exc:
+        print("REFUSED: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

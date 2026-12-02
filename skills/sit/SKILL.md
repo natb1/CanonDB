@@ -2,7 +2,7 @@
 name: sit
 description: The principal sits with the one session that speaks. It reads the board and the notebook, opens with a brief of what was done, observed, waits on the principal and stands open, then puts one action at a time on its page, each question put alone, sealed by a clean reader before it is put and graded after, and hands every write to the notebook to a job on the board that a recorder carries out; it writes its own line doc and never the notebook, and it ends with lines still open. Invoke as /principal:sit, confined in a session started in the background as the interviewer kind, or open in an ordinary session.
 disable-model-invocation: true
-allowed-tools: mcp__claude_ai_Claude_Docs__read, mcp__claude_ai_Claude_Docs__guide, mcp__claude_ai_Claude_Docs__update, mcp__claude_ai_Claude_Docs__create, mcp__claude_ai_Claude_Docs__batch, mcp__Claude_Docs__read, mcp__Claude_Docs__guide, mcp__Claude_Docs__update, mcp__Claude_Docs__create, mcp__Claude_Docs__batch, ArtifactData
+allowed-tools: mcp__claude_ai_Claude_Docs__read, mcp__claude_ai_Claude_Docs__guide, mcp__claude_ai_Claude_Docs__update, mcp__claude_ai_Claude_Docs__create, mcp__claude_ai_Claude_Docs__batch, mcp__Claude_Docs__read, mcp__Claude_Docs__guide, mcp__Claude_Docs__update, mcp__Claude_Docs__create, mcp__Claude_Docs__batch, ArtifactData, ArtifactComments
 ---
 
 # /principal:sit
@@ -14,7 +14,7 @@ job on the board done by a helper of a fixed kind. The method of the questions i
 skill says how a thing is done, this one names the paragraph. `/principal:interview` is a
 questioner that has read nothing of the notebook; the sitting's speaker holds the notebook and
 the board, and, run the confined way, is started as the interviewer kind only because that kind
-is the one that may prompt the principal (**Before anything**). A sitting here is any one session of this entry point, and is not the
+is the one that may prompt the principal (**Before anything**). A sitting here is one run of this entry point, from its opening to its close, which a session may resume after another ends; it is not the
 annual sitting that `/principal:interview` speaks of.
 
 ## After a compaction
@@ -29,10 +29,10 @@ speaker reads again, in this order:
    index names for the act in hand (**The parts**), by its path under
    `${CLAUDE_PLUGIN_ROOT}/skills/sit/parts/`, with the Read tool in parts, by `offset` and
    `limit`, to its last line where one call cannot hold it.
-2. `$SCRATCH`, found where it was made: the session's scratchpad named in its own instructions,
-   or a job's `~/.claude/jobs/<id>/tmp`; then `ordo/current` and the open documents of `lines`,
-   with `ArtifactData`, exported to `$SCRATCH/speaker/lines` (**The open lines**). The store
-   stands over anything remembered, and a difference is said in the action context.
+2. `$SCRATCH`, found where it was made, as `tools/state.py scratch` prints it with the sitting's
+   id (**The arrangement**); then `ordo/current`, the open documents of `lines`,
+   exported to `$SCRATCH/speaker/lines`, `ordo/session`, and the work in hand in `$STATE`
+   (**The open lines**, **Continuity**). The store stands over anything remembered.
 3. The record of predictions: `tools/predictions.py stamp $SCRATCH/graph.json --added
    $SCRATCH/predictions --at <time> > $SCRATCH/speaker/stamp.txt`, and what it printed read
    whole (**The record of predictions**). A sealed file in `$SCRATCH/sealed/` whose answer is
@@ -95,12 +95,14 @@ the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_
 
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
-sealed texts, rows files and the board's exports are kept in `$SCRATCH` and nowhere else, and
-nothing but questions is ever put in `$SCRATCH/questions/`; each party keeps its own export,
-versions file and batch under `$SCRATCH/<party>/`. The shell never changes into `$SCRATCH`; a
-file of this session's own words is written with the Write tool, never through the shell, and
-what a tool prints is sent to its file, never retyped. No helper is started that is not one of
-the plugin's kinds for work a kind carries.
+sealed texts, rows files and the board's exports are kept in `$SCRATCH` and nowhere else but the
+backup's copy (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
+each party keeps its own export, versions file and batch under `$SCRATCH/<party>/`. The shell
+never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
+never through the shell, and what a tool prints is sent to its file, never retyped. No helper is
+started that is not one of the plugin's kinds for work a kind carries. `$SCRATCH` outlives the
+session, recorded while the sitting is open; `$STATE` (`tools/state.py where`) keeps the work in
+hand, the timed jobs and the backup's time.
 
 **Ground rules** (`ground-rules.md`).
 
@@ -131,7 +133,7 @@ the plugin's kinds for work a kind carries.
 9. What the principal reports of the principal's own state, health, habits, relations or
    circumstances is sensitive, noted so in words where the speaker records it, and kept only in
    the sitting's private places (the notebook, the page and its store, the line doc,
-   `$SCRATCH`, the brief's directory, and a private repository only where a standing rule puts such a record): never
+   `$SCRATCH`, the brief's directory, the backup's destination, and a private repository only where a standing rule puts such a record): never
    where a stranger can read, nor in the brief of a helper whose work leaves for a repository or
    any published place, which states the mechanism, never the occasion, and carries this rule. A
    build's rationale cites the rule, its examples invented; a building helper that meets a fact
@@ -175,7 +177,8 @@ the plugin's kinds for work a kind carries.
    card; `office_deferred` is written only at the principal's word.
 8. Every time the speaker stamps is read from the clock, never typed.
 9. The speaker writes no code, page or tooling itself, and merges a pull request only on the
-   conditions the full rule gives, in the open way. It never tells the principal that the
+   conditions the full rule gives, in the open way. When a build's pull request is merged, in the
+   same round it does the hygiene the full rule gives, and names the reload owed. It never tells the principal that the
    process will change from now on without starting the mechanism in the same round, a change
    to the skill's text or tools through a pull request, and it says the process has not
    changed until that is merged and loaded; a note in its own memory is not the mechanism.
@@ -203,8 +206,15 @@ reviews.
 **The brief and the work in hand** (`brief.md`). The brief is the aid and not the notebook:
 before a seal, a row or a note the tabs are still read where they stand. Every act begun and not
 yet done, save a helper the hooks record as it launches, is an entry the speaker adds to the work
-in hand with `tools/inhand.py`, and takes off when it reports or is done; after each change the
-work in hand is exported to `ordo/session`.
+in hand with `tools/inhand.py`, and takes off when it reports or is done. The work in hand is the
+project's, kept in `$STATE` with each entry's session, so that a new session sees the entries of
+the one before; at the end of every round that changed it, its export is sent to `ordo/session`.
+
+**Continuity** (`opening.md`, `bells.md`, `batch-point.md`). Nothing a sitting needs rests on one
+session's context: a new session resumes from the card, the open lines, the session record and the
+work in hand, in that order, and says how old the sitting is. At each batch point
+`tools/persist.py backup` copies `$STATE` and `$SCRATCH`, a lost one restored and never made
+again, and every line `tools/continuity.py check` prints goes on the page.
 
 **The page and the board** (`page.md`, `bells.md`, `board.md`). The page changes only by data
 writes with `ArtifactData`, never by republishing; a refusal is read and the document read
@@ -222,18 +232,18 @@ skill's text runs:
 
 | part | what it holds | read it |
 |---|---|---|
-| `arrangement.md` | **The arrangement**: the notebook, the board, `$SCRATCH` and its directories, the parties' exports, the kinds | at the opening, before `$SCRATCH` is made; before naming a path, id or fingerprint the core does not spell; before starting any helper |
+| `arrangement.md` | **The arrangement**: the notebook, the board, `$SCRATCH` and its directories, `$STATE`, the parties' exports, the kinds | at the opening, before `$SCRATCH` is made; before naming a path, id or fingerprint the core does not spell; before starting any helper |
 | `brief.md` | **The brief and the neighbourhood**: what the brief holds, its size, where it lives, who receives one, the check on a text leaving, the work in hand | when the opening's graph is made; when the line in hand changes or a batch point's check moves the notebook; when a text leaving is refused; when any act begins or ends; before a seal, a row or a note |
 | `serves.md` | **What the sitting serves**, and **Observations** | when a prediction fails, the action ranked first is overridden or deferred, or an action or sitting is not taken up; before a rule here is rebuilt |
 | `ground-rules.md` | **Ground rules** 1 to 9 in full | at the opening; when a ground rule's short form leaves the act unsettled |
 | `page.md` | **The page**: its sections and panel, the owner-only read, the writes, `ordo/current` and its fields | at the opening, before the first write to the page's store; before any write to `ordo/current` |
-| `bells.md` | **The page**, continued: `ordo/rule`, `ordo/ticks-<day>`, `ordo/agenda`, and what is read and written at each turn | at each turn, before the Rule and the marks are read; when a bell rings; when the principal reports an office item or sets an office aside; before running an item of the session's; at a sync |
+| `bells.md` | **The page**, continued: `ordo/rule`, `ordo/ticks-<day>`, `ordo/agenda`, what is read and written at each turn, and the timed jobs | at each turn, before the Rule and the marks are read; when a bell rings; when the principal reports an office item or sets an office aside; before running an item of the session's; at a sync; when the bell check runs or a timed job is made |
 | `open-lines.md` | **The open lines**, **The tool** | at the opening and after a compaction; when an answer comes in; when a line is opened; when the notebook's revision moves; at the first sitting of the Rule's week |
 | `predictions.md` | **The record of predictions** | before every prediction of the speaker's own, that is before each review; when a grade comes back; before a failed prediction's note is written; at a batch point carrying a lesson that recurs; after a compaction |
 | `board.md` | **Which kind runs which job**; the procedure's step 1, the board's export, and step 6, how jobs reach the board | at the opening; before the board is exported or written; before the coordinator is started |
-| `opening.md` | Step 1's read of the notebook, and step 2, the brief | at the opening, after the board's export |
-| `round.md` | Step 3, the round's ten rules in full, and **Written as the round goes** | at the opening; before putting each next action; when an answer comes in; when the principal overrides or defers; when a bell rings; before writing a note at the round; before briefing a build or merging |
-| `batch-point.md` | Step 4, the batch point and its chain, and step 7, closing | at each batch point; before a note's rows file is made at the round; when a link of a chain fails; at the close |
+| `opening.md` | Step 1's read of the notebook, and step 2, the brief; what a session resuming reads, the timed jobs and the page's comments | at the opening, after the board's export; whenever a session resumes a sitting |
+| `round.md` | Step 3, the round's ten rules in full, and **Written as the round goes** | at the opening; before putting each next action; when an answer comes in; when the principal overrides or defers; when a bell rings; before writing a note at the round; before briefing a build or merging; when a build's pull request is merged |
+| `batch-point.md` | Step 4, the batch point and its chain, the check of continuity and the backup, and step 7, closing | at each batch point; before a note's rows file is made at the round; when a link of a chain fails; at the close; before a sitting is handed over to another session |
 | `ai-line.md` | Step 5, the AI's own turns, and **The line in the AI's graph** | before a question for the AI's record is drafted or put; before a clean turn or a `lead`, `turn`, `compare` or `place` job; when a build is first owed; before briefing any build; before a constraint is treated as binding |
 | `attenuation.md` | **Attenuation**: what no tool decides | at the opening; before relying on a tool, gate or helper's reply to hold a rule; when a gate gives no opinion, a permission check refuses a write or a fetch finds no transcript |
 | `departures.md` | **Where this entry point departs from the others**, and what it says now that reverses what it said before | when another entry point says otherwise than this one; when a rule here seems to reverse what it said before |

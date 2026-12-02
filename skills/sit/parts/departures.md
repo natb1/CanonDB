@@ -142,3 +142,20 @@ What this entry point says now that reverses what it said before:
   from the principal's words came only at the principal's own asking; the principal's approval,
   in answer to the request put on the page, authorises that build to be begun, and the
   principal's own asking still stands.
+- The work in hand is the project's, kept in `$STATE` with each entry's session, and a new session
+  sees the entries of the one before and takes them up or off, where before it was the session's
+  own, kept by the session's id in its `$SCRATCH` and never shown to another; and its export is
+  sent to `ordo/session` at the end of every round that changed it, where before it was sent after
+  each change.
+- A sitting is one run of the entry point, which a session may resume after another ends, its
+  `$SCRATCH` outliving the session, recorded in the state config while the sitting is open and
+  copied by the backup, where before a sitting was any one session and its `$SCRATCH` went with
+  it; ground rule 9's private places gain the backup's destination.
+- A resolved action is written clear once no office it carried is unresolved and nothing is put,
+  and a write carrying a prompt beside a `resolved_at` not before its `put_at` is refused, where
+  before a resolved action stayed on the card, drawn as resolved, until the next action replaced it.
+- One session at a time holds the sitting's timed jobs, the record naming it, and a job of a
+  session that no longer holds them does nothing; a session with no scheduler tool says so and the
+  jobs are not kept, where before every session made its own.
+- At the close each sealed text whose grade is recorded is removed from `$SCRATCH`, where before
+  every sealed text went with the session.

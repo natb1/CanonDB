@@ -5,7 +5,8 @@ Read this part before every prediction of the speaker's own, that is before each
 What is learned about predicting the principal must not be transient: so the principal has
 said, and that no source of it be kept but the notebook. This section is built from those words,
 as a stopgap (**What the sitting serves**). There is no store of predictions and no store of
-lessons beside the notebook.
+lessons beside the notebook. The backup's copy of `$SCRATCH` holds sealed texts only as a copy
+kept for recovery, and nothing is read from it.
 
 **A failed prediction is a divergence.** A prediction the grader grades `verdict only`, `short of
 the edge`, `diverges in part` or `diverges`, the speaker's or a clean reader's, is recorded at the round as the

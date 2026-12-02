@@ -847,7 +847,7 @@ class StopgapTest(unittest.TestCase):
                       "`ordo/current`", "the open documents of `lines`",
                       "`tools/predictions.py stamp $SCRATCH/graph.json --added "
                       "$SCRATCH/predictions --at <time> > $SCRATCH/speaker/stamp.txt`",
-                      "the session's scratchpad named in its own instructions, or a job's",
+                      "as `tools/state.py scratch` prints it with the sitting's id",
                       "whose answer is not yet in `$SCRATCH/answers/` stands: it is not sealed "
                       "again",
                       "nothing is done from what survives of it"):
@@ -1158,7 +1158,7 @@ class LineTest(unittest.TestCase):
                 "is the next to be put and the idea bears on it, the naming is held and given "
                 "after its answer",
                 "A held naming, and an owed statement that no new idea was found, are kept in "
-                "the work in hand, `tools/inhand.py add $SCRATCH/speaker",
+                "the work in hand, `tools/inhand.py add $STATE",
                 "For each question, drawer turn or back-brief read, the action context says "
                 "that its draws yielded no new idea where they yielded none.",
                 "Until the principal has answered the idea's line, the speaker carries no idea "
@@ -2375,21 +2375,143 @@ class BriefLinesTest(unittest.TestCase):
             "<the brief's file>": os.path.join(where, "neighbourhood.md")}), "fresh\n")
 
     def test_the_work_in_hand(self):
+        state = os.path.join(self.base, "durable", "state")
+        self.assertEqual(self.run_line("state.py", "set", values={
+            "<an absolute directory>": state}).strip(), os.path.realpath(state))
+        self.assertEqual(self.run_line("state.py", "where").strip(), os.path.realpath(state))
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        self.env = env
         self.assertEqual(self.run_line("inhand.py", "add", values={
-            "<what is in hand>": "a coordinator for the seal", "<time>": T}).strip(), "w1")
+            "<what is in hand>": "a coordinator for the seal", "<time>": T,
+            "$STATE": state}).strip(), "w1")
         self.assertEqual(self.run_line("inhand.py", values={
-            "<a time to come back>": "the evening bell", "<time>": T},
+            "<a time to come back>": "the evening bell", "<time>": T, "$STATE": state},
             having="--schedule").strip(), "s2")
-        said = self.run_line("inhand.py", "list")
+        self.run_line("inhand.py", "hold", values={"$STATE": state})
+        self.run_line("inhand.py", "job", values={
+            "<bell-check or evening-seal>": "bell-check", "$STATE": state})
+        self.assertEqual(self.run_line("inhand.py", "holds", values={"$STATE": state}),
+                         "yes\n")
+        said = self.run_line("inhand.py", "list", values={"$STATE": state})
         self.assertIn("a coordinator for the seal", said)
-        write = json.loads(self.run_line("inhand.py", "export", values={"<time>": T}))
+        self.assertIn("- bell-check (made ", said)
+        self.assertIn("Timed jobs held by session s1.", said)
+        self.run_line("inhand.py", "comments", values={"$STATE": state,
+                                                       "<time>": "2020-01-02T03:04:05Z"})
+        batch = self.run_line("inhand.py", "export", values={"<time>": T, "$STATE": state})
+        with open(batch.strip()) as fh:
+            write = json.load(fh)[0]
         self.assertEqual((write["collection"], write["doc_id"]), ("ordo", "session"))
+        with open(write["file_path"]) as fh:
+            doc = json.load(fh)
+        self.assertEqual((doc["rev"], doc["holder"], doc["comments_read"]),
+                         (5, "s1", "2020-01-02T03:04:05Z"))
         os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
         with open(os.path.join(self.scratch, "speaker", "ordo", "session.json"), "w") as fh:
-            json.dump({"at": T, "in_hand": [], "schedule": ["the morning bell"]}, fh)
-        self.assertIn("1 entry", self.run_line("inhand.py", "seed", values={"<time>": T}))
-        self.run_line("inhand.py", "done", values={"<entry id>": "w1"})
-        self.assertNotIn("a coordinator", self.run_line("inhand.py", "list"))
+            json.dump({"at": "2999-01-01T00:00:00Z",
+                       "in_hand": [{"id": "w1", "text": "a coordinator for the seal"}],
+                       "schedule": ["the morning bell"]}, fh)
+        self.assertIn("1 entry", self.run_line("inhand.py", "seed", values={
+            "<time>": T, "$STATE": state}))
+        self.run_line("inhand.py", "done", values={"<entry id>": "w1", "$STATE": state})
+        self.assertNotIn("a coordinator", self.run_line("inhand.py", "list",
+                                                        values={"$STATE": state}))
+        old = os.path.join(self.scratch, "speaker")
+        with open(os.path.join(old, "inhand.json"), "w") as fh:
+            json.dump({"in_hand": [{"id": "w1", "text": "an old act", "at": T}],
+                       "schedule": [], "next": 2}, fh)
+        self.assertIn("1 entry(ies) taken in", self.run_line("inhand.py", "import", values={
+            "<that list>": os.path.join(old, "inhand.json"), "$STATE": state}))
+        self.run_line("inhand.py", "timed", values={"$STATE": state})
+        self.run_line("state.py", "set", "--default")
+
+    def test_the_sitting_s_scratch_recorded_resumed_and_restored(self):
+        state = os.path.join(self.base, "durable", "state")
+        self.run_line("state.py", "set", values={"<an absolute directory>": state})
+        shutil.rmtree(self.scratch)
+        opening = [t for t in lines(SKILL, "state.py") if t.startswith("tools/state.py open")]
+        self.assertEqual(len(opening), 3, opening)
+        self.run_line("state.py", values={"<the sitting's id>": "s203001020304"},
+                      having=opening[0])
+        self.assertIn("--adopt <its scratchpad's directory>", opening[1])
+        said = self.run_line("state.py", "scratch").splitlines()
+        self.assertEqual(said[:2], ["s203001020304", self.scratch])
+        self.assertTrue(said[2].startswith("opened 2030-01-02T03:04Z, "))
+        with open(os.path.join(self.scratch, "answers.md"), "w") as fh:
+            fh.write("x\n")
+        config = os.path.join(self.base, "home", ".claude", "principal", "persist.json")
+        with open(config, "w") as fh:
+            json.dump({"destination": os.path.join(self.base, "backup"), "sources": []}, fh)
+        with open(os.path.join(state, "inhand.json"), "w") as fh:
+            fh.write("{}\n")
+        os.makedirs(os.path.join(self.scratch, "speaker"))
+        self.run_line("persist.py", having="backup.txt")
+        shutil.rmtree(self.scratch)
+        self.run_line("persist.py", "restore", "scratch")
+        with open(os.path.join(self.scratch, "answers.md")) as fh:
+            self.assertEqual(fh.read(), "x\n")
+        shutil.rmtree(state)
+        self.run_line("persist.py", "restore", "state")
+        self.assertTrue(os.path.isfile(os.path.join(state, "inhand.json")))
+        self.run_line("state.py", "close")
+
+    def test_the_continuity_check_and_the_backup(self):
+        state = os.path.join(self.base, "durable", "state")
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        self.run_line("state.py", "set", values={"<an absolute directory>": state})
+        self.run_line("inhand.py", "add", values={
+            "<what is in hand>": "a fetch", "<time>": T, "$STATE": state})
+        config = os.path.join(self.base, "home", ".claude", "principal", "persist.json")
+        with open(config, "w") as fh:
+            json.dump({"destination": os.path.join(self.base, "backup"), "sources": []}, fh)
+        self.run_line("persist.py", having="backup.txt")
+        with open(os.path.join(self.scratch, "speaker", "backup.txt")) as fh:
+            self.assertEqual(fh.read(), "state: 3 copied, 0 unchanged, 0 removed\n")
+        os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
+        with open(os.path.join(self.scratch, "speaker", "ordo", "session.json"), "w") as fh:
+            json.dump({"at": T, "rev": 0, "in_hand": [], "schedule": [], "jobs": {},
+                       "holder": "s1"}, fh)
+        with open(os.path.join(self.scratch, "speaker", "ordo", "current.json"), "w") as fh:
+            json.dump({"next": {"kind": "work", "prompt": "Water.", "put_at": T,
+                                "resolved_at": T}, "updated": T}, fh)
+        os.makedirs(os.path.join(self.scratch, "speaker", "board", "jobs"))
+        from hypo import state as state_mod
+        state_mod.mark(self.scratch, state_mod.SITTING_KIND)
+        with open(os.path.join(self.scratch, "speaker", "board", "board.json"), "w") as fh:
+            fh.write("{}\n")
+        text = [s for s in lines(SKILL, "continuity.py") if "--state" in s][0] \
+            .replace("$STATE", state).replace("$SCRATCH", self.scratch)
+        text = TOOLS + text[len("tools"):]
+        self.assertIsNone(UNFILLED.search(text), text)
+        done = subprocess.run(["bash", "-c", text], cwd=self.project, capture_output=True,
+                              text=True, env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        with open(os.path.join(self.scratch, "speaker", "continuity.txt")) as fh:
+            said = fh.read().splitlines()
+        self.assertEqual(len(said), 4, said)
+        self.assertTrue(said[0].startswith("FAULT: work in hand: the session record "
+                                           "(ordo/session), written at"))
+        self.assertIn("seed the list from the record", said[0])
+        self.assertTrue(all(s.startswith("FAULT: timed job") for s in said[1:3]))
+        self.assertTrue(said[3].startswith("FAULT: card:"))
+        clear = line(SKILL, "card.py", "clear").replace("$SCRATCH", self.scratch) \
+            .replace("<time>", T)
+        done = subprocess.run(["bash", "-c", TOOLS + clear[len("tools"):]], cwd=self.project,
+                              capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(self.scratch, "speaker", "clear.json")) as fh:
+            self.assertEqual(json.load(fh)["next"], {"kind": {"__delete__": True},
+                                                     "prompt": {"__delete__": True}})
+        # the close's removal of graded sealed texts
+        prune = [s for s in lines(SKILL, "continuity.py") if "prune" in s][0] \
+            .replace("$SCRATCH", self.scratch).replace("<this sitting's id>", "s203001020304")
+        self.assertIsNone(UNFILLED.search(prune), prune)
+        os.makedirs(os.path.join(self.scratch, "predictions"))
+        with open(os.path.join(self.scratch, "sealed.md"), "w") as fh:
+            fh.write("x\n")
+        done = subprocess.run(["bash", "-c", TOOLS + prune[len("tools"):]], cwd=self.project,
+                              capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_skill_says_who_receives_a_brief_and_the_order(self):
         skill = flat(SKILL)
@@ -2405,7 +2527,7 @@ class BriefLinesTest(unittest.TestCase):
                       "is an open line for the principal",
                       "never a later sentence without the one before it",
                       "reserved before lineage takes the rest",
-                      "kept by the session's id, and never shown to another",
+                      "It is the project's and not one session's: kept in `$STATE`",
                       "no hook approves a launch", "A read is never checked.", "`ordo/session.schedule`",
                       "goes to the notebook's statement of conventions first"):
             self.assertIn(words, section)
@@ -2434,6 +2556,8 @@ class SensitiveRuleTest(unittest.TestCase):
                  "records carry is not yet defined.",
                  "the notebook, the page and its store, the line doc, the sitting's `$SCRATCH`, "
                  "the brief's directory under the config home (`tools/brief.py where`), "
+                 "the destination `tools/persist.py backup` is configured with, which it "
+                 "refuses unless it is private to the principal's account, "
                  "and a project's own private repository only where a standing rule already "
                  "places such a record there",
                  "Whether a private repository may hold more is the principal's to decide.",
@@ -2465,7 +2589,7 @@ class SensitiveRuleTest(unittest.TestCase):
         self.has(core, "**Ground rules** 1 to 9 in full",
                  "9. What the principal reports of the principal's own state",
                  "the notebook, the page and its store, the line doc, `$SCRATCH`, the brief's "
-                 "directory, and a private "
+                 "directory, the backup's destination, and a private "
                  "repository only where a standing rule puts such a record",
                  "a helper of the notebook handles it as its work",
                  "Before a merge the speaker and the full tier's reviewer read the pull "

@@ -1,4 +1,69 @@
-Read this part at the opening, once the board is exported as procedure 1 in `parts/board.md` gives it: the rest of procedure 1 and procedure 2.
+Read this part at the opening, once the board is exported as procedure 1 in `parts/board.md` gives it, and whenever a session resumes a sitting: what a session resuming reads, the timed jobs and the page's comments, the rest of procedure 1 and procedure 2.
+
+**Resuming.** A session may end at any time, and the next resumes from durable state alone,
+never from what a session before it held in its context (**Continuity**). First, `tools/state.py
+scratch`: where it prints a sitting's id, its `$SCRATCH` and how old the sitting is, the session
+resumes that sitting, under that id, in that `$SCRATCH`, however old it is, and says on the page,
+in the action context, how old it is; its jobs on the board stand. Where it refuses because a
+restore of the record recorded the sitting open and it is not confirmed, the speaker says on the
+page that sitting's id and age, and confirms it, `tools/state.py confirm`, only where it is the
+sitting under way; one closed since is closed with `tools/state.py close`. Where it refuses because that
+`$SCRATCH` is gone, the scratch is lost: `tools/persist.py restore scratch` copies the backup's copy
+back, whole or not at all, and nothing is written to `$SCRATCH` before it has; where it refuses
+because that `$SCRATCH` was made again without its marker, the speaker moves the remade directory
+aside, names it on the page, and restores; where no copy stands, the speaker says so on the page
+and nothing of the lost scratch is made again. A restore prints the time of the copy it restored
+from, and the speaker says on the page that what changed after that time is lost. Where it refuses because no sitting is
+open, the session opens one, making its `$SCRATCH` and recording it with `tools/state.py open`
+(**The arrangement**). Then, at the opening and at every resume, the speaker reads, in this
+order: the card, `ordo/current`;
+the open lines, the open documents of `lines` (**The open lines**); the session record,
+`ordo/session`, read with a `get`, `out_dir` set to `$SCRATCH/speaker`; and the work in hand in
+`$STATE`, `tools/inhand.py list $STATE`, which holds the entries of every session before this
+one, each with its session's id, and which the record is set against. Which is the newer is read
+first, by the list's `Change … at <time>` line against the record's `at`: where the list changed
+after the record was written, the list is the newer, and the export is sent again; otherwise,
+where they differ, the record is the newer, and `tools/inhand.py seed` makes the list the record's
+(**The brief and the neighbourhood**), the export sent after; it refuses where the list is the
+newer. An export is never sent over a newer record: it would drop what the record holds. Each entry an earlier
+session left is taken up again or taken off, and said so in the action context. Where
+`tools/state.py where` refuses because none is set, the home may be new and the project's record
+may stand in a backup: where the principal has named a backup's destination, `tools/persist.py
+restore config --destination <the backup's destination>` takes the record back, and `restore state`
+and `restore scratch` then bring each back by its recorded name; only where no record stands does
+the speaker set the project's own, `tools/state.py set --default`, and say so on the page. Where it
+refuses because the one recorded is gone, `$STATE` is lost: `tools/persist.py restore state` copies
+it back, and no entry is written before it has. A restored list is the copy's and is marked not
+yet reconciled: before anything else, the session record is read with a `get` as above and the
+list reconciled with it, `tools/inhand.py reconcile $STATE $SCRATCH/speaker/ordo/session.json`,
+entry by entry (what the record holds is in hand, what the copy held and the record does not was
+finished and stays finished, what was written after the restore is kept); until it is, the export
+refuses, and nothing writes over the record.
+
+**The timed jobs.** The sitting has two timed jobs, the bell check and the evening seal
+(`bells.md` says what each does). They are jobs of the harness's scheduler, made with a scheduler
+tool, which belong to the session that makes them and end with it, and which the scheduler ends
+seven days after it makes a recurring one. One session holds them at a time, and the record says
+which: at the opening and at every resume the speaker takes them, `tools/inhand.py hold $STATE`,
+which drops the record of the jobs another session made, so that those, where that session still
+runs, find it holds them no longer and do nothing. Where the session holds a scheduler tool, the
+speaker lists the scheduler's jobs, ends those of an earlier sitting, makes each of the two that is
+absent, and records its making, `tools/inhand.py job $STATE <bell-check or evening-seal>`, the
+clock giving its time, so that the session record carries its time and its session. Where it
+holds none, the speaker says so once on the page, in the action context, and records it,
+`tools/inhand.py timed $STATE --no-scheduler`; the bells are then read only when a turn comes, and
+the continuity check reports it as a standing note and not as a fault. Each job's prompt opens by
+running `tools/inhand.py holds $STATE`, and goes on only where it prints `yes`.
+
+**The page's comments.** Comments left on the page reach no session that is not watching it, and
+the speaker never publishes the page (**The page**). So at the opening and at every resume the
+speaker reads the page's comment threads with `ArtifactComments`, where it holds that tool, and
+names in the action context each comment left after the time the comments were last read, which
+the work in hand records, `tools/inhand.py comments $STATE --read <time>`, written once they are
+read; each is then put as an action in its turn, or carried as an open line. Whether that tool can
+watch the page without publishing it is not settled here: the speaker does not watch it, and
+reads it again at each resume. A speaker that holds no tool for comments says so in the action
+context.
 
 Read the notebook where it stands. Every sitting opens with a `fetch` of every tab of the
 project, its ancestors and the parties it cites, since the shares and the open lines are
