@@ -18,7 +18,12 @@ pass.
   scheduler ends a recurring job seven days after it is made). Where the
   holder recorded that it has no scheduler, a standing note and no fault.
 - `backup`: `$STATE/LAST-BACKUP` is missing, holds no time, is ahead of the
-  clock, or is older than the age given.
+  clock, or is older than the age given; where a served root is set, not
+  made.
+- `served`: where a served root is set, its required mount is absent, it
+  does not stand or is no longer private, or `$STATE` or the open
+  `$SCRATCH` does not stand under it; and a standing note that the state is
+  served from it and not copied.
 - `resolved_card`: `ordo/current`'s `next` is resolved (`resolved_at` at or
   after `put_at`) and still carries a prompt, save while an office it
   carried is unresolved, which the speaker states and which is then a
@@ -180,6 +185,26 @@ def backup(stamp: Optional[str], now: datetime.datetime, hours: float) -> List[s
         return ["backup: the last was at %s, more than %g hours ago; run persist.py backup"
                 % (stamp.strip(), hours)]
     return []
+
+
+def served(root: str, down: Optional[str], not_private: List[str],
+           placed: List[Tuple[str, str, bool]]) -> Tuple[List[str], List[str]]:
+    """The faults, and the standing notes, of a served root ``root``:
+    ``down``, why it cannot be read or written now (`hypo.state.served_down`);
+    ``not_private``, why it is not private to the account; ``placed``, each
+    of `$STATE` and the open `$SCRATCH` as (what, its path, whether it
+    stands under the served root)."""
+    out = []
+    if down:
+        out.append("served root: %s; the principal is told and no state is written" % down)
+    for why in not_private:
+        out.append("served root: %s is no longer private to this account: %s" % (root, why))
+    for what, path, inside in placed:
+        if not inside:
+            out.append("served root: %s %s is not under the served root %s; move it "
+                       "(state.py move)" % (what, path, root))
+    return out, ["state is served from %s, which is itself backed up, and not copied: no "
+                 "LAST-BACKUP is looked for" % root]
 
 
 def resolved_card(current: dict, office_carried: bool = False

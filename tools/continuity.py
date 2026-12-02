@@ -26,6 +26,13 @@ an argument that is wrong.
   `$SCRATCH` with no marker of its tool; a note
   while one restored stands unchanged since, with the time of its copy; the last backup (`$STATE/LAST-BACKUP`) missing, ahead of
   the clock, or older than `--backup-age` hours (24 by default).
+- a served root, where the state config names one (`tools/state.py
+  serve`): its required mount absent, the root not standing or no longer
+  private, or `--state`, `--scratch`, the project's recorded `$STATE` or
+  its open sitting's `$SCRATCH` not under it, each a fault; a note that the
+  state is served and not copied; and `LAST-BACKUP` is not looked for.
+  While the mount is absent, nothing under the served root is read: each
+  check whose input stands there is `UNCHECKED`.
 - `--session-record` with `--session` (the session's id, by default
   `$CLAUDE_CODE_SESSION_ID`, a fault where neither is given): the timed jobs
   held by another session; where they are held with a scheduler, either
@@ -76,7 +83,7 @@ from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, continuity, inhand, lines, predictions, state  # noqa: E402
+from hypo import brief, cli, continuity, inhand, lines, predictions, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -202,10 +209,60 @@ def _repository(repo, prs, fetch):
                                  default, dirty)
 
 
+def _served(args, faults, notes, made):
+    """The served root's checks; the served root, and whether it is down."""
+    try:
+        got = state.served(os.environ)
+    except state.Refused as exc:
+        faults.append("served root: the state config %s" % exc)
+        return None, False
+    if not got:
+        return None, False
+    down = state.served_down(got)
+    root = brief.project_root(os.getcwd(), os.environ)
+    named = [("$STATE", args.state), ("$SCRATCH", args.scratch)]
+    if root:
+        named.append(("$STATE", state.recorded(root, os.environ)))
+        open_ = state.sitting(root, os.environ)
+        named.append(("$SCRATCH", open_["scratch"] if open_ else None))
+    placed, seen = [], set()
+    for what, path in named:
+        if not path or os.path.normpath(os.path.abspath(path)) in seen:
+            continue
+        seen.add(os.path.normpath(os.path.abspath(path)))
+        inside = state.under_served(os.path.abspath(path), got,
+                                    state.SERVED_STATE if what == "$STATE"
+                                    else state.SERVED_SITTINGS)
+        placed.append((what, path, inside))
+    not_private = []
+    if not down:
+        try:
+            not_private = state.private_check(got["root"])
+        except OSError as exc:
+            not_private = ["it cannot be read: %s" % exc]
+    got_faults, got_notes = continuity.served(got["root"], down, not_private, placed)
+    faults.extend(got_faults)
+    notes.extend(got_notes)
+    made.append("served root")
+    return got, bool(down)
+
+
 def _check(args, now) -> int:
     faults, notes, unchecked, made = [], [], [], []
+    served, down = _served(args, faults, notes, made)
 
-    def guarded(name, fn):
+    def beneath(*paths):
+        """A path named that stands under the served root while it is down."""
+        for path in paths:
+            if path and state.in_served(os.path.abspath(path), served):
+                return path
+        return None
+
+    def guarded(name, fn, *paths):
+        if down and beneath(*paths):
+            unchecked.append("%s: %s stands under the served root, whose mount is absent"
+                             % (name, beneath(*paths)))
+            return
         try:
             fn()
             made.append(name)
@@ -216,7 +273,11 @@ def _check(args, now) -> int:
 
     def get_record():
         record.update(continuity.record_of(_load(args.session_record, "session record")))
-    if args.session_record:
+    if args.session_record and down and beneath(args.session_record):
+        unchecked.append("session record: %s stands under the served root, whose mount is "
+                         "absent" % args.session_record)
+        record = None
+    elif args.session_record:
         try:
             get_record()
         except Missing as exc:
@@ -246,8 +307,10 @@ def _check(args, now) -> int:
                 stamp = None
             notes.extend(continuity.restored(_words(os.path.join(args.state, "RESTORED")),
                                              kept, "state", now, args.backup_age))
-            faults.extend(continuity.backup(stamp, now, args.backup_age))
-        guarded("work in hand and backup", check_state)
+            if not served:
+                faults.extend(continuity.backup(stamp, now, args.backup_age))
+        guarded("work in hand" if served else "work in hand and backup", check_state,
+                args.state)
     if args.session_record and record is not None:
         got, said = continuity.timed_jobs(record, args.session, now)
         faults.extend(got)
@@ -259,7 +322,7 @@ def _check(args, now) -> int:
                 _load(args.current, "card")), args.office_carried)
             faults.extend(got)
             notes.extend(said)
-        guarded("card", check_card)
+        guarded("card", check_card, args.current)
     if args.board or args.scratch:
         def check_sealed():
             if not (args.board and args.scratch):
@@ -283,9 +346,13 @@ def _check(args, now) -> int:
             answers_dir = os.path.join(args.scratch, "answers")
             answers = os.listdir(answers_dir) if os.path.isdir(answers_dir) else []
             faults.extend(continuity.sealed(jobs, files, answers, now, args.seal_age))
-        guarded("sealed predictions", check_sealed)
+        guarded("sealed predictions", check_sealed, args.board, args.scratch)
     given = None
-    if args.prs:
+    if args.prs and down and beneath(args.prs):
+        unchecked.append("pull requests: %s stands under the served root, whose mount is "
+                         "absent" % args.prs)
+        given = []
+    elif args.prs:
         try:
             given = _load(args.prs, "pull requests", empty=True)
             if not isinstance(given, list):
@@ -302,7 +369,7 @@ def _check(args, now) -> int:
             if bad:
                 raise Missing("lines: %s" % "; ".join(bad))
             faults.extend(continuity.open_lines(found.records.values(), prs.state_of))
-        guarded("open lines", check_lines)
+        guarded("open lines", check_lines, args.lines)
     for repo in args.repo or []:
         try:
             faults.extend(_repository(repo, prs, args.fetch))

@@ -43,6 +43,8 @@ cli.quiet_pipe()
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("transcript", help="a helper's transcript, one JSON message a line")
     ap.add_argument("out", help="where the files go")

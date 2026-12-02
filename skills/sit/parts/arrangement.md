@@ -16,7 +16,7 @@ store, and it is named by `board` in the same file; the page the round is put on
 `${CLAUDE_PLUGIN_ROOT}/tools/`. `$SCRATCH` is the sitting's scratch directory, outside the
 checkout, and it outlives the session that made it, so that a session resuming the sitting finds
 it again: the questions, the sealed texts, the rows files and the board's exports are kept there
-and nowhere else, save the copy the backup makes of it (**Continuity**), which is kept for
+and nowhere else, save the copy the backup makes of it where it makes one (**Continuity**), which is kept for
 recovery, read by no helper, and never a store that a prediction or anything else of the sitting
 is read from. Each question is a file of its
 own in `$SCRATCH/questions/`, the one directory the clean reader's read gate opens to it; the
@@ -30,14 +30,26 @@ removes a batch the other wrote; everything the coordinator writes is under
 gates refuse it every other path. `$SCRATCH` is an absolute path spelled in letters, digits and
 `_ . + -`, outside the project, outside the plugin's root, and outside `~/.claude` save a
 session's own `~/.claude/jobs/<id>/tmp`: the session's scratchpad, `/tmp/claude-*/…/scratchpad/…`,
-is one, a job's `~/.claude/jobs/<id>/tmp/…` another, and the gates recognise no other root. Since
-the harness may clear a session's scratchpad, it is not used for a sitting's `$SCRATCH`: the
-speaker makes `~/.claude/jobs/<the sitting's id>/tmp/s` when the sitting opens, a root the gates
-recognise that no session's end removes, and records it, with the sitting's id, `tools/state.py
-open <the sitting's id> $SCRATCH`, which makes it, marks it as the sitting's, and refuses a path
-holding a part named `scratchpad` or not below `~/.claude/jobs/<id>/tmp/`. A sitting already under
+is one, a job's `~/.claude/jobs/<id>/tmp/…` another, and the `sittings/` directory of the served
+root a third, where one is set; the gates recognise no other root. The served root is a location
+of the principal's that is itself backed up, recorded in the state config, outside every
+repository, by `tools/state.py serve <that directory>`, with `--require-mount <the mount point at
+or above it>` where it stands on a mount, and taken off by `tools/state.py unserve`; `serve`
+refuses a directory not private to the account, by its owner, its mode or an access list it can
+read, and one in or above a checkout, the project, `~/.claude` or the config home. Where it is
+set, the primary data is served from it and nothing is copied: `$STATE` and the sitting's
+`$SCRATCH` live there. Since the harness may clear a session's scratchpad, it is not used for a
+sitting's `$SCRATCH`: where no served root is set, the speaker makes
+`~/.claude/jobs/<the sitting's id>/tmp/s` when the sitting opens, a root the gates recognise that
+no session's end removes, and records it, with the sitting's id, `tools/state.py open <the
+sitting's id> $SCRATCH`, which makes it, marks it as the sitting's, and refuses a path holding a
+part named `scratchpad` or not below `~/.claude/jobs/<id>/tmp/`. Where a served root is set, the
+same command is given the sitting's id alone, `$SCRATCH` left out: it makes `$SCRATCH` at `<the
+served root>/sittings/<the sitting's id>`, marks it and records it, and refuses any other path
+for a new sitting. A sitting already under
 way in a session's scratchpad is carried into a durable one once, `tools/state.py open <the
-sitting's id> $SCRATCH --adopt <its scratchpad's directory>`, which copies it there. A session
+sitting's id> $SCRATCH --adopt <its scratchpad's directory>`, which copies it there, `$SCRATCH`
+left out where a served root is set. A session
 resuming the sitting reads both back with `tools/state.py scratch`, which refuses where that
 `$SCRATCH` is gone (it is lost, restored with `tools/persist.py restore scratch`, `opening.md`), and
 the close takes them off the record with `tools/state.py close` (`batch-point.md`). No directory on it is named `questions`, `answers`,
@@ -61,19 +73,29 @@ knows these kinds and no other.
 
 `$STATE` is the project's durable state directory: nothing a sitting needs may depend on one
 session's context surviving, so what must outlive the sitting and is not on the notebook, the
-board, the page's store or in `$SCRATCH` is kept there, and backed up (**Continuity**, `batch-point.md`).
+board, the page's store or in `$SCRATCH` is kept there, and backed up: copied by the backup, or,
+where a served root is set, served from that root and backed up with it, nothing copied
+(**Continuity**, `batch-point.md`).
 Where it is, is recorded outside every repository, in `<config home>/principal/state.json` keyed
 by the notebook and project `.principal/notebook.json` names, so that every checkout and worktree
 of the project finds the same, beside the open sitting's `$SCRATCH` and id, the config home being
 `$CLAUDE_CONFIG_DIR` or else `~/.claude`; `tools/state.py where` prints it, and refuses where none
 is set and where the one recorded is gone, which is lost and restored, never made again empty;
 `tools/state.py set <an absolute directory>`, or `--default` for `<config home>/principal/state/<the
-project's name>`, records it once, outside every checkout and outside the project, makes it with
+project's name>`, or `<the served root>/state/<the project's name>` where a served root is set, records it once, outside every checkout and outside the project, makes it with
 private modes where it is new and takes one that stands only where it is private already. Every
-write of it, and of the config, is under an exclusive lock and whole. It holds the work in hand, `$STATE/inhand.json`, with the record of the
+write of it, and of the config, is under an exclusive lock and whole. A `$STATE`, and an open
+sitting's `$SCRATCH`, recorded before a served root was set are moved into it once, `tools/state.py
+move`, at a batch point with no job of the board queued, claimed or waiting, since a job names
+paths under the old `$SCRATCH`: it copies each to a temporary sibling of its place there, reads
+the copy against the original, renames it into place, changes the record, and only then removes
+the old, and it refuses where a place there already stands. While the served root's required
+mount is not mounted, `tools/state.py`, `tools/persist.py` and every other tool given a path under
+the served root refuse, reading and writing nothing, so that nothing lands on the disk beneath
+it, and `tools/continuity.py check` faults the mount and reads nothing there. It holds the work in hand, `$STATE/inhand.json`, with the record of the
 sitting's timed jobs (**The brief and the neighbourhood**, `bells.md`), and `$STATE/LAST-BACKUP`,
 the time of the last backup. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` is not among the
 private places of ground rule 9, though the backup's destination is. `$SCRATCH` holds the rest:
 the questions, the sealed texts, the answers as restated, the rows files, the lines' directories
-and the board's exports stay there and nowhere else but the backup's copy, as above. The speaker writes `$STATE` by the
+and the board's exports stay there and nowhere else but the backup's copy, where one is made, as above. The speaker writes `$STATE` by the
 tools alone, never with the Write tool.

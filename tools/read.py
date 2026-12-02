@@ -152,6 +152,8 @@ def kept(path: Optional[str]) -> str:
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("manifest", help="the document read, as JSON")
     ap.add_argument("tabs", help="a directory of <question id>.md exports")

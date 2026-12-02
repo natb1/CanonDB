@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""state.py where|set|scratch|open|confirm|close: the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
+"""state.py where|set|scratch|open|confirm|close|serve|unserve|move: the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
 
     state.py where          print the state directory recorded for this
                             project; refuse where none is, and where the
@@ -11,15 +11,19 @@
                             project's state directory, and make it; one
                             that stands is taken only where private;
                             --default names <config home>/principal/state/
-                            <the project's name>
-    state.py open ID SCRATCH [--adopt OLD]
+                            <the project's name>, or <served root>/state/
+                            <the project's name> where a served root is set
+    state.py open ID [SCRATCH] [--adopt OLD]
                             record the sitting ID open with its scratch, a
                             directory below ~/.claude/jobs/<id>/tmp/, made
                             new, or filled from OLD, the scratch of a
-                            sitting under way carried into it; the open
-                            sitting opened again is a resume and needs its
-                            recorded scratch standing; refuse while another
-                            sitting is recorded open
+                            sitting under way carried into it; where a
+                            served root is set, a new sitting's scratch is
+                            <served root>/sittings/ID, SCRATCH left out or
+                            naming that; the open sitting opened again is
+                            a resume and needs its recorded scratch
+                            standing; refuse while another sitting is
+                            recorded open
     state.py scratch [--now T]
                             print the open sitting's id, its scratch, and
                             how old the sitting is, one line each; refuse
@@ -36,11 +40,33 @@
                             confirm a sitting a restore recorded open, on
                             resuming it, printing its age; until then
                             `scratch` and `open` refuse it
+    state.py serve DIR [--require-mount PATH]
+                            record DIR, a location that is itself backed
+                            up, as the served root: `set --default` then
+                            puts $STATE at DIR/state/<the project's name>
+                            and `open` a sitting's scratch at
+                            DIR/sittings/<its id>, and nothing of either is
+                            copied by the backup; DIR is private to the
+                            account (its owner, its mode, an access list
+                            it can read), made so where it is new, outside
+                            every checkout, the project, ~/.claude and the
+                            config home; PATH, where given, is a mount
+                            point at or above DIR, mounted now
+    state.py unserve        take the served root off the config; refused
+                            while the open sitting's scratch is under it
+    state.py move           move this project's recorded $STATE, and the
+                            open sitting's $SCRATCH, into the served root,
+                            all or nothing: copied to a temporary sibling,
+                            read against the original, renamed into place,
+                            the record changed, then the old removed;
+                            refused where the place there stands
 
 The record is kept in `<config home>/principal/state.json`, outside every
 repository, keyed by the project's notebook (`hypo.state.project_key`), so
 that every checkout of one project finds it. A recorded directory that is
-gone is never made again here. Exit 1 on a refusal, one `REFUSED:` line.
+gone is never made again here. Where a served root is set with a required
+mount that is not mounted, every mode but `unserve` refuses, reading and
+writing nothing. Exit 1 on a refusal, one `REFUSED:` line.
 """
 
 from __future__ import annotations
@@ -79,7 +105,7 @@ def main(argv=None) -> int:
     p.add_argument("--default", action="store_true")
     p = sub.add_parser("open")
     p.add_argument("id")
-    p.add_argument("scratch")
+    p.add_argument("scratch", nargs="?")
     p.add_argument("--adopt")
     p = sub.add_parser("scratch")
     p.add_argument("--now")
@@ -87,12 +113,35 @@ def main(argv=None) -> int:
     p.add_argument("--now")
     p = sub.add_parser("confirm")
     p.add_argument("--now")
+    p = sub.add_parser("serve")
+    p.add_argument("dir")
+    p.add_argument("--require-mount")
+    sub.add_parser("unserve")
+    sub.add_parser("move")
     args = ap.parse_args(argv)
+    if args.mode == "unserve":
+        try:
+            print("unserved: %s; the state directories recorded under it stay where they are"
+                  % state.unserve(os.environ))
+        except (state.Refused, OSError) as exc:
+            print("REFUSED: %s" % exc, file=sys.stderr)
+            return 1
+        return 0
     root = brief.project_root(os.getcwd(), os.environ)
     if not root:
         print("REFUSED: no project here names a notebook", file=sys.stderr)
         return 1
     try:
+        if args.mode == "serve":
+            got = state.serve(args.dir, args.require_mount, os.environ, root)
+            print("served: %s%s" % (got["root"], ", requiring the mount %s"
+                                    % got["require_mount"] if got["require_mount"] else ""))
+            return 0
+        state.guard(os.environ)
+        if args.mode == "move":
+            for line in state.move_in(root, os.environ):
+                print(line)
+            return 0
         if args.mode == "set":
             if bool(args.dir) == bool(args.default):
                 raise state.Refused("name the directory, or --default, and not both")

@@ -15,7 +15,11 @@ aside, names it on the page, and restores; where no copy stands, the speaker say
 and nothing of the lost scratch is made again. A restore prints the time of the copy it restored
 from, and the speaker says on the page that what changed after that time is lost. Where it refuses because no sitting is
 open, the session opens one, making its `$SCRATCH` and recording it with `tools/state.py open`
-(**The arrangement**). Then, at the opening and at every resume, the speaker reads, in this
+(**The arrangement**), which, where a served root is set, makes it under that root's `sittings/`.
+Where it refuses because the served root's required mount is not mounted, the speaker stops
+writing state: nothing is written to `$STATE` or `$SCRATCH`, nor made in their place elsewhere,
+and the speaker says on the page that the mount is absent and puts it to the principal as the
+next action, resuming only once it is mounted. Then, at the opening and at every resume, the speaker reads, in this
 order: the card, `ordo/current`;
 the open lines, the open documents of `lines` (**The open lines**); the session record,
 `ordo/session`, read with a `get`, `out_dir` set to `$SCRATCH/speaker`; and the work in hand in
@@ -31,7 +35,8 @@ session left is taken up again or taken off, and said so in the action context. 
 may stand in a backup: where the principal has named a backup's destination, `tools/persist.py
 restore config --destination <the backup's destination>` takes the record back, and `restore state`
 and `restore scratch` then bring each back by its recorded name; only where no record stands does
-the speaker set the project's own, `tools/state.py set --default`, and say so on the page. Where it
+the speaker set the project's own, `tools/state.py set --default`, under the served root where
+one is set, and say so on the page. Where it
 refuses because the one recorded is gone, `$STATE` is lost: `tools/persist.py restore state` copies
 it back, and no entry is written before it has. A restored list is the copy's and is marked not
 yet reconciled: before anything else, the session record is read with a `get` as above and the

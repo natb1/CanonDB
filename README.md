@@ -107,7 +107,11 @@ things only, that a sitting's session could end now and the next resume from dur
 and `tools/persist.py backup` mirrors the state directory, the open sitting's scratch and the
 sources a config outside the repository names into the project's own directory of the destination
 it names, never mirroring a source missing or empty, and `restore` copies one back only into a
-directory that is missing.
+directory that is missing. Where the account has a location that is itself backed up,
+`tools/state.py serve` records it as the served root: the state directory and a sitting's scratch
+are then served from it and the backup copies neither, every tool refuses while its required
+mount is absent, the gates recognise its `sittings/` as a scratch root, and `tools/state.py move`
+moves state recorded elsewhere into it.
 
 The readings are projections over the record, computed and stored nowhere: `tools/frontier.py`
 (the frontier, and with `--principal` the questions only the user can answer whose lineage has

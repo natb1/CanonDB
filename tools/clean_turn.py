@@ -860,6 +860,9 @@ def draw(args, runner) -> int:
 
 
 def main(argv=None, runner=subprocess.run) -> int:
+    from hypo import cli
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("probe")

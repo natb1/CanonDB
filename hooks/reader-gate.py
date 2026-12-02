@@ -16,8 +16,8 @@ named `questions`, with no directory on its path named `answers`,
 `replies`, `results`, `sealed`, `rows`, `check` or `coordinator`, its links
 resolved, held as `kinds.py` holds a path (outside the project, the
 plugin's root and `~/.claude`, a session's `~/.claude/jobs/<id>/tmp` aside),
-and below a scratch root the gates recognise (`/tmp/claude-*/…/scratchpad/`
-or `~/.claude/jobs/<id>/tmp/`): the sitting's scratch, where the entry point
+and below a scratch root the gates recognise (`/tmp/claude-*/…/scratchpad/`,
+`~/.claude/jobs/<id>/tmp/`, or a served root's `sittings/`, `kinds.py`): the sitting's scratch, where the entry point
 writes each question. Such a file is admitted with an allow. A file of that
 shape that is not below a recognised scratch root gets no opinion, never an
 allow, and the harness's ordinary permissions apply to it; every other read

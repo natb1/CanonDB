@@ -47,10 +47,23 @@ the key does not list is, to the gates, the user's.
 
 A kind's own directory, `coordinator` or `check`, counts only below a
 scratch root the gates recognise: `/tmp/claude-*/…/scratchpad/` (the
-session's scratchpad, `/tmp` resolved) and `~/.claude/jobs/<id>/tmp/`, with
-no directory named for the sitting (`questions`, `answers`, `replies`,
+session's scratchpad, `/tmp` resolved), `~/.claude/jobs/<id>/tmp/`, and,
+where the state config records a served root, `<served root>/sittings/`,
+with no directory named for the sitting (`questions`, `answers`, `replies`,
 `results`, `sealed`, `rows`, `check`, `coordinator`) between the root and
 it. A directory of that name anywhere else is no kind's.
+
+The served root is read from the state config, `<config home>/principal/
+state.json` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`), as `tools/state.py
+serve` writes it, and only where it is read safely: the file a regular file
+of this account that the group and others cannot write, at most a
+megabyte, whole JSON; `served_root` an absolute path with no `..` that
+resolves to a directory of this account that the group and others cannot
+reach; and `require_mount`, where given, mounted now with the root at or
+under it. Anything else, the file missing among it, and no served root is
+recognised: the gates then admit nothing more than they did without it.
+A path under it is still held as every path is (`held`), so a served root
+in or above the project, the plugin's root or `~/.claude` admits nothing.
 """
 
 from __future__ import annotations
@@ -68,6 +81,12 @@ AGENTS = os.path.join(ROOT, "agents")
 MARKS = (".principal", ".git")
 #: what marks a project that uses this plugin
 NOTEBOOK = os.path.join(".principal", "notebook.json")
+#: the state config, under the config home, that may record a served root
+STATE_CONFIG = os.path.join("principal", "state.json")
+#: the directory of a served root that holds each sitting's scratch
+SERVED_SITTINGS = "sittings"
+#: the most of the state config a gate reads
+STATE_CONFIG_MAX = 1 << 20
 #: the directories a sitting names in its scratch
 SITTING = ("questions", "answers", "replies", "results", "sealed", "rows", "check",
            "coordinator", "speaker")
@@ -329,10 +348,59 @@ def ai_parents(cwd, env) -> frozenset:
     return frozenset(tab for _, tab in _ai_entries(cwd, env) if tab is not None)
 
 
+def _own_and_closed(st, mask: int) -> bool:
+    return (not hasattr(os, "getuid") or st.st_uid == os.getuid()) and not st.st_mode & mask
+
+
+def served_sittings(env) -> str:
+    """`<served root>/sittings`, resolved, where the state config records a
+    served root and is read safely (the module's text says how); '' where
+    not, so that a gate that cannot read it admits nothing more."""
+    base = env.get("CLAUDE_CONFIG_DIR")
+    if not isinstance(base, str) or not base:
+        home = env.get("HOME")
+        if not isinstance(home, str) or not home:
+            home = os.path.expanduser("~")
+        base = os.path.join(home, ".claude")
+    path = os.path.join(base, STATE_CONFIG)
+    try:
+        if os.path.islink(path):
+            return ""
+        st = os.stat(path)
+        if not os.path.isfile(path) or not _own_and_closed(st, 0o022):
+            return ""
+        with open(path, "rb") as fh:
+            raw = fh.read(STATE_CONFIG_MAX + 1)
+        if len(raw) > STATE_CONFIG_MAX:
+            return ""
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            return ""
+        root, mount = data.get("served_root"), data.get("require_mount")
+        if not isinstance(root, str) or not os.path.isabs(root) or "\0" in root \
+                or ".." in root.split("/"):
+            return ""
+        if mount is not None:
+            if not isinstance(mount, str) or not os.path.isabs(mount) \
+                    or not os.path.ismount(mount):
+                return ""
+        real = _real(root)
+        if os.path.islink(root) or not os.path.isdir(real):
+            return ""
+        if not _own_and_closed(os.stat(real), 0o077):
+            return ""
+        if mount is not None and not within(real, _real(mount)):
+            return ""
+        return os.path.join(real, SERVED_SITTINGS)
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return ""
+
+
 def below_scratch(where: str, env) -> list | None:
     """The components of a resolved path below the scratch root it stands
-    under, `/tmp/claude-*/…/scratchpad` or `~/.claude/jobs/<id>/tmp`; None
-    where it stands under neither."""
+    under, `/tmp/claude-*/…/scratchpad`, `~/.claude/jobs/<id>/tmp` or a
+    served root's `sittings` (`served_sittings`); None where it stands
+    under none."""
     tmp = _real("/tmp")
     if within(where, tmp) and where != tmp:
         parts = where[len(tmp.rstrip(os.sep)) + 1:].split(os.sep)
@@ -341,6 +409,9 @@ def below_scratch(where: str, env) -> list | None:
     home = claude_home(env)
     if in_jobs_tmp(where, home):
         return where[len(home.rstrip(os.sep)) + 1:].split(os.sep)[3:]
+    sittings = served_sittings(env)
+    if sittings and within(where, sittings) and where != sittings:
+        return where[len(sittings.rstrip(os.sep)) + 1:].split(os.sep)
     return None
 
 

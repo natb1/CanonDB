@@ -329,6 +329,8 @@ def _ops(args) -> list:
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     args = _parser().parse_args(argv)
     try:
         ops = _ops(args)

@@ -45,7 +45,16 @@ missing, never over one that stands, into a temporary sibling renamed into
 place only once whole, so that a restore cut off leaves nothing there and
 the next removes what it left. Each prints the time of the copy it restored
 from, and records it in `RESTORED` in what it restored, with the time of
-the restore. Exit 1 on a refusal, one `REFUSED:` line.
+the restore.
+
+Where the state config names a served root (`tools/state.py serve`),
+`$STATE` and the open sitting's `$SCRATCH` are served from that root, which
+is itself backed up, and `backup` copies neither and says so: it mirrors
+only the other sources where a config names a destination, writing the
+time to the copy's `LAST-BACKUP` alone, and with no config at all it copies
+nothing, prints that the state is served, and exits 0. Every mode refuses,
+reading and writing nothing, while the served root's required mount is
+not mounted. Exit 1 on a refusal, one `REFUSED:` line.
 """
 
 from __future__ import annotations
@@ -80,6 +89,7 @@ def main(argv=None) -> int:
             raise persist.Refused("no project here names a notebook")
         project = state.project_name(root)
         at = args.now or inhand.now()
+        served = state.guard(os.environ)
         if args.mode == "restore" and args.what == "config":
             if not args.destination or not os.path.isabs(args.destination):
                 raise persist.Refused("restore config takes --destination, an absolute path")
@@ -97,7 +107,13 @@ def main(argv=None) -> int:
                 print("recorded: the backup's config at %s" % path)
             return 0
         open_ = state.sitting(root, os.environ)
-        config = persist.load(args.config or persist.config_path(os.environ))
+        path = args.config or persist.config_path(os.environ)
+        if args.mode == "backup" and served and not os.path.exists(path):
+            print("nothing copied: $STATE and the open sitting's $SCRATCH are served from %s, "
+                  "which is itself backed up, and no other source is configured"
+                  % served["root"])
+            return 0
+        config = persist.load(path)
         if args.mode == "restore":
             if args.what == "state":
                 target = state.recorded(root, os.environ)
@@ -120,6 +136,17 @@ def main(argv=None) -> int:
                       "ordo/session>, before the list is exported" % target)
             return 0
         home = args.state or state.recorded(root, os.environ)
+        if served:
+            said, skipped = persist.backup(config, home, at, project, open_,
+                                           {"key": state.project_key(root)},
+                                           served=served["root"])
+            for line in said + skipped:
+                print(line)
+            if skipped:
+                print("FAILED: %d source(s) skipped; no time written" % len(skipped),
+                      file=sys.stderr)
+                return 1
+            return 0
         if not home:
             raise persist.Refused("no state directory is recorded for this project "
                                   "(tools/state.py set)")

@@ -96,13 +96,13 @@ the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
 sealed texts, rows files and the board's exports are kept in `$SCRATCH` and nowhere else but the
-backup's copy (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
+backup's copy, where one is made (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
 each party keeps its own export, versions file and batch under `$SCRATCH/<party>/`. The shell
 never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
 never through the shell, and what a tool prints is sent to its file, never retyped. No helper is
 started that is not one of the plugin's kinds for work a kind carries. `$SCRATCH` outlives the
 session, recorded while the sitting is open; `$STATE` (`tools/state.py where`) keeps the work in
-hand, the timed jobs and the backup's time.
+hand, the timed jobs and the backup's time. Where a served root is set, both live under it.
 
 **Ground rules** (`ground-rules.md`).
 
@@ -212,9 +212,9 @@ the one before; at the end of every round that changed it, its export is sent to
 
 **Continuity** (`opening.md`, `bells.md`, `batch-point.md`). Nothing a sitting needs rests on one
 session's context: a new session resumes from the card, the open lines, the session record and the
-work in hand, in that order, and says how old the sitting is. At each batch point
-`tools/persist.py backup` copies `$STATE` and `$SCRATCH`, a lost one restored and never made
-again, and every line `tools/continuity.py check` prints goes on the page.
+work in hand, in that order, and says how old the sitting is. Where a location of the principal's that is itself backed up is set as the served root (`tools/state.py serve`), `$STATE` and `$SCRATCH` are served from it and nothing copies them, and where its required mount is absent the speaker stops writing state, says so on the page and puts it to the principal;
+where none is set, `tools/persist.py backup` copies them at each batch point, as it copies other sources where one is set, a lost one restored and never made
+again. Every line `tools/continuity.py check` prints goes on the page.
 
 **The page and the board** (`page.md`, `bells.md`, `board.md`). The page changes only by data
 writes with `ArtifactData`, never by republishing; a refusal is read and the document read
@@ -232,7 +232,7 @@ skill's text runs:
 
 | part | what it holds | read it |
 |---|---|---|
-| `arrangement.md` | **The arrangement**: the notebook, the board, `$SCRATCH` and its directories, `$STATE`, the parties' exports, the kinds | at the opening, before `$SCRATCH` is made; before naming a path, id or fingerprint the core does not spell; before starting any helper |
+| `arrangement.md` | **The arrangement**: the notebook, the board, `$SCRATCH` and its directories, `$STATE`, the served root, the parties' exports, the kinds | at the opening, before `$SCRATCH` is made; before naming a path, id or fingerprint the core does not spell; before starting any helper |
 | `brief.md` | **The brief and the neighbourhood**: what the brief holds, its size, where it lives, who receives one, the check on a text leaving, the work in hand | when the opening's graph is made; when the line in hand changes or a batch point's check moves the notebook; when a text leaving is refused; when any act begins or ends; before a seal, a row or a note |
 | `serves.md` | **What the sitting serves**, and **Observations** | when a prediction fails, the action ranked first is overridden or deferred, or an action or sitting is not taken up; before a rule here is rebuilt |
 | `ground-rules.md` | **Ground rules** 1 to 9 in full | at the opening; when a ground rule's short form leaves the act unsettled |
@@ -241,9 +241,9 @@ skill's text runs:
 | `open-lines.md` | **The open lines**, **The tool** | at the opening and after a compaction; when an answer comes in; when a line is opened; when the notebook's revision moves; at the first sitting of the Rule's week |
 | `predictions.md` | **The record of predictions** | before every prediction of the speaker's own, that is before each review; when a grade comes back; before a failed prediction's note is written; at a batch point carrying a lesson that recurs; after a compaction |
 | `board.md` | **Which kind runs which job**; the procedure's step 1, the board's export, and step 6, how jobs reach the board | at the opening; before the board is exported or written; before the coordinator is started |
-| `opening.md` | Step 1's read of the notebook, and step 2, the brief; what a session resuming reads, the timed jobs and the page's comments | at the opening, after the board's export; whenever a session resumes a sitting |
+| `opening.md` | Step 1's read of the notebook, and step 2, the brief; what a session resuming reads, an absent mount, the timed jobs and the page's comments | at the opening, after the board's export; whenever a session resumes a sitting |
 | `round.md` | Step 3, the round's ten rules in full, and **Written as the round goes** | at the opening; before putting each next action; when an answer comes in; when the principal overrides or defers; when a bell rings; before writing a note at the round; before briefing a build or merging; when a build's pull request is merged |
-| `batch-point.md` | Step 4, the batch point and its chain, the check of continuity and the backup, and step 7, closing | at each batch point; before a note's rows file is made at the round; when a link of a chain fails; at the close; before a sitting is handed over to another session |
+| `batch-point.md` | Step 4, the batch point and its chain, the check of continuity, the backup where one is run, an absent mount, and step 7, closing | at each batch point; before a note's rows file is made at the round; when a link of a chain fails; at the close; before a sitting is handed over to another session |
 | `ai-line.md` | Step 5, the AI's own turns, and **The line in the AI's graph** | before a question for the AI's record is drafted or put; before a clean turn or a `lead`, `turn`, `compare` or `place` job; when a build is first owed; before briefing any build; before a constraint is treated as binding |
 | `attenuation.md` | **Attenuation**: what no tool decides | at the opening; before relying on a tool, gate or helper's reply to hold a rule; when a gate gives no opinion, a permission check refuses a write or a fetch finds no transcript |
 | `departures.md` | **Where this entry point departs from the others**, and what it says now that reverses what it said before | when another entry point says otherwise than this one; when a rule here seems to reverse what it said before |

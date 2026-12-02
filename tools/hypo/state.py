@@ -21,13 +21,29 @@ same open sitting; a project whose file names no artifact is named by its
 root's real path. The project's root is the one `hypo.brief.project_root`
 finds.
 
+Where the account has a location that is itself backed up, the config may
+name it as the served root, and the primary data is served from there with
+nothing copied (`tools/persist.py` copies neither):
+
+    {"served_root": "<an absolute directory>",
+     "require_mount": "<a mount point at or above it>"}
+
+`$STATE` is then `<served root>/state/<the project's name>` where none is
+named, and a sitting's scratch `<served root>/sittings/<the sitting's id>`.
+The served root is private to the account, as `private_check` reads it
+(its owner, its mode, an access list it can read), outside every checkout,
+`~/.claude` and the config home; where `require_mount` is given, nothing of
+`$STATE` or `$SCRATCH` is read or written while it is not mounted
+(`served_down`), so that nothing lands on the disk beneath an absent mount.
+
 A state directory is an absolute path outside every checkout and outside
 the project, made 0700 where it is new; one that stands already is taken
 only where it is private to this account. A recorded directory that is gone
 is lost: it is never made again here, and `tools/persist.py restore` copies
 it back. A sitting's scratch is a directory below `~/.claude/jobs/<id>/tmp/`,
 `~` by `HOME` as the gates read it, the one root the gates recognise that no
-session's end clears; never a session's scratchpad. The config is changed
+session's end clears, or, where a served root is set, below its `sittings/`,
+which the gates recognise too; never a session's scratchpad. The config is changed
 under an exclusive lock and written whole (`hypo.atomic`). Nothing here
 names a machine or a user: the config carries the paths.
 """
@@ -38,9 +54,10 @@ import datetime
 import json
 import os
 import re
+import filecmp
 import shutil
 import uuid
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from . import atomic, brief
 
@@ -52,6 +69,10 @@ LAST_BACKUP = "LAST-BACKUP"
 MARKER = ".principal-dir"
 STATE_KIND = "state"
 SITTING_KIND = "sitting"
+#: the directories of a served root: each project's `$STATE`, and each
+#: sitting's `$SCRATCH`
+SERVED_STATE = "state"
+SERVED_SITTINGS = "sittings"
 
 
 class Refused(ValueError):
@@ -85,7 +106,11 @@ def project_name(root: str) -> str:
 
 def default_dir(root: str, env) -> str:
     """The state directory a project is given where none is named:
-    `<config home>/principal/state/<the project's name>`."""
+    `<served root>/state/<the project's name>` where a served root is set,
+    `<config home>/principal/state/<the project's name>` otherwise."""
+    got = served_or_none(env)
+    if got:
+        return os.path.join(got["root"], SERVED_STATE, project_name(root))
     return os.path.join(brief.config_home(env), "principal", "state", project_name(root))
 
 
@@ -100,6 +125,11 @@ def _read(path: str) -> Dict[str, object]:
     if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict) \
             or not isinstance(data.get("sittings", {}), dict):
         raise Refused("%s is not {\"projects\": {…}, \"sittings\": {…}}" % path)
+    for key in ("served_root", "require_mount"):
+        if key in data and not (isinstance(data[key], str) and os.path.isabs(data[key])):
+            raise Refused("%s: %s is not an absolute path" % (path, key))
+    if "require_mount" in data and "served_root" not in data:
+        raise Refused("%s: require_mount is given with no served_root" % path)
     data.setdefault("projects", {})
     data.setdefault("sittings", {})
     return data
@@ -170,6 +200,44 @@ def find(root: Optional[str], env) -> Optional[str]:
     return got if got and os.path.isdir(got) else None
 
 
+#: the tags of a POSIX access list's entries
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = \
+    0x01, 0x02, 0x04, 0x08, 0x10, 0x20
+
+
+def acl_grants(raw: bytes) -> List[str]:
+    """What an access list, as its extended attribute holds it, grants
+    beyond its owner: one word an entry."""
+    out = []
+    if len(raw) < 4:
+        return out
+    for at in range(4, len(raw) - 7, 8):
+        tag = int.from_bytes(raw[at:at + 2], "little")
+        perm = int.from_bytes(raw[at + 2:at + 4], "little")
+        if perm and tag in (_ACL_USER, _ACL_GROUP, _ACL_GROUP_OBJ, _ACL_OTHER):
+            out.append({_ACL_USER: "a named user", _ACL_GROUP: "a named group",
+                        _ACL_GROUP_OBJ: "the group", _ACL_OTHER: "others"}[tag])
+    return out
+
+
+def private_check(path: str) -> List[str]:
+    """Why ``path`` is not private to this account; empty where it is."""
+    out = []
+    st = os.stat(path)
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        out.append("it is not owned by this account")
+    if st.st_mode & 0o077:
+        out.append("its mode %o gives the group or others access" % (st.st_mode & 0o777))
+    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            raw = os.getxattr(path, attr)
+        except (OSError, AttributeError):
+            continue
+        for who in acl_grants(raw):
+            out.append("its access list (%s) grants %s access" % (attr, who))
+    return out
+
+
 def is_private(path: str) -> bool:
     st = os.stat(path)
     return not (st.st_mode & 0o077) and (not hasattr(os, "getuid")
@@ -181,11 +249,163 @@ def _inside(path: str, root: str) -> bool:
     return real == real_root or real.startswith(real_root.rstrip(os.sep) + os.sep)
 
 
+def served(env) -> Optional[dict]:
+    """The served root the config records, ``{"root", "require_mount"}``,
+    or None where none is; Refused where the config cannot be read."""
+    data = _read(config_path(env))
+    if "served_root" not in data:
+        return None
+    return {"root": data["served_root"], "require_mount": data.get("require_mount")}
+
+
+def served_or_none(env) -> Optional[dict]:
+    """`served`, None where the config cannot be read: what reads the
+    config cannot then tell a served root, and the tool that writes it
+    refuses on its own."""
+    try:
+        return served(env)
+    except Refused:
+        return None
+
+
+def served_down(got: Optional[dict]) -> Optional[str]:
+    """Why the served root ``got`` cannot be read or written now: its
+    required mount is not mounted, it is not at or under that mount, or it
+    does not stand; None where it can, and where no served root is set."""
+    if not got:
+        return None
+    root, mount = got["root"], got.get("require_mount")
+    if mount:
+        if not os.path.ismount(mount):
+            return ("the served root %s requires the mount %s, which is not mounted: nothing "
+                    "of $STATE or $SCRATCH is read or written, so that nothing lands on the "
+                    "disk beneath it" % (root, mount))
+        if not _inside(root, mount):
+            return "the served root %s is not at or under its required mount %s" % (root, mount)
+    if os.path.islink(root) or not os.path.isdir(root):
+        return "the served root %s does not stand" % root
+    return None
+
+
+def guard(env) -> Optional[dict]:
+    """The served root where one is set and can be read and written, None
+    where none is set; Refused where it is down (`served_down`)."""
+    got = served_or_none(env)
+    why = served_down(got)
+    if why:
+        raise Refused(why)
+    return got
+
+
+def under_served(path: str, got: Optional[dict], part: str = SERVED_SITTINGS) -> bool:
+    """Whether ``path`` stands below `<served root>/<part>/`."""
+    if not got or not isinstance(path, str) or not os.path.isabs(path):
+        return False
+    base = os.path.join(got["root"], part)
+    for there, top in ((os.path.normpath(path), os.path.normpath(base)),
+                       (os.path.realpath(path), os.path.realpath(base))):
+        if there.startswith(top.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def in_served(path: str, got: Optional[dict]) -> bool:
+    """Whether ``path`` is the served root or stands under it."""
+    if not got or not isinstance(path, str) or not os.path.isabs(path):
+        return False
+    there, top = os.path.normpath(path), os.path.normpath(got["root"])
+    return _inside(path, got["root"]) or there == top \
+        or there.startswith(top.rstrip(os.sep) + os.sep)
+
+
+def _private_parent(path: str) -> None:
+    """Make the directory above ``path`` with private modes, as a served
+    root's `state/` and `sittings/` are."""
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    os.chmod(parent, 0o700)
+
+
+def serve(directory: str, mount: Optional[str], env, project: Optional[str] = None) -> dict:
+    """Record ``directory`` as the served root, with ``mount`` the mount
+    point it requires, or none. It is an absolute path spelled in letters,
+    digits and `_ . + -`, with no part named `.claude` or `.principal`,
+    outside every checkout, the project, `~/.claude` and the config home, at
+    or under ``mount`` where that is given and mounted; made private where
+    it is new, and taken where it stands only where it is private."""
+    if not isinstance(directory, str) or not _SPELLED.match(directory) \
+            or ".." in directory.split("/"):
+        raise Refused("the served root is an absolute path spelled in letters, digits and "
+                      "_ . + -")
+    if any(p in (".claude", ".principal") for p in directory.split("/")):
+        raise Refused("the served root %s holds a part named .claude or .principal, which the "
+                      "gates refuse" % directory)
+    if mount is not None:
+        if not isinstance(mount, str) or not os.path.isabs(mount):
+            raise Refused("the required mount is named by an absolute path")
+        if not os.path.ismount(mount):
+            raise Refused("%s is not mounted; the served root is set only while it is" % mount)
+        if not _inside(directory, mount):
+            raise Refused("the served root %s is not at or under the required mount %s"
+                          % (directory, mount))
+    real = os.path.realpath(directory)
+    home = env.get("HOME") or os.path.expanduser("~")
+    for kept in (os.path.realpath(os.path.join(home, ".claude")), brief.config_home(env)) \
+            + ((os.path.realpath(project),) if project else ()):
+        if _inside(real, kept) or _inside(kept, real):
+            raise Refused("the served root %s is in or above %s" % (real, kept))
+    probe = real
+    while not os.path.exists(probe) and os.path.dirname(probe) != probe:
+        probe = os.path.dirname(probe)
+    checkout = brief.in_checkout(probe)
+    if checkout:
+        raise Refused("the served root %s would stand in the checkout %s" % (real, checkout))
+    if os.path.islink(directory) or (os.path.lexists(real) and not os.path.isdir(real)):
+        raise Refused("%s is not a directory" % real)
+    if not os.path.isdir(real):
+        private(real)
+    found = private_check(real)
+    if found:
+        raise Refused("the served root %s is not private to this account: %s"
+                      % (real, "; ".join(found)))
+    entry = {"root": real, "require_mount": mount}
+
+    def change(data):
+        data["served_root"] = real
+        if mount is None:
+            data.pop("require_mount", None)
+        else:
+            data["require_mount"] = mount
+    _change(env, change)
+    return entry
+
+
+def unserve(env) -> str:
+    """Take the served root off the config; refused while a sitting
+    recorded open keeps its scratch under it, which the gates would then no
+    longer recognise. The state directories recorded under it stay where
+    they are."""
+    def change(data):
+        root = data.get("served_root")
+        if root is None:
+            raise Refused("no served root is set")
+        got = {"root": root}
+        for key, held in data["sittings"].items():
+            if isinstance(held, dict) and under_served(held.get("scratch"), got):
+                raise Refused("the sitting %s is recorded open with its scratch under the "
+                              "served root %s; close it first" % (held.get("id"), root))
+        data.pop("served_root", None)
+        data.pop("require_mount", None)
+        return root
+    return _change(env, change)
+
+
 def record(root: str, directory: str, env) -> str:
     """Record ``directory`` as the project's state directory, and make it
     where it is new; one that stands is taken only where it is private."""
     if not os.path.isabs(directory):
         raise Refused("the state directory is named by an absolute path")
+    got = guard(env)
     real = os.path.realpath(directory)
     if _inside(real, root):
         raise Refused("the state directory %s is inside the project" % real)
@@ -206,6 +426,8 @@ def record(root: str, directory: str, env) -> str:
     elif os.path.lexists(real):
         raise Refused("%s is not a directory" % real)
     else:
+        if in_served(real, got):
+            _private_parent(real)
         private(real)
     mark(real, STATE_KIND)
 
@@ -258,21 +480,40 @@ def _scratch_ok(scratch: str, root: str, env) -> None:
                       "sitting's scratch survives the session" % scratch)
     if _inside(scratch, root):
         raise Refused("the scratch %s is inside the project" % scratch)
+    if under_served(scratch, served_or_none(env)):
+        return
     parts = os.path.relpath(os.path.realpath(scratch), jobs_root(env)).split(os.sep)
     if parts[0] in ("..", ".") or len(parts) < 3 or parts[1] != "tmp":
-        raise Refused("the scratch %s is not below ~/.claude/jobs/<id>/tmp/, the root the "
-                      "gates recognise that no session's end clears" % scratch)
+        raise Refused("the scratch %s is not below ~/.claude/jobs/<id>/tmp/, nor below a "
+                      "served root's sittings/, the roots the gates recognise that no "
+                      "session's end clears" % scratch)
 
 
-def open_sitting(root: str, sid: str, scratch: str, env, adopt: Optional[str] = None) -> dict:
+def open_sitting(root: str, sid: str, scratch: Optional[str], env,
+                 adopt: Optional[str] = None) -> dict:
     """Record the sitting ``sid`` open with its scratch. A new sitting's
     scratch is made empty, or filled from ``adopt``, the scratch of a
     sitting under way that is carried into it. The open sitting opened
-    again is a resume: its scratch must be the one recorded, and stand."""
+    again is a resume: its scratch must be the one recorded, and stand.
+    Where a served root is set, a new sitting's scratch is
+    `<served root>/sittings/<sid>`, and ``scratch`` may be left out."""
     if opened_at(sid) is None:
         raise Refused("a sitting's id is s and twelve digits, as date -u +s%Y%m%d%H%M")
-    _scratch_ok(scratch, root, env)
+    got = guard(env)
     held = sitting(root, env)
+    if scratch is None:
+        if held and held.get("id") == sid:
+            scratch = held["scratch"]
+        elif got:
+            scratch = os.path.join(got["root"], SERVED_SITTINGS, sid)
+        else:
+            raise Refused("name the sitting's scratch: no served root is set")
+    elif got and not (held and held.get("id") == sid):
+        want = os.path.join(got["root"], SERVED_SITTINGS, sid)
+        if os.path.normpath(scratch) != os.path.normpath(want):
+            raise Refused("a served root is set, so a new sitting's scratch is %s, not %s"
+                          % (want, scratch))
+    _scratch_ok(scratch, root, env)
     if held and held.get("id") != sid:
         raise Refused("the sitting %s is still recorded open; close it first" % held["id"])
     if held and "restored" in held:
@@ -297,8 +538,12 @@ def open_sitting(root: str, sid: str, scratch: str, env, adopt: Optional[str] = 
             raise Refused("%s, the scratch to carry, is not a directory" % adopt)
         if os.path.isdir(scratch):
             os.rmdir(scratch)
+        if under_served(scratch, got):
+            _private_parent(scratch)
         os.makedirs(os.path.dirname(scratch), exist_ok=True)
         shutil.copytree(adopt, scratch, symlinks=True)
+    elif under_served(scratch, got):
+        _private_parent(scratch)
     private(scratch)
     mark(scratch, SITTING_KIND)
     entry = {"id": sid, "scratch": scratch}
@@ -367,3 +612,131 @@ def close_sitting(root: str, env) -> dict:
             raise Refused("no sitting is recorded open for this project")
         return gone
     return _change(env, change)
+
+
+def _differs(src: str, copy: str) -> Optional[str]:
+    """What of ``src`` its copy ``copy`` does not hold as it is: a
+    directory, a file and its bytes, a symbolic link and where it points;
+    None where every one is the same."""
+    def entries(top):
+        out = {}
+        for here, dirs, files in os.walk(top):
+            for name in dirs + files:
+                full = os.path.join(here, name)
+                rel = os.path.relpath(full, top)
+                if os.path.islink(full):
+                    out[rel] = ("link", os.readlink(full))
+                elif os.path.isdir(full):
+                    out[rel] = ("dir", None)
+                elif os.path.isfile(full):
+                    out[rel] = ("file", None)
+                else:
+                    out[rel] = ("special", None)
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+        return out
+    a, b = entries(src), entries(copy)
+    if set(a) != set(b):
+        return "%d entr(y/ies) differ" % len(set(a) ^ set(b))
+    for rel, (kind, where) in sorted(a.items()):
+        if b[rel] != (kind, where):
+            return "%s differs" % rel
+        if kind == "file" and not filecmp.cmp(os.path.join(src, rel), os.path.join(copy, rel),
+                                              shallow=False):
+            return "%s differs" % rel
+    return None
+
+
+def move_in(root: str, env) -> List[str]:
+    """Move the project's recorded `$STATE`, and its open sitting's
+    `$SCRATCH`, into the served root, all or nothing: each is copied to a
+    temporary sibling of its place there, the copy read against it, the
+    copy renamed into place, the record changed to name it, and only then
+    the old removed. Refused where no served root is set or it is down or
+    not private, where a place there already stands, where a directory to
+    move is lost or carries no marker of its tool, and where the open
+    sitting was recorded by a restore and is not confirmed. Returns a line
+    for each thing done."""
+    got = guard(env)
+    if not got:
+        raise Refused("no served root is set (tools/state.py serve)")
+    found = private_check(got["root"])
+    if found:
+        raise Refused("the served root %s is not private to this account: %s"
+                      % (got["root"], "; ".join(found)))
+    moves = []
+    home = recorded(root, env)
+    if home and not in_served(home, got):
+        if not os.path.isdir(home):
+            raise Refused("the state directory %s is recorded and is gone: restore it first "
+                          "(tools/persist.py restore state)" % home)
+        if not marked(home, STATE_KIND):
+            raise Refused("the state directory %s carries no marker of its tool" % home)
+        moves.append(("state", home, os.path.join(got["root"], SERVED_STATE,
+                                                  project_name(root))))
+    open_ = sitting(root, env)
+    if open_ and not under_served(open_["scratch"], got):
+        if "restored" in open_:
+            raise Refused("the sitting %s was recorded open by a restore and is not confirmed"
+                          % open_["id"])
+        if not os.path.isdir(open_["scratch"]):
+            raise Refused("the scratch %s is gone: restore it first (tools/persist.py restore "
+                          "scratch)" % open_["scratch"])
+        if not marked(open_["scratch"], SITTING_KIND):
+            raise Refused("the scratch %s carries no marker of the sitting" % open_["scratch"])
+        moves.append(("scratch", open_["scratch"], os.path.join(
+            got["root"], SERVED_SITTINGS, open_["id"])))
+    if not moves:
+        return ["nothing to move: $STATE and the open sitting's $SCRATCH, where recorded, "
+                "stand under the served root %s" % got["root"]]
+    for _, _, target in moves:
+        if os.path.lexists(target):
+            raise Refused("%s stands: a move never writes over what stands" % target)
+    copies, placed = [], []
+    try:
+        for _, src, target in moves:
+            _private_parent(target)
+            tmp = os.path.join(os.path.dirname(target),
+                               ".%s.moving" % os.path.basename(target))
+            if os.path.lexists(tmp):
+                if os.path.isdir(tmp) and not os.path.islink(tmp):
+                    shutil.rmtree(tmp)
+                else:
+                    os.remove(tmp)
+            copies.append(tmp)
+            shutil.copytree(src, tmp, symlinks=True)
+            os.chmod(tmp, 0o700)
+            why = _differs(src, tmp)
+            if why:
+                raise Refused("the copy of %s is not whole (%s): nothing is moved" % (src, why))
+        for (_, _, target), tmp in zip(moves, copies):
+            os.rename(tmp, target)
+            placed.append(target)
+        key = project_key(root)
+
+        def change(data):
+            for what, src, target in moves:
+                if what == "state":
+                    if data["projects"].get(key) != src:
+                        raise Refused("the record of the state directory changed while it "
+                                      "was moved: nothing is moved")
+                    data["projects"][key] = target
+                else:
+                    held = data["sittings"].get(key)
+                    if not isinstance(held, dict) or held.get("scratch") != src:
+                        raise Refused("the record of the open sitting changed while its "
+                                      "scratch was moved: nothing is moved")
+                    held["scratch"] = target
+        _change(env, change)
+    except BaseException:
+        for path in copies + placed:
+            shutil.rmtree(path, ignore_errors=True)
+        raise
+    said = []
+    for what, src, target in moves:
+        said.append("%s: moved %s to %s" % (what, src, target))
+        try:
+            shutil.rmtree(src)
+        except OSError as exc:
+            said.append("%s: the old %s could not be removed (%s); remove it by hand" %
+                        (what, src, exc))
+    return said

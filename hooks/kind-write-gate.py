@@ -12,8 +12,9 @@ ordinary permissions apply. A write that is admitted gets no opinion either,
 never an allow: the harness's permissions still apply to it.
 
 - The coordinator writes a path under a directory named `coordinator`
-  below a scratch root the gates recognise (`/tmp/claude-*/…/scratchpad/`
-  or `~/.claude/jobs/<id>/tmp/`), held as `kinds.py` holds a path:
+  below a scratch root the gates recognise (`/tmp/claude-*/…/scratchpad/`,
+  `~/.claude/jobs/<id>/tmp/`, or a served root's `sittings/`, `kinds.py`),
+  held as `kinds.py` holds a path:
   absolute, no `..`, outside the project, the plugin's root and `~/.claude`
   (a session's `~/.claude/jobs/<id>/tmp` aside), its links resolved. That is
   `$SCRATCH/coordinator/`, where its definition keeps everything it writes.
