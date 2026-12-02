@@ -45,3 +45,19 @@ the speaking session. A clean turn is no helper and no kind: it is a run of its 
 **The line in the AI's graph**. No
 helper is started that is not one of them for work a kind carries: the guard on the notebook
 knows these kinds and no other.
+
+`$STATE` is the project's durable state directory: nothing a sitting needs may depend on one
+session's context or scratch surviving, so what must outlive a session and is not on the notebook,
+the board or the page's store is kept there, and backed up (**Continuity**, `batch-point.md`).
+Where it is, is recorded outside every repository, in `<config home>/principal/state.json` keyed
+by the project's root, the config home being `$CLAUDE_CONFIG_DIR` or else `~/.claude`;
+`tools/state.py where` prints it, and refuses where none is set, and `tools/state.py set <an
+absolute directory>` records it once, outside every checkout and outside the project, and makes
+it with private modes. It holds the work in hand, `$STATE/inhand.json`, with the record of the
+sitting's timed jobs (**The brief and the neighbourhood**, `bells.md`), and `$STATE/LAST-BACKUP`,
+the time of the last backup. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` and the backup's
+destination are not among the private places of ground rule 9. `$SCRATCH` holds the rest, which
+goes with the session: the questions, the sealed texts, the answers as restated, the rows files,
+the lines' directories and the board's exports stay there and nowhere else, as above, and what of
+them a new session cannot take up is said in **Attenuation**. The speaker writes `$STATE` by the
+tools alone, never with the Write tool.

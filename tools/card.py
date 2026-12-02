@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""card.py check UPDATE — refuse a write of the page's ordo/current that the page would not draw as meant.
+"""card.py check UPDATE | clear CURRENT --at T — refuse a write of the page's ordo/current that the page would not draw as meant, or print the write that clears a resolved action.
 
     check UPDATE                   read the object about to be written to
                                    ordo/current (a JSON file, `-` for stdin),
                                    whole or a partial update holding any of
                                    next, context, queue and updated; print
                                    `ok`, or refuse
+    clear CURRENT --at T           read ordo/current as stored (a JSON file,
+                                   as `get` saves it) and print the update
+                                   that writes its resolved action clear:
+                                   the deletion marker for each of
+                                   `next.prompt`, `recommendation`, `case`
+                                   and `line` it holds, and `updated` T;
+                                   refuse where `next` has no `resolved_at`
+                                   at or after its `put_at`, or is clear
 
 Refuses (exit 1, one `REFUSED:` line per finding on standard error):
 an entry of `context.for` or `context.against` that is not an object with a
@@ -31,7 +39,8 @@ question for the AI's own record that a review shows, that is given on any
 kind but a review, cannot be read with the question's `question.md` beside
 it, was not written by `lead.py record`, is of another text than that file,
 does not say `does not lead`, or whose question is not the prompt word for
-word (white space aside). A
+word (white space aside); and a `next` carrying `resolved_at` beside a
+non-empty `prompt`, a resolved card that still shows its action. A
 `next` holding only `resolved_at`, `asks`, `deferred` or deletion markers
 needs no kind or prompt. The deletion marker `{"__delete__": true}` is taken
 wherever a field may be removed. Nothing here reaches the network or writes the page.
@@ -57,12 +66,24 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("check")
     p.add_argument("update", help="the object about to be written; - for stdin")
+    p = sub.add_parser("clear")
+    p.add_argument("current", help="ordo/current as stored; - for stdin")
+    p.add_argument("--at", required=True, help="the time of the write, from the clock")
     args = ap.parse_args(argv)
+    source = args.update if args.mode == "check" else args.current
     try:
-        update = json.loads(cli.source(args.update))
+        update = json.loads(cli.source(source))
     except (OSError, ValueError) as exc:
-        print("REFUSED: %s cannot be read as JSON: %s" % (args.update, exc), file=sys.stderr)
+        print("REFUSED: %s cannot be read as JSON: %s" % (source, exc), file=sys.stderr)
         return 1
+    if args.mode == "clear":
+        write, findings = card.clear(update, args.at)
+        for finding in findings:
+            print("REFUSED: %s" % finding, file=sys.stderr)
+        if findings:
+            return 1
+        print(json.dumps(write, sort_keys=True))
+        return 0
     findings = card.check(update)
     for finding in findings:
         print("REFUSED: %s" % finding, file=sys.stderr)

@@ -1,4 +1,4 @@
-Read this part at each turn before the Rule and the day's marks are read, when a bell rings, when the principal says what became of an office item or sets an office aside, before an item run by the session is run, and at a sync of the calendar.
+Read this part at each turn before the Rule and the day's marks are read, when a bell rings, when the principal says what became of an office item or sets an office aside, before an item run by the session is run, at a sync of the calendar, when the bell check runs, and when a timed job is made.
 
 **`ordo/rule`**, the principal's. An invented example:
 
@@ -146,3 +146,18 @@ item is then the next thing put; the speaker never puts the office in place of a
 on its own. So the office waits behind an action put before the bell rang and still pending,
 and is resolved after it. At each sync the speaker
 reads the principal's calendar and `set`s `ordo/agenda` whole, with `fetched`.
+
+**The timed jobs.** Two jobs of the harness's scheduler bring the session back without the
+principal's word. The bell check recurs at the times of the Rule's bells, and at each the speaker
+does what this part gives for a turn at a bell: reads the Rule and the day's marks, and writes the
+page as a rung bell asks. The evening seal recurs once a day, at a time the principal sets, and at
+it the speaker runs a batch point (step 4), so that the day's work stands on the notebook, in
+`$STATE` and in the backup before the night. Both belong to the session that made them and end
+with it, and the scheduler ends a recurring job seven days after making it. So the opening makes
+each that is absent and records its making (`opening.md`), and at each bell check the speaker
+reads the record, `tools/inhand.py list $STATE`, and makes both again once either is four days
+old, or was made by another session, so that neither reaches five days: it ends the old, makes the new,
+and records it with `tools/inhand.py job $STATE <bell-check or evening-seal> --made <time>`, from
+the clock, the session record exported after (**The brief and the neighbourhood**). A session
+that ends, or hands the sitting over, says on the page, in the action context, that its timed jobs
+end with it, so that the next session makes them again.

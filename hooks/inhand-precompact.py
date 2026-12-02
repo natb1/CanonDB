@@ -4,8 +4,8 @@
 A PreCompact hook (triggers `manual` and `auto`), installed by the plugin.
 The harness takes this hook's output into the instructions of the
 compaction's summary, so what it prints lands in the compaction's input: the
-work in hand of this session, by the session's id, the path of the file the
-session keeps its list in (`tools/inhand.py`), the list as it stands and the
+work in hand of the project, kept in its state directory (`tools/inhand.py`)
+or, where none is recorded, this session's own list, the path of that file, the list as it stands and the
 helpers the hooks recorded as started and not yet ended, each with its age, said as a record of what is pending and holding
 no instruction. After the compaction `brief-session.py inhand` prints the
 list back from the file, so nothing in hand rests on the summary alone.
@@ -48,7 +48,7 @@ def main() -> int:
         root, directory = b.where(call.get("cwd") or os.getcwd(), os.environ)
         if not root or not directory:
             return 0
-        sys.stdout.write(session.inhand_words(b, directory, call.get("session_id")))
+        sys.stdout.write(session.inhand_words(b, directory, call.get("session_id"), root))
     except Exception as exc:  # pragma: no cover - fail open, in one line
         print("The work in hand could not be read: %s" % type(exc).__name__)
     return 0

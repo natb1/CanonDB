@@ -66,7 +66,8 @@ shows a question for the AI's own record names the question's `lead.json` as `ne
 and is refused unless that record was written by `lead.py record`, is of the `question.md`
 beside it, says `does not lead`, and that question is the prompt word for word (**The line in
 the AI's graph**, rule 3). An `update` of `next.resolved_at`, `asks` or `deferred` alone
-needs no `kind` or `prompt`. A refusal of the store is read and the document read again, never forced; where the write
+needs no `kind` or `prompt`, and a `next` that carries `resolved_at` beside a prompt is refused:
+`resolved_at` is written by an update of its own, and a resolved action is then written clear. A refusal of the store is read and the document read again, never forced; where the write
 still cannot be made, the session says so and says the thing itself, since the page cannot
 carry it (rule 10). The bells and their office
 items live in `ordo/rule`, which is the principal's private data: it is written only at the
@@ -158,7 +159,14 @@ context among them, and there are no bells.
   written in the same write only when a new action is put; restating, rewording or adding to
   the same pending action, its case, recommendation, `how` or context, keeps its `put_at`;
   `resolved_at`, an ISO time with its offset, written when the principal says in the session that
-  this action is resolved, and counted only where it is not earlier than `put_at`; and `asks`,
+  this action is resolved, and counted only where it is not earlier than `put_at`. A resolved
+  action is written clear, so that no answered action stays on the card: once no office it
+  carried is unresolved (rule 7), where nothing is put as `next` in the same round, the speaker
+  reads `ordo/current` with a `get`, `out_dir` set to `$SCRATCH/speaker`, and `tools/card.py clear
+  $SCRATCH/speaker/ordo/current.json --at <time> > $SCRATCH/speaker/clear.json` prints the
+  `update` that removes its `prompt`, `recommendation`, `case` and `line`, keeping `put_at` and
+  `resolved_at`, so that the card shows no action set until the next is put; it is checked and
+  sent as any write, and the tool refuses where `next` is not resolved; and `asks`,
   `false` on an action that asks nothing of the principal, a `work` placeholder for one, of any
   kind, and left out otherwise. These three tell the page whether the action holds the card
   through a bell (rule 7): a `next` put before the latest bell rang, not resolved, and not

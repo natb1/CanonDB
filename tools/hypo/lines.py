@@ -298,6 +298,9 @@ def shape(rec: dict) -> List[str]:
         bad("review_method", "is not the name of a weight")
     if rec.get("project") is not None and not _str(rec.get("project")):
         bad("project", "is not a project's name")
+    pr = rec.get("pr")
+    if pr is not None and not (isinstance(pr, str) and re.match(r"^https?://\S+$", pr)):
+        bad("pr", "is not the address of a pull request")
     for field in ("rank", "review_count", "review_since"):
         v = rec.get(field)
         if v is not None and not (isinstance(v, int) and not isinstance(v, bool) and v >= 0):

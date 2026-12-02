@@ -204,6 +204,10 @@ def _next(value) -> List[str]:
     for key in ("put_at", "resolved_at"):
         if _present(value, key) and not _time(value[key]):
             out.append("next.%s is not an ISO time with its offset" % key)
+    if _present(value, "resolved_at") and _filled(value.get("prompt")):
+        out.append("next carries resolved_at and a prompt; a resolved action is written "
+                   "clear (card.py clear), its prompt, recommendation, case and line removed, "
+                   "and resolved_at alone is an update of its own")
     if _present(value, "deferred"):
         out.extend(_deferred(value["deferred"]))
     if _present(value, "reading"):
@@ -321,3 +325,44 @@ def check(update) -> List[str]:
     elif not _time(update["updated"]):
         out.append("updated is not an ISO time with its offset")
     return out
+
+
+#: what a resolved action leaves behind it once it is written clear
+CLEARED = ("prompt", "recommendation", "case", "line")
+
+
+def _when(value):
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def clear(current, updated: str):
+    """The update that writes a resolved action clear: the deletion marker
+    for each of its prompt, recommendation, case and line that the stored
+    ``ordo/current`` holds, with ``updated``. Returns (update, findings);
+    refuses a document whose `next` is not resolved, that is with no
+    `resolved_at` at or after its `put_at`."""
+    if isinstance(current, dict) and isinstance(current.get("data"), dict) \
+            and "next" not in current:
+        current = current["data"]
+    if not isinstance(current, dict):
+        return None, ["the stored ordo/current is not a JSON object"]
+    nxt = current.get("next")
+    if not isinstance(nxt, dict):
+        return None, ["the stored ordo/current has no next to write clear"]
+    resolved = _when(nxt.get("resolved_at")) if _time(nxt.get("resolved_at")) else None
+    if resolved is None:
+        return None, ["next has no resolved_at: an action is written clear only once it "
+                      "is resolved"]
+    put = _when(nxt.get("put_at")) if _time(nxt.get("put_at")) else None
+    if put is not None and resolved < put:
+        return None, ["next.resolved_at is before its put_at: the action now put is not "
+                      "resolved"]
+    if not _time(updated):
+        return None, ["updated is not an ISO time with its offset"]
+    gone = {key: {"__delete__": True} for key in CLEARED if key in nxt}
+    if not gone:
+        return None, ["next is already clear"]
+    return {"next": gone, "updated": updated}, []

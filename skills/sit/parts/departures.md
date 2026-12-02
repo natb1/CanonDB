@@ -142,3 +142,11 @@ What this entry point says now that reverses what it said before:
   from the principal's words came only at the principal's own asking; the principal's approval,
   in answer to the request put on the page, authorises that build to be begun, and the
   principal's own asking still stands.
+- The work in hand is the project's, kept in `$STATE` with each entry's session, and a new session
+  sees the entries of the one before and takes them up or off, where before it was the session's
+  own, kept by the session's id in its `$SCRATCH` and never shown to another; and its export is
+  sent to `ordo/session` at the end of every round that changed it, where before it was sent after
+  each change.
+- A resolved action is written clear once no office it carried is unresolved and nothing is put,
+  and a write carrying `resolved_at` beside a prompt is refused, where before a resolved action
+  stayed on the card, drawn as resolved, until the next action replaced it.

@@ -1,4 +1,4 @@
-Read this part at each batch point, before a note's rows file is made at the round, when a link of a chain fails, and at the close.
+Read this part at each batch point, before a note's rows file is made at the round, when a link of a chain fails, at the close, and before a sitting is handed over to another session.
 
 **4 — The batch point.** The rows are shown to the principal in words first, put as reviews
 (rule 6 of procedure 3), one at a time: the sentences for
@@ -59,7 +59,34 @@ Each finding of a review is resolved, by rows shown and approved as any rows, or
 open note of kind `work`; the review is run again, as a new job with a new row, until it returns
 nothing not so resolved or carried. Then the line doc is emptied of what is now on the notebook.
 
-**7 — Closing.** The close is a batch point like the others. Run `status` again and say on the page, in the action
+**Continuity at a batch point.** At each batch point, after the line doc is emptied, and before a
+sitting is closed or handed over, nothing is left for the next session to clean up by hand. The
+work in hand is exported and sent if this round changed it (**The brief and the neighbourhood**);
+then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, which mirrors `$STATE`
+and the sources its config names (`<config home>/principal/persist.json`, `{"destination",
+"sources", "require_mount"}`, outside every repository) into the destination, and writes the time
+to `$STATE/LAST-BACKUP`; a refusal, a mount required and absent among them, is said on the page.
+Then `ordo/current` and `ordo/session` are read with a `get`, `out_dir` set to `$SCRATCH/speaker`,
+the open lines and the board exported again, and the check of continuity run over them:
+`tools/continuity.py check --state $STATE --session-record $SCRATCH/speaker/ordo/session.json
+--current $SCRATCH/speaker/ordo/current.json --lines $SCRATCH/speaker/lines --board
+$SCRATCH/speaker/board --scratch $SCRATCH --repo <the main checkout of the plugin's repository>
+--fetch > $SCRATCH/speaker/continuity.txt`, the session's id taken from its environment. It
+checks exact things only, and prints one `FAULT:` line for each: the work in hand newer than its
+export; a worktree or a local branch of the repository whose pull request is merged, and the main
+checkout behind its remote; a sealed prediction with no grade and no answer after a day; an open
+line whose `pr` is merged; a timed job made more than five days before, by another session, or not
+recorded; the last backup more than a day old; and a resolved card that still carries a prompt.
+An `UNCHECKED:` line is a check it could not make. The speaker reads what it printed whole and
+puts every line of it on the page, in the action context, and mends none silently, save what this
+skill gives it to mend itself: the export sent again, the timed jobs made again (`bells.md`), a
+resolved card written clear (`page.md`), a merged build's worktree, branch and checkout (rule 9 of
+the round), and the backup run again; each mended is said in the action context too, and the
+check run again after. A fault left is carried as an open line of kind `work`.
+
+**7 — Closing.** The close is a batch point like the others, its check of continuity among it.
+Before the close, and before a session hands the sitting over to another, the speaker says on the
+page that the session's timed jobs end with it (`bells.md`). Run `status` again and say on the page, in the action
 context, what stands open: jobs not done, failures by kind, what waits on the principal, the questions spent
 against the number set, and the three numbers of step 2 for this sitting. The count of open
 notes now is not listed again over a fetch of what the sitting wrote, whose shares and count

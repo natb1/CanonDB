@@ -294,3 +294,30 @@ What no tool decides. Hold these by reading.
   as not started, and two launches of one kind are matched to their starts oldest first. The
   entries the speaker adds itself, and that one is taken off only when its work is done, are
   read.
+- **Continuity is held in part by reading.** `tools/continuity.py check` sees only what it is
+  handed, as it stood when it was read, and only exact things: a count of changes, a pull
+  request's state and head, a commit count, a file's time, a recorded time. What it does not
+  hold, and reading holds: that the speaker sends the session record at the end of every round
+  that changed the work in hand, since the check sees a miss only at the next batch point; that it
+  runs the backup and the check at each batch point and before a close or a hand-over, reads what
+  they printed whole and puts every line on the page, mending silently nothing but what the skill
+  gives it to mend; that a session resuming reads the card, the open lines, the session record and
+  the work in hand in that order, and takes each entry an earlier session left up again or off;
+  that an entry of the work in hand says what is in hand in words a new session can act on, and
+  names no fact of the principal's life; that the timed jobs the record names stand in the
+  scheduler at all, since the check reads the record and not the scheduler, and that a session
+  ending says its jobs end with it; that the speaker writes a line's `pr` when its build's pull
+  request is opened, since a line with none is never checked; that the hygiene of rule 9 is done in
+  the round of the merge; that a resolved card is written clear once the office it carried is
+  resolved, the check printing it as a fault while a carried office still holds the card; and that the
+  page's comment threads are read at the opening and an unanswered one named. A seal is matched
+  to its answer by its question's file name or its own, and to its grade by the `grade` job naming
+  it; one matched by neither is a fault once a day old, however it was settled. The backup is a
+  mirror and not a history: a file removed from `$STATE` is removed from the destination at the
+  next backup, and a source changed while it is copied is copied as it stood file by file; that
+  the destination is private and kept is the config's and the reader's, and `require_mount` is
+  what keeps a backup off the disk under an absent mount. What of `$SCRATCH` a new session cannot
+  take up stays there by the standing rules that keep it there: the questions, the sealed texts,
+  the answers as restated, the rows files and the lines' directories go with the session; a
+  sealed text unstated is carried as **A sealed text lives for the sitting** gives, and the rest
+  is drawn again from the notebook, the board and the store.

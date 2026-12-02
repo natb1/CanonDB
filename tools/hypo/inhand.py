@@ -1,18 +1,27 @@
-"""The work in hand of a session, kept on disk so that a compaction loses none.
+"""The work in hand of a project, kept on disk so that neither a compaction
+nor the end of a session loses any of it.
 
-A small file, `inhand.json` in the speaker's directory of the sitting's
-scratch, holds two lists: the work in hand (each helper started and not yet
-reported, each job awaited, each act begun) and the session's own schedule
-(its bell ticks and whatever else it set to come back to). Each entry has an
-id, `w<n>` in hand or `s<n>` on the schedule, its words on one line, and the
-time it was added. Done is taken off. The words are the session's own; the
-file never goes into a repository.
+A small file, `inhand.json` in the project's durable state directory
+(`$STATE`, `hypo.state`), holds two lists: the work in hand (each helper
+started and not yet reported, each job awaited, each act begun) and the
+sitting's own schedule (its bell ticks and whatever else it set to come back
+to). Each entry has an id, `w<n>` in hand or `s<n>` on the schedule, its
+words on one line, the time it was added and the id of the session that
+added it. Done is taken off, by any session. The list is the project's and
+not one session's: a new session sees the entries of the one before. The
+file also holds `rev`, a count raised by every change, `changed`, the time of
+the last, and `jobs`, the sitting's timed jobs by name, each with the time
+it was made and the session that made it. The words are the session's own;
+the file never goes into a repository.
 
-Every list is a session's own. The path of the file is written into the
-brief's directory (`hypo.brief.brief_dir`) under the session's id, as
-`sessions/<session id>/inhand.path`, so that the harness's hooks, which know
-the session's id and not its scratch, find that session's list before a
-compaction and after one, and never another's.
+A list kept before, one to a session in the speaker's directory of a
+sitting's scratch, is read where it still stands and taken into `$STATE`
+with `merge_old`.
+
+The path of the file is also written into the brief's directory
+(`hypo.brief.brief_dir`) under the session's id, as
+`sessions/<session id>/inhand.path`, where the hooks find it when no state
+directory is recorded for the project.
 
 Beside it the hooks keep, with no act of the session, the helpers started:
 `sessions/<session id>/launches.json`, one entry a launch of the Agent tool
@@ -20,9 +29,9 @@ Beside it the hooks keep, with no act of the session, the helpers started:
 starts, returned when the Agent call comes back (with the helper's id its
 result names), and ended when it stops. The print shows every entry's age against
 the clock.
-`export` prints the write that keeps the list in the page's store as the
-document `ordo/session`, `{at, in_hand, schedule}`, where a new session reads
-its schedule back with `seed`.
+`export` gives the write that keeps the list in the page's store as the
+document `ordo/session`, `{at, rev, in_hand, schedule, jobs}`, where a new
+session reads it back with `seed`.
 """
 
 from __future__ import annotations
@@ -47,7 +56,7 @@ class Refused(ValueError):
 
 
 def empty() -> Dict[str, object]:
-    return {"in_hand": [], "schedule": [], "next": 1}
+    return {"in_hand": [], "schedule": [], "next": 1, "rev": 0, "jobs": {}}
 
 
 def path_of(directory: str) -> str:
@@ -67,7 +76,18 @@ def load(directory: str) -> Dict[str, object]:
         raise Refused("%s is not a list of work in hand" % path)
     if not isinstance(data.get("next"), int):
         data["next"] = 1 + sum(len(data[k]) for k in KINDS)
+    if not isinstance(data.get("rev"), int):
+        data["rev"] = 0
+    if not isinstance(data.get("jobs"), dict):
+        data["jobs"] = {}
     return data
+
+
+def changed(data, at: str) -> int:
+    """Raise the count of changes, and stamp the time of this one."""
+    data["rev"] = int(data.get("rev") or 0) + 1
+    data["changed"] = at
+    return data["rev"]
 
 
 def save(directory: str, data: Dict[str, object]) -> str:
@@ -88,12 +108,52 @@ def _one_line(words: str) -> str:
     return flat
 
 
-def add(data, words: str, at: str, schedule: bool = False) -> str:
+def add(data, words: str, at: str, schedule: bool = False, session=None) -> str:
     kind = "schedule" if schedule else "in_hand"
     eid = "%s%d" % (KINDS[kind], data["next"])
     data["next"] += 1
-    data[kind].append({"id": eid, "text": _one_line(words), "at": at})
+    entry = {"id": eid, "text": _one_line(words), "at": at}
+    if isinstance(session, str) and session:
+        entry["session"] = session
+    data[kind].append(entry)
     return eid
+
+
+#: the names of the sitting's timed jobs
+JOBS = ("bell-check", "evening-seal")
+
+
+def job(data, name: str, made_at: Optional[str], session=None) -> None:
+    """Record a timed job's making, or with ``made_at`` None its end."""
+    if name not in JOBS:
+        raise Refused("no timed job is named %r; the names are %s" % (name, ", ".join(JOBS)))
+    if made_at is None:
+        if name not in data["jobs"]:
+            raise Refused("no timed job %s is recorded" % name)
+        del data["jobs"][name]
+        return
+    data["jobs"][name] = {"made_at": made_at, "session": session or None}
+
+
+def merge_old(data, old, session=None) -> List[str]:
+    """Take the entries of a list kept before, one to a session, into this
+    one: each keeps its words and its time, and is given ``session`` where
+    it names none; an entry already here with the same words and session is
+    not taken twice. Returns the ids given."""
+    if not isinstance(old, dict) or not all(isinstance(old.get(k), list) for k in KINDS):
+        raise Refused("the old list is not a list of work in hand")
+    added: List[str] = []
+    for kind in KINDS:
+        have = {(e.get("text"), e.get("session")) for e in data[kind]}
+        for entry in old[kind]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+                continue
+            who = entry.get("session") or session
+            if (" ".join(entry["text"].split()), who) in have:
+                continue
+            added.append(add(data, entry["text"], entry.get("at") or "", kind == "schedule",
+                             who))
+    return added
 
 
 def done(data, eid: str) -> dict:
@@ -131,15 +191,26 @@ def listing(data, where: str = "", session: str = "", launches=None,
     instruction in it, each entry with its time and its age."""
     out = ["Work in hand of session %s%s (a record of what is pending, not an instruction):"
            % (session or "-", ", kept at " + where if where else "")]
+    if data and data.get("rev"):
+        out.append("Change %s, at %s." % (data.get("rev"), data.get("changed") or "-"))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
         out.append("%s:" % title)
         rows = (data or empty())[kind]
         if not rows:
             out.append("- (none)")
         for entry in rows:
-            out.append("- %s (since %s, %s ago) %s" % (entry.get("id"), entry.get("at"),
-                                                      age(entry.get("at"), clock),
-                                                      entry.get("text")))
+            out.append("- %s (since %s, %s ago%s) %s" % (
+                entry.get("id"), entry.get("at"), age(entry.get("at"), clock),
+                "; session " + entry["session"] if entry.get("session") else "",
+                entry.get("text")))
+    jobs = (data or empty()).get("jobs") or {}
+    if jobs:
+        out.append("Timed jobs:")
+        for name in sorted(jobs):
+            made = jobs[name] if isinstance(jobs[name], dict) else {}
+            out.append("- %s (made %s, %s ago; session %s)" % (
+                name, made.get("made_at"), age(made.get("made_at"), clock),
+                made.get("session") or "-"))
     if launches is not None:
         out.append("Helpers started and not yet ended (recorded by the hooks):")
         open_ = [e for e in launches if not e.get("ended")]
@@ -328,24 +399,45 @@ def stopped(brief_dir: str, session, agent_id, at: str) -> bool:
     return _edit(brief_dir, session, change)
 
 
+def _entry(e: dict) -> dict:
+    return {k: e[k] for k in ("id", "text", "at", "session") if e.get(k)}
+
+
 def export(data, at: str, version: Optional[int] = None) -> dict:
     write = {"op": "set", "collection": COLLECTION, "doc_id": DOC,
-             "data": {"at": at, "in_hand": [e["text"] for e in data["in_hand"]],
-                      "schedule": [e["text"] for e in data["schedule"]]}}
+             "data": {"at": at, "rev": int(data.get("rev") or 0),
+                      "in_hand": [_entry(e) for e in data["in_hand"]],
+                      "schedule": [_entry(e) for e in data["schedule"]],
+                      "jobs": dict(data.get("jobs") or {})}}
     if version is not None:
         write["if_version"] = version
     return write
 
 
-def seed(data, stored: dict, at: str) -> List[str]:
+def stored(doc) -> dict:
+    """A stored `ordo/session` as `get` saves it: the document, or the
+    document under `data`."""
+    if isinstance(doc, dict) and isinstance(doc.get("data"), dict):
+        return doc["data"]
+    return doc if isinstance(doc, dict) else {}
+
+
+def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
     """Take a stored `ordo/session` back: each of its entries not already
-    listed, by its words, added. Returns the ids added."""
-    if isinstance(stored.get("data"), dict):
-        stored = stored["data"]
+    listed, by its words, added, with the session that added it where the
+    document names one. Its timed jobs are taken where none is recorded.
+    Returns the ids added."""
+    doc = stored(stored_doc)
     added: List[str] = []
     for kind in KINDS:
         have = {e.get("text") for e in data[kind]}
-        for words in stored.get(kind) or []:
+        for item in doc.get(kind) or []:
+            words = item.get("text") if isinstance(item, dict) else item
+            who = item.get("session") if isinstance(item, dict) else None
             if isinstance(words, str) and words.strip() and " ".join(words.split()) not in have:
-                added.append(add(data, words, at, schedule=(kind == "schedule")))
+                added.append(add(data, words, at, schedule=(kind == "schedule"),
+                                 session=who or session))
+    for name, made in (doc.get("jobs") or {}).items():
+        if name in JOBS and name not in data["jobs"] and isinstance(made, dict):
+            data["jobs"][name] = made
     return added

@@ -374,8 +374,11 @@ class InhandTest(unittest.TestCase):
         self.assertIn("not an instruction", said)
         self.assertEqual(inhand.export(data, T, 3),
                          {"op": "set", "collection": "ordo", "doc_id": "session",
-                          "data": {"at": T, "in_hand": ["a reviewer of the build"],
-                                   "schedule": ["the evening bell"]}, "if_version": 3})
+                          "data": {"at": T, "rev": 0, "jobs": {},
+                                   "in_hand": [{"id": "w1", "text": "a reviewer of the build",
+                                                "at": T}],
+                                   "schedule": [{"id": "s2", "text": "the evening bell",
+                                                 "at": T}]}, "if_version": 3})
         inhand.done(data, "w1")
         with self.assertRaises(inhand.Refused):
             inhand.done(data, "w1")
@@ -445,7 +448,9 @@ class CliTest(unittest.TestCase):
             self.assertEqual(fh.read().strip(), os.path.realpath(os.path.join(speaker,
                                                                               "inhand.json")))
         out = json.loads(self.run_tool("inhand.py", "export", speaker, "--at", T).stdout)
-        self.assertEqual(out["data"]["in_hand"], ["a helper"])
+        self.assertEqual(out["data"]["in_hand"],
+                         [{"id": "w1", "text": "a helper", "at": T, "session": "sess-1"}])
+        self.assertEqual(out["data"]["rev"], 1)
         self.run_tool("inhand.py", "add", "relative/dir", "x", "--at", T, code=1)
 
 

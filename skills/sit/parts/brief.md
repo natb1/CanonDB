@@ -88,22 +88,30 @@ once more for the occasion before it is sent. The check
 above does not hold this: it is held by reading (**Attenuation**).
 
 **The work in hand.** The principal asked that the work pending in a session be tracked and kept
-mechanically, so that a compaction loses none of it. It is the session's own, kept by the
-session's id, and never shown to another. Every helper the speaker starts, the directly briefed
+mechanically, so that neither a compaction nor the end of a session loses any of it. It is the
+project's and not one session's: kept in `$STATE` (**The arrangement**), each entry carrying the
+id of the session that added it, so that a new session sees the entries of the one before and
+takes each up again or off. Every helper the speaker starts, the directly briefed
 ones of the open way included, is a job on the board or recorded by the hooks as it launches, its
 kind, description and time, marked when it starts and when it ends, with no act of the speaker's;
 every other act begun and not yet done is an entry the speaker adds:
 
-`tools/inhand.py add $SCRATCH/speaker "<what is in hand>" --at <time>`
+`tools/inhand.py add $STATE "<what is in hand>" --at <time>`
 
-and taken off with `tools/inhand.py done $SCRATCH/speaker <entry id>` when it reports or is done;
-`tools/inhand.py list $SCRATCH/speaker` prints it. The session's own schedule, its bell ticks and
-what it set to come back to, is kept the same way, `tools/inhand.py add $SCRATCH/speaker "<a time
-to come back>" --schedule --at <time>`, and in the page's store as `ordo/session.schedule`:
-`tools/inhand.py export $SCRATCH/speaker --at <time>` prints the write of `ordo/session`, `{at,
-in_hand, schedule}`, sent with `ArtifactData` as the one entry of a `batch`, pinned with
-`--if-version` once the document exists, after each change. A new session reads `ordo/session`
-with a `get`, `out_dir` set to `$SCRATCH/speaker`, and sets its schedule again with `tools/inhand.py
-seed $SCRATCH/speaker $SCRATCH/speaker/ordo/session.json --at <time>`. Before a compaction a hook
-prints the list's path, the list and the helpers not yet ended, each with its age, into what the
-compaction reads, and after it another prints them back from the files.
+and taken off with `tools/inhand.py done $STATE <entry id>` when it reports or is done, by
+whichever session that is; `tools/inhand.py list $STATE` prints it. The sitting's own schedule,
+its bell ticks and what it set to come back to, is kept the same way, `tools/inhand.py add $STATE
+"<a time to come back>" --schedule --at <time>`, and so is the record of its timed jobs, `tools/inhand.py job $STATE <bell-check or evening-seal> --made <time>` (`bells.md`). Every change raises the list's
+count, `rev`. The list is kept in the page's store as `ordo/session`, the session record, and
+its `ordo/session.schedule` among it: at the end of every round that changed the work in hand,
+`tools/inhand.py export $STATE --at <time> --out $SCRATCH/speaker/session`, with `--if-version`
+once the document exists, writes the document, `{at, rev, in_hand, schedule, jobs}`, and the batch
+that names it, `$SCRATCH/speaker/session/batch.json`, which the speaker sends with `ArtifactData`
+as written. A new session reads `ordo/session` with a `get`, `out_dir` set to `$SCRATCH/speaker`,
+at the opening (`opening.md`), and where `$STATE` holds less than the record takes it back with
+`tools/inhand.py seed $STATE $SCRATCH/speaker/ordo/session.json --at <time>`. A list kept before
+in a session's scratch, `<that scratch>/speaker/inhand.json`, is taken into `$STATE` once with
+`tools/inhand.py import $STATE <that list>`; the hook that prints the work in hand names such a
+list where it still stands. Before a compaction a hook prints the list's path, the list and the
+helpers not yet ended, each with its age, into what the compaction reads, and after it and at
+every session's start another prints them back from the files.
