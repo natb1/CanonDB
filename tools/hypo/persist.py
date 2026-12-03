@@ -46,6 +46,9 @@ record (`hypo.inhand.UNRECONCILED`), which only `inhand.py reconcile`
 clears, and the mark of a board not yet reconciled (`hypo.board.RESTORED`),
 whether the copy holds a board or not, which only `board.py reconcile`
 clears and while which `board.py add`, `claim`, `init` and `import` refuse.
+A `$STATE` brought back by any other road, a served location's own backup
+among them, carries none of the three; `mark_restored_elsewhere` writes
+them, copying nothing, at the principal's word that such a restore was made.
 
 Where `require_mount` is given, the backup is refused unless it is a mount
 point and the destination's parent is it or under it, so that nothing is
@@ -467,6 +470,64 @@ def restore(config: dict, project: str, name: str, target: str, now: str
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return counts, at
+
+
+def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str) -> List[str]:
+    """Leave in ``directory``, a `$STATE` brought back by another road than
+    ``restore`` (a served location's own backup among them), the three marks
+    a restore of `$STATE` leaves, ``now`` the restore's time, copying
+    nothing: RESTORED, the list's mark not yet reconciled and the board's.
+    Refused where either mark already stands, which is reconciled first, and
+    where a time given is not an ISO 8601 UTC time ending in Z. Returns the
+    paths written."""
+    if not board.is_time(now):
+        raise Refused("the restore's time %r is not an ISO 8601 UTC time ending in Z" % (now,))
+    if copy_at is not None and not board.is_time(copy_at):
+        raise Refused("the copy's time %r is not an ISO 8601 UTC time ending in Z" % (copy_at,))
+    if copy_at is not None and board.parse_time(copy_at) > board.parse_time(now):
+        raise Refused("the copy's time %s is later than the restore's, %s" % (copy_at, now))
+    if not os.path.isdir(directory) or os.path.islink(directory):
+        raise Refused("%s is not a directory" % directory)
+    standing = [name for name in (inhand.UNRECONCILED, board.RESTORED)
+                if os.path.lexists(os.path.join(directory, name))]
+    if standing:
+        raise Refused("the mark(s) of a restore not yet reconciled stand in %s: %s; reconcile "
+                      "first (tools/inhand.py reconcile, tools/board.py reconcile), then run "
+                      "this again" % (directory, ", ".join(standing)))
+    path = os.path.join(directory, RESTORED)
+    stamp(path, "%s %s" % (copy_at or "-", now))
+    inhand.mark_unreconciled(directory, copy_at, now)
+    board.mark_restored(directory, copy_at, now)
+    return [path, os.path.join(directory, inhand.UNRECONCILED),
+            os.path.join(directory, board.RESTORED)]
+
+
+def _copy_time(word: str) -> bool:
+    return word == "-" or board.is_time(word) or inhand.when(word) is not None
+
+
+def read_restored(directory: str) -> Optional[Tuple[str, str]]:
+    """The copy's time and the restore's in ``directory``'s RESTORED, as a
+    restore writes it, `<the copy's time> <the restore's time>`, the copy's
+    time `-` where it is not known and the restore's an ISO 8601 UTC time
+    ending in Z; None where no RESTORED stands. Refused where it stands and
+    is anything else, an empty file among them: the time of the last restore
+    is then not known, and the file is put to the principal."""
+    from . import combined
+    path = os.path.join(directory, RESTORED)
+    try:
+        text = combined.read_text(path)
+    except (OSError, ValueError) as exc:
+        raise Refused("%s cannot be read (%s): the time of the last restore of $STATE is not "
+                      "known; put the file to the principal, who mends or removes it" % (path, exc))
+    if text is None:
+        return None
+    words = text.split()
+    if len(words) != 2 or not _copy_time(words[0]) or not board.is_time(words[1]):
+        raise Refused("%s does not read `<the copy's time> <the restore's time>`, the second an "
+                      "ISO 8601 UTC time ending in Z: the time of the last restore of $STATE is "
+                      "not known; put the file to the principal, who mends or removes it" % path)
+    return words[0], words[1]
 
 
 def load(path: str) -> dict:

@@ -225,7 +225,10 @@ What no tool decides. Hold these by reading.
   was written, as `$STATE/RESTORED`, which every `persist.py restore state` writes and nothing
   removes, or the board's record of its reconcile shows; a mark removed by hand, or a restore
   neither shows (`$STATE` brought back by any road but `persist.py restore`, a served root's own
-  backup among them), leaves it uncounted. A reading is of the notebook as it
+  backup among them, where `persist.py restored state` was not run at the principal's word),
+  leaves it uncounted. A `RESTORED` that stands and does not read `<the copy's time> <the
+  restore's time>`, an empty file among them, makes `lead.py job` and `lead.py record` refuse and
+  is put to the principal; it is never read as no restore, nor as a restore after every reading. A reading is of the notebook as it
   stood when it was made, and one carried over keeps its time and its job: nothing limits how
   old a reading may be against a notebook that has grown since. A refused
   record leaves the record that stood; a record that says the question leads is final for its
@@ -417,6 +420,17 @@ What no tool decides. Hold these by reading.
   destination on a new home is held by reading. `persist.py` refuses a destination not owned by the account, open to the group or others
   by its mode, or granting access by an access list it can read; one it cannot read, a share's
   own rules or a remote store's, is the config's and the reader's.
+- **A restore by another road is known by the principal's word alone.** `tools/persist.py
+  restore state` writes `$STATE/RESTORED`, the list's mark and the board's; a `$STATE` brought
+  back by any other road, a served location's own backup among them, carries none of them, and
+  `tools/continuity.py check` cannot detect it: the list and the board then read as current, and
+  a job done after the copy reads as never done. `tools/persist.py restored state` writes the
+  three marks, copying nothing, and is run only at the principal's word that such a restore was
+  made, before any other write of state. The check warns, and does not fail, where the
+  coordinator's `replies/` or `results/` in the open `$SCRATCH` hold a file for a job the board
+  does not hold, written after the last restore `RESTORED` records: a sign, since the board
+  drops a job only by a restore or a board made anew, and none where `$SCRATCH` came back from
+  the same copy.
 - **A served root is backed up by the principal's word.** Where a served root is set, `$STATE`
   and `$SCRATCH` are served from it and nothing copies them; that the root really is backed up,
   and how often, is the principal's word and the config's, and no tool can see it. So are the
@@ -435,4 +449,7 @@ What no tool decides. Hold these by reading.
   closed to them by its mode (an access list is read by `serve` and the check, not by the gates),
   and the write gate refuses every turn a write beneath a served root that is down; that no one
   but the speaker writes that file is held by reading. A move cut off is finished by running it
-  again; what it refuses after one is put to the principal.
+  again; what it refuses after one is put to the principal, and `tools/continuity.py check`
+  reports a move's record still standing, and each old directory it names, until it is.
+  `tools/state.py leave` is run only at the principal's word that the mount will not return; no
+  tool checks that word, and what it takes off the record is lost to the sitting.

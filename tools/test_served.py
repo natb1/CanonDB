@@ -766,6 +766,27 @@ class MoveRerunTest(MoveSetup):
         self.assertEqual(self.cut("after-record").returncode, 9)
         self.jpath = state.journal_path(self.project, self.env)
 
+    def test_the_check_reports_the_record_and_the_old_directories_until_rerun(self):
+        def check():
+            return subprocess.run([sys.executable, "-B", os.path.join(HERE, "continuity.py"),
+                                   "check", "--now", LATER], cwd=self.project, env=self.env,
+                                  capture_output=True, text=True, timeout=60)
+        done = check()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        found = [l for l in done.stdout.splitlines() if l.startswith("FAULT: move:")]
+        self.assertEqual(len(found), 2, done.stdout)
+        self.assertTrue(any(self.home in l and "$STATE" in l for l in found), found)
+        self.assertTrue(any(self.jobs in l and "$SCRATCH" in l for l in found), found)
+        self.assertNotIn("ok:", done.stdout)
+        self.tool("state.py", "move")
+        done = check()
+        self.assertNotIn("move:", done.stdout)
+        # a record that cannot be read is a fault put to the principal
+        self.write(self.jpath, "{")
+        done = check()
+        self.assertIn("FAULT: move: the record of a move", done.stdout)
+        self.assertIn("put to the principal", done.stdout)
+
     def test_the_placed_copy_gone_refuses_and_keeps_both(self):
         aside = os.path.join(self.tmp, "aside")
         os.makedirs(aside)

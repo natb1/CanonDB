@@ -93,7 +93,8 @@ unreadable; `$STATE` or `$SCRATCH` lost, or made again without its marker; the w
 its export differing, the newer named; a worktree or
 a local branch whose pull request is merged, and a main checkout with no upstream, behind it, on
 another branch or holding changes; a sealed prediction with no grade and no answer after a day;
-a board restored from a copy and not reconciled;
+a board restored from a copy and not reconciled; a move's record and an old directory it names
+still standing;
 an open line whose `pr` is merged; the timed jobs held by another session, or one made more than
 five days before, by another session, or not recorded; where no served root is set, the last
 backup missing or more than a day old; where one is set, its required mount absent, the root no
@@ -101,7 +102,10 @@ longer private, or `$STATE` or the open `$SCRATCH` not under it; and a resolved 
 carries a prompt. An `UNCHECKED:` line is a check it could
 not make, and a `NOTE:` line a standing state that is no fault: a session with no scheduler, a
 card held by a carried office, a directory restored from a copy of the time it names, a state
-served from the served root and not copied. The speaker reads what it printed whole and puts every line of it
+served from the served root and not copied; and a `WARNING:` line a sign the check cannot settle,
+no fault: what the coordinator wrote in `$SCRATCH` for a job the board does not hold, which may
+mean `$STATE` was brought back by another road than `tools/persist.py restore`, and is put to the
+principal. The speaker reads what it printed whole and puts every line of it
 on the page, in the action context, and mends none silently, save what this skill gives it to
 mend itself: the export sent again where the list is the newer, the list seeded from the record
 where the record is, a restored list reconciled with the record (`opening.md`), the timed jobs taken and made again (`opening.md`), a resolved
@@ -121,7 +125,10 @@ lost to the sitting: the sitting whose scratch was there is closed by it, its se
 questions lost save as the served root's own backup or the backup's copy holds them, and `$STATE`
 is set anew (`tools/state.py set --default`) or brought back from the backup's copy
 (`tools/persist.py restore config` and `restore state`), the work in hand then seeded from the
-session record (`opening.md`). Each
+session record (`opening.md`). Where the principal says instead that the served location was
+restored from its own backup, the speaker runs `tools/persist.py restored state` before any other
+write of state, at that word alone, and reconciles the list and the board as after a restore
+(`opening.md`). Each
 mended is said in the action context too, and the check run again after. A fault left is carried
 as an open line of kind `work`.
 

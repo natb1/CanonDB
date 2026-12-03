@@ -628,9 +628,10 @@ def aside(line_dir: str, n: str) -> Dict[str, object]:
 
 
 def record(question: str, export: Optional[board.Board], job_id: str, launches: List[dict],
-           plugin: str, clock: str) -> Dict[str, object]:
+           plugin: str, clock: str, restored_at: Optional[str] = None) -> Dict[str, object]:
     """The record of one reading of ``question``, checked against the
-    board and the hooks' launches; Refused where any check fails."""
+    board and the hooks' launches; Refused where any check fails.
+    ``restored_at`` is the last known restore of `$STATE`, as for ``job``."""
     _sound(export)
     job = export.jobs.get(job_id)
     if job is None:
@@ -661,7 +662,7 @@ def record(question: str, export: Optional[board.Board], job_id: str, launches: 
         raise Refused("the reply is not UTF-8")
     verdict, _reason = reply(text)
     helper = launch(launches, "%s:%s" % (plugin, HELPER), job, export)
-    may_read(question, qsha, export, but=job_id)
+    may_read(question, qsha, export, but=job_id, restored_at=restored_at)
     if _when(clock, "the clock") < _when(job.get("updated"), "the job's mark of done"):
         raise Refused("the clock reads earlier than the job's mark of done")
     return {"tool": RECORD_TOOL, "sha256": qsha, "verdict": verdict, "read": clock,

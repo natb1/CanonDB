@@ -604,6 +604,113 @@ class CommandTest(Base):
             self.assertEqual(json.load(fh)["verdict"], "leads")
 
 
+class RestoredFileTest(CommandTest):
+    """`$STATE/RESTORED` read strictly, and a restore by another road marked
+    with `persist.py restored state` read as a restore is."""
+
+    def persist(self, *argv):
+        return subprocess.run([sys.executable, os.path.join(HERE, "persist.py")] + list(argv),
+                              cwd=self.project, env=self.env, capture_output=True, text=True)
+
+    def board_tool(self, *argv):
+        return subprocess.run([sys.executable, os.path.join(HERE, "board.py")] + list(argv),
+                              cwd=self.project, env=self.env, capture_output=True, text=True)
+
+    def test_an_unreadable_restored_file_refuses_job_and_record(self):
+        n2 = os.path.join(self.tmp, "lines", "l1", "2")
+        os.makedirs(n2)
+        q2 = os.path.join(n2, "question.md")
+        with open(q2, "w") as fh:
+            fh.write("A second question?\n")
+        self.finish()
+        path = os.path.join(self.store.dir, "RESTORED")
+        for words in ("", "\n", "garbage\n", "2020-01-01T00:00:00Z\n",
+                      "- 2020-01-01T00:00:00+00:00\n", "- 2020-01-01T00:00:00Z extra\n",
+                      "soon 2020-01-01T00:00:00Z\n"):
+            with self.subTest(words=words):
+                with open(path, "w") as fh:
+                    fh.write(words)
+                done = self.run_tool("job", "--question", q2, "--id", "s1-b9-1-lead",
+                                     "--notebook", "doc1")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("put the file to the principal", done.stderr)
+                self.assertEqual(done.stdout, "")
+                self.assertFalse(os.path.exists(os.path.join(n2, lead.PENDING)))
+                done = self.recorded()
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("put the file to the principal", done.stderr)
+                self.assertFalse(os.path.exists(self.out))
+        for words in ("- 2020-01-01T00:00:00Z\n", "2019-01-01T00:00:00Z 2020-01-01T00:00:00Z"):
+            with open(path, "w") as fh:
+                fh.write(words)
+            self.assertEqual(self.recorded().returncode, 0)
+            os.remove(self.out)
+
+    def test_a_restore_by_another_road_marked_by_hand_reads_as_a_restore(self):
+        n2 = os.path.join(self.tmp, "lines", "l1", "2")
+        os.makedirs(n2)
+        q2 = os.path.join(n2, "question.md")
+        with open(q2, "w") as fh:
+            fh.write("Sent, and lost with a served location's restore?\n")
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-1-lead",
+                             "--notebook", "doc1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # the served location brought $STATE back from its own backup: no mark stands
+        for name in ("RESTORED", board.RESTORED, inhand.UNRECONCILED):
+            self.assertFalse(os.path.exists(os.path.join(self.store.dir, name)))
+        listing = sorted(os.listdir(self.store.dir))
+        done = self.persist("restored", "state", "--copy-at", "2020-01-01T00:00:00Z")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # the three marks, nothing copied
+        self.assertEqual(sorted(os.listdir(self.store.dir)),
+                         sorted(listing + ["RESTORED", board.RESTORED, inhand.UNRECONCILED]))
+        with open(os.path.join(self.store.dir, "RESTORED")) as fh:
+            copy, at = fh.read().split()
+        self.assertEqual(copy, "2020-01-01T00:00:00Z")
+        self.assertTrue(board.is_time(at))
+        self.assertEqual(board.restored(self.store.dir),
+                         {"copy_at": "2020-01-01T00:00:00Z", "restored_at": at})
+        self.assertEqual(inhand.unreconciled(self.store.dir)["restored_at"], at)
+        # as after a real restore: the board refuses, and so does lead.py job
+        jobs = os.path.join(self.tmp, "jobs.json")
+        with open(jobs, "w") as fh:
+            json.dump([], fh)
+        for argv in (["add", "--jobs", jobs], ["claim", JOB, "--by", "s2"],
+                     ["init", "--notebook", "doc1"]):
+            got = self.board_tool(*argv)
+            self.assertEqual(got.returncode, 1, argv)
+            self.assertIn("restored", got.stdout + got.stderr)
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-2-lead",
+                             "--notebook", "doc1")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not reconciled", done.stderr)
+        # a second mark is refused while the first stands
+        done = self.persist("restored", "state")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("reconcile first", done.stderr)
+        # reconciled, the reading sent before the restore still bars its text
+        got = self.board_tool("reconcile", "--by", "s2")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-2-lead",
+                             "--notebook", "doc1")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("which the board no longer holds", done.stderr)
+
+    def test_restored_refuses_a_time_that_is_not_one(self):
+        for argv in (["restored", "state", "--copy-at", "yesterday"],
+                     ["restored", "state", "--copy-at", "2020-01-01T00:00:00+00:00"],
+                     ["restored", "state", "--copy-at", "2999-01-01T00:00:00Z"],
+                     ["restore", "state", "--now", "2020-01-01T00:00:00+00:00"],
+                     ["restore", "state", "--now", "soon"]):
+            done = self.persist(*argv)
+            self.assertEqual(done.returncode, 1, argv)
+            self.assertIn("REFUSED:", done.stderr)
+            self.assertIn("ISO 8601 UTC time ending in Z" if "2999" not in argv[-1]
+                          else "later than", done.stderr)
+        for name in ("RESTORED", board.RESTORED, inhand.UNRECONCILED):
+            self.assertFalse(os.path.exists(os.path.join(self.store.dir, name)))
+
+
 class PacketTest(unittest.TestCase):
     """packet.py carries no draw of a question found to have led."""
 

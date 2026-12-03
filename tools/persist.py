@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""persist.py backup|restore: mirror `$STATE`, the open sitting's `$SCRATCH` and the configured sources into the configured destination, and copy a lost one back.
+"""persist.py backup|restore|restored: mirror `$STATE`, the open sitting's `$SCRATCH` and the configured sources into the configured destination, and copy a lost one back, or mark one brought back by another road.
 
     persist.py backup [--config FILE] [--state DIR] [--now T]
     persist.py restore config --destination DIR
     persist.py restore state|scratch [--config FILE] [--now T]
+    persist.py restored state [--copy-at T]
 
 The config, `<config home>/principal/persist.json` unless `--config` names
 another, is `{"destination": …, "sources": […], "require_mount": …}`
@@ -50,6 +51,21 @@ too, `BOARD-RESTORED`, whether the copy holds a board or not, which only
 `tools/board.py reconcile` clears and while which `add`, `claim`, `init`
 and `import` refuse.
 
+`--now`, where given, is an ISO 8601 UTC time ending in Z, as the board
+reads one (`hypo.board.is_time`); any other is refused.
+
+`restored state [--copy-at T]` is run after `$STATE` was brought back by
+any road other than `restore state`, a served location's own backup among
+them, and only at the principal's word that it was: it copies nothing, and
+writes into the recorded `$STATE` the three marks a restore leaves, with
+the clock's time as the restore's: `RESTORED`, `<T or -> <now>`; the list's
+mark not yet reconciled (`UNRECONCILED`); and the board's
+(`BOARD-RESTORED`), so that `tools/inhand.py reconcile`, `tools/board.py
+reconcile` and `tools/lead.py` read it as after `restore state`. `--copy-at`
+is the time of the copy, where the principal knows it, an ISO 8601 UTC time
+ending in Z no later than the clock. Refused where either mark of a restore
+not yet reconciled stands already: reconcile first, then run it again.
+
 Where the state config names a served root (`tools/state.py serve`),
 `$STATE` and the open sitting's `$SCRATCH` are served from that root, which
 is itself backed up, and `backup` decides for each by where it stands:
@@ -88,14 +104,31 @@ def main(argv=None) -> int:
     p.add_argument("--config")
     p.add_argument("--destination")
     p.add_argument("--now")
+    p = sub.add_parser("restored")
+    p.add_argument("what", choices=("state",))
+    p.add_argument("--copy-at")
     args = ap.parse_args(argv)
     try:
+        if getattr(args, "now", None) is not None and not board.is_time(args.now):
+            raise persist.Refused("--now %r is not an ISO 8601 UTC time ending in Z" % args.now)
         root = brief.project_root(os.getcwd(), os.environ)
         if not root:
             raise persist.Refused("no project here names a notebook")
         project = state.project_name(root)
-        at = args.now or inhand.now()
+        at = getattr(args, "now", None) or inhand.now()
         served = state.guard(os.environ)
+        if args.mode == "restored":
+            home = state.where(root, os.environ)
+            for path in persist.mark_restored_elsewhere(home, args.copy_at, at):
+                print("written: %s" % path)
+            print("marked restored at %s from a copy of %s, nothing copied" % (
+                at, args.copy_at or "an unknown time"))
+            print("not yet reconciled: tools/inhand.py reconcile %s <the stored ordo/session>, "
+                  "before the list is exported" % home)
+            print("board not yet reconciled: tools/board.py reconcile --by <the sitting's id> "
+                  "supersedes every job not done or failed, and add, claim, init and import "
+                  "refuse until then")
+            return 0
         if args.mode == "restore" and args.what == "config":
             if not args.destination or not os.path.isabs(args.destination):
                 raise persist.Refused("restore config takes --destination, an absolute path")

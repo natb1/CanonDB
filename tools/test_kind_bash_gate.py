@@ -365,6 +365,12 @@ class CoordinatorTest(Gate):
                 "%s/views.py %s/t.jsonl %s/hooks/coordinator" % (t, m, ROOT),
                 "mkdir -p %s/answers" % s,
                 "mkdir -p %s/.claude/coordinator" % self.home,
+                # a restore by another road is marked at the principal's word, never by it
+                "%s/persist.py restored state" % t,
+                "%s/persist.py restored state --copy-at 2030-01-02T03:04:05Z" % t,
+                "%s/persist.py restore state" % t,
+                "%s/smoke.py check --since 2030-01-02T03:04:05Z" % t,
+                "%s/inhand.py list %s" % (t, m),
         ):
             with self.subTest(command=command):
                 why = self.denied("principal:coordinator", command)

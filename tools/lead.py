@@ -11,7 +11,8 @@
         beside the question, each entry with its time, which this mode
         writes; one whose job never reached the board is dropped; the time
         of the restore is read from `$STATE/RESTORED`, which every
-        `persist.py restore state` writes and nothing removes), or by a
+        `persist.py restore state`, and `persist.py restored state` after a
+        restore by any other road, writes and nothing removes), or by a
         `lead` job of it on the board (one done with a
         reply that says `does not lead` does not bar, nor one that failed
         before the coordinator wrote its reply; one that failed after bars
@@ -24,8 +25,10 @@
         not be drafted without leading. Refused, writing nothing, while
         the board's restore mark stands: a reading is sent only once the
         board is reconciled. Refused, writing nothing, where the
-        question's `lead-pending.json` cannot be read; it is put to the
-        principal.
+        question's `lead-pending.json` cannot be read, or where
+        `$STATE/RESTORED` stands and does not read `<the copy's time> <the
+        restore's time>` (an empty file among them), since the time of the
+        last restore is then not known; either is put to the principal.
 
     record --question FILE --job ID -o FILE [--session ID]
         The record of one `lead` job's reading of the question's file, which
@@ -45,9 +48,12 @@
         kind made between) before the job was marked done; the clock reads
         no earlier than the job's mark of done (both times are this
         machine's clock); and `job`'s refusals do not
-        apply. The record holds the question's SHA-256, the verdict, the
+        apply, an unreadable `$STATE/RESTORED` among them. The record holds the question's SHA-256, the verdict, the
         time from the clock as `read`, the job's id, the reply's SHA-256 and
-        the helper's run, never the reason. Exit 0 where the verdict is
+        the helper's run, never the reason; the run names, as `tied_by`,
+        which road tied the launch to its helper, `agent-return` where the
+        Agent call's return named it and `row-start` where the start the
+        row was given did. Exit 0 where the verdict is
         `does not lead`, 2 where it is `leads` (the record is written all
         the same), 1 on a refusal. A refusal leaves whatever stood at FILE
         as it stood; a record is written beside it and renamed into place.
@@ -128,36 +134,27 @@ def _launches(session) -> list:
 
 
 def _board(with_mark: bool = False):
-    """The board, read from `$STATE/board.json`; with ``with_mark``, also
-    the time of the last restore of `$STATE`, read from its `RESTORED`
-    file, or None, refused while the board's restore mark stands (a file
-    that cannot be read reads as a restore after every reading sent)."""
+    """The board, read from `$STATE/board.json`, and the time of the last
+    restore of `$STATE`, read from its `RESTORED` file, or None where none
+    stands. Refused where `RESTORED` stands and does not read `<copy's time>
+    <restore's time>` (an empty file among them): the time of the last
+    restore is then not known, and the file is put to the principal. With
+    ``with_mark``, refused also while the board's restore mark stands."""
     try:
         home = state.where(brief.project_root(os.getcwd(), os.environ), os.environ)
     except state.Refused as exc:
         raise lead.Refused(str(exc))
     found = board.load(os.path.join(home, board.FILE))
-    if not with_mark:
-        return found
-    mark = board.restored(home)
-    if mark is not None:
-        raise lead.Refused("%s; a reading is sent only once it is reconciled"
-                           % board.restored_words(mark))
-    # the time of the last restore of `$STATE`, from the file persist.py
-    # restore writes into it and nothing removes: `<copy's time> <restore's time>`
-    at = None
+    if with_mark:
+        mark = board.restored(home)
+        if mark is not None:
+            raise lead.Refused("%s; a reading is sent only once it is reconciled"
+                               % board.restored_words(mark))
     try:
-        with open(os.path.join(home, persist.RESTORED), encoding="utf-8") as fh:
-            words = fh.read().split()
-        if len(words) >= 2 and board.is_time(words[1]):
-            at = words[1]
-        elif words:
-            at = "9999-12-31T23:59:59Z"
-    except FileNotFoundError:
-        pass
-    except OSError:
-        at = "9999-12-31T23:59:59Z"
-    return found, at
+        got = persist.read_restored(home)
+    except persist.Refused as exc:
+        raise lead.Refused("%s; nothing is read until it is" % exc)
+    return found, (got[1] if got else None)
 
 
 def main(argv=None) -> int:
@@ -211,8 +208,9 @@ def main(argv=None) -> int:
         elif args.mode == "carry":
             made = lead.carry(args.question)
         else:
-            made = lead.record(args.question, _board(), args.job, _launches(args.session),
-                               _plugin(), lead.now())
+            found, restored_at = _board()
+            made = lead.record(args.question, found, args.job, _launches(args.session),
+                               _plugin(), lead.now(), restored_at)
         lead.write(args.out, made)
     except (lead.Refused, OSError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
