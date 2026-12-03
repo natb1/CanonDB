@@ -456,16 +456,30 @@ def started(brief_dir: str, session, kind, agent_id, at: str) -> bool:
 
 #: the helper's id as the Agent tool's result gives it, where it is text
 _AGENT_ID = re.compile(r"\bagent_?[Ii]d\b\W{0,3}\s*([A-Za-z0-9_-]{4,128})")
+#: what an id may be: the characters of one, and a length
+_PLAUSIBLE = re.compile(r"[A-Za-z0-9_-]{4,128}")
+#: words a result may give where an id would stand, and which are none
+NOT_AN_ID = ("none", "null", "nil", "undefined", "unknown", "missing", "empty", "false",
+             "true", "n-a", "na")
+
+
+def plausible(agent_id) -> bool:
+    """Whether ``agent_id`` reads as a helper's id: four to 128 of the
+    characters an id uses, at least one a digit, and not a word such as
+    `none` that a result may give where no id stands."""
+    return isinstance(agent_id, str) and bool(_PLAUSIBLE.fullmatch(agent_id)) \
+        and any(c.isdigit() for c in agent_id) and agent_id.lower() not in NOT_AN_ID
 
 
 def agent_of(response) -> Optional[str]:
     """The helper's id the Agent tool's result names: a field ``agentId``
     (or ``agent_id``) of the result, or a line of its text giving it; None
-    where it names none."""
+    where it names none, or names a word that is no id (``plausible``)."""
     if isinstance(response, dict):
         for key in ("agentId", "agent_id"):
             if isinstance(response.get(key), str) and response[key].strip():
-                return response[key].strip()
+                got = response[key].strip()
+                return got if plausible(got) else None
         texts = [response.get(k) for k in ("content", "result", "text")]
     elif isinstance(response, list):
         texts = response
@@ -479,8 +493,10 @@ def agent_of(response) -> Optional[str]:
             flat.extend(x.get("text", "") if isinstance(x, dict) else str(x) for x in t)
         elif isinstance(t, dict) and isinstance(t.get("text"), str):
             flat.append(t["text"])
-    found = _AGENT_ID.search("\n".join(flat))
-    return found.group(1) if found else None
+    for found in _AGENT_ID.finditer("\n".join(flat)):
+        if plausible(found.group(1)):
+            return found.group(1)
+    return None
 
 
 def returned(brief_dir: str, session, kind, description, agent_id, at: str) -> bool:

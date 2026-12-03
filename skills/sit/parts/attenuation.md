@@ -207,8 +207,16 @@ What no tool decides. Hold these by reading.
   start the launch's row was given, or one a launch that never started took in its place, is
   taken only where it is the one that fits and no other launch of the kind stood open beside it;
   a launch that never started is closed once its job is marked failed through the board's gate.
-  That the hooks' `tool_response` is the Agent result that names the helper's id is untested in
-  a live sitting; where it is not, and a launch stands open beside the reader's, no record is
+  That the hooks' `tool_response` is the Agent result that names the helper's id is tested in a
+  live sitting only by `tools/smoke.py check`, on demand (`opening.md`): a pass shows that, for
+  the harness's version and the code of `hooks/inhand-log.py` and `tools/hypo/inhand.py` its key
+  is made of, each return it read named the very helper its row's start named, and the result
+  stands for that key alone. It does not show that every return will, nor anything of a launch
+  outside its window, nor what a helper read or handed back; a return that names a word such as
+  `none` is read as naming nothing, and fails it. Every record `tools/lead.py record` writes
+  names, as `tied_by`, the road that tied its launch to the helper, `agent-return` or
+  `row-start`, so that the readings themselves carry the evidence. Where the return names no
+  helper, and a launch stands open beside the reader's, no record is
   written, the question is not put, and a new `lead` job is added under a new id once the open
   launch's job is failed. One text is read once only as far as the board and the line's records
   hold its readings: a reading made by any other road leaves nothing to count. A reading whose

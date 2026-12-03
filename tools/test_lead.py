@@ -139,7 +139,8 @@ class RecordTest(Base):
         self.assertEqual(got["helper"], {"kind": "principal:question-reader", "agent_id": "a1",
                                          "launched": "2030-01-02T03:01:00Z",
                                          "started": "2030-01-02T03:01:01Z",
-                                         "ended": "2030-01-02T03:09:00Z"})
+                                         "ended": "2030-01-02T03:09:00Z",
+                                         "tied_by": "row-start"})
 
     def test_the_record_holds_no_word_of_the_reason(self):
         self.finish()
@@ -240,6 +241,8 @@ class RecordTest(Base):
         got = self.record(launches=[stale, bare])
         self.assertEqual((got["helper"]["agent_id"], got["helper"]["started"]),
                          ("a1", "2030-01-02T03:01:01Z"))
+        # the record says which road tied the launch to its helper
+        self.assertEqual(got["helper"]["tied_by"], "agent-return")
         # with no return to name the helper, the bare row attests nothing
         with self.assertRaisesRegex(lead.Refused, "a new lead job is added"):
             self.record(launches=[stale, {k: v for k, v in bare.items()
