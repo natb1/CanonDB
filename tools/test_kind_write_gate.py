@@ -140,6 +140,51 @@ class InterviewerTest(Gate):
         self.denied("principal:interviewer", path, cwd=elsewhere, env=env)
 
 
+class StateTest(Gate):
+    """`$STATE` is written by the plugin's tools alone: the interviewer and
+    the coordinator are refused a write at or under it, where it stands by
+    default, under a served root, and wherever the state config records it."""
+
+    def config(self, data, base=None):
+        base = base or os.path.join(self.home, ".claude")
+        path = os.path.join(base, "principal", "state.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        return base
+
+    def test_the_default_place_under_another_config_home(self):
+        conf = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, conf, ignore_errors=True)
+        env = dict(self.env, CLAUDE_CONFIG_DIR=conf)
+        path = os.path.join(conf, "principal", "state", "p", "board.json")
+        for agent in ("principal:interviewer", "principal:coordinator"):
+            with self.subTest(agent=agent):
+                self.denied(agent, path, env=env)
+        self.silent(None, path, env=env)
+
+    def test_a_state_recorded_anywhere_and_under_a_served_root(self):
+        served = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, served, ignore_errors=True)
+        recorded = os.path.join(self.scratch, "coordinator", "state")
+        self.config({"projects": {"notebook:x#": recorded,
+                                  "other": os.path.join(served, "kept")},
+                     "sittings": {}, "served_root": served})
+        for agent, path in (
+                ("principal:coordinator", recorded + "/board.json"),
+                ("principal:interviewer", recorded + "/board.json"),
+                ("principal:interviewer", served + "/kept/inhand.json"),
+                ("principal:interviewer", served + "/state/p/board.json"),
+                ("principal:interviewer", served + "/state/p/.board.json.x.tmp")):
+            with self.subTest(agent=agent, path=path):
+                why = self.denied(agent, path)
+                self.assertIn("$STATE", why)
+        # what is not $STATE is as it was
+        self.silent("principal:coordinator", self.scratch + "/coordinator/results/j.json")
+        self.silent("principal:interviewer", served + "/sittings/s1/questions/1.md")
+        self.silent(None, recorded + "/board.json")
+
+
 class WhoTest(Gate):
     def test_the_kinds_that_write_no_file(self):
         for kind in NO_WRITE:

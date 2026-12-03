@@ -33,10 +33,16 @@ gate binds. So a kind that holds it is held here to its work:
   under this plugin's `tools/`, `date -u` with at most a format,
   `sha256sum` over files, `mkdir -p`, and `jq` over files, and every path
   it names stands under a directory named `coordinator` below a scratch
-  root, held as above (`mkdir -p` may name that directory itself):
-  `board.py`'s export, `--versions`, `--out` and `--result`, with the
-  modes `next`, `claim`, `done`, `fail`, `status` and `verify` only, and
-  `--by coordinator`; `views.py`'s out dir, `--doc` and `--names`, and its
+  root, held as above (`mkdir -p` may name that directory itself).
+  `board.py` finds the board itself, so no path to it is given; the
+  coordinator runs these shapes of it and no other: `next [--for ID]
+  [--json]`, `claim ID --by coordinator`, `done ID --by coordinator
+  --result FILE` (the file under its `coordinator` directory), `fail ID
+  --by coordinator --reason CODE` (`refused`, `error`, `timeout` or
+  `helper`: never `superseded`, which fails a job no one claimed),
+  `status [--json]`, `verify`, `show ID`, and `lease take|drop --by
+  coordinator`; each option once, an ID a job's id, and never `--if-rev`;
+  `views.py`'s out dir, `--doc` and `--names`, and its
   transcript, which may also be a `.jsonl` file under
   `~/.claude/projects/<the session's project>/`, where the harness keeps a
   helper's transcript, read and never written (the directory named from
@@ -129,12 +135,24 @@ PATTERNS = set("*?[")
 #: a word the shell takes for an assignment in front of a program
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 
-#: the board's modes the coordinator runs, and the options each may take
-BOARD_MODES = ("next", "claim", "done", "fail", "status", "verify")
-BOARD_JOB = ("claim", "done", "fail")
-BOARD_PATHS = ("--versions", "--out", "--result")
-BOARD_VALUES = ("--now", "--reason", "--by")
-BOARD_FLAGS = ("--json",)
+#: the board's modes the coordinator runs: whether each takes a job's id,
+#: the options it may take (a path, a value or a flag), and those it must
+BOARD_SHAPES = {
+    "next": (False, {"--for": "id", "--json": None}, ()),
+    "claim": (True, {"--by": "by"}, ("--by",)),
+    "done": (True, {"--by": "by", "--result": "path"}, ("--by", "--result")),
+    "fail": (True, {"--by": "by", "--reason": "reason"}, ("--by", "--reason")),
+    "status": (False, {"--json": None}, ()),
+    "verify": (False, {}, ()),
+    "show": (True, {}, ()),
+    "lease": (False, {"--by": "by"}, ("--by",)),
+}
+BOARD_MODES = tuple(BOARD_SHAPES)
+#: the acts of `lease`
+LEASE_ACTS = ("take", "drop")
+#: the reasons the coordinator fails a job it claimed with
+COORDINATOR_REASONS = ("refused", "error", "timeout", "helper")
+JOB_ID = re.compile(r"[a-z0-9]+-[a-z0-9]+-[a-z0-9]+-[a-z]+")
 VIEWS_PATHS = ("--doc", "--names")
 VIEWS_FLAGS = ("--list-only",)
 #: jq's options the coordinator may give, and what its program may not name
@@ -335,21 +353,34 @@ def board(args: list, cwd, env) -> None:
     if not args or args[0] not in BOARD_MODES:
         raise Refused("a mode of the board it does not run")
     mode = args[0]
-    positional, options = parse(args[1:], paths=BOARD_PATHS, values=BOARD_VALUES,
-                                flags=BOARD_FLAGS)
-    want = 2 if mode in BOARD_JOB else 1
-    if len(positional) != want:
-        raise Refused("board.py %s other than an export%s" % (
-            mode, " and a job's id" if want == 2 else ""))
-    mine = ("coordinator",)
-    path_in(positional[0], mine, cwd, env)
-    if want == 2 and ("/" in positional[1] or not positional[1]):
-        raise Refused("a job's id that is a path")
+    takes_id, allowed, required = BOARD_SHAPES[mode]
+    positional, options = parse(
+        args[1:], paths=tuple(o for o, k in allowed.items() if k == "path"),
+        values=tuple(o for o, k in allowed.items() if k in ("id", "by", "reason")),
+        flags=tuple(o for o, k in allowed.items() if k is None))
+    named = [o for o, _ in options]
+    if len(set(named)) != len(named):
+        raise Refused("an option given twice")
+    if any(o not in named for o in required):
+        raise Refused("board.py %s without %s" % (mode, " and ".join(required)))
+    if mode == "lease":
+        if positional not in (["take"], ["drop"]):
+            raise Refused("board.py lease other than take or drop")
+    elif len(positional) != (1 if takes_id else 0):
+        raise Refused("board.py %s other than %s" % (
+            mode, "a job's id" if takes_id else "with no word but its options"))
+    elif takes_id and not JOB_ID.fullmatch(positional[0]):
+        raise Refused("a job's id that is not <sitting>-<batch>-<row>-<kind>")
     for option, value in options:
-        if option in BOARD_PATHS:
-            path_in(value, mine, cwd, env)
-        elif option == "--by" and value != COORDINATOR:
+        kind = allowed[option]
+        if kind == "path":
+            path_in(value, ("coordinator",), cwd, env)
+        elif kind == "by" and value != COORDINATOR:
             raise Refused("--by other than coordinator")
+        elif kind == "reason" and value not in COORDINATOR_REASONS:
+            raise Refused("--reason other than %s" % ", ".join(COORDINATOR_REASONS))
+        elif kind == "id" and not JOB_ID.fullmatch(value):
+            raise Refused("--for other than a job's id")
 
 
 def session_projects(env) -> list:

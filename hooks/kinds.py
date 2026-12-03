@@ -426,6 +426,57 @@ def served_down_root(env) -> str:
     return ""
 
 
+def config_home(env) -> str:
+    """The config home: `$CLAUDE_CONFIG_DIR` where set, `~/.claude`
+    otherwise."""
+    base = env.get("CLAUDE_CONFIG_DIR")
+    if not isinstance(base, str) or not base:
+        home = env.get("HOME")
+        if not isinstance(home, str) or not home:
+            home = os.path.expanduser("~")
+        base = os.path.join(home, ".claude")
+    return base
+
+
+def state_places(env) -> list:
+    """Every place a project's `$STATE` stands or would stand: the config
+    home's `principal/`, which holds the state config and the default
+    `$STATE`s; a served root's `state/`, where the state config records a
+    served root; and every `$STATE` it records. Read for a refusal alone,
+    so it asks nothing of the file's owner or modes: a place named here is
+    only ever refused, never admitted."""
+    base = config_home(env)
+    out = [os.path.join(base, "principal")]
+    try:
+        with open(os.path.join(base, STATE_CONFIG), "rb") as fh:
+            raw = fh.read(STATE_CONFIG_MAX + 1)
+        data = json.loads(raw.decode("utf-8")) if len(raw) <= STATE_CONFIG_MAX else None
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        data = None
+    if isinstance(data, dict):
+        root = data.get("served_root")
+        if isinstance(root, str) and os.path.isabs(root) and "\0" not in root:
+            out.append(os.path.join(root, "state"))
+        projects = data.get("projects")
+        if isinstance(projects, dict):
+            out.extend(p for p in projects.values()
+                       if isinstance(p, str) and os.path.isabs(p) and "\0" not in p)
+    return [os.path.normpath(p) for p in out]
+
+
+def in_state(path, env) -> bool:
+    """Whether an absolute path stands at or under a place of `$STATE`
+    (`state_places`), read as written and with its links resolved, its
+    case folded."""
+    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
+        return False
+    for top in state_places(env):
+        for where, there in ((os.path.normpath(path), top), (_real(path), _real(top))):
+            if within_folded(where, there):
+                return True
+    return False
+
+
 def beneath_down_root(path, env) -> bool:
     """Whether an absolute path stands at or under a served root that is
     down (`served_down_root`), read as written and with its links resolved."""
