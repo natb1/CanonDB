@@ -38,7 +38,10 @@ record ``clean_turn.py answer --lead`` demands only where:
 - and the text may be read (``may_read``): it was not read already, by a
   record beside it, by a record set aside on the line, by a reading sent
   for it (``lead-pending.json``, which ``lead.py job`` writes beside the
-  question) whose job the board no longer holds, or by another
+  question, each entry with its time) whose job the board no longer holds
+  and that a restore of the board made at or after it lost (a job that
+  never reached the board read nothing, and its entry is dropped at the
+  next ``job``), or by another
   ``lead`` job the board holds of it (one done and clear does not bar, nor
   one that failed with no reply written; one that failed after its reply
   was written bars by that reply); its number holds no record that says it leads; and fewer than
@@ -421,8 +424,8 @@ def carried(question: str, qsha: str) -> Optional[str]:
 
 def pending(question: str) -> List[dict]:
     """The readings sent for this question's texts, as ``lead.py job``
-    recorded them beside it; a file that cannot be read is one entry that
-    bars every text."""
+    recorded them beside it, each ``{sha256, job, at}``; a file that cannot
+    be read is one entry that bars every text."""
     path = os.path.join(os.path.dirname(os.path.abspath(question)), PENDING)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -430,24 +433,66 @@ def pending(question: str) -> List[dict]:
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
-        return [{"sha256": None, "job": None}]
+        return [{"sha256": None, "job": None, "at": None}]
     if not isinstance(got, list):
-        return [{"sha256": None, "job": None}]
+        return [{"sha256": None, "job": None, "at": None}]
     return [e for e in got if isinstance(e, dict)]
 
 
-def mark_pending(question: str, qsha: str, jid: str) -> None:
+def _restored(export: Optional[board.Board], restored_at: Optional[str]) -> Optional[str]:
+    """The latest time a restore of the board is known to have happened: the
+    restore's mark standing (``restored_at``) or the board's record of its
+    reconcile; None where none is known."""
+    times = [restored_at]
+    if export is not None and export.meta:
+        times.append((export.meta.get("reconciled") or {}).get("at"))
+    known = [t for t in times if board.is_time(t)]
+    return max(known, key=board.parse_time) if known else None
+
+
+def _lost(entry: dict, export: Optional[board.Board], since: Optional[str]) -> bool:
+    """Whether a reading sent, whose job the board does not hold, was lost
+    with a restore: one made at or after the entry was written. An entry
+    with no time, or that cannot be read, counts as lost where any restore
+    is known."""
+    if since is None:
+        return False
+    at = entry.get("at")
+    if not board.is_time(at):
+        return True
+    return board.parse_time(since) >= board.parse_time(at)
+
+
+def mark_pending(question: str, qsha: str, jid: str, at: str,
+                 export: Optional[board.Board] = None,
+                 restored_at: Optional[str] = None) -> None:
     """Record beside the question that its text was sent to a reading in
-    ``jid``, so that a board restored from a copy that lost the job still
-    bars a second reading of it."""
+    ``jid`` at ``at``, so that a board restored from a copy that lost the
+    job still bars a second reading of it. Entries whose job never reached
+    the board, and those whose job stands done or failed with its record
+    written, are taken off first, so that the file does not grow for ever."""
     path = os.path.join(os.path.dirname(os.path.abspath(question)), PENDING)
-    got = [e for e in pending(question) if e.get("sha256")]
-    got.append({"sha256": qsha, "job": jid})
-    write(path, got)
+    since = _restored(export, restored_at)
+    here = _load(os.path.join(os.path.dirname(os.path.abspath(question)), LEAD)) or {}
+    jobs = export.jobs if export is not None else {}
+    kept = []
+    for e in pending(question):
+        if not e.get("sha256"):
+            continue
+        j = jobs.get(e.get("job"))
+        if j is None:
+            if _lost(e, export, since):
+                kept.append(e)
+            continue
+        if j.get("state") in (board.DONE, board.FAILED) and here.get("job") == e.get("job"):
+            continue
+        kept.append(e)
+    kept.append({"sha256": qsha, "job": jid, "at": at})
+    write(path, kept)
 
 
 def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
-             but: Optional[str] = None) -> None:
+             but: Optional[str] = None, restored_at: Optional[str] = None) -> None:
     """Refuse a reading of a text already read, by its record, by a record
     set aside or by a job the board holds; of a question whose record says
     it leads; and of a question drafted the most times allowed, the drafts
@@ -471,8 +516,12 @@ def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
         raise Refused("this text is on the board already, in the lead job(s) %s: one reading "
                       "for one text" % ", ".join(barring))
     held_jobs = export.jobs if export is not None else {}
+    since = _restored(export, restored_at)
     for entry in pending(question):
         if entry.get("job") is not None and (entry["job"] == but or entry["job"] in held_jobs):
+            continue
+        if not _lost(entry, export, since):
+            # sent and never added to the board: no reading was made
             continue
         # a reading sent whose job the board no longer holds: a board restored
         # from a copy older than the job, which cannot say what it read
@@ -500,7 +549,7 @@ def _sound(export: Optional[board.Board]) -> None:
 
 
 def job(question: str, jid: str, notebook: str,
-        export: Optional[board.Board] = None) -> List[dict]:
+        export: Optional[board.Board] = None, restored_at: Optional[str] = None) -> List[dict]:
     """The jobs file of one ``lead`` job reading ``question`` as it stands."""
     _sound(export)
     if jid in export.jobs:
@@ -511,7 +560,7 @@ def job(question: str, jid: str, notebook: str,
     if not board.is_address(notebook):
         raise Refused("the notebook's address is not an address")
     qsha = sha256(_read(question, "the question"))
-    may_read(question, qsha, export)
+    may_read(question, qsha, export, restored_at=restored_at)
     sitting, batch, row, kind = found.groups()
     return [{"id": jid, "sitting": sitting, "batch": batch, "row": row, "kind": kind,
              "tier": "full", "waits_on": [],

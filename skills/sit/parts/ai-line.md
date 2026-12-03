@@ -153,7 +153,12 @@ or its question, and a question or an answer holding `<<<` or `>>>`, which no te
    one text is read once: by its record, by a record set aside that says it leads, or by a
    `lead` job of it the board holds, whatever was recorded of it (one done with a reply that says `does not lead`
    does not bar, nor one that failed before the coordinator wrote its reply; one that failed
-   after does, by what the reply says). The coordinator hands the path and the
+   after does, by what the reply says). It also leaves a mark beside the question,
+   `lead-pending.json`, the text's SHA-256, the job's id and the time it was sent, so that a
+   reading whose job a board restored from an older copy lost still bars the text: such a mark
+   bars, and counts as a draft not known clear, only where a restore of the board happened at
+   or after it was sent; one whose job never reached the board read nothing, and is dropped at
+   the next `job`. The coordinator hands the path and the
    notebook's address to a `question-reader`, which holds that file and the notebook and
    nothing else and judges by meaning whether the question hands over an answer, a design or a
    position of the user's record, so that the reply would echo that record instead of being the

@@ -113,7 +113,9 @@ held no board, it takes off the mark alone and says that nothing of the board lo
 restore cannot know what was done after its copy was made: a job done since reads as not done,
 and is superseded, never run again. A job `done` in the copy stays done. The jobs of a board
 lost and not in the copy are never added again; what they were for, where still owed, is drawn
-anew as new jobs.
+anew as new jobs. Where the mark stands beside a board that cannot be read, `reconcile` and
+`repair` both refuse: the speaker puts it to the principal, who restores `$STATE` again or mends
+or removes the board by hand; the speaker does neither itself.
 
 Before anything else, the jobs of an earlier sitting are closed, since that sitting is closed and
 none of its jobs is ever run or retried; a session resuming a sitting keeps that sitting's id and
@@ -169,8 +171,11 @@ and `lease drop` of the coordinator's carries the token, and the board refuses o
 the standing lease's, so that a launch whose lease is gone, or was taken again once it went
 quiet, claims, marks and drops nothing. Every claim and mark of the holder renews the lease.
 Where a coordinator ended without dropping its lease, the speaker waits out the hour from its
-last renewal, or, once its claimant is read as gone, runs `release` (step 1), which takes off a
-lease quiet for longer than it is given and puts the claimed job back, before taking a new one.
+last renewal, or, once the coordinator is read as gone, drops the lease itself, `tools/board.py
+lease drop --by <this sitting's id>`, which only the session that took it may run and the
+coordinator's gate refuses, and runs `release` (step 1) for any job it left `claimed`, before
+taking a new one. A job a launch claimed is marked only under that launch's lease; a later
+launch's token marks nothing of it, and it goes back by `release`.
 Each start of a coordinator, and of any helper rule 9
 briefs, is recorded in the work in hand by the hooks as it launches, and marked ended when it
 stops (**The brief and the neighbourhood**). The coordinator is the only helper this session

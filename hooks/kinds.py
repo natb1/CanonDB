@@ -490,8 +490,8 @@ def _marked_state(directory: str) -> bool:
 def in_state(path, env) -> bool:
     """Whether an absolute path stands at or under a place of `$STATE`: a
     place `state_places` names, read as written and with its links
-    resolved, its case folded; a directory at or above it that carries the
-    marker of a `$STATE`, wherever it stands; and, where the state config
+    resolved, its case folded; a directory at or above it, below any served
+    root, that carries the marker of a `$STATE`, wherever it stands; and, where the state config
     stands and cannot be read, so that the places it records cannot be
     told, a file named as a file of `$STATE` or one in a directory that
     holds one."""
@@ -501,9 +501,18 @@ def in_state(path, env) -> bool:
         for where, there in ((os.path.normpath(path), top), (_real(path), _real(top))):
             if within_folded(where, there):
                 return True
+    data = _state_config(env)
+    served = data.get("served_root") if data else None
+    stops = set()
+    if isinstance(served, str) and os.path.isabs(served) and "\0" not in served:
+        stops = {os.path.normpath(served), _real(served)}
     for start in {os.path.normpath(path), _real(path)}:
         here = start
         while True:
+            # a served root, marked or not, is no `$STATE`: the walk stops there,
+            # so that a marker on it never refuses its `sittings/`
+            if here in stops:
+                break
             if os.path.isdir(here) and _marked_state(here):
                 return True
             up = os.path.dirname(here)

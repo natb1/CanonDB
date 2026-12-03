@@ -7,8 +7,10 @@
         and the SHA-256 of the question as it stands. Refused for a text
         already read: by a record beside it, by a record set aside that says
         it leads, by a reading sent for it whose job the board no longer
-        holds (`lead-pending.json` beside the question, which this mode
-        writes), or by a `lead` job of it on the board (one done with a
+        holds and a restore made after it was sent lost (`lead-pending.json`
+        beside the question, each entry with its time, which this mode
+        writes; one whose job never reached the board is dropped), or by a
+        `lead` job of it on the board (one done with a
         reply that says `does not lead` does not bar, nor one that failed
         before the coordinator wrote its reply; one that failed after bars
         by what `coordinator/replies/<job id>` says); for a text
@@ -119,13 +121,23 @@ def _launches(session) -> list:
     return inhand.launches(where, session)
 
 
-def _board() -> board.Board:
-    """The board, read from `$STATE/board.json`."""
+def _board(with_mark: bool = False):
+    """The board, read from `$STATE/board.json`; with ``with_mark``, also
+    the time of a restore whose mark stands beside it, or None (a mark with
+    no time reads as a restore after every reading sent)."""
     try:
         home = state.where(brief.project_root(os.getcwd(), os.environ), os.environ)
     except state.Refused as exc:
         raise lead.Refused(str(exc))
-    return board.load(os.path.join(home, board.FILE))
+    found = board.load(os.path.join(home, board.FILE))
+    if not with_mark:
+        return found
+    mark = board.restored(home)
+    at = None
+    if mark is not None:
+        at = mark.get("restored_at") if board.is_time(mark.get("restored_at")) \
+            else "9999-12-31T23:59:59Z"
+    return found, at
 
 
 def main(argv=None) -> int:
@@ -155,9 +167,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.mode == "job":
-            made_job = lead.job(args.question, args.jid, args.notebook, _board())
+            found, restored_at = _board(with_mark=True)
+            made_job = lead.job(args.question, args.jid, args.notebook, found, restored_at)
             lead.mark_pending(args.question, made_job[0]["inputs"]["question_fingerprint"],
-                              args.jid)
+                              args.jid, lead.now(), found, restored_at)
             print(json.dumps(made_job, indent=1))
             return 0
         if args.mode == "aside":

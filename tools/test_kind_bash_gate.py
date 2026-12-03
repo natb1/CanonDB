@@ -344,6 +344,8 @@ class CoordinatorTest(Gate):
                 "%s/board.py lease take --by coordinator" % t,
                 "%s/board.py lease take --by coordinator --for coordinator" % t,
                 "%s/board.py lease take --by s2 --for coordinator" % t,
+                "%s/board.py lease drop --by s2" % t,
+                "%s/board.py lease drop --by s2 --lease 0123456789abcdef" % t,
                 "%s/board.py lease drop --by coordinator" % t,
                 "%s/board.py restamp --by coordinator" % t,
                 "%s/board.py restamp --by s2" % t,

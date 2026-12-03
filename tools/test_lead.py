@@ -398,15 +398,37 @@ class RolledBackTest(Base):
             lead.job(self.question, "s1-b2-1-lead", "doc1", rolled_back)
 
     def test_a_reading_sent_and_lost_with_the_board_bars_by_its_pending_mark(self):
-        # the job sent for this text, its reading never recorded, and the
-        # board restored from a copy older than the job
-        lead.mark_pending(self.question, self.qsha(), JOB)
+        sent = "2030-01-02T03:00:00Z"
+        lead.mark_pending(self.question, self.qsha(), "s1-b5-1-lead", sent)
+        self.assertEqual(lead.pending(self.question),
+                         [{"sha256": self.qsha(), "job": "s1-b5-1-lead", "at": sent}])
+        # no restore known: the job never reached the board, and read nothing
+        lead.job(self.question, "s1-b2-1-lead", "doc1", EMPTY)
+        # a restore at or after the entry: the job was lost with the board
         with self.assertRaisesRegex(lead.Refused, "which the board no longer holds"):
-            lead.job(self.question, "s1-b2-1-lead", "doc1", EMPTY)
+            lead.job(self.question, "s1-b2-1-lead", "doc1", EMPTY,
+                     restored_at="2030-01-02T04:00:00Z")
+        reconciled = EMPTY._replace(meta=dict(EMPTY.meta, reconciled={
+            "by": "s2", "at": "2030-01-02T04:00:00Z"}))
+        with self.assertRaisesRegex(lead.Refused, "which the board no longer holds"):
+            lead.job(self.question, "s1-b2-1-lead", "doc1", reconciled)
+        # a restore before the entry was written lost nothing of it
+        lead.job(self.question, "s1-b2-1-lead", "doc1", EMPTY,
+                 restored_at="2030-01-02T02:00:00Z")
         # while the board holds the job, the board's rules decide
-        self.assertEqual(lead.pending(self.question), [{"sha256": self.qsha(), "job": JOB}])
+        lead.mark_pending(self.question, self.qsha(), JOB, sent, self.store.load())
         with self.assertRaisesRegex(lead.Refused, "on the board already"):
             lead.job(self.question, "s1-b2-1-lead", "doc1", self.store.load())
+
+    def test_entries_never_added_and_entries_recorded_are_taken_off(self):
+        sent = "2030-01-02T03:00:00Z"
+        lead.mark_pending(self.question, "a" * 64, "s1-b5-1-lead", sent)
+        self.finish()
+        lead.write(os.path.join(self.n, "lead.json"), self.record())
+        lead.mark_pending(self.question, self.qsha(), JOB, sent, self.store.load())
+        # the next entry: the never-added one and the one done and recorded go
+        lead.mark_pending(self.question, "b" * 64, "s1-b6-1-lead", sent, self.store.load())
+        self.assertEqual([e["job"] for e in lead.pending(self.question)], ["s1-b6-1-lead"])
 
     def test_a_reading_set_aside_bars_it_with_the_job_gone_too(self):
         self.write_reply("verdict: leads\nreason: It states the design.\nstatus: ok\n")
@@ -507,6 +529,28 @@ class CommandTest(Base):
         done = self.recorded()
         self.assertEqual(done.returncode, 1)
         self.assertIn("session's id", done.stderr)
+
+    def test_job_writes_a_timed_entry_and_a_job_never_added_bars_nothing(self):
+        n2 = os.path.join(self.tmp, "lines", "l1", "2")
+        os.makedirs(n2)
+        q2 = os.path.join(n2, "question.md")
+        for k, text in enumerate(("First draft?\n", "First draft?\n", "Second?\n", "Third?\n",
+                                  "Fourth?\n")):
+            with open(q2, "w") as fh:
+                fh.write(text)
+            done = self.run_tool("job", "--question", q2, "--id", "s1-b9-%d-lead" % k,
+                                 "--notebook", "doc1")
+            # the same text twice, and drafts never added, are no readings
+            self.assertEqual(done.returncode, 0, done.stderr)
+        got = lead.pending(q2)
+        self.assertEqual([e["job"] for e in got], ["s1-b9-4-lead"])
+        self.assertTrue(board.is_time(got[0]["at"]))
+        # a restore after the entry was written: the reading sent is lost, and bars
+        board.mark_restored(self.store.dir, None, "2099-01-01T00:00:00Z")
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-5-lead",
+                             "--notebook", "doc1")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("which the board no longer holds", done.stderr)
 
     def test_led_writes_a_record_that_withholds(self):
         done = self.run_tool("led", "--question", self.question, "-o", self.out)

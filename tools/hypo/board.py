@@ -72,6 +72,7 @@ Times are ISO 8601 UTC strings such as ``2030-01-02T03:04:05Z``.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -120,7 +121,7 @@ SUPERSEDED = "superseded"
 
 #: every field a job may carry; the last two only in some states
 FIELDS = ("id", "sitting", "batch", "row", "kind", "tier", "state", "waits_on", "inputs",
-          "result", "claimed_by", "attempts", "reason", "created", "updated")
+          "result", "claimed_by", "attempts", "reason", "created", "updated", "lease")
 #: what a jobs file gives for each job; the gate sets the rest
 GIVEN = ("id", "sitting", "batch", "row", "kind", "tier", "waits_on", "inputs")
 REQUIRED_GIVEN = ("id", "sitting", "batch", "row", "kind", "tier")
@@ -352,6 +353,8 @@ def job_problems(job, where: str) -> List[str]:
             out.append("%s %s is not an ISO 8601 UTC time" % (where, key))
     if job.get("claimed_by") is not None and not is_address(job["claimed_by"]):
         out.append("%s claimed_by is not an address" % where)
+    if job.get("lease") is not None and not is_fingerprint(job["lease"]):
+        out.append("%s lease is not a fingerprint" % where)
     if state == CLAIMED and job.get("claimed_by") is None:
         out.append("%s is claimed by no one" % where)
     reason = job.get("reason")
@@ -585,6 +588,24 @@ def _with(board: Board, jobs: Optional[Dict[str, dict]] = None,
     return Board(dict(board.meta if meta is None else meta), every, board.rev, [])
 
 
+def lease_print(token: str) -> str:
+    """The fingerprint of a lease's token, recorded on each job claimed
+    under it: it tells the lease a claim was made under, and is not the
+    token."""
+    return hashlib.sha256(("lease:" + token).encode("utf-8")).hexdigest()[:32]
+
+
+def _under(job: dict, by, token: Optional[str], reasons: List[str]) -> None:
+    """Refuse the coordinator a mark of a job claimed under another lease
+    than the one whose token it carries: a lapsed launch's claim goes back
+    by `release`, never by another launch's mark."""
+    if by != COORDINATOR or job.get("state") != CLAIMED:
+        return
+    if not token or job.get("lease") != lease_print(token):
+        reasons.append("job %s was claimed under another lease: it goes back by release, "
+                       "never by this launch's mark" % job["id"])
+
+
 def _holder(board: Board, by, token: Optional[str], reasons: List[str]) -> None:
     """Refuse the coordinator a change without the standing lease's token:
     the lease taken by another launch, or none standing, is not its."""
@@ -592,8 +613,8 @@ def _holder(board: Board, by, token: Optional[str], reasons: List[str]) -> None:
         return
     lease = board.meta.get("lease")
     if not lease or lease.get("by") != COORDINATOR:
-        reasons.append("the coordinator holds no lease: board.py lease take --by coordinator "
-                       "first")
+        reasons.append("the coordinator holds no lease: the speaking session takes one for it "
+                       "and hands it the token")
     elif token != lease.get("token"):
         reasons.append("--lease is not the standing lease's token: this launch does not hold "
                        "the lease, and stops")
@@ -804,7 +825,9 @@ def claim(board: Board, jid: str, by, now: str, token: Optional[str] = None) -> 
     if reasons:
         raise Refused(reasons)
     meta = _renew(board.meta, by, now, claimed=jid, token=token)
-    return _with(board, {jid: _set(job, state=CLAIMED, claimed_by=by, updated=now)}, meta)
+    mark = lease_print(token) if by == COORDINATOR else None
+    return _with(board, {jid: _set(job, state=CLAIMED, claimed_by=by, updated=now, lease=mark)},
+                 meta)
 
 
 def _held_by(job: dict, by, reasons: List[str]) -> None:
@@ -822,6 +845,7 @@ def done(board: Board, jid: str, by, result, now: str, token: Optional[str] = No
     reasons: List[str] = []
     _held_by(job, by, reasons)
     _holder(board, by, token, reasons)
+    _under(job, by, token, reasons)
     reasons.extend(result_problems(result))
     if reasons:
         raise Refused(reasons)
@@ -845,6 +869,7 @@ def fail(board: Board, jid: str, by, reason: str, now: str,
     if not (reason == SUPERSEDED and job["state"] in (QUEUED, WAITING)):
         _held_by(job, by, reasons)
     _holder(board, by, token, reasons)
+    _under(job, by, token, reasons)
     if reason not in REASONS:
         reasons.append("the reason %r is not one of %s" % (reason, ", ".join(REASONS)))
     if reasons:
@@ -868,7 +893,7 @@ def retry(board: Board, jid: str, now: str) -> Board:
     if reasons:
         raise Refused(reasons)
     return _with(board, {jid: _set(job, state=QUEUED, attempts=job["attempts"] + 1,
-                                   reason=None, claimed_by=None, updated=now)})
+                                   reason=None, claimed_by=None, lease=None, updated=now)})
 
 
 def _quiet(when: str, at: datetime.datetime, older_than: int) -> bool:
@@ -912,7 +937,7 @@ def release(board: Board, older_than: int, now: str,
             said.append("failed %s: timeout, at the limit of attempts" % job["id"])
         else:
             changed[job["id"]] = _set(job, state=QUEUED, attempts=job["attempts"] + 1,
-                                      claimed_by=None, updated=now)
+                                      claimed_by=None, lease=None, updated=now)
             said.append("released %s: queued again" % job["id"])
     meta = dict(board.meta)
     lease = meta.get("lease")
@@ -953,8 +978,8 @@ def take_lease(board: Board, by, now: str, token: str, holder=COORDINATOR) -> Bo
     reasons: List[str] = []
     if not is_address(by):
         reasons.append("the taker %r is not an address" % by)
-    if not is_address(holder):
-        reasons.append("the holder %r is not an address" % holder)
+    if holder != COORDINATOR:
+        reasons.append("a lease is taken for the coordinator alone, not %r" % (holder,))
     if by == holder:
         reasons.append("%s takes no lease for itself: the speaking session takes it and hands "
                        "it the token" % holder)
@@ -962,8 +987,8 @@ def take_lease(board: Board, by, now: str, token: str, holder=COORDINATOR) -> Bo
         reasons.append("the token is not a token")
     lease = board.meta.get("lease")
     if lease and not _quiet(lease["at"], at, LEASE_BOUND):
-        reasons.append("a lease of %s stands, renewed at %s: one coordinator at a time"
-                       % (lease["by"], lease["at"]))
+        reasons.append("a lease of %s, taken by %s, stands, renewed at %s: one coordinator at "
+                       "a time" % (lease["by"], lease.get("taken_by"), lease["at"]))
     if reasons:
         raise Refused(reasons)
     return _with(board, meta=dict(board.meta, lease={"by": holder, "taken_by": by, "at": now,
@@ -971,18 +996,21 @@ def take_lease(board: Board, by, now: str, token: str, holder=COORDINATOR) -> Bo
 
 
 def drop_lease(board: Board, by, now: str, token: Optional[str] = None) -> Board:
-    """The lease dropped by its holder, by its token where the holder is the
-    coordinator."""
+    """The lease dropped: by its holder, the coordinator, with its token; or,
+    with no token, by the session that took it (``taken_by``), for a
+    coordinator read as gone that never dropped it."""
     _sound(board)
     _time(board, now)
     lease = board.meta.get("lease")
     if not lease:
         raise Refused(["no lease stands"])
-    if lease.get("by") != by:
-        raise Refused(["the lease is held by %s, not %s" % (lease.get("by"), by)])
-    if by == COORDINATOR and token != lease.get("token"):
-        raise Refused(["--lease is not the standing lease's token: this launch does not hold "
-                       "the lease"])
+    if by == lease.get("by"):
+        if by == COORDINATOR and token != lease.get("token"):
+            raise Refused(["--lease is not the standing lease's token: this launch does not "
+                           "hold the lease"])
+    elif by != lease.get("taken_by"):
+        raise Refused(["the lease is held by %s and was taken by %s, not %s"
+                       % (lease.get("by"), lease.get("taken_by"), by)])
     meta = dict(board.meta)
     meta.pop("lease")
     return _with(board, meta=meta)
@@ -1022,6 +1050,11 @@ def restamp(board: Board, by, now: str) -> Tuple[Board, str]:
         raise Refused(["the board's stamp %s is not ahead of the clock, %s: nothing to "
                        "restamp" % (old, now)])
     meta = dict(board.meta, stamp=now, restamped={"by": by, "at": now, "from": old})
+    lease = meta.get("lease")
+    if lease and parse_time(lease["at"]) > at:
+        # renewed by the clock that ran ahead: it would hold every take and
+        # every release until the clock passed it
+        meta.pop("lease")
     return _with(board, meta=meta), old
 
 
@@ -1047,7 +1080,10 @@ def status(board: Board) -> dict:
     fit = {k: {"failed": sum(1 for j in measured if j["kind"] == k and j["state"] == FAILED),
                "retried": sum(1 for j in measured if j["kind"] == k and j["attempts"] > 0)}
            for k in kinds}
-    return {"rev": board.rev, "stamp": board.meta["stamp"], "lease": board.meta.get("lease"),
+    lease = board.meta.get("lease")
+    if lease:
+        lease = {k: v for k, v in lease.items() if k != "token"}
+    return {"rev": board.rev, "stamp": board.meta["stamp"], "lease": lease,
             "states": states, "kinds": kinds,
             "waiting": [j["id"] for j in jobs if j["state"] == WAITING],
             "blocked": blocked(board), "fit": fit}

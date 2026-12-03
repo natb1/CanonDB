@@ -96,17 +96,25 @@ What no tool decides. Hold these by reading.
   lease of its own and the shell gate refuses it `lease take`, so a launch holds the one lease
   it was handed, and the count of five and the pairs of `record` and `review`, `seal` and
   `grade`, hold for it. The board refuses the coordinator a claim, a mark or a drop that does not
-  carry the standing lease's token, so a launch whose lease is gone or was taken again once it
-  went quiet past the hour marks nothing more, and leaves its job `claimed` for `release`. What
-  is held by reading alone: the token stands in `board.json` (`meta.lease.token`) and in the
-  coordinator's brief, and nothing but the gates' keeping the kinds off `$STATE` and the
-  definitions keeps a launch from carrying another's; the open way's speaker shell can run
-  `lease take` at will, and so mint a lease for any launch; and a coordinator that never drops
-  its lease holds the board for an hour from its last renewal, until `release` takes it off.
+  carry the standing lease's token, and a mark of a job claimed under another lease than the
+  one whose token it carries (each claim records a fingerprint of its lease's token, never the
+  token), so a launch whose lease is gone or was taken again once it went quiet past the hour
+  marks nothing more, and a later launch marks nothing it claimed: that job goes back by
+  `release`. No output of `tools/board.py` prints the token but `lease take`'s. What is held by
+  reading alone: the token stands in `board.json` (`meta.lease.token`) and in the coordinator's
+  brief; the write gate keeps the kinds from writing `$STATE`, but no gate keeps the
+  coordinator's Read tool off `board.json`, and that it does not read the file is held by its
+  definition alone; the open way's speaker shell can run `lease take` at will, and so mint a
+  lease for any launch; and a coordinator that never drops its lease holds the board for an hour
+  from its last renewal, until `release` takes it off or the session that took it drops it. A
+  lease renewed while the clock ran ahead holds every take and release until the clock passes
+  its time; `restamp` takes it off, and says so.
 - **`$STATE` is kept from the kinds by where it is, its marker and its files.** The write gate
   refuses the interviewer and the coordinator a write under the config home's `principal/`, a
   served root's `state/`, every `$STATE` the state config records, and any directory that carries
-  the marker `tools/state.py` writes into a `$STATE`; where the state config stands and cannot be
+  the marker `tools/state.py` writes into a `$STATE`, below any served root, the walk stopping
+  there so that a served root marked by hand refuses none of its `sittings/`; where the state
+  config stands and cannot be
   read, also a file named `board.json` or `inhand.json` and any file beside one. A `$STATE` that
   lost its marker, recorded in a config that cannot be read, and holding neither file, is not
   told; and the gates hold the kinds' tools, never the interviewer's shell.
@@ -203,8 +211,11 @@ What no tool decides. Hold these by reading.
   a live sitting; where it is not, and a launch stands open beside the reader's, no record is
   written, the question is not put, and a new `lead` job is added under a new id once the open
   launch's job is failed. One text is read once only as far as the board and the line's records
-  hold its readings: a reading made by any other road leaves nothing to count, and a reading
-  whose job a restored board lost and whose record was never written is not counted either. A reading is of the notebook as it
+  hold its readings: a reading made by any other road leaves nothing to count. A reading whose
+  job a restored board lost and whose record was never written is counted by the mark
+  `tools/lead.py job` leaves beside the question, where the restore came at or after the mark
+  was written; a mark removed by hand, or a restore the board does not show (its mark taken off
+  by hand, its reconcile not recorded), leaves it uncounted. A reading is of the notebook as it
   stood when it was made, and one carried over keeps its time and its job: nothing limits how
   old a reading may be against a notebook that has grown since. A refused
   record leaves the record that stood; a record that says the question leads is final for its

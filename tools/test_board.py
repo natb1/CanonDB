@@ -582,9 +582,9 @@ class LeaseTest(Refusals, unittest.TestCase):
         self.assertRegex(token, r"\A[0-9a-f]{16}\Z")
         self.assertEqual(h.data()["meta"]["lease"], lease(T1, token=token))
         self.refused(h.run("lease", "take", "--by", "s2", "--for", "coordinator", at=T1),
-                     "one coordinator at a time")
+                     "taken by s2, stands")
         self.refused(h.run("lease", "take", "--by", "s2"), "--for coordinator")
-        self.refused(h.run("lease", "drop", "--by", "s2"), "held by coordinator, not s2")
+        self.refused(h.run("lease", "drop", "--by", "s9"), "was taken by s2, not s9")
         self.refused(h.run("lease", "drop", "--by", "coordinator"), "not the standing lease's")
         self.refused(h.run("lease", "drop", "--by", "coordinator", "--lease", TOK),
                      "not the standing lease's")
@@ -593,6 +593,47 @@ class LeaseTest(Refusals, unittest.TestCase):
         self.assertNotIn("lease", h.data()["meta"])
         self.refused(h.run("lease", "drop", "--by", "coordinator", "--lease", token),
                      "no lease stands")
+
+    def test_the_session_that_took_it_drops_it_for_a_coordinator_gone(self):
+        h = Home(self).begun()
+        h.take()
+        self.assertEqual(h.run("lease", "drop", "--by", "s2").returncode, 0)
+        self.assertNotIn("lease", h.data()["meta"])
+
+    def test_a_take_is_for_the_coordinator_alone(self):
+        h = Home(self).begun()
+        done = h.run("lease", "take", "--by", "s2", "--for", "s3")
+        self.assertNotEqual(done.returncode, 0)
+        with self.assertRaisesRegex(board.Refused, "for the coordinator alone"):
+            board.take_lease(made(), "s2", T1, TOK, holder="s3")
+
+    def test_no_output_carries_the_token(self):
+        a = job(state="claimed", claimed_by="coordinator", lease=board.lease_print(TOK))
+        h = Home(self).begun([a], meta=dict(META, lease=lease(T0, [a["id"]])))
+        for args in (("status",), ("status", "--json"), ("show", a["id"]), ("verify",),
+                     ("next",)):
+            with self.subTest(args=args):
+                done = h.run(*args)
+                self.assertNotIn(TOK, done.stdout + done.stderr)
+        self.assertNotIn("token", json.loads(h.run("status", "--json").stdout)["lease"])
+
+    def test_a_claim_made_under_a_lapsed_lease_is_marked_by_no_other(self):
+        """A new launch's token marks nothing a lapsed launch claimed: that
+        job goes back by release."""
+        a = job()
+        h = Home(self).begun([a])
+        old = h.take(at=T0)
+        h.run("claim", a["id"], "--by", "coordinator", "--lease", old, at=T0)
+        self.assertEqual(h.data()["jobs"][a["id"]]["lease"], board.lease_print(old))
+        self.assertNotIn(old, json.dumps(h.data()["jobs"]))
+        new = h.take(at=T2)
+        result = h.file("r.json", {"reply": "/x"})
+        self.refused(h.run("done", a["id"], "--by", "coordinator", "--result", result,
+                           "--lease", new, at=T2), "claimed under another lease")
+        self.refused(h.run("fail", a["id"], "--by", "coordinator", "--reason", "helper",
+                           "--lease", new, at=T2), "claimed under another lease")
+        h.run("release", a["id"], "--older-than", "60", at=T2)
+        self.assertNotIn("lease", h.data()["jobs"][a["id"]])
 
     def test_a_lease_older_than_the_bound_may_be_taken(self):
         h = Home(self).begun(meta=dict(META, lease=lease(T0)))
@@ -603,7 +644,9 @@ class LeaseTest(Refusals, unittest.TestCase):
     def test_a_coordinator_s_claim_needs_the_lease_and_its_token_and_renews_it(self):
         a = job()
         h = Home(self).begun([a])
-        self.refused(h.run("claim", a["id"], "--by", "coordinator"), "holds no lease")
+        done = h.run("claim", a["id"], "--by", "coordinator")
+        self.refused(done, "holds no lease: the speaking session takes one for it")
+        self.assertNotIn("lease take --by coordinator", done.stdout)
         token = h.take(at=T0)
         self.refused(h.run("claim", a["id"], "--by", "coordinator"), "not the standing lease's")
         self.refused(h.run("claim", a["id"], "--by", "coordinator", "--lease", TOK),
@@ -815,6 +858,13 @@ class RestampTest(Refusals, unittest.TestCase):
         self.assertEqual(h.data()["jobs"][a["id"]]["updated"], T0)
         self.assertEqual(h.run("reconcile", "--by", "s3", at=T1).returncode, 0)
         self.refused(h.run("restamp", "--by", "s3", at=T1), "not ahead of the clock")
+
+    def test_restamp_takes_off_a_lease_renewed_ahead_of_the_clock(self):
+        h = Home(self).begun(meta=dict(META, stamp=T2, lease=lease(T2)))
+        done = h.run("restamp", "--by", "s3", at=T1)
+        self.assertIn("took off the lease of coordinator, renewed at %s" % T2, done.stdout)
+        self.assertNotIn("lease", h.data()["meta"])
+        h.take(at=T1)
 
 
 class VerifyWarningTest(unittest.TestCase):

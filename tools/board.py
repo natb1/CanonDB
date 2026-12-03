@@ -28,6 +28,8 @@ prints one `REFUSED:` line and reads and writes nothing.
     lease drop --by coordinator --lease TOKEN
                                          the launch drops it last; its claim,
                                          done and fail carry --lease TOKEN
+    lease drop --by SITTING              the session that took it drops it,
+                                         for a coordinator read as gone
     reconcile --by SITTING               after a restore: every job not done
                                          or failed, failed superseded; the
                                          restore's mark cleared
@@ -129,7 +131,7 @@ def _parser() -> argparse.ArgumentParser:
     p = mode("lease")
     p.add_argument("act", choices=("take", "drop"))
     p.add_argument("--by", required=True, metavar="ADDR")
-    p.add_argument("--for", dest="holder", metavar="ADDR",
+    p.add_argument("--for", dest="holder", choices=(board.COORDINATOR,),
                    help="take: the launch the lease is taken for, coordinator")
     p = mode("reconcile")
     p.add_argument("--by", required=True, metavar="SITTING")
@@ -187,7 +189,11 @@ def _change(found: board.Board, args, now: str):
             "failed %s: %s" % (args.id, args.reason)]
     if m == "restamp":
         new, old = board.restamp(found, args.by, now)
-        return new, ["restamped: %s, ahead of the clock, to %s" % (old, now)]
+        said = ["restamped: %s, ahead of the clock, to %s" % (old, now)]
+        if found.meta.get("lease") and not new.meta.get("lease"):
+            said.append("took off the lease of %s, renewed at %s, ahead of the clock"
+                        % (found.meta["lease"]["by"], found.meta["lease"]["at"]))
+        return new, said
     if m == "retry":
         return board.retry(found, args.id, now), ["queued %s again" % args.id]
     if m == "release":

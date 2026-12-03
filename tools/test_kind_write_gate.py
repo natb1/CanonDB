@@ -195,6 +195,18 @@ class StateFailClosedTest(Gate):
             self.denied(agent, place + "/board.json")
             self.denied(agent, place + "/sub/new.json")
 
+    def test_a_served_root_marked_by_hand_refuses_none_of_its_sittings(self):
+        served = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, served, ignore_errors=True)
+        with open(os.path.join(served, ".principal-dir"), "w") as fh:
+            fh.write("state 0123abcd\n")
+        path = os.path.join(self.home, ".claude", "principal", "state.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump({"projects": {}, "sittings": {}, "served_root": served}, fh)
+        self.silent("principal:interviewer", served + "/sittings/s1/questions/1.md")
+        self.denied("principal:interviewer", served + "/state/p/board.json")
+
     def test_a_config_that_cannot_be_read_refuses_what_names_state(self):
         path = os.path.join(self.home, ".claude", "principal", "state.json")
         os.makedirs(os.path.dirname(path), exist_ok=True)
