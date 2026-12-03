@@ -21,11 +21,13 @@ prints one `REFUSED:` line and reads and writes nothing.
     release [ID] --older-than SECONDS    claimed and quiet, back to queued;
                                          a lease as quiet taken off
     wait ID / resume ID                  queued to waiting and back
-    lease take --by ADDR / lease drop --by ADDR [--lease TOKEN]
-                                         the coordinator's lease; take prints
-                                         its token, which the coordinator's
-                                         claim, done, fail and drop carry as
-                                         --lease
+    lease take --by SITTING --for coordinator
+                                         the speaking session takes the
+                                         coordinator's lease and prints its
+                                         token, which it hands the launch
+    lease drop --by coordinator --lease TOKEN
+                                         the launch drops it last; its claim,
+                                         done and fail carry --lease TOKEN
     reconcile --by SITTING               after a restore: every job not done
                                          or failed, failed superseded; the
                                          restore's mark cleared
@@ -127,6 +129,8 @@ def _parser() -> argparse.ArgumentParser:
     p = mode("lease")
     p.add_argument("act", choices=("take", "drop"))
     p.add_argument("--by", required=True, metavar="ADDR")
+    p.add_argument("--for", dest="holder", metavar="ADDR",
+                   help="take: the launch the lease is taken for, coordinator")
     p = mode("reconcile")
     p.add_argument("--by", required=True, metavar="SITTING")
     p = mode("restamp")
@@ -194,12 +198,12 @@ def _change(found: board.Board, args, now: str):
         return board.resume(found, args.id, now), ["queued %s again" % args.id]
     if m == "lease":
         if args.act == "take":
+            if not args.holder:
+                raise board.Refused(["lease take names the launch it is taken for: --for "
+                                     "coordinator"])
             token = secrets.token_hex(8)
-            new = board.take_lease(found, args.by, now, token)
-            carried = new.meta["lease"]["jobs"]
-            return new, ["lease taken by %s%s" % (args.by, ", carrying %d job(s) claimed under "
-                                                  "the lease dropped just before"
-                                                  % len(carried) if carried else ""),
+            new = board.take_lease(found, args.by, now, token, args.holder)
+            return new, ["lease taken by %s for %s" % (args.by, args.holder),
                          "token %s" % token]
         return board.drop_lease(found, args.by, now, args.lease), [
             "lease dropped by %s" % args.by]

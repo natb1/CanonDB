@@ -195,8 +195,6 @@ class Walk(unittest.TestCase):
                   "<token>": getattr(self, "token", "")}
         done = self.sh(line(COORDINATOR, "board.py", mode, *first), values, kind="coordinator",
                        code=code)
-        if mode == "lease" and first == ("take",):
-            self.token = done.stdout.splitlines()[-1].split()[1]
         return done
 
     def claim(self, jid):
@@ -204,7 +202,9 @@ class Walk(unittest.TestCase):
         its token kept, `next --for`, `claim`, and the job read back with
         `show`, claimed by the coordinator."""
         if not self.board()["meta"].get("lease"):
-            self.coordinate("lease", first=("take",))
+            # the speaker's line: the lease taken for the coordinator, its token handed over
+            done = self.speak("lease", None, "take")
+            self.token = done.stdout.splitlines()[-1].split()[1]
         self.assertIn(jid, self.coordinate("next", jid).stdout.split())
         self.coordinate("claim", jid)
         shown = json.loads(self.coordinate("show", jid).stdout)
@@ -297,7 +297,7 @@ class SpeakerTest(Walk):
         for each in lines(SKILL, "board.py") + lines(COORDINATOR, "board.py"):
             for word in ("--now", "--out", "--if-rev", "speaker/board ", "coordinator/board"):
                 self.assertNotIn(word, each)
-        self.assertEqual(len(lines(COORDINATOR, "board.py")), 7)
+        self.assertEqual(len(lines(COORDINATOR, "board.py")), 6)
         for each in lines(COORDINATOR, "views.py") + lines(COORDINATOR, "sha256sum") \
                 + [l for l in lines(COORDINATOR, "board.py") if "--result" in l]:
             self.assertIn("$SCRATCH/coordinator/", each)
@@ -511,7 +511,8 @@ class SentenceTest(unittest.TestCase):
         self.assertIn("The jobs of a board lost and not in the copy are never added again",
                       self.skill)
         self.assertIn("the jobs of the board left behind are not added again", self.skill)
-        self.assertIn("carries that token", self.skill)
+        self.assertIn("handed that token, the id of the job awaited", self.skill)
+        self.assertIn("refuse the coordinator a lease of its own", self.skill)
 
     def test_the_drain_is_bounded_and_never_spans_a_pair(self):
         for text in (self.skill, flat(COORDINATOR)):
@@ -1368,7 +1369,7 @@ class LineWalk(Walk):
         for at, change in (
                 ("2020-01-02T03:00:00Z", lambda b, at: gate.add(b, given, at)),
                 ("2020-01-02T03:00:10Z",
-                 lambda b, at: gate.take_lease(b, "coordinator", at, "0123456789abcdef")),
+                 lambda b, at: gate.take_lease(b, "s2", at, "0123456789abcdef")),
                 ("2020-01-02T03:00:30Z",
                  lambda b, at: gate.claim(b, jid, "coordinator", at, "0123456789abcdef")),
                 ("2020-01-02T03:10:00Z", lambda b, at: gate.done(

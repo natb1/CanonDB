@@ -222,8 +222,8 @@ again, never forced. `ordo/rule`, `ordo/agenda` and the collection `lines` are t
 private data, never written into this repository, a line doc, the board or anything published.
 The board, `$STATE/board.json` on the one machine that holds `$STATE`, holds addresses, counts
 and fingerprints, never words, and only `tools/board.py` writes it. One coordinator at a time,
-holding the lease, in the foreground for one awaited job, is the only helper started for work a
-kind carries; the board is read after it, never its report.
+in the foreground for one awaited job, handed the token of the lease this session takes for it,
+is the only helper started for work a kind carries; the board is read after it, not its report.
 
 ## The parts
 

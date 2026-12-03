@@ -41,8 +41,8 @@ gate binds. So a kind that holds it is held here to its work:
   `coordinator` directory), `fail ID --by coordinator --reason CODE --lease
   TOKEN` (`refused`, `error`, `timeout` or `helper`: never `superseded`,
   which fails a job no one claimed), `status [--json]`, `verify`, `show
-  ID`, `lease take --by coordinator` and `lease drop --by coordinator
-  --lease TOKEN`; each option once, an ID a job's id, a TOKEN lower-case
+  ID` and `lease drop --by coordinator --lease TOKEN`, never `lease take`,
+  which the speaking session runs and hands it the token of; each option once, an ID a job's id, a TOKEN lower-case
   hexadecimal, and never `--if-rev`, `restamp`, `reconcile` or any other
   mode. A tool is named by the file itself, never by a link to it, in a
   directory that is the plugin's `tools/`, its links resolved;
@@ -151,7 +151,7 @@ BOARD_SHAPES = {
     "status": (False, {"--json": None}, ()),
     "verify": (False, {}, ()),
     "show": (True, {}, ()),
-    "lease": (False, {"--by": "by", "--lease": "token"}, ("--by",)),
+    "lease": (False, {"--by": "by", "--lease": "token"}, ("--by", "--lease")),
 }
 BOARD_MODES = tuple(BOARD_SHAPES)
 #: the acts of `lease`
@@ -379,10 +379,9 @@ def board(args: list, cwd, env) -> None:
     if any(o not in named for o in required):
         raise Refused("board.py %s without %s" % (mode, " and ".join(required)))
     if mode == "lease":
-        if positional not in (["take"], ["drop"]):
-            raise Refused("board.py lease other than take or drop")
-        if ("--lease" in named) != (positional == ["drop"]):
-            raise Refused("board.py lease take with a token, or drop without one")
+        if positional != ["drop"]:
+            raise Refused("board.py lease other than drop: the speaking session takes the "
+                          "lease and hands the coordinator its token")
     elif len(positional) != (1 if takes_id else 0):
         raise Refused("board.py %s other than %s" % (
             mode, "a job's id" if takes_id else "with no word but its options"))

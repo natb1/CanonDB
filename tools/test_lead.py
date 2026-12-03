@@ -70,7 +70,7 @@ class Store:
     def claim(self, jid, at):
         """A claim by the coordinator, under its lease."""
         if not self.load().meta.get("lease"):
-            self.send(board.take_lease(self.load(), "coordinator", at, TOKEN))
+            self.send(board.take_lease(self.load(), "s1", at, TOKEN))
         self.send(board.claim(self.load(), jid, "coordinator", at, TOKEN))
 
 

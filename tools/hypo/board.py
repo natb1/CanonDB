@@ -35,14 +35,15 @@ released, each time with one more attempt, up to the board's
 runnable when it is queued and every job it waits on is done, and no more
 than ``cap_full`` jobs of the full tier are claimed at once.
 
-One coordinator runs at a time, and that rests on the lease: a coordinator
-takes it first (`take_lease`), under a token it carries on every later
-claim, mark and drop, and drops it last; a second take is refused while one
-stands younger than ``LEASE_BOUND`` seconds; a mark of the coordinator's
-that carries another token than the standing lease's is refused; and every
-claim, mark of done and fail by the lease's holder renews it. A lease taken
-again within ``RETAKE_BOUND`` seconds of its drop by the same address
-carries the claims of the one dropped. A claim by the
+One coordinator runs at a time, and that rests on the lease: the speaking
+session takes it for the coordinator (`take_lease`), just before it starts
+one, under a token it hands that launch, which carries it on every claim,
+mark and drop; a take is refused while a lease stands renewed no more than
+``LEASE_BOUND`` seconds before, and the coordinator takes none itself; a
+mark of the coordinator's that carries another token than the standing
+lease's is refused; and every claim, mark of done and fail by the lease's
+holder renews it. So one launch cannot mint itself a fresh lease, and its
+count and its pairs hold for the launch. A claim by the
 coordinator needs the lease, and the lease bounds one launch: at most
 ``LAUNCH_JOBS`` claims under one lease, and no ``review`` claimed under the
 lease that claimed its row's ``record``, nor a ``grade`` under the one that
@@ -82,24 +83,18 @@ RESTORED = "BOARD-RESTORED"
 
 SCHEMA = 2
 TOP_FIELDS = ("schema", "rev", "meta", "jobs")
-META_FIELDS = ("cap_full", "max_attempts", "notebook", "jobs", "stamp", "lease", "dropped",
+META_FIELDS = ("cap_full", "max_attempts", "notebook", "jobs", "stamp", "lease",
                "reconciled", "restamped")
 META_REQUIRED = ("cap_full", "max_attempts", "notebook", "jobs", "stamp")
-LEASE_FIELDS = ("by", "at", "jobs", "token")
-#: the last lease dropped: who held it, when it was dropped, and the jobs
-#: claimed under it, carried into a lease the same address takes again
-#: within ``RETAKE_BOUND`` seconds
-DROPPED_FIELDS = ("by", "at", "jobs")
+#: a lease: its holder, renewed at, the jobs claimed under it, its token,
+#: and the address that took it for the holder
+LEASE_FIELDS = ("by", "at", "jobs", "token", "taken_by")
 CAP_FULL = 2
 MAX_ATTEMPTS = 3
 #: how long a lease stands without a renewal before another may take it
 LEASE_BOUND = 3600
 #: the most jobs one launch of the coordinator claims, under one lease
 LAUNCH_JOBS = 5
-#: a lease taken again by the address that dropped one within this many
-#: seconds carries the claims of the one dropped, so that a launch cannot
-#: reset its count and its pairs by dropping and taking again
-RETAKE_BOUND = 120
 #: the claimant every helper's job is done by, and who holds the lease
 COORDINATOR = "coordinator"
 #: a job of the first kind is not claimed under the lease that claimed its
@@ -244,6 +239,8 @@ def lease_problems(lease) -> List[str]:
         out.append("meta lease jobs is not a list of job ids")
     if not (isinstance(lease.get("token"), str) and TOKEN.fullmatch(lease["token"])):
         out.append("meta lease token is not a token")
+    if not is_address(lease.get("taken_by")):
+        out.append("meta lease taken_by is not an address")
     return out
 
 
@@ -285,8 +282,6 @@ def meta_problems(doc) -> List[str]:
         out.append("meta stamp is not an ISO 8601 UTC time")
     if "lease" in doc:
         out.extend(lease_problems(doc["lease"]))
-    if "dropped" in doc:
-        out.extend(_mark_problems(doc["dropped"], "dropped", DROPPED_FIELDS))
     if "reconciled" in doc:
         out.extend(_mark_problems(doc["reconciled"], "reconciled", ("by", "at")))
     if "restamped" in doc:
@@ -947,34 +942,37 @@ def resume(board: Board, jid: str, now: str) -> Board:
     return _with(board, {jid: _set(job, state=QUEUED, updated=now)})
 
 
-def take_lease(board: Board, by, now: str, token: str) -> Board:
-    """The lease taken by ``by`` under ``token``, which the taker carries on
-    every later mark: refused while one stands that was renewed no more
-    than ``LEASE_BOUND`` seconds before ``now``. A lease taken again by the
-    address that dropped one no more than ``RETAKE_BOUND`` seconds before
-    carries the jobs claimed under the one dropped, so that their count and
-    their pairs hold across the drop."""
+def take_lease(board: Board, by, now: str, token: str, holder=COORDINATOR) -> Board:
+    """The lease taken by ``by``, the speaking session, for ``holder``, under
+    ``token``, which the session hands the launch it starts and the launch
+    carries on every later mark: refused where ``by`` is the holder itself,
+    so that a launch never mints itself a lease, and while one stands that
+    was renewed no more than ``LEASE_BOUND`` seconds before ``now``."""
     _sound(board)
     at = _time(board, now)
+    reasons: List[str] = []
     if not is_address(by):
-        raise Refused(["the taker %r is not an address" % by])
+        reasons.append("the taker %r is not an address" % by)
+    if not is_address(holder):
+        reasons.append("the holder %r is not an address" % holder)
+    if by == holder:
+        reasons.append("%s takes no lease for itself: the speaking session takes it and hands "
+                       "it the token" % holder)
     if not (isinstance(token, str) and TOKEN.fullmatch(token)):
-        raise Refused(["the token is not a token"])
+        reasons.append("the token is not a token")
     lease = board.meta.get("lease")
     if lease and not _quiet(lease["at"], at, LEASE_BOUND):
-        raise Refused(["a lease of %s stands, renewed at %s: one coordinator at a time; stop"
-                       % (lease["by"], lease["at"])])
-    carried: List[str] = []
-    dropped = board.meta.get("dropped")
-    if dropped and dropped.get("by") == by and not _quiet(dropped["at"], at, RETAKE_BOUND):
-        carried = list(dropped.get("jobs", []))
-    return _with(board, meta=dict(board.meta, lease={"by": by, "at": now, "jobs": carried,
-                                                     "token": token}))
+        reasons.append("a lease of %s stands, renewed at %s: one coordinator at a time"
+                       % (lease["by"], lease["at"]))
+    if reasons:
+        raise Refused(reasons)
+    return _with(board, meta=dict(board.meta, lease={"by": holder, "taken_by": by, "at": now,
+                                                     "jobs": [], "token": token}))
 
 
 def drop_lease(board: Board, by, now: str, token: Optional[str] = None) -> Board:
     """The lease dropped by its holder, by its token where the holder is the
-    coordinator; the jobs claimed under it are kept as the last dropped."""
+    coordinator."""
     _sound(board)
     _time(board, now)
     lease = board.meta.get("lease")
@@ -987,7 +985,6 @@ def drop_lease(board: Board, by, now: str, token: Optional[str] = None) -> Board
                        "the lease"])
     meta = dict(board.meta)
     meta.pop("lease")
-    meta["dropped"] = {"by": by, "at": now, "jobs": list(lease.get("jobs", []))}
     return _with(board, meta=meta)
 
 
@@ -1004,7 +1001,6 @@ def reconcile(board: Board, by, now: str) -> Tuple[Board, List[str]]:
                for jid, j in board.jobs.items() if j["state"] in OPEN}
     meta = dict(board.meta)
     meta.pop("lease", None)
-    meta.pop("dropped", None)
     meta["reconciled"] = {"by": by, "at": now}
     return _with(board, changed, meta), sorted(changed)
 

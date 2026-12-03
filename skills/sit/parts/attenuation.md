@@ -91,18 +91,18 @@ What no tool decides. Hold these by reading.
   copy is reconciled by superseding every job not done: a job done after the copy was made reads
   as not done, and is never run again, and what it was for is put to the principal; a board lost
   and absent from the copy is not known at all.
-- **The lease holds by its token, and the rest of a launch's bounds by its definition.** `lease
-  take` prints a token, and the board refuses the coordinator a claim, a mark or a drop that does
-  not carry the standing lease's: a second coordinator refused the lease claims nothing under
-  the first's and cannot drop it, and a launch whose lease another took once it went quiet past
-  the hour marks nothing more. The token is printed into the launch's own context and nowhere
-  else; a turn that reads the board's file, `meta.lease.token` among it, can read it, and nothing
-  but the gates' keeping the kinds off `$STATE` and the coordinator's definition keeps a launch
-  from carrying another's. The count of five and the pairs of `record` and `review`, `seal` and
-  `grade`, hold across a drop and a take of the same address within two minutes, and do not
-  hold for a launch that waits longer between them: that a launch drops the lease only last and
-  stops after it is held by its definition. A launch whose lease was taken over leaves its job
-  `claimed`; `release` puts it back.
+- **The lease holds by its token, and who takes it by the gates.** The speaker takes the
+  lease for the coordinator and hands the launch its token; the board refuses a coordinator a
+  lease of its own and the shell gate refuses it `lease take`, so a launch holds the one lease
+  it was handed, and the count of five and the pairs of `record` and `review`, `seal` and
+  `grade`, hold for it. The board refuses the coordinator a claim, a mark or a drop that does not
+  carry the standing lease's token, so a launch whose lease is gone or was taken again once it
+  went quiet past the hour marks nothing more, and leaves its job `claimed` for `release`. What
+  is held by reading alone: the token stands in `board.json` (`meta.lease.token`) and in the
+  coordinator's brief, and nothing but the gates' keeping the kinds off `$STATE` and the
+  definitions keeps a launch from carrying another's; the open way's speaker shell can run
+  `lease take` at will, and so mint a lease for any launch; and a coordinator that never drops
+  its lease holds the board for an hour from its last renewal, until `release` takes it off.
 - **`$STATE` is kept from the kinds by where it is, its marker and its files.** The write gate
   refuses the interviewer and the coordinator a write under the config home's `principal/`, a
   served root's `state/`, every `$STATE` the state config records, and any directory that carries

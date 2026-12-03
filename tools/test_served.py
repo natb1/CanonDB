@@ -441,7 +441,8 @@ class MoveStateOnlyTest(MoveTest):
         self.assertIn("while $STATE is copied", said)
         self.assertNotIn("$SCRATCH a move leaves", said)
         self.tool("board.py", "fail", "s1-b1-1-fetch", "--by", "s1", "--reason", "error")
-        token = self.tool("board.py", "lease", "take", "--by", "coordinator").stdout.split()[-1]
+        token = self.tool("board.py", "lease", "take", "--by", "s1", "--for",
+                          "coordinator").stdout.split()[-1]
         self.assertIn("lease stands", self.tool("state.py", "move", code=1).stderr)
         self.tool("board.py", "lease", "drop", "--by", "coordinator", "--lease", token)
         # a job queued stays queued, and $STATE moves with it

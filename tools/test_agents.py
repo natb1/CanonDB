@@ -382,12 +382,14 @@ class BodyTest(unittest.TestCase):
         for gone in ("$SCRATCH/board", "versions.json", "$SCRATCH/out", "--now", "ArtifactData",
                      "query.cursor", "coordinator/board"):
             self.assertNotIn(gone, body)
-        for mode in ("lease take --by coordinator", "next --for <awaited id>",
+        self.assertNotIn("board.py lease take", body)
+        self.assertIn("You never take a lease", body)
+        for mode in ("next --for <awaited id>",
                      "claim <job id> --by coordinator --lease <token>", "show <job id>",
                      "lease drop --by coordinator --lease <token>"):
             self.assertIn("`<tools>/board.py %s`" % mode, body)
         self.assertIn("--by coordinator --result", body)
-        self.assertIn("carries it as `--lease <token>`", body)
+        self.assertIn("carries the token you were handed as `--lease <token>`", body)
         self.assertIn("`fail` it with `--by coordinator`", body)
 
     def test_the_coordinator_lifts_a_fetch_s_views_named_by_the_tab_list(self):
@@ -404,7 +406,7 @@ class BodyTest(unittest.TestCase):
     def test_the_coordinator_confirms_its_claim_before_it_starts_a_helper(self):
         body = flat(self.bodies["coordinator"])
         self.assertIn("`claim` it. Where the claim is refused, start nothing for it", body)
-        self.assertIn("Take the board's lease.", body)
+        self.assertIn("carries the token you were handed", body)
         self.assertIn("Drop the lease, and stop.", body)
         self.assertIn("Stop too once you have run five jobs.", body)
         self.assertIn("One line for each job you claimed", body)

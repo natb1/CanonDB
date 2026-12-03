@@ -28,8 +28,8 @@ TOOL = importlib.import_module("board")
 TOK = "0123456789abcdef"
 
 
-def lease(at=T0, jobs=(), by="coordinator", token=TOK):
-    return {"by": by, "at": at, "jobs": list(jobs), "token": token}
+def lease(at=T0, jobs=(), by="coordinator", token=TOK, taken_by="s2"):
+    return {"by": by, "at": at, "jobs": list(jobs), "token": token, "taken_by": taken_by}
 
 
 def job(sitting="s1", batch="b1", row="r1", kind="seal", tier="small", state="queued",
@@ -124,8 +124,8 @@ class Home:
         return self
 
     def take(self, at=T1):
-        """The coordinator's lease taken; its token."""
-        done = self.run("lease", "take", "--by", "coordinator", at=at)
+        """The coordinator's lease, taken by the speaking session; its token."""
+        done = self.run("lease", "take", "--by", "s2", "--for", "coordinator", at=at)
         self.test.assertEqual(done.returncode, 0, done.stdout)
         return done.stdout.splitlines()[-1].split()[1]
 
@@ -581,8 +581,9 @@ class LeaseTest(Refusals, unittest.TestCase):
         token = h.take()
         self.assertRegex(token, r"\A[0-9a-f]{16}\Z")
         self.assertEqual(h.data()["meta"]["lease"], lease(T1, token=token))
-        self.refused(h.run("lease", "take", "--by", "coordinator", at=T1),
+        self.refused(h.run("lease", "take", "--by", "s2", "--for", "coordinator", at=T1),
                      "one coordinator at a time")
+        self.refused(h.run("lease", "take", "--by", "s2"), "--for coordinator")
         self.refused(h.run("lease", "drop", "--by", "s2"), "held by coordinator, not s2")
         self.refused(h.run("lease", "drop", "--by", "coordinator"), "not the standing lease's")
         self.refused(h.run("lease", "drop", "--by", "coordinator", "--lease", TOK),
@@ -590,7 +591,6 @@ class LeaseTest(Refusals, unittest.TestCase):
         self.assertEqual(h.run("lease", "drop", "--by", "coordinator", "--lease",
                                token).returncode, 0)
         self.assertNotIn("lease", h.data()["meta"])
-        self.assertEqual(h.data()["meta"]["dropped"], {"by": "coordinator", "at": T1, "jobs": []})
         self.refused(h.run("lease", "drop", "--by", "coordinator", "--lease", token),
                      "no lease stands")
 
@@ -623,7 +623,8 @@ class LeaseTest(Refusals, unittest.TestCase):
         a, b = job(row="r1"), job(row="r2", state="claimed", claimed_by="coordinator")
         h = Home(self).begun([a, b])
         first = h.take()
-        self.refused(h.run("lease", "take", "--by", "coordinator"), "one coordinator at a time")
+        self.refused(h.run("lease", "take", "--by", "s2", "--for", "coordinator"),
+                     "one coordinator at a time")
         for args in (("claim", a["id"], "--by", "coordinator"),
                      ("fail", b["id"], "--by", "coordinator", "--reason", "helper"),
                      ("lease", "drop", "--by", "coordinator")):
@@ -672,29 +673,15 @@ class LeaseTest(Refusals, unittest.TestCase):
                 # another row's is not this launch's pair
                 self.assertEqual(h.run("claim", c["id"], "--by", "coordinator", "--lease",
                                        token, at=T0).returncode, 0)
-                # dropped and taken again at once: the claims are carried
+                # the launch drops its lease and cannot take another of its own
                 h.run("lease", "drop", "--by", "coordinator", "--lease", token, at=T0)
+                self.refused(h.run("lease", "take", "--by", "coordinator", "--for",
+                                   "coordinator", at=T0), "takes no lease for itself")
+                # a second launch, its token the speaker's, takes the review at once
                 again = h.take(at=T0)
-                self.assertEqual(h.data()["meta"]["lease"]["jobs"], [a["id"], c["id"]])
-                self.refused(h.run("claim", b["id"], "--by", "coordinator", "--lease", again,
-                                   at=T0), "never held the %s's reply" % first)
-                # a new launch, past the bound of a retake, takes it
-                h.run("lease", "drop", "--by", "coordinator", "--lease", again, at=T0)
-                later = h.take(at=T1)
                 self.assertEqual(h.data()["meta"]["lease"]["jobs"], [])
                 self.assertEqual(h.run("claim", b["id"], "--by", "coordinator", "--lease",
-                                       later, at=T1).returncode, 0)
-
-    def test_the_count_is_carried_across_a_quick_retake(self):
-        jobs = [job(row="r%d" % n) for n in range(6)]
-        h = Home(self).begun(jobs)
-        token = h.take()
-        for j in jobs[:5]:
-            h.run("claim", j["id"], "--by", "coordinator", "--lease", token)
-        h.run("lease", "drop", "--by", "coordinator", "--lease", token)
-        again = h.take()
-        self.refused(h.run("claim", jobs[5]["id"], "--by", "coordinator", "--lease", again),
-                     "5 jobs were claimed under this lease")
+                                       again, at=T0).returncode, 0)
 
     def test_release_clears_a_quiet_lease_and_one_job_by_id(self):
         a = job(row="r1", state="claimed", claimed_by="coordinator", updated=T0)
@@ -932,7 +919,7 @@ class RefusalsTest(Refusals, unittest.TestCase):
             (dict(META, lease=dict(lease(), at="soon")), "lease at"),
             (dict(META, lease=dict(lease(), jobs=["nope"])), "lease jobs"),
             (dict(META, lease=dict(lease(), extra=1)), "lease carries an unknown field"),
-            (dict(META, dropped={"by": "a b", "at": T0, "jobs": []}), "dropped by"),
+            (dict(META, lease=dict(lease(), taken_by="a b")), "lease taken_by"),
             (dict(META, reconciled={"by": "s3"}), "reconciled at"),
             (dict(META, restamped={"by": "s3", "at": T0}), "restamped from"),
         ]

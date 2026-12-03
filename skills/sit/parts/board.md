@@ -143,31 +143,35 @@ JSON object the speaker writes with the Write tool, `line_doc` for a `probe` and
 queued again with `tools/board.py resume <id>`; a failed one is queued again, one more attempt,
 with `tools/board.py retry <id>`.
 
-Then start the coordinator with the Agent tool, as `principal:coordinator`, in the foreground,
-handed the id of the job awaited, `$SCRATCH` and the plugin's `tools/`. It drains that job: it
-takes the board's lease, runs the jobs `tools/board.py next --for <id>` lists, the awaited one and
-those it waits on that are runnable, oldest first, one helper at a time and at most five, and
-stops at the first failure of any kind, a helper failed, one that could not be started or a
-refusal, retrying nothing. A drain never spans a `record` and its `review`, nor a `seal` and its
-`grade`, of one row: the coordinator stops before claiming a `review` whose `record` it ran in
-the same launch, or a `grade` whose `seal` it ran, and the board refuses that claim under the same
-lease, so that the reviewer and the grader are started by a coordinator that never held the
-other's reply. It drops the lease last, and hands back one line per job, `<id> done` or `<id>
-failed <reason>`; the speaker reads the board, `tools/board.py status` and `tools/board.py show
-<id>`, and never trusts the report over it. Where the job awaited is not yet done and nothing
-failed, the speaker starts the coordinator again.
+Then, in the same round and just before it, take the board's lease for the coordinator,
+`tools/board.py lease take --by <this sitting's id> --for coordinator`, which prints the lease's
+token on its last line, and start the coordinator with the Agent tool, as
+`principal:coordinator`, in the foreground, handed that token, the id of the job awaited,
+`$SCRATCH` and the plugin's `tools/`. It drains that job under the lease: it runs the jobs
+`tools/board.py next --for <id>` lists, the awaited one and those it waits on that are runnable,
+oldest first, one helper at a time and at most five, and stops at the first failure of any kind,
+a helper failed, one that could not be started or a refusal, retrying nothing. A drain never
+spans a `record` and its `review`, nor a `seal` and its `grade`, of one row: the coordinator
+stops before claiming a `review` whose `record` it ran in the same launch, or a `grade` whose
+`seal` it ran, and the board refuses that claim under the same lease, so that the reviewer and
+the grader are started by a coordinator that never held the other's reply. It drops the lease
+last, and hands back one line per job, `<id> done` or `<id> failed <reason>`; the speaker reads
+the board, `tools/board.py status` and `tools/board.py show <id>`, and never trusts the report
+over it. Where the job awaited is not yet done and nothing failed, the speaker takes a new lease
+and starts a new coordinator at once, for the `review` or `grade` the last stopped before among
+them.
 
-One coordinator runs at a time, and that rests on the board's lease: a coordinator takes it
-first, `tools/board.py lease take --by coordinator`, which is refused while another's stands
-renewed within the hour and prints a token where it is taken; every `claim`, `done`, `fail` and
-`lease drop` of the coordinator's carries that token, and the board refuses one that is not the
-standing lease's, so that a launch refused the lease, or one whose lease another launch took
-once it went quiet, claims, marks and drops nothing. Every claim and mark of the holder renews
-the lease, and `release` takes off one gone quiet. A lease taken again within two minutes of its
-drop carries the claims made under the one dropped, so that dropping and taking again resets
-neither the count of five nor the pairs; a coordinator started for a `review` right after the
-launch that ran its `record` is refused that claim and stops, and the speaker starts it again
-once two minutes have passed. Each start of a coordinator, and of any helper rule 9
+One coordinator runs at a time, and that rests on the board's lease, which only the speaker
+takes: `lease take` is refused while a lease stands renewed within the hour, and the board and
+the shell gate refuse the coordinator a lease of its own, so that a launch cannot mint itself a
+fresh one and its count of five and its pairs hold for the launch. Every `claim`, `done`, `fail`
+and `lease drop` of the coordinator's carries the token, and the board refuses one that is not
+the standing lease's, so that a launch whose lease is gone, or was taken again once it went
+quiet, claims, marks and drops nothing. Every claim and mark of the holder renews the lease.
+Where a coordinator ended without dropping its lease, the speaker waits out the hour from its
+last renewal, or, once its claimant is read as gone, runs `release` (step 1), which takes off a
+lease quiet for longer than it is given and puts the claimed job back, before taking a new one.
+Each start of a coordinator, and of any helper rule 9
 briefs, is recorded in the work in hand by the hooks as it launches, and marked ended when it
 stops (**The brief and the neighbourhood**). The coordinator is the only helper this session
 starts for work a kind carries; every such piece of work is a job on the board, every `review`

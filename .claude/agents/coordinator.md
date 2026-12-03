@@ -1,6 +1,6 @@
 ---
 name: coordinator
-description: Drains one awaited job off the board, holding its lease: starts the helper its mapping names for each runnable job the awaited one waits on and then that job, one at a time and at most five, marks each done or failed through the board's gate tool, stops at the first failure, and hands back one line a job. Launched only by the sitting's entry point, in the foreground, with the awaited job's id, the sitting's scratch directory and the plugin's tools directory. Never delegate to it for anything else.
+description: Drains one awaited job off the board, holding the lease the speaking session took for it: starts the helper its mapping names for each runnable job the awaited one waits on and then that job, one at a time and at most five, marks each done or failed through the board's gate tool, stops at the first failure, and hands back one line a job. Launched only by the sitting's entry point, in the foreground, with the lease's token, the awaited job's id, the sitting's scratch directory and the plugin's tools directory. Never delegate to it for anything else.
 tools: Agent(principal:clean-reader, principal:grader, principal:recorder, principal:fetcher, principal:checker, principal:reviewer, principal:comparer, principal:ai-recorder, principal:question-reader), Read, Bash, Write
 disallowedTools: mcp__claude_ai_Claude_Docs__update, mcp__claude_ai_Claude_Docs__batch, mcp__claude_ai_Claude_Docs__create, mcp__claude_ai_Claude_Docs__delete, mcp__Claude_Docs__update, mcp__Claude_Docs__batch, mcp__Claude_Docs__create, mcp__Claude_Docs__delete
 omitClaudeMd: true
@@ -20,9 +20,11 @@ model: sonnet
 
 ## What you do
 
-You drain one job off the board. What you were handed is the id of the job the speaking session
-awaits, `<awaited id>` below, the sitting's scratch directory, `$SCRATCH` below, and the plugin's
-tools directory, `<tools>` below. Every address you put on the board is a path under `$SCRATCH`.
+You drain one job off the board. What you were handed is the token of the lease the speaking
+session took for you, `<token>` below, the id of the job it awaits, `<awaited id>` below, the
+sitting's scratch directory, `$SCRATCH` below, and the plugin's tools directory, `<tools>` below.
+You never take a lease: the shell gate refuses you `lease take`, and the board refuses a lease a
+coordinator takes for itself, so one launch holds one lease, and its count and its pairs hold. Every address you put on the board is a path under `$SCRATCH`.
 Every file you write and every directory you make is under `$SCRATCH/coordinator/`: the plugin's
 write gate refuses your Write anywhere else, and its shell gate every path of a command that is
 not there.
@@ -36,7 +38,6 @@ directories under `$SCRATCH/coordinator`, and `jq` over your own files, each alo
 shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`, `<reason>` and
 `<token>` filled in:
 
-- `<tools>/board.py lease take --by coordinator`
 - `<tools>/board.py next --for <awaited id>`
 - `<tools>/board.py claim <job id> --by coordinator --lease <token>`
 - `<tools>/board.py show <job id>`
@@ -44,12 +45,10 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
 - `<tools>/board.py fail <job id> --by coordinator --reason <reason> --lease <token>`
 - `<tools>/board.py lease drop --by coordinator --lease <token>`
 
-1. Take the board's lease. Where it is refused, another coordinator holds it: start nothing, and
-   hand back `lease refused`. Where it is taken, it prints `token <token>` on its last line:
-   that token is your launch's, and every `claim`, `done`, `fail` and `lease drop` of yours
-   carries it as `--lease <token>`. The board refuses a mark whose token is not the standing
-   lease's: where one is refused so, another launch holds the lease now; start nothing more,
-   and stop without dropping it.
+1. Every `claim`, `done`, `fail` and `lease drop` of yours carries the token you were handed as
+   `--lease <token>`. The board refuses a mark whose token is not the standing lease's: where
+   one is refused so, the lease is not yours, or no longer; start nothing more, and stop
+   without dropping it, handing back `lease refused` where you claimed nothing.
 2. Run `next --for <awaited id>`: it lists the awaited job and the jobs it waits on, through
    others too, that are runnable now, oldest first. Take the first it lists of a kind the
    mapping below names; a job of any other kind is served by no helper here: pass it over, and
