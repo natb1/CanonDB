@@ -73,6 +73,8 @@ def stale_links(graph: model.Graph, targets, pages: dict, by_tab: dict) -> dict:
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("graph", help="the graph file")
     ap.add_argument("questions", nargs="+", help="the questions whose tabs were rewritten")

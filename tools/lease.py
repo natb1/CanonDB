@@ -38,6 +38,8 @@ cli.quiet_pipe()
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("action", choices=("take", "check", "release", "pin"))
     ap.add_argument("view", help="a whole view read of the lease tab, or - for stdin")

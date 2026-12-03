@@ -151,6 +151,10 @@ What this entry point says now that reverses what it said before:
   `$SCRATCH` outliving the session, recorded in the state config while the sitting is open and
   copied by the backup, where before a sitting was any one session and its `$SCRATCH` went with
   it; ground rule 9's private places gain the backup's destination.
+- Where the principal has a location that is itself backed up and it is set as the served root,
+  `$STATE` and the sitting's `$SCRATCH` are served from it and the backup copies neither, where
+  before both were kept elsewhere and a second copy was kept in step by the backup; where no
+  served root is set, the backup copies them as before.
 - A resolved action is written clear once no office it carried is unresolved and nothing is put,
   and a write carrying a prompt beside a `resolved_at` not before its `put_at` is refused, where
   before a resolved action stayed on the card, drawn as resolved, until the next action replaced it.

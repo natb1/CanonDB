@@ -62,10 +62,16 @@ nothing not so resolved or carried. Then the line doc is emptied of what is now 
 **Continuity at a batch point.** At each batch point, after the line doc is emptied, and before a
 sitting is closed or handed over, nothing is left for the next session to clean up by hand. The
 work in hand is exported and sent if this round changed it (**The brief and the neighbourhood**);
-then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, which mirrors `$STATE`,
+then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, run where no served root
+is set, while `$STATE` or the open `$SCRATCH` stands outside the served root, and where its config
+names other sources. Where no served root is set, it mirrors `$STATE`,
 the open sitting's `$SCRATCH` and the sources its config names (`<config home>/principal/persist.json`, `{"destination",
 "sources", "require_mount"}`, outside every repository) into the project's own directory of the
-destination, and writes the time to `$STATE/LAST-BACKUP`; a refusal, a mount required and absent
+destination, and writes the time to `$STATE/LAST-BACKUP`. Where a served root is set, it decides
+for each of `$STATE` and `$SCRATCH` by where it stands: one under the served root is served from
+it and not copied, and it says so; one outside it is copied as where no served root is set, and
+with no config at all the run then refuses, which is said on the page. With both under the root
+and no config at all it copies nothing and says the state is served. A refusal, a mount required and absent
 among them, and a source skipped, as missing or empty, made again after a loss, under a restore,
 or one whose mirror would remove more than three files and more than half of its copy, are said
 on the page. A source skipped is never mended by running the backup again: where `$STATE` or
@@ -89,16 +95,33 @@ its export differing, the newer named; a worktree or
 a local branch whose pull request is merged, and a main checkout with no upstream, behind it, on
 another branch or holding changes; a sealed prediction with no grade and no answer after a day;
 an open line whose `pr` is merged; the timed jobs held by another session, or one made more than
-five days before, by another session, or not recorded; the last backup missing or more than a day
-old; and a resolved card that still carries a prompt. An `UNCHECKED:` line is a check it could
+five days before, by another session, or not recorded; where no served root is set, the last
+backup missing or more than a day old; where one is set, its required mount absent, the root no
+longer private, or `$STATE` or the open `$SCRATCH` not under it; and a resolved card that still
+carries a prompt. An `UNCHECKED:` line is a check it could
 not make, and a `NOTE:` line a standing state that is no fault: a session with no scheduler, a
-card held by a carried office, a directory restored from a copy of the time it names. The speaker reads what it printed whole and puts every line of it
+card held by a carried office, a directory restored from a copy of the time it names, a state
+served from the served root and not copied. The speaker reads what it printed whole and puts every line of it
 on the page, in the action context, and mends none silently, save what this skill gives it to
 mend itself: the export sent again where the list is the newer, the list seeded from the record
 where the record is, a restored list reconciled with the record (`opening.md`), the timed jobs taken and made again (`opening.md`), a resolved
 card written clear (`page.md`), and the worktree, branch and checkout of a build this sitting
 made, by rule 9 of the round; a worktree or branch it did not make, a main checkout on another
-branch or holding changes, and a lost directory with no copy are put to the principal. Each
+branch or holding changes, a lost directory with no copy, and a `$STATE` or `$SCRATCH` not under
+the served root, moved only at the principal's word (`tools/state.py move`, `arrangement.md`), are put to the principal.
+Where the served root's required mount is absent, the speaker stops writing state: it writes
+nothing to `$STATE` or `$SCRATCH`, says on the page that the mount is absent and that nothing of
+the state is written until it is mounted, and puts it to the principal as the next action; the
+mount is the principal's to restore, and nothing is written in its place elsewhere. Where the
+principal says the mount will not return, and only at that word, the speaker runs
+`tools/state.py leave --confirm <the served root>`, which takes the root off the record with every
+`$STATE` recorded under it and the sitting open under it, removes nothing on disk, and prints each
+thing it took off; the speaker puts every line on the page. What stood under the root is then
+lost to the sitting: the sitting whose scratch was there is closed by it, its sealed texts and
+questions lost save as the served root's own backup or the backup's copy holds them, and `$STATE`
+is set anew (`tools/state.py set --default`) or brought back from the backup's copy
+(`tools/persist.py restore config` and `restore state`), the work in hand then seeded from the
+session record (`opening.md`). Each
 mended is said in the action context too, and the check run again after. A fault left is carried
 as an open line of kind `work`.
 
@@ -122,8 +145,9 @@ prune --scratch $SCRATCH --board $SCRATCH/speaker/board --graph $SCRATCH/graph.j
 each clean reader's sealed reply, whose grade is recorded: an agreeing one once its grade is done,
 a failed one only once its note stands on the notebook, never on a note still waiting in
 `$SCRATCH/predictions/`; it prints each left `ungraded:`, and those left are named on the page. Last,
-once the line doc is emptied and the last backup run, which takes the removed texts out of the
-backup's copy too, the sitting is taken off the record with `tools/state.py close`, which writes
+once the line doc is emptied and the last backup run where one is run, which takes the removed
+texts out of the backup's copy too (where `$SCRATCH` is served, a removed text stays in whatever
+copies the served root's own backup keeps, for as long as that backup keeps them), the sitting is taken off the record with `tools/state.py close`, which writes
 the copy's record anew with no sitting open, so that no restore records the closed sitting open
 again (a refusal of that write is said on the page), and the next session opens a sitting of its own; a hand-over takes nothing off, and the next session
 resumes the sitting.

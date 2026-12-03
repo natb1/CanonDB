@@ -39,6 +39,50 @@ def quiet_pipe() -> None:
         pass
 
 
+def mount_absent(argv=None, env=None, cwd=None) -> bool:
+    """Whether this tool must stop before any of its work because a path it
+    is given stands under the served root while that root's required mount
+    is not mounted (`hypo.state.served_down`): said in one ``REFUSED:``
+    line on stderr, and nothing read or written. A path is each word of
+    ``argv`` (``sys.argv[1:]`` by default), the value of an ``--opt=value``
+    among them and of a short option with its value attached (``-oPATH``),
+    read from ``cwd``, and ``cwd`` itself, so that nothing of `$STATE` or
+    `$SCRATCH` lands on the disk beneath an absent mount. Where the state
+    config stands and cannot be read, a served root it may name cannot be
+    told, and the tool stops the same way. Where no served root is set,
+    False."""
+    from . import state
+    env = os.environ if env is None else env
+    try:
+        got = state.served(env)
+    except state.Refused as exc:
+        print("REFUSED: %s; a served root it may name cannot be told, so nothing is read or "
+              "written" % exc, file=sys.stderr)
+        return True
+    why = state.served_down(got)
+    if not why:
+        return False
+    here = cwd or os.getcwd()
+    words = list(sys.argv[1:] if argv is None else argv)
+    paths = [here]
+    for word in words:
+        if not isinstance(word, str):
+            continue
+        if word.startswith("--"):
+            if "=" not in word:
+                continue
+            word = word.split("=", 1)[1]
+        elif word.startswith("-") and len(word) > 1:
+            word = word.split("=", 1)[1] if "=" in word else word[2:]
+        if word:
+            paths.append(os.path.join(here, word))
+    for path in paths:
+        if state.in_served(os.path.abspath(path), got):
+            print("REFUSED: %s (%s stands under it)" % (why, path), file=sys.stderr)
+            return True
+    return False
+
+
 def load_graph(path: str) -> Optional[model.Graph]:
     """The graph file, or None once every problem with its shape is said on
     stderr, one ``ERROR shape:`` line each — the one spelling, for every

@@ -21,8 +21,9 @@ gate binds. So a kind that holds it is held here to its work:
   word the listing stands as while the command is read, typed, refuses
   it. What it writes, every `-o`, stands under a directory named `check`;
   what it reads, under a directory named `check` or `coordinator`; each
-  below a scratch root the gates recognise (`/tmp/claude-*/…/scratchpad/`
-  or `~/.claude/jobs/<id>/tmp/`) and held as `kinds.py` holds a path
+  below a scratch root the gates recognise (`/tmp/claude-*/…/scratchpad/`,
+  `~/.claude/jobs/<id>/tmp/`, or a served root's `sittings/`, `kinds.py`)
+  and held as `kinds.py` holds a path
   (outside the project, the plugin's root and `~/.claude`). The views it
   reads are named by one `*` in the last component and no other pattern,
   and a view, or a tab in the directory `read.py` lists, whose name

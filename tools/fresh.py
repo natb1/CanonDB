@@ -32,6 +32,8 @@ def moved(source) -> bool:
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("graph", help="the graph file")
     ap.add_argument("reads", nargs="+", help="sinceRev reads, one per tab, <question>.json")

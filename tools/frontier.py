@@ -64,6 +64,8 @@ def _project():
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("manifest", help="the document read, as JSON")
     ap.add_argument("reads", nargs="+", help="saved reads, or directories of them")

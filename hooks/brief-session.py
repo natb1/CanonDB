@@ -22,6 +22,8 @@ another session started and did not see end. Where no state directory is
 recorded for the project, it prints the list this session kept before in
 its own scratch, where one is recorded, and says that none is set; where a
 list any session kept stands apart from the project's, it records where.
+Where the state is served from a root whose required mount is absent, it
+reads nothing and says so.
 It prints a record and never an instruction.
 
 Staleness. The stamp of each part written is held against the graph copied
@@ -153,6 +155,9 @@ def inhand_words(b, directory: str, session, root=None) -> str:
     apart from the project's. Where no state directory is recorded, this
     session's own list kept before in its scratch."""
     from hypo import inhand, state
+    down = state.served_down(state.served_or_none(os.environ))
+    if down:
+        return "The work in hand is not read: %s.\n" % down
     recorded = state.recorded(root, os.environ) if root else None
     home = state.find(root, os.environ) if root else None
     if recorded and not home:

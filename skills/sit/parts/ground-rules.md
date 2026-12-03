@@ -95,7 +95,11 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    it refuses unless it is private to the principal's account, and a project's own
    private repository only where a standing rule already places such a record there (an
    observation, by ground rule 4; a figure of the ledger, in that project's own repository and
-   thread). Whether a private repository may hold more is the principal's to decide. It never
+   thread). Whether a private repository may hold more is the principal's to decide. Where a served root is set, the
+   sitting's `$SCRATCH` lives under it, at `<the served root>/sittings/<the sitting's id>`, and is
+   among these places there as it is wherever it stands, and so are the copies of it that the
+   served root's own backup keeps, which are private by the principal's word, since no tool can
+   read them; nothing else of the served root is. It never
    goes where a stranger can read: a repository a stranger can read, its files, commit messages,
    tags, and branch and file names, a pull request's title, body, review or comment, an issue, a
    release, a published page; nor a message to another session, a document other than the

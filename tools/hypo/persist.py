@@ -54,7 +54,15 @@ where its mode gives the group or others any access, or where an access
 list it can read (`system.posix_acl_access` or `system.posix_acl_default`)
 grants a named user or group, or the group or others, anything. On success
 the time is written to `<destination>/<project>/LAST-BACKUP` and to
-`$STATE/LAST-BACKUP`. Nothing here names a machine or a user: the config
+`$STATE/LAST-BACKUP`.
+
+Where the state config names a served root (`hypo.state.served`), `$STATE`
+and the sitting's `$SCRATCH` are served from a location that is itself
+backed up, and nothing of either is copied where it stands under that root:
+`backup` decides for each directory by where it stands, says that one
+under the root is served and copies it not, copies one outside it as where
+no root is set, and writes the time to `$STATE/LAST-BACKUP` only where it
+copied `$STATE`. Nothing here names a machine or a user: the config
 carries the paths.
 """
 
@@ -99,42 +107,9 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-#: the tags of a POSIX access list's entries
-_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = \
-    0x01, 0x02, 0x04, 0x08, 0x10, 0x20
-
-
-def acl_grants(raw: bytes) -> List[str]:
-    """What an access list, as its extended attribute holds it, grants
-    beyond its owner: one word an entry."""
-    out = []
-    if len(raw) < 4:
-        return out
-    for at in range(4, len(raw) - 7, 8):
-        tag = int.from_bytes(raw[at:at + 2], "little")
-        perm = int.from_bytes(raw[at + 2:at + 4], "little")
-        if perm and tag in (_ACL_USER, _ACL_GROUP, _ACL_GROUP_OBJ, _ACL_OTHER):
-            out.append({_ACL_USER: "a named user", _ACL_GROUP: "a named group",
-                        _ACL_GROUP_OBJ: "the group", _ACL_OTHER: "others"}[tag])
-    return out
-
-
-def private_check(path: str) -> List[str]:
-    """Why ``path`` is not private to this account; empty where it is."""
-    out = []
-    st = os.stat(path)
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
-        out.append("it is not owned by this account")
-    if st.st_mode & 0o077:
-        out.append("its mode %o gives the group or others access" % (st.st_mode & 0o777))
-    for attr in ("system.posix_acl_access", "system.posix_acl_default"):
-        try:
-            raw = os.getxattr(path, attr)
-        except (OSError, AttributeError):
-            continue
-        for who in acl_grants(raw):
-            out.append("its access list (%s) grants %s access" % (attr, who))
-    return out
+#: the privacy check is the state's, which a served root is held to too
+acl_grants = state_mod.acl_grants
+private_check = state_mod.private_check
 
 
 def destination(config: dict) -> str:
@@ -162,17 +137,21 @@ def destination(config: dict) -> str:
     return dest
 
 
-def plan(config: dict, state_dir: str, project: str, sitting: Optional[dict] = None
+def plan(config: dict, state_dir: str, project: str, sitting: Optional[dict] = None,
+         state_served: bool = False, scratch_served: bool = False
          ) -> Tuple[str, List[Tuple[str, str, Optional[str]]]]:
     """The project's copy, `<destination>/<project>`, and each (the copy's
     path under it, the source, the marker it must carry) to mirror; or
-    Refused."""
+    Refused. `$STATE` is not among them where ``state_served``, nor the
+    sitting's scratch where ``scratch_served``: each served from the served
+    root, as it stands under it."""
     dest = destination(config)
     if not project or os.sep in project or project in (".", ".."):
         raise Refused("the project's name %r cannot stand in the destination" % project)
     base = os.path.join(dest, project)
-    pairs: List[Tuple[str, str, Optional[str]]] = [(STATE_NAME, state_dir, state_mod.STATE_KIND)]
-    if sitting:
+    pairs: List[Tuple[str, str, Optional[str]]] = [] if state_served else \
+        [(STATE_NAME, state_dir, state_mod.STATE_KIND)]
+    if sitting and not scratch_served:
         sid = sitting.get("id")
         if not isinstance(sid, str) or state_mod.opened_at(sid) is None:
             raise Refused("the open sitting's id %r is no sitting's id" % (sid,))
@@ -320,7 +299,8 @@ def mirror(src: str, dst: str) -> Dict[str, int]:
 
 def stamp(path: str, at: str) -> None:
     where = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=where)
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp",
+                               dir=where)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(at + "\n")
     os.chmod(tmp, 0o600)
@@ -335,20 +315,34 @@ def _private_dest(dest: str) -> None:
 
 
 def backup(config: dict, state_dir: str, at: str, project: str,
-           sitting: Optional[dict] = None, record: Optional[dict] = None
-           ) -> Tuple[List[str], List[str]]:
+           sitting: Optional[dict] = None, record: Optional[dict] = None,
+           served: Optional[str] = None, state_served: bool = False,
+           scratch_served: bool = False) -> Tuple[List[str], List[str]]:
     """Mirror every source fit to be mirrored; write LAST-BACKUP only where
     every one was. ``record`` is the project's entry of the state config,
     kept beside the copies with the backup's config, again only where
-    every source was mirrored. Returns a line a
+    every source was mirrored. ``served``, the served root where one is
+    set; ``state_served`` and ``scratch_served``, whether `$STATE` and the
+    sitting's scratch each stand under it: each that does is not copied,
+    and is said so, and where `$STATE` does, LAST-BACKUP is written in the
+    copy alone. Each that does not is copied as where no root is set.
+    Returns a line a
     source mirrored, and a line a source skipped (the run then fails)."""
-    base, pairs = plan(config, state_dir, project, sitting)
+    state_served, scratch_served = bool(served and state_served), \
+        bool(served and scratch_served)
+    base, pairs = plan(config, state_dir, project, sitting, state_served, scratch_served)
     dest = os.path.dirname(base)
     if not os.path.isdir(dest):
         _private_dir(dest)
     _private_dest(dest)
     _private_dir(base)
     said, skipped = [], []
+    if state_served:
+        said.append("%s: not copied: served from %s, which is itself backed up"
+                    % (STATE_NAME, served))
+    if sitting and scratch_served:
+        said.append("%s: not copied: served from %s, which is itself backed up"
+                    % (os.path.join(SITTINGS, str(sitting.get("id"))), served))
     for name, src, kind in pairs:
         target = os.path.join(base, name)
         why = unfit(src, kind)
@@ -375,7 +369,8 @@ def backup(config: dict, state_dir: str, at: str, project: str,
                            "sitting": sitting, "persist": config, "at": at})
     if not skipped:
         stamp(os.path.join(base, LAST_BACKUP), at)
-        stamp(os.path.join(state_dir, LAST_BACKUP), at)
+        if not state_served:
+            stamp(os.path.join(state_dir, LAST_BACKUP), at)
     return said, skipped
 
 

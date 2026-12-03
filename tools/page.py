@@ -27,6 +27,8 @@ cli.quiet_pipe()
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("views", nargs="+", help="view reads, one per tab, named <question id>.*")
     ap.add_argument("-o", "--out", required=True, metavar="DIR", help="where the .md files go")

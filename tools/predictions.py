@@ -84,6 +84,8 @@ def _read(path: str, what: str) -> str:
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     args = _parser().parse_args(argv)
     try:
         if args.mode == "note":

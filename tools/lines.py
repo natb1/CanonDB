@@ -253,6 +253,8 @@ def _run(found: lines.Lines, args):
 
 
 def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
     args = _parser().parse_args(argv)
     try:
         versions = _json(args.versions, "versions") if args.mode in WRITING else {}

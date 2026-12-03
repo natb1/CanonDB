@@ -340,3 +340,22 @@ What no tool decides. Hold these by reading.
   destination on a new home is held by reading. `persist.py` refuses a destination not owned by the account, open to the group or others
   by its mode, or granting access by an access list it can read; one it cannot read, a share's
   own rules or a remote store's, is the config's and the reader's.
+- **A served root is backed up by the principal's word.** Where a served root is set, `$STATE`
+  and `$SCRATCH` are served from it and nothing copies them; that the root really is backed up,
+  and how often, is the principal's word and the config's, and no tool can see it. So are the
+  privacy of that backup's copies, which hold every sitting's `$SCRATCH` with its sealed texts and
+  questions, and how long a text the close removes stays in them.
+  `tools/state.py serve` and `tools/continuity.py check` read only that it is private, by its
+  owner, its mode and an access list they can read, and that its required mount, where one is
+  named, is mounted; a share's own rules, and a mount that is the wrong one but mounted, are not
+  read. That every tool refuses while the mount is absent holds for the tools and the gates; that
+  the speaker then writes nothing of the state, nor anything in its place, and puts it to the
+  principal is held by reading. `tools/state.py move` reads the copy against the original before
+  it renames it; that nothing writes to `$STATE` or `$SCRATCH` while it runs, and that no job of
+  the board still names a path under the old `$SCRATCH`, is held by reading. The gates read the
+  served root from the state config on every call, and admit its `sittings/` only where that file
+  is the account's own and closed to the group and others and the root is the account's own and
+  closed to them by its mode (an access list is read by `serve` and the check, not by the gates),
+  and the write gate refuses every turn a write beneath a served root that is down; that no one
+  but the speaker writes that file is held by reading. A move cut off is finished by running it
+  again; what it refuses after one is put to the principal.
