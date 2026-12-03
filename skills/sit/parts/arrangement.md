@@ -10,12 +10,12 @@ board, and the speaking session is started the confined way or the open way (**B
 anything**).
 
 The notebook is the document `.principal/notebook.json` names at the project's root, read as
-`/principal:dictate` says. The board is the page published from `web/board.html`, with its own
-store, and it is named by `board` in the same file; the page the round is put on is named by
-`page` there (**The page**). `tools/` is the plugin's own, at
+`/principal:dictate` says. The board is one file, `$STATE/board.json`, kept on the one machine
+that holds `$STATE`, and read and written by `tools/board.py` alone (**The board**,
+`board.md`); the page the round is put on is named by `page` in the same file (**The page**). `tools/` is the plugin's own, at
 `${CLAUDE_PLUGIN_ROOT}/tools/`. `$SCRATCH` is the sitting's scratch directory, outside the
 checkout, and it outlives the session that made it, so that a session resuming the sitting finds
-it again: the questions, the sealed texts, the rows files and the board's exports are kept there
+it again: the questions, the sealed texts and the rows files are kept there
 and nowhere else, save the copy the backup makes of it where it makes one (**Continuity**), and,
 where `$SCRATCH` is served from the served root, the copies the served root's own backup keeps of
 it, each kept for recovery, read by no helper, and never a store that a prediction or anything
@@ -23,19 +23,18 @@ else of the sitting is read from. Each question is a file of its
 own in `$SCRATCH/questions/`, the one directory the clean reader's read gate opens to it; the
 principal's answers are in `$SCRATCH/answers/`, what the speaker seals of its own in
 `$SCRATCH/sealed/`, the rows files in `$SCRATCH/rows/`, and nothing else is ever put in
-`$SCRATCH/questions/`. Each party that reads and writes the board has its own export, versions
-file and batch, `$SCRATCH/<party>/board`, `$SCRATCH/<party>/versions.json` and
-`$SCRATCH/<party>/out`, the party being `speaker` or `coordinator`, so that one never sends or
-removes a batch the other wrote; everything the coordinator writes is under
-`$SCRATCH/coordinator/`, its replies, results, tab lists and views among them, and the plugin's
-gates refuse it every other path. `$SCRATCH` is an absolute path spelled in letters, digits and
+`$SCRATCH/questions/`. The speaker keeps its exports of the page's store and its batches under
+`$SCRATCH/speaker/`; everything the coordinator writes is under `$SCRATCH/coordinator/`, its
+replies, results, tab lists and views among them, and the plugin's gates refuse it every other
+path. Neither keeps a copy of the board: each runs `tools/board.py`, which reads the one file. `$SCRATCH` is an absolute path spelled in letters, digits and
 `_ . + -`, outside the project, outside the plugin's root, and outside `~/.claude` save a
 session's own `~/.claude/jobs/<id>/tmp`: the session's scratchpad, `/tmp/claude-*/…/scratchpad/…`,
 is one, a job's `~/.claude/jobs/<id>/tmp/…` another, and the `sittings/` directory of the served
 root a third, where one is set; the gates recognise no other root. The served root is a location
 of the principal's that is itself backed up, recorded in the state config, outside every
 repository, by `tools/state.py serve <that directory>`, with `--require-mount <the mount point at
-or above it>` where it stands on a mount, and taken off by `tools/state.py unserve`, which, like
+or above it>` where it stands on a mount, never on a network filesystem, where the board's lock
+is not safe and which `serve` refuses where it can tell one, and taken off by `tools/state.py unserve`, which, like
 `serve` to another root, refuses while an open sitting's scratch is under it, or while a `$STATE`
 is recorded under it and it is down; `serve`
 refuses a directory not private to the account, by its owner, its mode or an access list it can
@@ -89,8 +88,8 @@ project's name>`, or `<the served root>/state/<the project's name>` where a serv
 private modes where it is new and takes one that stands only where it is private already. Every
 write of it, and of the config, is under an exclusive lock and whole. A `$STATE`, and an open
 sitting's `$SCRATCH`, recorded before a served root was set are moved into it once, `tools/state.py
-move`, at a batch point with no job of the board queued, claimed or waiting, since a job names
-paths under the old `$SCRATCH`: it copies each to a temporary sibling of its place there, reads
+move`, at a batch point with no job of the board queued, claimed or waiting and no lease
+standing, since a job names paths under the old `$SCRATCH`, and the move refuses while one is: it copies each to a temporary sibling of its place there, reads
 the copy against the original, renames it into place, changes the record, and only then removes
 the old, all under one lock. A move cut off at any point is finished by running it again: a
 place there that stands as a whole copy is taken as placed, and an old directory the record no
@@ -106,9 +105,14 @@ mount is not mounted, `tools/state.py`, `tools/persist.py` and every other tool 
 the served root refuse, reading and writing nothing, so that nothing lands on the disk beneath
 it, and `tools/continuity.py check` faults the mount and reads nothing there. It holds the work in hand, `$STATE/inhand.json`, with the record of the
 sitting's timed jobs (**The brief and the neighbourhood**, `bells.md`), and `$STATE/LAST-BACKUP`,
-the time of the last backup. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` is not among the
+the time of the last backup, and the board, `$STATE/board.json`. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` is not among the
 private places of ground rule 9, though the backup's destination is. `$SCRATCH` holds the rest:
-the questions, the sealed texts, the answers as restated, the rows files, the lines' directories
-and the board's exports stay there and nowhere else but the backup's copy, where one is made, and
+the questions, the sealed texts, the answers as restated, the rows files and the lines'
+directories stay there and nowhere else but the backup's copy, where one is made, and
 the copies the served root's own backup keeps, where `$SCRATCH` is served, as above. The speaker writes `$STATE` by the
-tools alone, never with the Write tool.
+tools alone, never with the Write tool, and the write gate refuses the interviewer and the
+coordinator a Write there. A `$STATE` left with a served root (`tools/state.py leave`) and set
+anew (`tools/state.py set`) holds no board and no restore's mark: the board tool's `init` begins an
+empty board there, and the jobs of the board left behind are not added again; what they were
+for, where still owed, is drawn anew. Only `tools/persist.py restore state` brings a copy of the
+old board back, with its mark.

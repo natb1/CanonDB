@@ -68,13 +68,17 @@ helper's brief is given by the harness as it starts, as context of its own, the 
 with the neighbourhood of the line in hand; the call that starts it is never rewritten and no
 hook approves a launch, and no worktree is made for a brief.
 
-**The check on every text as it leaves.** A write to a document, a write to the page's or the
-board's store, a commit, an annotated tag or a note, and `gh pr`, `gh issue` or `gh release` creating, editing
+**The check on every text as it leaves.** A write to a document, a write to the page's store, a
+commit, an annotated tag or a note, and `gh pr`, `gh issue` or `gh release` creating, editing
 or commenting, each read by its program and subcommand, are held to the conventions by a hook as they leave: the
 user is named the user and never the human; a fixed term is defined in its glossary entry and not
 in running text; a term on a tab of the notebook is one that tab can reach; and a text bound for a
 public place repeats no run of the user's masked words. On a finding the call is refused, with the
-entry broken and its lineage; the text is redrawn, never forced past it. A read is never checked. A convention the principal
+entry broken and its lineage; the text is redrawn, never forced past it. A read is never checked.
+The board is a local file, `$STATE/board.json`, and no write of it passes this check, as a write
+to its old store did: what keeps words off it is `tools/board.py`'s refusal of any value with a
+space, the write gate's refusal of a Write under `$STATE` to the interviewer and the coordinator,
+and the speaker's reading (**Attenuation**). A convention the principal
 corrects goes to the notebook's statement of conventions first, as rows at the batch point, and
 the brief follows from it at the next install; it is never corrected in the brief.
 

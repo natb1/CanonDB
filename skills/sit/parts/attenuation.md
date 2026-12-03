@@ -19,11 +19,12 @@ What no tool decides. Hold these by reading.
   recognise gets no opinion from the gate, and the harness's own permissions decide it.
 - **The shell and the files are bound for the helpers, not for the speaker.** The plugin's
   shell gate lets the checker run its three tools and its one listing, writing only under a
-  `check` directory, and the coordinator the board's tools and a few plain programs over paths
-  under its own `coordinator` directory, and refuses every other kind the shell. The plugin's
-  write gate holds the coordinator's Write to its own `coordinator` directory, the
-  interviewer's off the project's `.principal/` and `.claude/`, the plugin's root and
-  `~/.claude`, and refuses every other kind a Write or an Edit. Each binds a kind by the
+  `check` directory, and the coordinator the board's tool in the shapes its definition gives,
+  `views.py` and a few plain programs over paths under its own `coordinator` directory, and
+  refuses every other kind the shell. The plugin's write gate holds the coordinator's Write to
+  its own `coordinator` directory, the interviewer's off the project's `.principal/` and
+  `.claude/`, the plugin's root and `~/.claude`, keeps both off `$STATE` wherever the state
+  config puts it, and refuses every other kind a Write or an Edit. Each binds a kind by the
   plugin's name in front of it, or by its bare name in a project whose own definition is byte
   for byte the plugin's or that names a notebook. A kind's own directory counts only below a
   scratch root the gates recognise. The interviewer's shell is not confined, so for the speaker
@@ -62,7 +63,65 @@ What no tool decides. Hold these by reading.
   what the helper handed back. The speaker reads a sealed reply as the coordinator wrote it.
 - **The board's gate reads spaces, not sense.** A sentence spelled without spaces, or a file
   whose name says what it holds, passes it. Read every input and result as a reader of the
-  board would.
+  board would. The board was an artifact's store, and every write to it passed the check on a
+  text leaving (`hooks/convention-gate.py`); it is now a local file, and that gate sees no
+  write of it. What keeps words off it now is `tools/board.py`'s refusal of a value with a space,
+  the write gate's refusal of a Write under `$STATE` to the interviewer and the coordinator, and
+  the speaker's reading; nothing else.
+- **The board is one machine's, and holds only against the tool.** `tools/board.py` takes the
+  board's lock for every write, so no two writers through it lose a write, and the coordinator's
+  lease keeps a second coordinator from draining beside the first. Nothing holds a writer that
+  does not go through the tool: the open way's speaker shell, and any turn that is no kind of
+  this plugin, can edit the file by hand, and the gates give them no opinion. The lock is
+  `flock` on a file beside the board, sound on one machine's local disk; on a network
+  filesystem it is not, and `tools/state.py serve` refuses a served root it can tell stands on
+  one, by the filesystem's type as the mount table gives it, and cannot tell every one;
+  `tools/board.py verify` warns, and does not fail, where `$STATE` stands on one it can tell. The
+  times on the board are this machine's clock, and so are the hooks' times that
+  `tools/lead.py` compares with them; a write is refused where the clock reads earlier than the
+  board's last write, and a clock wrong but moving forward is not seen. A board whose stamp is
+  ahead of the clock is set back only by `restamp`, at the principal's word; it cannot know
+  which times on the board were written by the clock while it ran ahead, and leaves every job's
+  `created` and `updated` as they stand. A job's `updated` ahead of the clock then reads as never
+  quiet to `release` until the clock passes it, and `tools/lead.py record` refuses a reading
+  whose job was marked done after the clock's time of the record, until the clock passes the
+  mark, and takes no launch the hooks recorded before a `created` ahead of the clock, which
+  reads as made before the job stood on the board: a mark ahead is waited out or the job added
+  anew, never forced. A board restored from a
+  copy is reconciled by superseding every job not done: a job done after the copy was made reads
+  as not done, and is never run again, and what it was for is put to the principal; a board lost
+  and absent from the copy is not known at all.
+- **The lease holds by its token, and who takes it by the gates.** The speaker takes the
+  lease for the coordinator and hands the launch its token; the board refuses a coordinator a
+  lease of its own and the shell gate refuses it `lease take`, so a launch holds the one lease
+  it was handed, and the count of five and the pairs of `record` and `review`, `seal` and
+  `grade`, hold for it. The board refuses the coordinator a claim, a mark or a drop that does not
+  carry the standing lease's token, and a mark of a job claimed under another lease than the
+  one whose token it carries (each claim records a fingerprint of its lease's token, never the
+  token), so a launch whose lease is gone or was taken again once it went quiet past the hour
+  marks nothing more, and a later launch marks nothing it claimed: that job goes back by
+  `release`. No output of `tools/board.py` prints the token but `lease take`'s. What is held by
+  reading alone: the token stands in `board.json` (`meta.lease.token`) and in the coordinator's
+  brief; the write gate keeps the kinds from writing `$STATE`, but no gate keeps the
+  coordinator's Read tool off `board.json`, and that it does not read the file is held by its
+  definition alone; the open way's speaker shell can run `lease take` at will, and so mint a
+  lease for any launch; and a coordinator that never drops its lease holds the board for an hour
+  from its last renewal, until `release` takes it off or the session that took it drops it. A
+  lease renewed while the clock ran ahead holds every take and release until the clock passes
+  its time; `restamp` takes it off, and says so.
+- **`$STATE` is kept from the kinds by where it is, its marker and its files.** The write gate
+  refuses the interviewer and the coordinator a write under the config home's `principal/`, a
+  served root's `state/`, every `$STATE` the state config records, and any directory that carries
+  the marker `tools/state.py` writes into a `$STATE`, below any served root, the walk stopping
+  there so that a served root marked by hand refuses none of its `sittings/`; where the state
+  config stands and cannot be
+  read, also a file named `board.json` or `inhand.json` and any file beside one. A `$STATE` that
+  lost its marker, recorded in a config that cannot be read, and holding neither file, is not
+  told; and the gates hold the kinds' tools, never the interviewer's shell.
+- **A tool is run by the file itself.** The shell gate admits the coordinator's and the
+  checker's tools by the file in the plugin's `tools/`, never a link to it, and each tool reads
+  its modules from beside the file it is, its links resolved, so that a `hypo/` placed beside a
+  link is never imported.
 - **Nothing reaches the principal but through the speaker.** A helper that seems to need the
   principal is a job held with `wait`, never a helper that asks; and a permission the harness
   asks of the principal on a helper's behalf is a second voice, said as such on the page, in
@@ -151,8 +210,14 @@ What no tool decides. Hold these by reading.
   That the hooks' `tool_response` is the Agent result that names the helper's id is untested in
   a live sitting; where it is not, and a launch stands open beside the reader's, no record is
   written, the question is not put, and a new `lead` job is added under a new id once the open
-  launch's job is failed. One text is read once only as far as the board holds its jobs: a
-  reading made by any other road leaves nothing to count. A reading is of the notebook as it
+  launch's job is failed. One text is read once only as far as the board and the line's records
+  hold its readings: a reading made by any other road leaves nothing to count. A reading whose
+  job a restored board lost and whose record was never written is counted by the mark
+  `tools/lead.py job` leaves beside the question, where the restore came at or after the mark
+  was written, as `$STATE/RESTORED`, which every `persist.py restore state` writes and nothing
+  removes, or the board's record of its reconcile shows; a mark removed by hand, or a restore
+  neither shows (`$STATE` brought back by any road but `persist.py restore`, a served root's own
+  backup among them), leaves it uncounted. A reading is of the notebook as it
   stood when it was made, and one carried over keeps its time and its job: nothing limits how
   old a reading may be against a notebook that has grown since. A refused
   record leaves the record that stood; a record that says the question leads is final for its

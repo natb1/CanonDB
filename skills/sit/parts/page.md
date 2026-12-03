@@ -2,8 +2,7 @@ Read this part at the opening, before the first write to the page's store, and b
 
 ## The page
 
-The round is put on a page. Its address is the `page` key of `.principal/notebook.json`, beside
-`board`. It is the plugin's `web/ordo.html`, published once as a private artifact with the `db`
+The round is put on a page. Its address is the `page` key of `.principal/notebook.json`. It is the plugin's `web/ordo.html`, published once as a private artifact with the `db`
 and `user` capabilities and rules under which only its owner reads and writes,
 
 ```

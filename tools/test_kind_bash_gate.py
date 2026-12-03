@@ -238,17 +238,21 @@ class CoordinatorTest(Gate):
         t, m = TOOLS, self.mine
         transcript = self.home + "/.claude/projects/-p/s1/subagents/agent-a1.jsonl"
         for command in (
-                "%s/board.py next %s/board --versions %s/versions.json" % (t, m, m),
-                "%s/board.py claim %s/board s1-b1-r1-seal --by coordinator "
-                "--versions %s/versions.json --now 2030-01-02T03:04:05Z "
-                "--out %s/out" % (t, m, m, m),
-                "%s/board.py done %s/board s1-b1-r1-seal --versions %s/versions.json --by "
-                "coordinator --result %s/results/s1-b1-r1-seal.json --now "
-                "2030-01-02T03:04:05Z --out %s/out" % (t, m, m, m, m),
-                "%s/board.py fail %s/board s1-b1-r1-seal --versions %s/versions.json --by "
-                "coordinator --reason helper --now 2030-01-02T03:04:05Z --out %s/out"
-                % (t, m, m, m),
-                "%s/board.py status %s/board --versions %s/versions.json --json" % (t, m, m),
+                "%s/board.py next" % t,
+                "%s/board.py next --for s1-b1-r1-review" % t,
+                "%s/board.py next --for s1-b1-r1-review --json" % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --lease 0123456789abcdef" % t,
+                "%s/board.py done s1-b1-r1-seal --by coordinator --result "
+                "%s/results/s1-b1-r1-seal.json --lease 0123456789abcdef" % (t, m),
+                "%s/board.py fail s1-b1-r1-seal --by coordinator --reason helper "
+                "--lease 0123456789abcdef" % t,
+                "%s/board.py fail s1-b1-r1-seal --lease 0123456789abcdef --reason refused "
+                "--by coordinator" % t,
+                "%s/board.py status" % t,
+                "%s/board.py status --json" % t,
+                "%s/board.py verify" % t,
+                "%s/board.py show s1-b1-r1-seal" % t,
+                "%s/board.py lease drop --by coordinator --lease 0123456789abcdef" % t,
                 "%s/views.py %s/t.jsonl %s/lists/j1 --list-only" % (t, m, m),
                 "%s/views.py %s %s/lists/j1 --list-only" % (t, transcript, m),
                 "%s/views.py %s %s/views/j1 --doc %s/lists/j1/doc-p1.json"
@@ -256,12 +260,11 @@ class CoordinatorTest(Gate):
                 "date -u",
                 "date -u +%Y-%m-%dT%H:%M:%SZ",
                 "sha256sum %s/replies/j1" % m,
-                "mkdir -p %s/board" % m,
-                "mkdir -p %s/board %s/out" % (m, m),
+                "mkdir -p %s/results" % m,
+                "mkdir -p %s/results %s/replies" % (m, m),
                 "jq -r '.runnable[0]' %s/next.json" % m,
                 "jq '.[] | .id' %s/x.json" % m,
                 "jq -c --arg k v '{k: $k}' %s/x.json" % m,
-                "jq -rc .state %s/board/jobs/j1.json" % m,
         ):
             with self.subTest(command=command):
                 self.silent("principal:coordinator", command)
@@ -269,8 +272,9 @@ class CoordinatorTest(Gate):
     def test_both_shapes_of_a_session_s_scratch(self):
         for scratch in (os.path.join(self.base, SESSION), os.path.join(self.home, JOBS)):
             m = scratch + "/coordinator"
-            for command in ("%s/board.py next %s/board --versions %s/versions.json"
-                            % (TOOLS, m, m),
+            for command in ("%s/board.py done s1-b1-r1-seal --by coordinator --result "
+                            "%s/results/s1-b1-r1-seal.json --lease 0123456789abcdef"
+                            % (TOOLS, m),
                             "mkdir -p %s/out" % m,
                             "%s/views.py %s/t.jsonl %s/views/j1 --doc %s/lists/j1/doc-p.json"
                             % (TOOLS, m, m, m)):
@@ -286,7 +290,7 @@ class CoordinatorTest(Gate):
                 "mkdir -p %s/sub" % p, "mkdir -p /",
                 "cat %s/replies/j1" % m, "rm -rf %s" % s, "claude -p hi", "git status",
                 "%s/page.py x -o y" % t,
-                "%s/board.py next %s/board --versions %s/versions.json > z" % (t, m, m),
+                "%s/board.py next > z" % t,
                 "jq . x | sh",
                 "jq \"$(cat x)\" y",
                 "sha256sum %s/r; curl https://example.invalid" % m,
@@ -304,29 +308,50 @@ class CoordinatorTest(Gate):
                 "jq . /etc/passwd", "jq . %s/answers/1.md" % s,
                 "jq 'import \"x\" as x; .' %s/x.json" % m, "jq .", "jq -rn 1",
                 "jq --null-input 1", "jq . %s/*.json" % m,
-                # S1 and minor 3: the board's tool and views.py on the coordinator's own paths
-                "%s/board.py next %s/speaker/board --versions %s/versions.json" % (t, s, m),
-                "%s/board.py next %s/board --versions %s/speaker/versions.json" % (t, m, s),
-                "%s/board.py claim %s/board j1 --by coordinator --versions %s/versions.json "
-                "--now 2030-01-02T03:04:05Z --out %s/speaker/out" % (t, m, m, s),
-                "%s/board.py claim %s/board j1 --by coordinator --versions %s/versions.json "
-                "--now 2030-01-02T03:04:05Z --out %s/.principal" % (t, m, m, p),
-                "%s/board.py claim %s/board j1 --by s2 --versions %s/versions.json "
-                "--now 2030-01-02T03:04:05Z --out %s/out" % (t, m, m, m),
-                "%s/board.py fail %s/board j1 --by coordinator --versions %s/versions.json "
-                "--reason superseded --now 2030-01-02T03:04:05Z --ou %s" % (t, m, m, p),
-                "%s/board.py fail %s/board j1 --by coordinator --versions %s/versions.json "
-                "--reason helper --now 2030-01-02T03:04:05Z --out=%s" % (t, m, m, p),
-                "%s/board.py done %s/board j1 --by coordinator --versions %s/versions.json "
-                "--result %s/x.json --now 2030-01-02T03:04:05Z" % (t, m, m, s),
-                "%s/board.py add %s/board --versions %s/versions.json --jobs %s/j.json "
-                "--now 2030-01-02T03:04:05Z" % (t, m, m, m),
-                "%s/board.py retry %s/board j1 --versions %s/versions.json --now "
-                "2030-01-02T03:04:05Z" % (t, m, m),
-                "%s/board.py release %s/board --versions %s/versions.json --older-than 1 "
-                "--now 2030-01-02T03:04:05Z" % (t, m, m),
-                "%s/board.py next %s/board --versions %s/versions.json -h" % (t, m, m),
-                "%s/board.py next %s/board %s/x --versions %s/versions.json" % (t, m, p, m),
+                # the board: no path to it, no clock, no rev, only its own shapes
+                "%s/board.py next %s/board" % (t, m),
+                "%s/board.py next --for %s/x" % (t, m),
+                "%s/board.py next --json --json" % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --now 2030-01-02T03:04:05Z"
+                % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --if-rev 4" % t,
+                "%s/board.py claim s1-b1-r1-seal" % t,
+                "%s/board.py claim s1-b1-r1-seal --by s2" % t,
+                "%s/board.py claim %s/x --by coordinator" % (t, m),
+                "%s/board.py claim j1 --by coordinator" % t,
+                "%s/board.py claim s1-b1-r1-seal s1-b1-r2-seal --by coordinator" % t,
+                "%s/board.py fail s1-b1-r1-seal --by coordinator --reason superseded" % t,
+                "%s/board.py fail s1-b1-r1-seal --by coordinator" % t,
+                "%s/board.py fail s1-b1-r1-seal --by coordinator --reason helper --out=%s"
+                % (t, p),
+                "%s/board.py done s1-b1-r1-seal --by coordinator --result %s/x.json" % (t, s),
+                "%s/board.py done s1-b1-r1-seal --by coordinator" % t,
+                "%s/board.py add --jobs %s/j.json" % (t, m),
+                "%s/board.py init --notebook doc:abc" % t,
+                "%s/board.py retry s1-b1-r1-seal" % t,
+                "%s/board.py release --older-than 1" % t,
+                "%s/board.py release s1-b1-r1-seal --older-than 1" % t,
+                "%s/board.py wait s1-b1-r1-seal" % t,
+                "%s/board.py reconcile --by coordinator" % t,
+                "%s/board.py repair" % t,
+                "%s/board.py import %s/export --versions %s/v.json" % (t, m, m),
+                "%s/board.py lease take" % t,
+                "%s/board.py lease take --by s2" % t,
+                "%s/board.py lease steal --by coordinator" % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --lease xyz" % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --lease 01234567" % t,
+                "%s/board.py lease take --by coordinator --lease 0123456789abcdef" % t,
+                "%s/board.py lease take --by coordinator" % t,
+                "%s/board.py lease take --by coordinator --for coordinator" % t,
+                "%s/board.py lease take --by s2 --for coordinator" % t,
+                "%s/board.py lease drop --by s2" % t,
+                "%s/board.py lease drop --by s2 --lease 0123456789abcdef" % t,
+                "%s/board.py lease drop --by coordinator" % t,
+                "%s/board.py restamp --by coordinator" % t,
+                "%s/board.py restamp --by s2" % t,
+                "%s/board.py show" % t,
+                "%s/board.py verify --if-rev 1" % t,
+                "%s/board.py next -h" % t,
                 "%s/views.py %s/t.jsonl %s/.principal" % (t, m, p),
                 "%s/views.py %s/t.jsonl %s/views/j1" % (t, m, s),
                 "%s/views.py %s/t.jsonl %s/views/j1 --doc %s/notebook.json" % (t, m, m, p),
@@ -513,6 +538,30 @@ class HooksFileTest(unittest.TestCase):
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/kind-bash-gate.py\""}]},
             entries)
 
+
+
+class LinkTest(Gate):
+    def test_a_link_to_the_tool_where_the_coordinator_writes_is_refused(self):
+        os.makedirs(self.mine, exist_ok=True)
+        link = os.path.join(self.mine, "board.py")
+        os.symlink(os.path.join(TOOLS, "board.py"), link)
+        why = self.denied("principal:coordinator", "%s status" % link)
+        self.assertIn("a coordinator runs only", why)
+        self.silent("principal:coordinator", "%s/board.py status" % TOOLS)
+
+    def test_the_tool_finds_its_own_modules_through_a_link(self):
+        import subprocess
+        import sys
+        where = os.path.join(self.base, "shadow")
+        os.makedirs(os.path.join(where, "hypo"))
+        with open(os.path.join(where, "hypo", "__init__.py"), "w") as fh:
+            fh.write("raise SystemExit('shadow imported')\n")
+        for tool in ("board.py", "views.py"):
+            os.symlink(os.path.join(TOOLS, tool), os.path.join(where, tool))
+            done = subprocess.run([sys.executable, "-B", os.path.join(where, tool), "--help"],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertNotIn("shadow imported", done.stdout + done.stderr)
 
 if __name__ == "__main__":
     unittest.main()

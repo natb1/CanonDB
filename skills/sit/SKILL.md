@@ -37,8 +37,8 @@ speaker reads again, in this order:
    $SCRATCH/predictions --at <time> > $SCRATCH/speaker/stamp.txt`, and what it printed read
    whole (**The record of predictions**). A sealed file in `$SCRATCH/sealed/` whose answer is
    not yet in `$SCRATCH/answers/` stands: it is not sealed again.
-4. The board, as step 1 of the procedure exports it, with `status`, and the line doc the last
-   `probe` names, whose head holds the questions set and spent.
+4. The board, read with its `status` mode, and the line doc the last `probe` names, whose head
+   holds the questions set and spent.
 
 Where `$SCRATCH` or the line doc cannot be found again, the speaker says so in the action context
 and writes nothing more until the principal answers.
@@ -75,13 +75,14 @@ the plugin and start the sitting again. Helpers are started by the plugin's name
 kind only, the one name the gates always bind; a bare name is bound only as a fallback, where the
 project's copy is the plugin's or the project names a notebook.
 
-Where `.principal/notebook.json` names no `board`, stop, and tell the principal what to do, in
-these words: "The project names no board. Publish the plugin's `web/board.html` once as a
-private artifact, with the db capability and rules that let only its owner read and write, and
-put its address in `.principal/notebook.json` as `board`. Publish `web/ordo.html` once as a
-private artifact, with the db and user capabilities and rules that let only its owner read and
-write, and put its address there as `page`. Then start the sitting again." This session publishes neither. Where it names a `board` and no `page`, the
-sitting runs without one and says so, with the same words for the page alone (**The page**).
+Where `.principal/notebook.json` still names a `board`, its old artifact, it is first exported
+once, taken in by the board tool's `import` mode and the key removed (`board.md`); the principal,
+never this session, deletes the artifact; where a board stands already, the key's removal and
+the deletion alone are put to the principal again. Where the file names no `page`, the sitting
+runs without one and says so, in these words: "The project names no page. Publish the plugin's
+`web/ordo.html` once as a private artifact, with the db and user capabilities and rules that let
+only its owner read and write, and put its address in `.principal/notebook.json` as `page`. Then
+start the sitting again." This session publishes nothing (**The page**).
 
 ## On every turn
 
@@ -95,14 +96,13 @@ the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_
 
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
-sealed texts, rows files and the board's exports are kept in `$SCRATCH` and nowhere else but the
-backup's copy, where one is made, or the served root's own backup, where `$SCRATCH` is served (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
-each party keeps its own export, versions file and batch under `$SCRATCH/<party>/`. The shell
-never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
+sealed texts and rows files are kept in `$SCRATCH` and nowhere else but the backup's copy, where
+one is made, or the served root's own backup, where `$SCRATCH` is served (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
+each party keeps its own files under `$SCRATCH/<party>/`. The shell never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
 never through the shell, and what a tool prints is sent to its file, never retyped. No helper is
 started that is not one of the plugin's kinds for work a kind carries. `$SCRATCH` outlives the
-session, recorded while the sitting is open; `$STATE` (`tools/state.py where`) keeps the work in
-hand, the timed jobs and the backup's time. Where a served root is set, both live under it.
+session, recorded while the sitting is open; `$STATE` (`tools/state.py where`) keeps the board,
+the work in hand, the timed jobs and the backup's time, under a served root where one is set.
 
 **Ground rules** (`ground-rules.md`).
 
@@ -220,9 +220,10 @@ again. Every line `tools/continuity.py check` prints goes on the page.
 writes with `ArtifactData`, never by republishing; a refusal is read and the document read
 again, never forced. `ordo/rule`, `ordo/agenda` and the collection `lines` are the principal's
 private data, never written into this repository, a line doc, the board or anything published.
-The board holds addresses, counts and fingerprints and never words; it is written only by the
-batches `tools/board.py` prints, and exported again before the next mode. One coordinator runs
-at a time, and it is the only helper this session starts for work a kind carries.
+The board, `$STATE/board.json` on the one machine that holds `$STATE`, holds addresses, counts
+and fingerprints, never words, and only `tools/board.py` writes it. One coordinator at a time,
+in the foreground for one awaited job, handed the token of the lease this session takes for it,
+is the only helper started for work a kind carries; the board is read after it, not its report.
 
 ## The parts
 
@@ -240,8 +241,8 @@ skill's text runs:
 | `bells.md` | **The page**, continued: `ordo/rule`, `ordo/ticks-<day>`, `ordo/agenda`, what is read and written at each turn, and the timed jobs | at each turn, before the Rule and the marks are read; when a bell rings; when the principal reports an office item or sets an office aside; before running an item of the session's; at a sync; when the bell check runs or a timed job is made |
 | `open-lines.md` | **The open lines**, **The tool** | at the opening and after a compaction; when an answer comes in; when a line is opened; when the notebook's revision moves; at the first sitting of the Rule's week |
 | `predictions.md` | **The record of predictions** | before every prediction of the speaker's own, that is before each review; when a grade comes back; before a failed prediction's note is written; at a batch point carrying a lesson that recurs; after a compaction |
-| `board.md` | **Which kind runs which job**; the procedure's step 1, the board's export, and step 6, how jobs reach the board | at the opening; before the board is exported or written; before the coordinator is started |
-| `opening.md` | Step 1's read of the notebook, and step 2, the brief; what a session resuming reads, an absent mount, the timed jobs and the page's comments | at the opening, after the board's export; whenever a session resumes a sitting |
+| `board.md` | **Which kind runs which job**; the procedure's step 1, the board read, begun or imported, a restore reconciled, and step 6, how jobs reach the board and the coordinator's drain | at the opening; before the board is written; before the coordinator is started |
+| `opening.md` | Step 1's read of the notebook, and step 2, the brief; what a session resuming reads, an absent mount, the timed jobs and the page's comments | at the opening, after the board is read; whenever a session resumes a sitting |
 | `round.md` | Step 3, the round's ten rules in full, and **Written as the round goes** | at the opening; before putting each next action; when an answer comes in; when the principal overrides or defers; when a bell rings; before writing a note at the round; before briefing a build or merging; when a build's pull request is merged |
 | `batch-point.md` | Step 4, the batch point and its chain, the check of continuity, the backup where one is run, an absent mount, and step 7, closing | at each batch point; before a note's rows file is made at the round; when a link of a chain fails; at the close; before a sitting is handed over to another session |
 | `ai-line.md` | Step 5, the AI's own turns, and **The line in the AI's graph** | before a question for the AI's record is drafted or put; before a clean turn or a `lead`, `turn`, `compare` or `place` job; when a build is first owed; before briefing any build; before a constraint is treated as binding |

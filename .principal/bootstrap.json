@@ -431,8 +431,7 @@
       "files": [
         "tools/board.py",
         "tools/hypo/board.py",
-        "tools/test_board.py",
-        "web/board.html"
+        "tools/test_board.py"
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3209",
       "rounds": 1
@@ -842,7 +841,6 @@
         "tools/test_public.py",
         "tools/test_reader_gate.py",
         "tools/test_sit_skill.py",
-        "web/board.html",
         "hooks/inhand-log.py",
         "tools/hypo/inhand.py",
         "tools/card.py",

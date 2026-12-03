@@ -104,13 +104,15 @@ notebook is not checked here; none is a helper's to do.
 
 Local files. `ArtifactData` writes a read to `<out_dir>/<collection>/<doc
 id>.json` and sends a local JSON file named by `file_path`, at the top or
-in a member of a list. For a kind of this plugin each such path, and an
-export's directory and file under it, is held to the kind's
-own directory below a scratch root, held as `kinds.py` holds a path:
-`coordinator` for the coordinator and `speaker` for the interviewer, where
-the sitting's entry point keeps their exports and batches; every other kind
-is refused any. A collection or a document id that climbs (`..`) or is not
-a string is refused.
+in a member of a list. For the interviewer each such path, and an export's
+directory and file under it, is held to its own directory, `speaker`, below
+a scratch root, held as `kinds.py` holds a path, where the sitting's entry
+point keeps its exports of the page; every other kind of this plugin is
+refused any. A collection or a document id that climbs (`..`) or is not a
+string is refused. The coordinator is refused every `ArtifactData` call,
+whatever it names: the board is a local file it reaches by
+`tools/board.py` alone, and no store of an artifact is its to read or
+write.
 
 The bare recorder's residue, left by decision. Whether the bare name is the
 writer is read from the file named `recorder.md` in the project's
@@ -243,6 +245,8 @@ UNCLEAR = ("this write does not say plainly which document it is for; name the "
 
 FILES = ("this kind's data calls keep their local files under its own directory; "
          "give an out_dir or a file_path there, or none")
+NO_DATA = ("the coordinator makes no data call: the board is a local file, read and "
+           "written by tools/board.py alone")
 
 UNSET = ("the AI's own record has no root yet: until the key ai_root of "
          ".principal/notebook.json names it, the AI's recorder writes nothing but the root")
@@ -459,13 +463,16 @@ def local_paths(tool_input) -> list:
 def held_files(kind: str, tool_input, cwd, env) -> bool:
     """Whether every local path of an `ArtifactData` call is one the kind
     may write: under its own directory below a scratch root for the
-    coordinator and the interviewer, and none for any other kind."""
+    interviewer, and none for any other kind; and no call at all for the
+    coordinator."""
+    if kind == "coordinator":
+        return False
     paths = local_paths(tool_input)
     if not paths:
         return True
-    if kind not in ("coordinator", SPEAKER):
+    if kind != SPEAKER:
         return False
-    own_dir = "speaker" if kind == SPEAKER else "coordinator"
+    own_dir = "speaker"
 
     def may(path):
         where = KINDS_MODULE.held(path, cwd, env)
@@ -815,6 +822,8 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
             cwd = call.get("cwd")
             if tool == "ArtifactData":
                 kind = own_kind(agent, plugin, cwd, env, own)
+                if kind == "coordinator":
+                    return _answer("deny", NO_DATA)
                 if kind and not held_files(kind, call.get("tool_input"), cwd, env):
                     return _answer("deny", FILES)
             notebook = find_notebook(cwd if isinstance(cwd, str) and cwd else None, env)

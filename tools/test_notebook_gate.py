@@ -648,6 +648,11 @@ class Round1cTest(Base):
                 for agent in ("principal:recorder", "recorder", "principal:interviewer",
                               "general-purpose", "principal:coordinator"):
                     with self.subTest(tool=tool, named=named, agent=agent):
+                        if agent == "principal:coordinator" and tool == "ArtifactData":
+                            # refused every data call, whatever it names
+                            self.assertEqual(self.decision(call(
+                                self.root, agent, tool, tool_input=named)), "deny")
+                            continue
                         self.refused(call(self.root, agent, tool, tool_input=named))
                 self.silent(call(self.root, None, tool, tool_input=named))
         for tool in ("Artifact", "ArtifactData", "ArtifactComments", PREFIXES[1] + "export"):
@@ -708,28 +713,38 @@ class Round2Test(Base):
             out_dir=self.root)), "deny")
 
     def test_s1_each_kind_s_own_directory_is_admitted(self):
-        mine = self.scratch + "/coordinator/board"
-        self.silent(self.data("principal:coordinator", action="get", collection="meta",
-                              doc_id="board", out_dir=mine))
-        self.silent(self.data("principal:coordinator", action="batch",
-                              writes=[{"collection": "jobs", "doc_id": "a",
+        mine = self.scratch + "/speaker/board"
+        self.silent(self.data("principal:interviewer", action="get", collection="ordo",
+                              doc_id="current", out_dir=mine))
+        self.silent(self.data("principal:interviewer", action="batch",
+                              writes=[{"collection": "ordo", "doc_id": "a",
                                        "file_path": mine + "/w.json"}]))
-        self.silent(self.data("principal:interviewer", action="list", collection="jobs",
-                              out_dir=self.scratch + "/speaker/board"))
-        # the coordinator, out of its own directory
+        # the interviewer, out of its own directory
         self.assertEqual(self.decision(self.data(
-            "principal:coordinator", action="get", collection="meta", doc_id="board",
-            out_dir=self.scratch + "/speaker/board")), "deny")
+            "principal:interviewer", action="get", collection="ordo", doc_id="current",
+            out_dir=self.scratch + "/coordinator/board")), "deny")
         # a kind that holds no such tool is refused any local file
         self.assertEqual(self.decision(self.data(
             "principal:fetcher", action="get", collection="meta", doc_id="board",
             out_dir=mine)), "deny")
         # with no local file, nothing changes
-        self.silent(self.data("principal:coordinator", action="get", collection="meta",
-                              doc_id="board"))
+        self.silent(self.data("principal:interviewer", action="get", collection="ordo",
+                              doc_id="current"))
         # the main thread keeps what it had
         self.silent(self.data(None, action="get", collection=".principal", doc_id="n",
                               out_dir=self.root))
+
+    def test_the_coordinator_makes_no_data_call(self):
+        mine = self.scratch + "/coordinator/board"
+        for fields in ({"action": "get", "collection": "meta", "doc_id": "board",
+                        "out_dir": mine},
+                       {"action": "batch", "writes": [{"collection": "jobs", "doc_id": "a",
+                                                       "file_path": mine + "/w.json"}]},
+                       {"action": "get", "collection": "meta", "doc_id": "board"},
+                       {"action": "list", "collection": "jobs"}):
+            with self.subTest(fields=fields):
+                got = self.data("principal:coordinator", **fields)
+                self.assertEqual(self.reason(got), self.gate.NO_DATA)
 
     def test_note_2_a_delete_by_a_ref_to_a_part(self):
         for agent in ("principal:recorder", "recorder", "general-purpose"):
@@ -761,7 +776,7 @@ class Round3Test(Base):
         return call(self.root, agent, "ArtifactData", tool_input=tool_input)
 
     def test_s1_only_writes_is_read_as_a_list(self):
-        for agent in ("principal:interviewer", "principal:coordinator"):
+        for agent in ("principal:interviewer",):
             for old, new in (("[ ] todo", "y"), ("x", "[draft] words"),
                              ("a", json.dumps([{"file_path": "/etc/passwd"}]))):
                 with self.subTest(agent=agent, old=old, new=new):
@@ -770,18 +785,18 @@ class Round3Test(Base):
                                           new_str=new))
 
     def test_note_1_writes_that_is_no_list_of_objects_is_unclear(self):
-        mine = self.scratch + "/coordinator/board"
+        mine = self.scratch + "/speaker/board"
         bad = {"collection": "jobs", "doc_id": "a", "file_path": "/etc/passwd"}
         for writes in (bad, json.dumps(bad), [json.dumps(bad)], [[bad]], "\ufeff[]",
                        "not json", 3):
             with self.subTest(writes=writes):
-                self.unclear(self.data("principal:coordinator", action="batch",
+                self.unclear(self.data("principal:interviewer", action="batch",
                                        writes=writes))
         # writes as the JSON text of a list of objects is read as that list
-        self.silent(self.data("principal:coordinator", action="batch", writes=json.dumps(
+        self.silent(self.data("principal:interviewer", action="batch", writes=json.dumps(
             [{"collection": "jobs", "doc_id": "a", "file_path": mine + "/w.json"}])))
         self.assertEqual(self.decision(self.data(
-            "principal:coordinator", action="batch", writes=json.dumps([bad]))), "deny")
+            "principal:interviewer", action="batch", writes=json.dumps([bad]))), "deny")
 
     def test_note_3_the_coordinator_s_directory_under_the_speaker_s_is_not_its_own(self):
         os.makedirs(self.scratch + "/speaker/coordinator/board")

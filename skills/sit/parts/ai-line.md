@@ -2,12 +2,10 @@ Read this part before a question for the AI's own record is drafted or put, befo
 
 **5 — The AI's own turns.** A question for the AI's own record is a `turn` job, its `line` the
 question's directory (**The line in the AI's graph**). One drafted on the user's side is held at
-once with `wait`, `tools/board.py wait $SCRATCH/speaker/board <id> --versions
-$SCRATCH/speaker/versions.json --now <time> --out $SCRATCH/speaker/out`, until the principal
+once with `wait`, `tools/board.py wait <id>`, until the principal
 approves it on the page, shown word for word as its own action (**The line in the AI's
-graph**, rule 3); then it is queued again with `resume`, `tools/board.py resume
-$SCRATCH/speaker/board <id> --versions $SCRATCH/speaker/versions.json --now <time> --out
-$SCRATCH/speaker/out`. One a drawer turn raised needs no approval and is queued as it is added.
+graph**, rule 3); then it is queued again with `resume`, `tools/board.py resume <id>`. One a
+drawer turn raised needs no approval and is queued as it is added.
 The speaker claims a `turn` job under the sitting's id and runs it itself with
 `tools/clean_turn.py`, starting no helper for it, and marks it done with its manifest as the
 `reply`. No other session puts a question to the AI's record.
@@ -149,23 +147,29 @@ or its question, and a question or an answer holding `<<<` or `>>>`, which no te
    principal, it is read for whether it leads the answerer, in a `lead` job (**Which kind runs
    which job**) whose inputs are `notebook`, `question`, the path of `question.md`, and
    `question_fingerprint`, its SHA-256 as it stands: `tools/lead.py job --question
-   $SCRATCH/lines/<line>/<n>/question.md --id <job id> --notebook <the notebook's address>
-   --board $SCRATCH/speaker/board --versions $SCRATCH/speaker/versions.json >
-   $SCRATCH/speaker/jobs.json`, over a fresh export, prints the jobs file the board's `add`
-   takes (**How jobs reach the board**), and refuses a text already read, since one text is read
-   once: by its record, by a record set aside that says it leads, or by a `lead` job of it the
-   board holds, whatever was recorded of it (one done with a reply that says `does not lead`
+   $SCRATCH/lines/<line>/<n>/question.md --id <job id> --notebook <the notebook's address> >
+   $SCRATCH/speaker/jobs.json`, which reads the board where it stands, prints the jobs file the
+   board's `add` takes (**How jobs reach the board**), and refuses a text already read, since
+   one text is read once: by its record, by a record set aside that says it leads, or by a
+   `lead` job of it the board holds, whatever was recorded of it (one done with a reply that says `does not lead`
    does not bar, nor one that failed before the coordinator wrote its reply; one that failed
-   after does, by what the reply says). The coordinator hands the path and the
+   after does, by what the reply says). It also leaves a mark beside the question,
+   `lead-pending.json`, the text's SHA-256, the job's id and the time it was sent, so that a
+   reading whose job a board restored from an older copy lost still bars the text: such a mark
+   bars, and counts as a draft not known clear, only where a restore of `$STATE` happened at or
+   after it was sent, as `$STATE/RESTORED` or the board's record of its reconcile shows; one
+   whose job never reached the board read nothing, and is dropped at the next `job`. While the
+   board carries a restore's mark, `lead.py job` refuses and writes nothing, no jobs file and no
+   mark, until the board is reconciled; where `lead-pending.json` cannot be read, it refuses
+   and writes nothing, and the speaker puts the file to the principal. The coordinator hands the path and the
    notebook's address to a `question-reader`, which holds that file and the notebook and
    nothing else and judges by meaning whether the question hands over an answer, a design or a
    position of the user's record, so that the reply would echo that record instead of being the
    AI's own. Stating a problem and the ends to be served is not leading; sharing words with the
    record is not leading. It hands back a verdict, `leads` or `does not lead`, and one reason
    that neither quotes nor paraphrases the notebook, and proposes no rewording. Once the job is
-   done and the board exported again, `tools/lead.py record --question
-   $SCRATCH/lines/<line>/<n>/question.md --board $SCRATCH/speaker/board --versions
-   $SCRATCH/speaker/versions.json --job <job id> -o $SCRATCH/lines/<line>/<n>/lead.json` writes
+   done, `tools/lead.py record --question $SCRATCH/lines/<line>/<n>/question.md --job <job id>
+   -o $SCRATCH/lines/<line>/<n>/lead.json` writes
    the record of the reading, which the clean turn demands; a refusal leaves whatever record
    stood there as it stood. Where the hooks attest no run of the reader for the job, or the job
    failed, the job is never retried under its id: a new `lead` job, under a new id, is added for

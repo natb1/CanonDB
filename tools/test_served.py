@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from hypo import state
 from test_notebook_gate import OTHER, SITE, call, load_gate, project
@@ -191,9 +192,9 @@ class AbsentMountTest(Base):
         said = self.tool("inhand.py", "add", under, "a fetch", "--session", "s1",
                          code=1).stderr
         self.assertIn("is not mounted", said)
-        said = self.tool("board.py", "status", os.path.join(root, "sittings", SID, "speaker",
-                                                             "board"),
-                         "--versions=" + os.path.join(root, "x.json"), code=1).stderr
+        said = self.tool("board.py", "done", "s1-b1-r1-seal", "--by", "s2",
+                         "--result=" + os.path.join(root, "sittings", SID, "r.json"),
+                         code=1).stderr
         self.assertIn("REFUSED:", said)
         self.assertIn("REFUSED:", self.tool("lines.py", "--help", code=1,
                                             cwd=self._made(root)).stderr)
@@ -408,6 +409,61 @@ class MoveTest(Base):
         self.assertEqual(os.listdir(os.path.join(self.served, "sittings")), [SID])
 
 
+    def test_it_refuses_while_the_board_holds_a_job_not_finished(self):
+        self.serve()
+        before = self.recorded()
+        self.tool("board.py", "init", "--notebook", "doc:abc")
+        jobs = self.write(os.path.join(self.tmp, "jobs.json"), [
+            {"id": "s1-b1-1-fetch", "sitting": "s1", "batch": "b1", "row": "1",
+             "kind": "fetch", "tier": "small"}])
+        self.tool("board.py", "add", "--jobs", jobs)
+        said = self.tool("state.py", "move", code=1).stderr
+        self.assertIn("queued, claimed or waiting: s1-b1-1-fetch", said)
+        self.assertEqual(self.recorded(), before)
+        self.assertTrue(os.path.isdir(self.home))
+        self.tool("board.py", "fail", "s1-b1-1-fetch", "--by", "s1", "--reason", "superseded")
+        self.assertIn("state: moved", self.tool("state.py", "move").stdout)
+        self.assertEqual(self.tool("board.py", "status").returncode, 0)
+
+
+class MoveStateOnlyTest(MoveTest):
+    def test_moving_state_alone_is_barred_by_a_lease_or_a_claim_not_a_queued_job(self):
+        self.tool("state.py", "close")
+        self.serve()
+        self.tool("board.py", "init", "--notebook", "doc:abc")
+        jobs = self.write(os.path.join(self.tmp, "jobs.json"), [
+            {"id": "s1-b1-%d-fetch" % n, "sitting": "s1", "batch": "b1", "row": str(n),
+             "kind": "fetch", "tier": "small"} for n in (1, 2)])
+        self.tool("board.py", "add", "--jobs", jobs)
+        self.tool("board.py", "claim", "s1-b1-1-fetch", "--by", "s1")
+        said = self.tool("state.py", "move", code=1).stderr
+        self.assertIn("claimed: s1-b1-1-fetch", said)
+        self.assertIn("while $STATE is copied", said)
+        self.assertNotIn("$SCRATCH a move leaves", said)
+        self.tool("board.py", "fail", "s1-b1-1-fetch", "--by", "s1", "--reason", "error")
+        token = self.tool("board.py", "lease", "take", "--by", "s1", "--for",
+                          "coordinator").stdout.split()[-1]
+        self.assertIn("lease stands", self.tool("state.py", "move", code=1).stderr)
+        self.tool("board.py", "lease", "drop", "--by", "coordinator", "--lease", token)
+        # a job queued stays queued, and $STATE moves with it
+        self.assertIn("state: moved", self.tool("state.py", "move").stdout)
+        self.assertIn("queued 1", self.tool("board.py", "status").stdout)
+
+
+class NetworkTest(Base):
+    def test_serve_refuses_a_network_filesystem(self):
+        with mock.patch.object(state, "_mount_rows", lambda: [("/", "ext4"),
+                                                               (self.tmp, "nfs4")]):
+            with self.assertRaisesRegex(state.Refused, "network filesystem \\(nfs4\\)"):
+                state.serve(self.served, None, self.env, self.project)
+        self.assertFalse(os.path.exists(self.served))
+        with mock.patch.object(state, "_mount_rows", lambda: [("/", "ext4")]):
+            self.assertIsNone(state.on_network(self.tmp))
+        with mock.patch.object(state, "_mount_rows", lambda: [("/", "ext4"),
+                                                               (self.tmp, "smbfs")]):
+            self.assertEqual(state.on_network(os.path.join(self.tmp, "x")), "smbfs")
+
+
 def _private_config(home, data):
     path = os.path.join(home, ".claude", "principal", "state.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -465,7 +521,8 @@ class GateServedTest(unittest.TestCase):
 
     def board(self, base):
         m = base + "/coordinator"
-        return "%s/board.py next %s/board --versions %s/versions.json" % (TOOLS, m, m)
+        return ("%s/board.py done s1-b1-r1-seal --by coordinator --result %s/results/x.json "
+                "--lease 0123456789abcdef" % (TOOLS, m))
 
     def test_unset_none_of_it_is_recognised(self):
         self.assertEqual(self.write_gate(self.scratch + "/coordinator/x"), "deny")
@@ -496,12 +553,12 @@ class GateServedTest(unittest.TestCase):
         tmp = project({"artifact": SITE + "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
                        "project": "x"})
         self.addCleanup(tmp.cleanup)
-        mine = self.scratch + "/coordinator/board"
+        mine = self.scratch + "/speaker/page"
 
         def decide(env):
-            got = gate.decide(call(tmp.name, "principal:coordinator", "ArtifactData",
+            got = gate.decide(call(tmp.name, "principal:interviewer", "ArtifactData",
                                    tool_input={"url": SITE + OTHER, "action": "get",
-                                               "collection": "meta", "doc_id": "board",
+                                               "collection": "ordo", "doc_id": "current",
                                                "out_dir": mine}),
                               env=env, plugin="principal")
             return got.get("hookSpecificOutput", {}).get("permissionDecision", "none")

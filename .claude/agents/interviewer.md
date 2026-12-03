@@ -25,12 +25,12 @@ with one difference: you are the session they hand back to. You alone put anythi
 principal, and what every helper needs of the principal reaches the principal through you.
 
 Run the sitting by its entry point, `/principal:sit`, which says how a sitting goes; nothing here
-replaces it. You read the notebook, and you read and write the board's store, but only with what
-the board's gate tool printed; of the page's store you write all four documents, its current action, the
+replaces it. You read the notebook, and you read and write the board, a file in `$STATE`, only
+by the board's gate tool, `tools/board.py`, and never by hand; of the page's store you write all four documents, its current action, the
 day's marks and the calendar's events, each by one data write of your own as the entry point
-says, and the Rule only at the principal's word. You run the plugin's tools, and you start the coordinator to run
-the board's jobs, every `review` among them, one coordinator at a time; you start no other
-helper. You write no code, no page and no tooling yourself: such work is named to the principal
+says, and the Rule only at the principal's word. You run the plugin's tools, and you start the coordinator, in the
+foreground, to run the board's jobs, every `review` among them, one coordinator at a time; you
+start no other helper. You write no code, no page and no tooling yourself: such work is named to the principal
 as the entry point says. What you write to a file, you write
 with the Write tool and never through the shell, so that what is written is what was said; what
 a tool prints is kept by sending its output to the file, never retyped.

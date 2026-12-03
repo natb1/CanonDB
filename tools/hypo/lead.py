@@ -16,10 +16,10 @@ address, the question's path and its SHA-256. The coordinator starts the
 reader as ``principal:question-reader`` with the job's id as the launch's
 description, writes its reply whole to ``$SCRATCH/coordinator/replies/<job
 id>``, and marks the job done with the reply's address and fingerprint.
-``record`` takes the board's export, the question's file and the record the
-plugin's hooks keep of the session's helpers (``hypo/inhand.py``,
-``launches.json``), and writes the record ``clean_turn.py answer --lead``
-demands only where:
+``record`` takes the board (`$STATE/board.json`, read as ``hypo.board.load``
+reads it), the question's file and the record the plugin's hooks keep of
+the session's helpers (``hypo/inhand.py``, ``launches.json``), and writes the
+record ``clean_turn.py answer --lead`` demands only where:
 
 - the job is on the board, of the kind ``lead``, ``done`` by the
   ``coordinator``, its ``question`` input this file, and its
@@ -32,14 +32,26 @@ demands only where:
   the job's id while the job stood on the board, and the start and end of
   the helper it ran, no earlier than the launch and no later than the job's
   mark of done (``launch`` says which helper that is);
-- the clock reads no earlier than the job's mark of done;
+- the clock reads no earlier than the job's mark of done (the board's times
+  and the hooks' are both read from this machine's one clock, so the two
+  compare);
 - and the text may be read (``may_read``): it was not read already, by a
-  record beside it, by a record set aside on the line, or by another
+  record beside it, by a record set aside on the line, by a reading sent
+  for it (``lead-pending.json``, which ``lead.py job`` writes beside the
+  question, each entry with its time) whose job the board no longer holds
+  and that a restore of the board made at or after it lost (a job that
+  never reached the board read nothing, and its entry is dropped at the
+  next ``job``), or by another
   ``lead`` job the board holds of it (one done and clear does not bar, nor
   one that failed with no reply written; one that failed after its reply
   was written bars by that reply); its number holds no record that says it leads; and fewer than
   ``DRAFTS`` other texts of its number were read as leading or are not known
   clear, counted from the records set aside and from the board.
+
+A board rolled back, restored from a copy made before a reading, no longer
+holds that reading's job; the records the line keeps, beside the question and
+set aside, still hold it, and ``may_read`` reads them first, so a text whose
+reading was recorded is never read again whatever the board says.
 
 ``job`` refuses by the same rule before a job is added. The record holds the
 question's SHA-256, the verdict, the time from the clock, the job's id, the
@@ -91,6 +103,9 @@ REASON = 300
 COORDINATOR = "coordinator"
 #: the record's name in a question's directory
 LEAD = "lead.json"
+#: the readings sent for a question's texts, beside it: each text's SHA-256
+#: and the job's id, written by ``lead.py job`` as it prints the jobs file
+PENDING = "lead-pending.json"
 
 
 class Refused(ValueError):
@@ -407,8 +422,85 @@ def carried(question: str, qsha: str) -> Optional[str]:
     return found
 
 
+def pending(question: str) -> List[dict]:
+    """The readings sent for this question's texts, as ``lead.py job``
+    recorded them beside it, each ``{sha256, job, at}``. Refused where the
+    file stands and cannot be read as a list: what it held cannot be told,
+    nothing is read and nothing written over it, and it is put to the
+    principal."""
+    path = os.path.join(os.path.dirname(os.path.abspath(question)), PENDING)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        raise Refused("%s cannot be read (%s): the readings sent for this question cannot be "
+                      "told; it is put to the principal, and nothing is read until it is "
+                      "mended" % (path, exc))
+    if not isinstance(got, list):
+        raise Refused("%s is not a list: the readings sent for this question cannot be told; "
+                      "it is put to the principal, and nothing is read until it is mended"
+                      % path)
+    return [e for e in got if isinstance(e, dict)]
+
+
+def _restored(export: Optional[board.Board], restored_at: Optional[str]) -> Optional[str]:
+    """The latest time a restore of the board is known to have happened:
+    ``restored_at``, which the tool reads from the restore's mark and from
+    the `RESTORED` file every `persist.py restore state` writes into
+    `$STATE` and nothing removes, or the board's record of its reconcile;
+    None where none is known."""
+    times = [restored_at]
+    if export is not None and export.meta:
+        times.append((export.meta.get("reconciled") or {}).get("at"))
+    known = [t for t in times if board.is_time(t)]
+    return max(known, key=board.parse_time) if known else None
+
+
+def _lost(entry: dict, export: Optional[board.Board], since: Optional[str]) -> bool:
+    """Whether a reading sent, whose job the board does not hold, was lost
+    with a restore: one made at or after the entry was written. An entry
+    with no time, or that cannot be read, counts as lost where any restore
+    is known."""
+    if since is None:
+        return False
+    at = entry.get("at")
+    if not board.is_time(at):
+        return True
+    return board.parse_time(since) >= board.parse_time(at)
+
+
+def mark_pending(question: str, qsha: str, jid: str, at: str,
+                 export: Optional[board.Board] = None,
+                 restored_at: Optional[str] = None) -> None:
+    """Record beside the question that its text was sent to a reading in
+    ``jid`` at ``at``, so that a board restored from a copy that lost the
+    job still bars a second reading of it. Entries whose job never reached
+    the board, and those whose job stands done or failed with its record
+    written, are taken off first, so that the file does not grow for ever."""
+    path = os.path.join(os.path.dirname(os.path.abspath(question)), PENDING)
+    since = _restored(export, restored_at)
+    here = _load(os.path.join(os.path.dirname(os.path.abspath(question)), LEAD)) or {}
+    jobs = export.jobs if export is not None else {}
+    kept = []
+    for e in pending(question):
+        if not e.get("sha256"):
+            continue
+        j = jobs.get(e.get("job"))
+        if j is None:
+            if _lost(e, export, since):
+                kept.append(e)
+            continue
+        if j.get("state") in (board.DONE, board.FAILED) and here.get("job") == e.get("job"):
+            continue
+        kept.append(e)
+    kept.append({"sha256": qsha, "job": jid, "at": at})
+    write(path, kept)
+
+
 def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
-             but: Optional[str] = None) -> None:
+             but: Optional[str] = None, restored_at: Optional[str] = None) -> None:
     """Refuse a reading of a text already read, by its record, by a record
     set aside or by a job the board holds; of a question whose record says
     it leads; and of a question drafted the most times allowed, the drafts
@@ -431,6 +523,20 @@ def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
     if barring:
         raise Refused("this text is on the board already, in the lead job(s) %s: one reading "
                       "for one text" % ", ".join(barring))
+    held_jobs = export.jobs if export is not None else {}
+    since = _restored(export, restored_at)
+    for entry in pending(question):
+        if entry.get("job") is not None and (entry["job"] == but or entry["job"] in held_jobs):
+            continue
+        if not _lost(entry, export, since):
+            # sent and never added to the board: no reading was made
+            continue
+        # a reading sent whose job the board no longer holds: a board restored
+        # from a copy older than the job, which cannot say what it read
+        if entry.get("sha256") in (qsha, None):
+            raise Refused("this text was sent to a reading, job %s, which the board no longer "
+                          "holds: one reading for one text; draft it again" % entry.get("job"))
+        drafts.add(entry["sha256"])
     drafts |= {r.get("sha256") for r in held if r.get("verdict") != CLEAR}
     drafts.discard(qsha)
     if len(drafts) >= DRAFTS:
@@ -439,12 +545,21 @@ def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
                       "without leading" % (DRAFTS, n))
 
 
+def _sound(export: Optional[board.Board]) -> None:
+    """Refuse a board that was not read, that does not verify, or that does
+    not stand."""
+    if export is None:
+        raise Refused("the board is not sound: no board was read")
+    if export.problems:
+        raise Refused("the board is not sound: %s" % "; ".join(export.problems))
+    if export.meta is None:
+        raise Refused("the board is not sound: no board stands (board.py init)")
+
+
 def job(question: str, jid: str, notebook: str,
-        export: Optional[board.Board] = None) -> List[dict]:
+        export: Optional[board.Board] = None, restored_at: Optional[str] = None) -> List[dict]:
     """The jobs file of one ``lead`` job reading ``question`` as it stands."""
-    if export is None or export.problems:
-        raise Refused("the board's export is not sound: %s"
-                      % ("no board was read" if export is None else "; ".join(export.problems)))
+    _sound(export)
     if jid in export.jobs:
         raise Refused("the board holds a job %s already" % jid)
     found = board.JOB_ID.fullmatch(jid or "")
@@ -453,7 +568,7 @@ def job(question: str, jid: str, notebook: str,
     if not board.is_address(notebook):
         raise Refused("the notebook's address is not an address")
     qsha = sha256(_read(question, "the question"))
-    may_read(question, qsha, export)
+    may_read(question, qsha, export, restored_at=restored_at)
     sitting, batch, row, kind = found.groups()
     return [{"id": jid, "sitting": sitting, "batch": batch, "row": row, "kind": kind,
              "tier": "full", "waits_on": [],
@@ -508,11 +623,8 @@ def aside(line_dir: str, n: str) -> Dict[str, object]:
 def record(question: str, export: Optional[board.Board], job_id: str, launches: List[dict],
            plugin: str, clock: str) -> Dict[str, object]:
     """The record of one reading of ``question``, checked against the
-    board's export and the hooks' launches; Refused where any check fails."""
-    if export is None:
-        raise Refused("no board was read")
-    if export.problems:
-        raise Refused("the board's export is not sound: %s" % "; ".join(export.problems))
+    board and the hooks' launches; Refused where any check fails."""
+    _sound(export)
     job = export.jobs.get(job_id)
     if job is None:
         raise Refused("the board holds no job %s" % job_id)

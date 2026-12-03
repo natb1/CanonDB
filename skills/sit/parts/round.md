@@ -184,7 +184,7 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
    the Rule's day has turned. A measured value the principal reports with an item is kept as
    a plain field in the day's marks document beside the marks.
 8. **Every time the speaker stamps is read from the clock, never typed**: `date -u
-   +%Y-%m-%dT%H:%M:%SZ` for the board's `--now`, the page's `updated`, `next.put_at` and `next.resolved_at`, the time in a mark,
+   +%Y-%m-%dT%H:%M:%SZ` for the page's `updated`, `next.put_at` and `next.resolved_at`, the time in a mark,
    `office_deferred`'s `since`, `ordo/agenda`'s `fetched`, `context.at` and each `at` of
    `context.log`, and a line's `opened_at` and `touched_at`, as the `--at` of `tools/lines.py`,
    `date -u +s%Y%m%d%H%M` for a sitting's id, and the local `date`, in the zone the page is

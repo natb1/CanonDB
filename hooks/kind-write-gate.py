@@ -30,6 +30,14 @@ never an allow: the harness's permissions still apply to it.
   the recorder writes the notebook is held by its definition and the
   sitting's entry point alone. What it writes elsewhere in the project is
   its definition's to keep.
+- The interviewer and the coordinator are refused, besides, every write at
+  or under a place of `$STATE` (`kinds.state_places`): the config home's
+  `principal/`, which holds the state config and the default `$STATE`s, a
+  served root's `state/`, and every `$STATE` the state config records.
+  `$STATE` is written by the plugin's tools alone, the board by
+  `tools/board.py` under its lock. This holds these tools only: the
+  interviewer's shell is not confined, and a turn that is no kind of this
+  plugin, the open way's speaker among them, is given no opinion here.
 - Every other kind of this plugin is refused every call the gate fires on:
   none of them is granted a writing tool, and this is the second line.
 
@@ -70,7 +78,8 @@ def _sibling(name: str, file: str):
 #: what the gates take from `kinds.py`; a file without them is no rule
 SHARED = ("kind_of", "named_any", "spelled", "plugin_name", "places", "defined_here",
           "consumer", "held", "resolved", "within", "within_folded", "claude_home",
-          "in_jobs_tmp", "project_roots", "plugin_roots", "under", "below_scratch")
+          "in_jobs_tmp", "project_roots", "plugin_roots", "under", "below_scratch",
+          "in_state")
 
 try:
     KINDS = _sibling("principal_kinds", "kinds.py")
@@ -91,9 +100,9 @@ WRITERS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 SAYS = {
     COORDINATOR: "a coordinator writes only under its own coordinator directory in the "
-                 "sitting's scratch",
+                 "sitting's scratch, and nothing of $STATE",
     SPEAKER: "the interviewer writes no file in the project's .principal or .claude, the "
-             "plugin's root or ~/.claude, and only by an absolute path",
+             "plugin's root, ~/.claude or $STATE, and only by an absolute path",
 }
 NOTHING = "this kind writes no file; its work is done with the tools it was given"
 DOWN = ("the served root's required mount is not mounted, or the root does not stand: nothing "
@@ -174,7 +183,8 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
         path = tool_input.get("notebook_path" if tool == "NotebookEdit" else "file_path")
     may = coordinator_may if kind == COORDINATOR else speaker_may
     try:
-        if isinstance(tool, str) and isinstance(path, str) and may(path, cwd, env):
+        if isinstance(tool, str) and isinstance(path, str) and may(path, cwd, env) \
+                and not KINDS.in_state(path, env):
             return {}
     except (TypeError, ValueError, OSError):
         pass

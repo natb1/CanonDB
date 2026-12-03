@@ -49,9 +49,8 @@ and `status` names them. The speaker reads the failed job's reply, the file
 removes the cause where it is the sitting's to remove: a `fetch` or a `check` that failed on
 something passing is run again as it stands; a `record` whose rows no longer hold is not: the
 jobs after it are failed `superseded`, and new rows are drawn for a new chain. Once the cause is removed,
-the board is exported again as step 1 does, and the failed job is queued again with `tools/board.py retry $SCRATCH/speaker/board <id> --versions
-$SCRATCH/speaker/versions.json --now <time> --out $SCRATCH/speaker/out`, sent as any batch, and
-the coordinator started again; `retry` refuses a job at the board's limit of attempts, and the
+the failed job is queued again with `tools/board.py retry <id>`, and
+the coordinator started again for the job awaited; `retry` refuses a job at the board's limit of attempts, and the
 jobs after that one are then failed `superseded` and what the chain was for carried as an open
 note of kind `work`.
 
@@ -82,10 +81,10 @@ and the backup is run again; where it is not, the source is moved aside and rest
 `.<name>.restoring` beside a directory that stands is removed by hand once the directory is read
 as whole.
 Then `ordo/current` and `ordo/session` are read with a `get`, `out_dir` set to `$SCRATCH/speaker`,
-the open lines and the board exported again, and the check of continuity run over them:
+the open lines exported again, and the check of continuity run over them and the board:
 `tools/continuity.py check --state $STATE --session-record $SCRATCH/speaker/ordo/session.json
---current $SCRATCH/speaker/ordo/current.json --lines $SCRATCH/speaker/lines --board
-$SCRATCH/speaker/board --scratch $SCRATCH > $SCRATCH/speaker/continuity.txt`, the session's id
+--current $SCRATCH/speaker/ordo/current.json --lines $SCRATCH/speaker/lines --scratch $SCRATCH >
+$SCRATCH/speaker/continuity.txt`, the session's id
 taken from its environment, with `--office-carried` added where an office the resolved action
 carried is unresolved (`page.md`), and `--repo <a main checkout> --fetch` added once for each
 repository a line of this sitting built in, where its main checkout stands on this machine. It
@@ -94,6 +93,7 @@ unreadable; `$STATE` or `$SCRATCH` lost, or made again without its marker; the w
 its export differing, the newer named; a worktree or
 a local branch whose pull request is merged, and a main checkout with no upstream, behind it, on
 another branch or holding changes; a sealed prediction with no grade and no answer after a day;
+a board restored from a copy and not reconciled;
 an open line whose `pr` is merged; the timed jobs held by another session, or one made more than
 five days before, by another session, or not recorded; where no served root is set, the last
 backup missing or more than a day old; where one is set, its required mount absent, the root no
@@ -140,7 +140,7 @@ the sitting; a job still `claimed` is first let end or, once its claimant is rea
 back by `release` (step 1) and failed the same way; what it was for, if still owed, goes in an
 open note of kind `work`. Then the sealed texts whose grade is recorded are removed, the notebook
 read again for the purpose (`fetch`, as at the opening) to `$SCRATCH/graph.json`: `tools/continuity.py
-prune --scratch $SCRATCH --board $SCRATCH/speaker/board --graph $SCRATCH/graph.json --sitting
+prune --scratch $SCRATCH --state $STATE --graph $SCRATCH/graph.json --sitting
 <this sitting's id> > $SCRATCH/speaker/prune.txt`, which removes each one, the speaker's own and
 each clean reader's sealed reply, whose grade is recorded: an agreeing one once its grade is done,
 a failed one only once its note stands on the notebook, never on a note still waiting in

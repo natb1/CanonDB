@@ -140,6 +140,88 @@ class InterviewerTest(Gate):
         self.denied("principal:interviewer", path, cwd=elsewhere, env=env)
 
 
+class StateTest(Gate):
+    """`$STATE` is written by the plugin's tools alone: the interviewer and
+    the coordinator are refused a write at or under it, where it stands by
+    default, under a served root, and wherever the state config records it."""
+
+    def config(self, data, base=None):
+        base = base or os.path.join(self.home, ".claude")
+        path = os.path.join(base, "principal", "state.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        return base
+
+    def test_the_default_place_under_another_config_home(self):
+        conf = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, conf, ignore_errors=True)
+        env = dict(self.env, CLAUDE_CONFIG_DIR=conf)
+        path = os.path.join(conf, "principal", "state", "p", "board.json")
+        for agent in ("principal:interviewer", "principal:coordinator"):
+            with self.subTest(agent=agent):
+                self.denied(agent, path, env=env)
+        self.silent(None, path, env=env)
+
+    def test_a_state_recorded_anywhere_and_under_a_served_root(self):
+        served = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, served, ignore_errors=True)
+        recorded = os.path.join(self.scratch, "coordinator", "state")
+        self.config({"projects": {"notebook:x#": recorded,
+                                  "other": os.path.join(served, "kept")},
+                     "sittings": {}, "served_root": served})
+        for agent, path in (
+                ("principal:coordinator", recorded + "/board.json"),
+                ("principal:interviewer", recorded + "/board.json"),
+                ("principal:interviewer", served + "/kept/inhand.json"),
+                ("principal:interviewer", served + "/state/p/board.json"),
+                ("principal:interviewer", served + "/state/p/.board.json.x.tmp")):
+            with self.subTest(agent=agent, path=path):
+                why = self.denied(agent, path)
+                self.assertIn("$STATE", why)
+        # what is not $STATE is as it was
+        self.silent("principal:coordinator", self.scratch + "/coordinator/results/j.json")
+        self.silent("principal:interviewer", served + "/sittings/s1/questions/1.md")
+        self.silent(None, recorded + "/board.json")
+
+
+class StateFailClosedTest(Gate):
+    def test_a_state_carrying_its_marker_is_refused_wherever_it_stands(self):
+        place = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, place, ignore_errors=True)
+        with open(os.path.join(place, ".principal-dir"), "w") as fh:
+            fh.write("state 0123abcd\n")
+        for agent in ("principal:interviewer", "principal:coordinator"):
+            self.denied(agent, place + "/board.json")
+            self.denied(agent, place + "/sub/new.json")
+
+    def test_a_served_root_marked_by_hand_refuses_none_of_its_sittings(self):
+        served = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, served, ignore_errors=True)
+        with open(os.path.join(served, ".principal-dir"), "w") as fh:
+            fh.write("state 0123abcd\n")
+        path = os.path.join(self.home, ".claude", "principal", "state.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump({"projects": {}, "sittings": {}, "served_root": served}, fh)
+        self.silent("principal:interviewer", served + "/sittings/s1/questions/1.md")
+        self.denied("principal:interviewer", served + "/state/p/board.json")
+
+    def test_a_config_that_cannot_be_read_refuses_what_names_state(self):
+        path = os.path.join(self.home, ".claude", "principal", "state.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("{not json")
+        place = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, place, ignore_errors=True)
+        with open(os.path.join(place, "inhand.json"), "w") as fh:
+            fh.write("{}")
+        for path_ in (place + "/board.json", place + "/x.json", "/somewhere/else/board.json"):
+            with self.subTest(path=path_):
+                self.denied("principal:interviewer", path_)
+        self.silent("principal:interviewer", self.scratch + "/questions/1.md")
+
+
 class WhoTest(Gate):
     def test_the_kinds_that_write_no_file(self):
         for kind in NO_WRITE:
