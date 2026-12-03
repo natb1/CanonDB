@@ -423,6 +423,46 @@ def unserve(env) -> str:
     return _change(env, change)
 
 
+def leave(confirm: str, env) -> List[str]:
+    """Leave a served root whose required mount will not return: take the
+    root off the config, with every `$STATE` recorded under it and every
+    sitting recorded open with its scratch under it, at the principal's
+    word, ``confirm`` naming the root as the config records it. Nothing on
+    disk is read under it or removed. Refused where no root is set, where
+    ``confirm`` is not that root, and where the root is up (`unserve` is
+    the way then). Returns a line for each thing taken off the record."""
+    def change(data):
+        root = data.get("served_root")
+        if root is None:
+            raise Refused("no served root is set")
+        if not isinstance(confirm, str) or os.path.normpath(confirm) != os.path.normpath(root):
+            raise Refused("leave takes --confirm <the served root>, %s, as the config records "
+                          "it" % root)
+        got = {"root": root, "require_mount": data.get("require_mount")}
+        if not served_down(got):
+            raise Refused("the served root %s is up: leave it with tools/state.py unserve"
+                          % root)
+        said = []
+        for key in sorted(data["projects"]):
+            home = data["projects"][key]
+            if in_served(home, got):
+                del data["projects"][key]
+                said.append("off the record: the state directory %s of %s" % (home, key))
+        for key in sorted(data["sittings"]):
+            held = data["sittings"][key]
+            if isinstance(held, dict) and in_served(held.get("scratch"), got):
+                del data["sittings"][key]
+                said.append("off the record: the sitting %s of %s, its scratch %s"
+                            % (held.get("id"), key, held.get("scratch")))
+        data.pop("served_root", None)
+        data.pop("require_mount", None)
+        said.append("off the record: the served root %s%s" % (
+            root, ", requiring the mount %s" % got["require_mount"]
+            if got["require_mount"] else ""))
+        return said
+    return _change(env, change)
+
+
 def record(root: str, directory: str, env) -> str:
     """Record ``directory`` as the project's state directory, and make it
     where it is new; one that stands is taken only where it is private."""
@@ -706,6 +746,44 @@ def _names(root: str, env, what: str) -> Optional[str]:
     return held.get("scratch") if held else None
 
 
+def _not_placed(src: str, target: str) -> Optional[str]:
+    """Why ``src`` is not proved a copy of ``target``, placed by a move:
+    ``target`` does not stand, the two do not carry the same marker, or
+    ``src`` holds an entry that ``target`` lacks or holds otherwise; None
+    where it is proved."""
+    if os.path.islink(target) or not os.path.isdir(target):
+        return "%s, where it was placed, does not stand" % target
+    mine, theirs = identity(src), identity(target)
+    if not mine or mine != theirs:
+        return "%s and %s do not carry the same marker" % (src, target)
+    for here, dirs, files in os.walk(src):
+        for name in dirs + files:
+            full = os.path.join(here, name)
+            rel = os.path.relpath(full, src)
+            other = os.path.join(target, rel)
+            if os.path.islink(full):
+                if not os.path.islink(other) or os.readlink(other) != os.readlink(full):
+                    return "%s holds %s, which %s lacks" % (src, rel, target)
+            elif os.path.isdir(full):
+                if os.path.islink(other) or not os.path.isdir(other):
+                    return "%s holds %s, which %s lacks" % (src, rel, target)
+            elif os.path.islink(other) or not os.path.isfile(other) \
+                    or not filecmp.cmp(full, other, shallow=False):
+                return "%s holds %s, which %s lacks or holds otherwise" % (src, rel, target)
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+    return None
+
+
+def _keep_journal(jpath: str, journal: List[dict]) -> None:
+    """Keep the move's record while an old directory it names stands, and
+    take it off once none does."""
+    left = [e for e in journal if os.path.lexists(e["src"])]
+    if left:
+        atomic.write_json(jpath, left)
+    elif os.path.lexists(jpath):
+        os.remove(jpath)
+
+
 def move_in(root: str, env) -> List[str]:
     """Move the project's recorded `$STATE`, and its open sitting's
     `$SCRATCH`, into the served root, all or nothing, under one lock held
@@ -730,6 +808,10 @@ def move_in(root: str, env) -> List[str]:
     if found:
         raise Refused("the served root %s is not private to this account: %s"
                       % (got["root"], "; ".join(found)))
+    checkout = brief.in_checkout(os.path.realpath(got["root"]))
+    if checkout:
+        raise Refused("the served root %s stands in the checkout %s: nothing private is moved "
+                      "there" % (got["root"], checkout))
     private(os.path.dirname(config_path(env)))
     jpath = journal_path(root, env)
     with atomic.locked(jpath):
@@ -738,14 +820,27 @@ def move_in(root: str, env) -> List[str]:
 
 def _move_locked(root: str, env, got: dict, jpath: str) -> List[str]:
     said = []
-    # a move cut off after its record changed: its old directories go now
+    # a move cut off after its record changed: an old directory it names
+    # goes now, only where it is proved a copy of the one placed
     journal = _read_journal(jpath)
     for e in journal:
-        if _names(root, env, e["what"]) == e["target"] and os.path.lexists(e["src"]) \
-                and not in_served(e["src"], got):
-            shutil.rmtree(e["src"])
-            said.append("%s: removed %s, left by a move cut off after its record changed"
-                        % (e["what"], e["src"]))
+        names = _names(root, env, e["what"])
+        if not os.path.lexists(e["src"]) or in_served(e["src"], got) or names == e["src"]:
+            continue
+        if names not in (e["target"], None):
+            raise Refused("the move's record names %s, moved to %s, and the config now "
+                          "records %s: %s and %s are left as they stand; the principal reads "
+                          "them" % (e["src"], e["target"], names, e["src"], e["target"]))
+        why = _not_placed(e["src"], e["target"])
+        if why:
+            raise Refused("%s, left by a move cut off, is not removed: %s. Both %s and %s are "
+                          "left as they stand; the principal reads them, and once nothing in "
+                          "%s is needed it is moved aside by hand and the move run again"
+                          % (e["src"], why, e["src"], e["target"], e["src"]))
+        shutil.rmtree(e["src"])
+        said.append("%s: removed %s, left by a move cut off after its record changed; %s "
+                    "holds all of it%s" % (e["what"], e["src"], e["target"],
+                                           "" if names else " (its sitting since closed)"))
     moves = []
     home = recorded(root, env)
     if home and not in_served(home, got):
@@ -769,8 +864,7 @@ def _move_locked(root: str, env, got: dict, jpath: str) -> List[str]:
         moves.append(("scratch", open_["scratch"], os.path.join(
             got["root"], SERVED_SITTINGS, open_["id"])))
     if not moves:
-        if os.path.lexists(jpath):
-            os.remove(jpath)
+        _keep_journal(jpath, journal)
         return said or ["nothing to move: $STATE and the open sitting's $SCRATCH, where "
                         "recorded, stand under the served root %s" % got["root"]]
     whole = set()
@@ -785,7 +879,9 @@ def _move_locked(root: str, env, got: dict, jpath: str) -> List[str]:
                       "stands. Where a move was cut off and %s changed since, read both; once "
                       "nothing in %s is needed, it is moved aside by hand and the move run "
                       "again" % (target, src, src, target))
-    atomic.write_json(jpath, [{"what": w, "src": a, "target": b} for w, a, b in moves])
+    journal = [e for e in journal if os.path.lexists(e["src"])] + \
+        [{"what": w, "src": a, "target": b} for w, a, b in moves]
+    atomic.write_json(jpath, journal)
     copies, placed = [], []
     key = project_key(root)
     try:
@@ -836,15 +932,12 @@ def _move_locked(root: str, env, got: dict, jpath: str) -> List[str]:
             if target in placed and _names(root, env, what) != target:
                 shutil.rmtree(target, ignore_errors=True)
         raise
-    left = False
     for what, src, target in moves:
         said.append("%s: moved %s to %s" % (what, src, target))
         try:
             shutil.rmtree(src)
         except OSError as exc:
-            left = True
             said.append("%s: the old %s could not be removed (%s); the next move removes it"
                         % (what, src, exc))
-    if not left:
-        os.remove(jpath)
+    _keep_journal(jpath, journal)
     return said

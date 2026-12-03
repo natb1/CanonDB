@@ -112,7 +112,16 @@ the served root, moved only at the principal's word (`tools/state.py move`, `arr
 Where the served root's required mount is absent, the speaker stops writing state: it writes
 nothing to `$STATE` or `$SCRATCH`, says on the page that the mount is absent and that nothing of
 the state is written until it is mounted, and puts it to the principal as the next action; the
-mount is the principal's to restore, and nothing is written in its place elsewhere. Each
+mount is the principal's to restore, and nothing is written in its place elsewhere. Where the
+principal says the mount will not return, and only at that word, the speaker runs
+`tools/state.py leave --confirm <the served root>`, which takes the root off the record with every
+`$STATE` recorded under it and the sitting open under it, removes nothing on disk, and prints each
+thing it took off; the speaker puts every line on the page. What stood under the root is then
+lost to the sitting: the sitting whose scratch was there is closed by it, its sealed texts and
+questions lost save as the served root's own backup or the backup's copy holds them, and `$STATE`
+is set anew (`tools/state.py set --default`) or brought back from the backup's copy
+(`tools/persist.py restore config` and `restore state`), the work in hand then seeded from the
+session record (`opening.md`). Each
 mended is said in the action context too, and the check run again after. A fault left is carried
 as an open line of kind `work`.
 

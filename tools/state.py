@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""state.py where|set|scratch|open|confirm|close|serve|unserve|move: the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
+"""state.py where|set|scratch|open|confirm|close|serve|unserve|leave|move: the project's durable state directory, `$STATE`, and the open sitting's `$SCRATCH`.
 
     state.py where          print the state directory recorded for this
                             project; refuse where none is, and where the
@@ -56,6 +56,15 @@
                             while the open sitting's scratch is under it,
                             or a $STATE is recorded under a root that is
                             down (serve to another root likewise)
+    state.py leave --confirm ROOT
+                            leave a served root whose required mount will
+                            not return, at the principal's word, ROOT
+                            naming it as the config records it: take it
+                            off the config with every $STATE recorded
+                            under it and every sitting recorded open with
+                            its scratch under it, printing each; nothing
+                            on disk is removed; refused while the root is
+                            up (unserve is the way then)
     state.py move           move this project's recorded $STATE, and the
                             open sitting's $SCRATCH, into the served root,
                             all or nothing: copied to a temporary sibling,
@@ -63,15 +72,18 @@
                             the record changed, then the old removed,
                             under one lock; a move cut off is finished by
                             running it again; refused where the place
-                            there stands and is not a whole copy
+                            there stands and is not a whole copy; an old
+                            directory left by a cut is removed only where
+                            the place recorded holds all of it, under the
+                            same marker; refused in a checkout
 
 The record is kept in `<config home>/principal/state.json`, outside every
 repository, keyed by the project's notebook (`hypo.state.project_key`), so
 that every checkout of one project finds it. A recorded directory that is
 gone is never made again here. Where a served root is set and is down,
 its required mount not mounted or the root not standing, every mode but
-`serve` and `unserve` refuses, reading and writing nothing; `serve` and
-`unserve` run, and each refuses to leave a root that is down while a
+`serve`, `unserve` and `leave` refuses, reading and writing nothing;
+`serve` and `unserve` run, and each refuses to leave a root that is down while a
 `$STATE` is recorded under it, and any root while an open sitting's
 scratch is under it. Where the state config stands and cannot be read,
 every mode refuses before making anything. Exit 1 on a refusal, one `REFUSED:` line.
@@ -125,8 +137,20 @@ def main(argv=None) -> int:
     p.add_argument("dir")
     p.add_argument("--require-mount")
     sub.add_parser("unserve")
+    p = sub.add_parser("leave")
+    p.add_argument("--confirm", required=True)
     sub.add_parser("move")
     args = ap.parse_args(argv)
+    if args.mode == "leave":
+        try:
+            for line in state.leave(args.confirm, os.environ):
+                print(line)
+        except (state.Refused, OSError) as exc:
+            print("REFUSED: %s" % exc, file=sys.stderr)
+            return 1
+        print("nothing on disk was removed; what stood under the root is lost to this "
+              "account until restored")
+        return 0
     if args.mode == "unserve":
         try:
             print("unserved: %s; the state directories recorded under it stay where they are"

@@ -35,7 +35,9 @@ is one, a job's `~/.claude/jobs/<id>/tmp/…` another, and the `sittings/` direc
 root a third, where one is set; the gates recognise no other root. The served root is a location
 of the principal's that is itself backed up, recorded in the state config, outside every
 repository, by `tools/state.py serve <that directory>`, with `--require-mount <the mount point at
-or above it>` where it stands on a mount, and taken off by `tools/state.py unserve`; `serve`
+or above it>` where it stands on a mount, and taken off by `tools/state.py unserve`, which, like
+`serve` to another root, refuses while an open sitting's scratch is under it, or while a `$STATE`
+is recorded under it and it is down; `serve`
 refuses a directory not private to the account, by its owner, its mode or an access list it can
 read, and one in or above a checkout, the project, `~/.claude` or the config home. Where it is
 set, the primary data is served from it and nothing is copied: `$STATE` and the sitting's
@@ -92,8 +94,10 @@ paths under the old `$SCRATCH`: it copies each to a temporary sibling of its pla
 the copy against the original, renames it into place, changes the record, and only then removes
 the old, all under one lock. A move cut off at any point is finished by running it again: a
 place there that stands as a whole copy is taken as placed, and an old directory the record no
-longer names is removed. Where it refuses because a place there stands and is not a whole copy
-of what it moves, the speaker writes nothing to either, says both paths on the page and puts it
+longer names is removed only where the place recorded stands under the same marker and holds
+all of it; otherwise it refuses and names both. It refuses a served root that stands in a
+checkout. Where it refuses because a place there stands and is not a whole copy
+of what it moves, or an old directory is not proved a copy of the one placed, the speaker writes nothing to either, says both paths on the page and puts it
 to the principal, who reads them and moves one aside by hand before the move is run again. After
 a move, the speaker reads `tools/state.py where` and `tools/state.py scratch` again and uses only
 the paths they print: the old ones are gone, and a write there would make the old directory

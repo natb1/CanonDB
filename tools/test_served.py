@@ -533,8 +533,8 @@ class GateServedTest(unittest.TestCase):
         self.assertEqual(self.write_gate(inside + "/sittings/%s/coordinator/x" % SID), "deny")
 
 
-class ReviewOneBackupTest(Base):
-    """Required change 1: the backup decides for each directory by where it
+class BackupByPlaceTest(Base):
+    """The backup decides for each directory by where it
     stands, and never says one outside the root is served."""
 
     def setUp(self):
@@ -614,9 +614,8 @@ except KeyboardInterrupt:
 """
 
 
-class ReviewTwoMoveTest(Base):
-    """Required change 2: a move survives being cut off at each stage, and
-    a run again finishes it."""
+class MoveSetup(Base):
+    """A state and an open sitting outside a served root, to be moved in."""
 
     def setUp(self):
         super().setUp()
@@ -644,6 +643,12 @@ class ReviewTwoMoveTest(Base):
         self.assertFalse(os.path.exists(self.jobs))
         self.assertFalse(os.path.exists(state.journal_path(self.project, self.env)))
         self.assertIn("nothing to move", self.tool("state.py", "move").stdout)
+
+
+
+class MoveCutOffTest(MoveSetup):
+    """A move survives being cut off at each stage, and a run again
+    finishes it."""
 
     def test_cut_off_mid_copy_then_run_again(self):
         self.assertEqual(self.cut("mid-copy").returncode, 9)
@@ -695,8 +700,117 @@ class ReviewTwoMoveTest(Base):
         self.finished()
 
 
-class ReviewThreeAbsentTest(Base):
-    """Required change 3: with the mount absent nothing writes beneath it."""
+class MoveRerunTest(MoveSetup):
+    """A rerun after a move cut off once its record changed removes an old
+    directory only where the place recorded is proved to hold all of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.cut("after-record").returncode, 9)
+        self.jpath = state.journal_path(self.project, self.env)
+
+    def test_the_placed_copy_gone_refuses_and_keeps_both(self):
+        aside = os.path.join(self.tmp, "aside")
+        os.makedirs(aside)
+        shutil.move(self.new_home, os.path.join(aside, "state"))
+        shutil.move(self.new_scratch, os.path.join(aside, "scratch"))
+        said = self.tool("state.py", "move", code=1).stderr
+        self.assertIn("is not removed", said)
+        self.assertIn(self.new_home, said)
+        self.assertTrue(os.path.isdir(self.home))
+        self.assertTrue(os.path.isdir(self.jobs))
+        self.assertTrue(os.path.exists(self.jpath))
+
+    def test_the_old_changed_since_the_cut_refuses_and_keeps_both(self):
+        self.write(os.path.join(self.jobs, "sealed", "2.md"), "later")
+        said = self.tool("state.py", "move", code=1).stderr
+        self.assertIn("sealed/2.md", said)
+        self.assertIn(self.new_scratch, said)
+        self.assertTrue(os.path.isfile(os.path.join(self.jobs, "sealed", "2.md")))
+        self.assertTrue(os.path.exists(self.jpath))
+
+    def test_the_sitting_closed_since_the_old_scratch_is_proved_and_removed(self):
+        self.tool("state.py", "close")
+        said = self.tool("state.py", "move").stdout
+        self.assertIn("removed %s" % self.jobs, said)
+        self.assertIn("its sitting since closed", said)
+        self.assertFalse(os.path.exists(self.jobs))
+        self.assertFalse(os.path.exists(self.home))
+        self.assertFalse(os.path.exists(self.jpath))
+
+    def test_the_sitting_closed_and_its_old_scratch_changed_is_named(self):
+        self.tool("state.py", "close")
+        self.write(os.path.join(self.jobs, "sealed", "2.md"), "later")
+        said = self.tool("state.py", "move", code=1).stderr
+        self.assertIn(self.jobs, said)
+        self.assertTrue(os.path.isdir(self.jobs))
+        self.assertTrue(os.path.exists(self.jpath))
+
+    def test_an_entry_is_never_trusted_alone(self):
+        other = os.path.join(self.tmp, "other")
+        self.write(os.path.join(other, "f"), "x")
+        with open(self.jpath) as fh:
+            journal = json.load(fh)
+        journal.append({"what": "state", "src": other, "target": self.new_home})
+        self.write(self.jpath, journal)
+        self.assertIn("do not carry the same marker",
+                      self.tool("state.py", "move", code=1).stderr)
+        self.assertTrue(os.path.isfile(os.path.join(other, "f")))
+
+
+class MoveCheckoutTest(Base):
+    def test_move_refuses_a_served_root_in_a_checkout(self):
+        home = os.path.join(self.tmp, "durable", "state")
+        self.tool("state.py", "set", home)
+        self.serve()
+        os.makedirs(os.path.join(self.served, ".git"))
+        self.assertIn("stands in the checkout", self.tool("state.py", "move", code=1).stderr)
+        self.assertTrue(os.path.isdir(home))
+        self.assertFalse(os.path.exists(os.path.join(self.served, "state")))
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), home)
+
+
+class LeaveTest(Base):
+    """A way out of a served root whose mount will not return."""
+
+    def test_leave_takes_the_root_and_what_is_under_it_off_and_removes_nothing(self):
+        mount, root = self.absent()
+        other = os.path.join(self.tmp, "elsewhere", "state")
+        data = self.recorded()
+        data["projects"] = {KEY: os.path.join(root, "state", "p"), "notebook:y#": other}
+        data["sittings"] = {KEY: {"id": SID, "scratch": os.path.join(root, "sittings", SID)}}
+        self.write(self.config, data)
+        beneath = os.path.join(root, "state", "p", "f")
+        self.write(beneath, "on the disk beneath")
+        self.assertIn("REFUSED:", self.tool("state.py", "unserve", code=1).stderr)
+        self.tool("state.py", "leave", code=2)
+        self.assertIn("leave takes --confirm",
+                      self.tool("state.py", "leave", "--confirm", "/else", code=1).stderr)
+        self.assertEqual(self.recorded()["served_root"], root)
+        said = self.tool("state.py", "leave", "--confirm", root).stdout
+        self.assertIn("off the record: the state directory %s of %s"
+                      % (os.path.join(root, "state", "p"), KEY), said)
+        self.assertIn("off the record: the sitting %s of %s" % (SID, KEY), said)
+        self.assertIn("off the record: the served root %s, requiring the mount %s"
+                      % (root, mount), said)
+        self.assertIn("nothing on disk was removed", said)
+        got = self.recorded()
+        self.assertNotIn("served_root", got)
+        self.assertNotIn("require_mount", got)
+        self.assertEqual(got["projects"], {"notebook:y#": other})
+        self.assertEqual(got["sittings"], {})
+        self.assertTrue(os.path.isfile(beneath))
+        self.assertIn("REFUSED:", self.tool("state.py", "where", code=1).stderr)
+
+    def test_leave_refuses_a_root_that_is_up(self):
+        self.serve()
+        self.assertIn("unserve",
+                      self.tool("state.py", "leave", "--confirm", self.served, code=1).stderr)
+        self.assertEqual(self.recorded()["served_root"], self.served)
+
+
+class AbsentMountWritesTest(Base):
+    """With the mount absent nothing writes beneath it."""
 
     def test_an_attached_short_option_is_caught(self):
         mount, root = self.absent()
@@ -746,8 +860,8 @@ class ReviewThreeAbsentTest(Base):
                          "none")
 
 
-class ReviewFourServeTest(Base):
-    """Required change 4: serve over a root holds unserve's refusals, and a
+class ServeOverRootTest(Base):
+    """Serve over a root holds unserve's refusals, and a
     served root in a checkout is faulted and given no scratch."""
 
     def test_serve_over_a_root_with_a_sitting_under_it_is_refused(self):
