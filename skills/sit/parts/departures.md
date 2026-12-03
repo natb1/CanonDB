@@ -35,14 +35,14 @@ Read this part when `/principal:dictate`, `/principal:bootstrap` or another entr
   nothing and its fidelity round has passed.
 - A sitting may end with a fidelity item failed, remedied or left as an open note, where **The
   fidelity round** goes on in rounds until one passes whole.
-- A board claim is released by `release --older-than`, for every claim quiet that long, where
-  `/principal:dictate` **A lease and a claim are released by reading** says nothing expires; here
-  it is run only once every claimant it would catch is read as gone.
+- A board claim is released by `release --older-than`, for every claim quiet that long or for
+  one named, where `/principal:dictate` **A lease and a claim are released by reading** says
+  nothing expires; here it is run only once every claimant it would catch is read as gone. The
+  coordinator's lease on the board likewise lapses for a second coordinator an hour after its
+  last renewal, and `release` takes off one quiet for longer than it is given.
 - The speaker may put the request for a round of `/principal:bootstrap` in three cases (rule 1
   of the line), the principal's approval being what makes the round explicit, where
   `/principal:bootstrap` has the user initiate it.
-- The board's store is exported, where `/principal:dictate` **The document is read in place,
-  and nothing is exported** speaks of the notebook, which is still read in place.
 - The line is run by a fifth entry point, which `/principal:dictate` **Where the line is shared**
   does not list among its four.
 - A question is put alone, with nothing beside it, where `/principal:dictate` **The four-part
@@ -163,3 +163,13 @@ What this entry point says now that reverses what it said before:
   jobs are not kept, where before every session made its own.
 - At the close each sealed text whose grade is recorded is removed from `$SCRATCH`, where before
   every sealed text went with the session.
+- The board is one file in `$STATE`, kept on the one machine that holds `$STATE` and in no second
+  place, no published page and no store of an artifact, written by `tools/board.py` under a lock
+  with the clock's time, where before it was a published artifact with a store of its own, read
+  through each party's export and written by batches pinned to the versions read, so that a
+  board could be read from any machine. This is a loss: the board can be read only where
+  `$STATE` is, and a page that showed it is gone. The reason is the principal's rule that the
+  board is kept on the one machine that holds `$STATE` and is not replicated in a second place.
+- The coordinator drains one awaited job, at most five jobs a launch, holding the board's lease,
+  where before it ran one job a launch and one coordinator at a time rested on its running
+  through one export of its own.

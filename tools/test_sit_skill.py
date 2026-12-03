@@ -5,10 +5,10 @@ give is extracted from the files, its placeholders filled, and run by the
 shell as written: the coordinator's and the checker's first through the
 plugin's shell gate, as those kinds, and only on no opinion. They run
 against an invented store (a batch applied all or nothing, each write
-pinned), an invented fetcher transcript, and views of the fixture graph. A
-placeholder left unfilled fails the test, and the store is exported only
-where the skill says to export it. Then the sentences that hold what no
-tool decides.
+the board's file in an invented `$STATE`, which `tools/board.py` finds as
+`tools/state.py where` does, an invented fetcher transcript, and views of the
+fixture graph. A placeholder left unfilled fails the test. Then the
+sentences that hold what no tool decides.
 """
 
 import hashlib
@@ -26,7 +26,6 @@ import test_inplace
 import test_views
 from hypo import page, render
 from support import load
-from test_board import read_batch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -99,40 +98,6 @@ def line(path, program, *first):
     return found[0]
 
 
-class Store:
-    """A board's store: documents with versions, a batch applied all or
-    nothing, each pinned write checked, and an export to a party's own
-    directory."""
-
-    def __init__(self):
-        self.docs, self.versions = {}, {}
-
-    def send(self, batch_path):
-        writes = read_batch(batch_path)
-        for w in writes:
-            key = "%s/%s" % (w["collection"], w["doc_id"])
-            if "if_version" in w and self.versions.get(key) != w["if_version"]:
-                return "CONFLICT %s" % key
-            if "if_version" not in w and key in self.versions:
-                return "CONFLICT %s exists" % key
-        for w in writes:
-            key = "%s/%s" % (w["collection"], w["doc_id"])
-            self.docs[key] = w["data"]
-            self.versions[key] = self.versions.get(key, 0) + 1
-        return "ok"
-
-    def export(self, board, versions):
-        shutil.rmtree(board, ignore_errors=True)
-        os.makedirs(board)
-        for key, doc in self.docs.items():
-            coll, doc_id = key.split("/")
-            os.makedirs(os.path.join(board, coll), exist_ok=True)
-            with open(os.path.join(board, coll, doc_id + ".json"), "w") as fh:
-                json.dump(doc, fh)
-        with open(versions, "w") as fh:
-            json.dump(self.versions, fh)
-
-
 def labelled(xml, graph):
     """A view whose chips are labelled with the tab names they name, as the
     document labels them."""
@@ -149,12 +114,21 @@ class Walk(unittest.TestCase):
         self.home = os.path.join(self.base, "home")
         # a job's scratch, a root the gates recognise
         self.scratch = os.path.join(self.home, ".claude", "jobs", "0f82a3c4", "tmp", "s")
-        for d in (self.project, self.scratch):
+        for d in (self.project, self.scratch, os.path.join(self.project, ".principal")):
             os.makedirs(d)
+        with open(os.path.join(self.project, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "doc:abc"}, fh)
+        # the project's `$STATE`, recorded as `tools/state.py set` records it
+        self.state = os.path.join(self.base, "state")
+        os.makedirs(self.state, mode=0o700)
+        config = os.path.join(self.home, ".claude", "principal", "state.json")
+        os.makedirs(os.path.dirname(config))
+        with open(config, "w") as fh:
+            json.dump({"projects": {"notebook:doc:abc#": self.state}, "sittings": {}}, fh)
+        os.chmod(config, 0o600)
         self.env = {k: v for k, v in os.environ.items()
-                    if k not in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT")}
+                    if k not in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR")}
         self.env["HOME"] = self.home
-        self.store = Store()
         self.graph = load()
 
     # -- a line as written -------------------------------------------------
@@ -187,60 +161,50 @@ class Walk(unittest.TestCase):
             self.assertEqual(done.returncode, code, (command, done.stdout, done.stderr))
         return done
 
-    def export(self, party):
-        self.store.export(os.path.join(self.scratch, party, "board"),
-                          os.path.join(self.scratch, party, "versions.json"))
-
-    def send(self, party):
-        """The batch sent, and the board exported again, as the skill says
-        before the next mode."""
-        self.assertEqual(self.store.send(os.path.join(self.scratch, party, "out",
-                                                      "batch.json")), "ok")
-        self.export(party)
+    def board(self):
+        with open(os.path.join(self.state, "board.json")) as fh:
+            return json.load(fh)
 
     def job(self, jid):
-        return self.store.docs["jobs/" + jid]
+        return self.board()["jobs"][jid]
 
     # -- the speaker's lines -----------------------------------------------
 
-    def speak(self, mode, jid=None, time=T, **more):
-        values = {"<id>": jid or "", "<time>": time, "<this sitting's id>": "s2",
+    def speak(self, mode, jid=None, *first, **more):
+        values = {"<id>": jid or "", "<this sitting's id>": "s2",
                   "<the notebook's address>": "doc:abc"}
         values.update(more)
-        return self.sh(line(SKILL, "board.py", mode), values)
+        return self.sh(line(SKILL, "board.py", mode, *first), values)
 
     def begin(self):
-        """Step 1 on a board not yet begun: the export finds none, the
-        directory is made and `{}` written as the versions, `init`, sent,
-        and exported again."""
-        self.export("speaker")
-        with open(os.path.join(self.scratch, "speaker", "versions.json")) as fh:
-            self.assertEqual(json.load(fh), {})
+        """Step 1 on a board not yet begun: `init`, and its status read."""
+        self.assertFalse(os.path.exists(os.path.join(self.state, "board.json")))
         self.speak("init")
-        self.send("speaker")
+        self.assertEqual(self.board()["rev"], 1)
 
     def add(self, jobs):
-        path = os.path.join(self.scratch, "jobs-%d.json" % len(self.store.docs))
+        path = os.path.join(self.scratch, "jobs-%d.json" % len(os.listdir(self.scratch)))
         with open(path, "w") as fh:
             json.dump(jobs, fh)
         self.speak("add", **{"<file>": path})
-        self.send("speaker")
 
     # -- the coordinator's lines -------------------------------------------
 
-    def coordinate(self, mode, jid=None, reason="helper"):
-        values = {"<job id>": jid or "", "<time>": T, "<reason>": reason}
-        return self.sh(line(COORDINATOR, "board.py", mode), values, kind="coordinator")
+    def coordinate(self, mode, jid=None, reason="helper", first=(), code=0):
+        values = {"<job id>": jid or "", "<awaited id>": jid or "", "<reason>": reason}
+        return self.sh(line(COORDINATOR, "board.py", mode, *first), values, kind="coordinator",
+                       code=code)
 
     def claim(self, jid):
-        """Steps 1 and 2: export, `next`, `claim`, send, export again, and
-        go on only where the job stands claimed by the coordinator."""
-        self.export("coordinator")
-        self.assertIn(jid, self.coordinate("next").stdout)
+        """Steps 1, 2 and 4: the lease taken where this launch holds none,
+        `next --for`, `claim`, and the job read back with `show`, claimed by
+        the coordinator."""
+        if not self.board()["meta"].get("lease"):
+            self.coordinate("lease", first=("take",))
+        self.assertIn(jid, self.coordinate("next", jid).stdout.split())
         self.coordinate("claim", jid)
-        self.send("coordinator")
-        self.assertEqual(self.job(jid)["state"], "claimed")
-        self.assertEqual(self.job(jid)["claimed_by"], "coordinator")
+        shown = json.loads(self.coordinate("show", jid).stdout)
+        self.assertEqual((shown["state"], shown["claimed_by"]), ("claimed", "coordinator"))
 
     def reply(self, jid, text, **result):
         """Step 4: the reply written whole, its fingerprint by the line the
@@ -301,7 +265,6 @@ class Walk(unittest.TestCase):
         self.assertEqual(self.reply(jid, "read the tabs\nstatus: ok\n", views=views,
                                     list=listed), "status: ok")
         self.coordinate("done", jid)
-        self.send("coordinator")
         self.assertEqual(self.job(jid)["state"], "done")
         return views, listed
 
@@ -326,15 +289,13 @@ class Walk(unittest.TestCase):
 
 
 class SpeakerTest(Walk):
-    def test_every_board_line_writes_to_the_party_s_own_paths(self):
-        for each in lines(SKILL, "board.py"):
-            self.assertIn("$SCRATCH/speaker/board", each)
-            self.assertIn("--versions $SCRATCH/speaker/versions.json", each)
-            if " --out " in each:
-                self.assertIn("--out $SCRATCH/speaker/out", each)
-        self.assertEqual(len(lines(COORDINATOR, "board.py")), 5)
-        for each in lines(COORDINATOR, "board.py") + lines(COORDINATOR, "views.py") \
-                + lines(COORDINATOR, "sha256sum"):
+    def test_no_board_line_names_the_board_a_time_or_a_rev(self):
+        for each in lines(SKILL, "board.py") + lines(COORDINATOR, "board.py"):
+            for word in ("--now", "--out", "--if-rev", "speaker/board ", "coordinator/board"):
+                self.assertNotIn(word, each)
+        self.assertEqual(len(lines(COORDINATOR, "board.py")), 7)
+        for each in lines(COORDINATOR, "views.py") + lines(COORDINATOR, "sha256sum") \
+                + [l for l in lines(COORDINATOR, "board.py") if "--result" in l]:
             self.assertIn("$SCRATCH/coordinator/", each)
 
     def test_finding_11_an_empty_board_is_begun_before_status(self):
@@ -362,27 +323,26 @@ class SpeakerTest(Walk):
         ])
         for jid in ("s1-b2-2-grade", "s1-b2-2-seal"):
             self.speak("fail", jid)
-            self.send("speaker")
             self.assertEqual(self.job(jid)["reason"], "superseded")
         self.speak("claim", "s2-open-linedoc-probe")
-        self.send("speaker")
         result = os.path.join(self.scratch, "speaker", "probe.json")
+        os.makedirs(os.path.dirname(result), exist_ok=True)
         with open(result, "w") as fh:
             json.dump({"line_doc": "0123abcd00004000800000000000beef"}, fh)
         self.speak("done", "s2-open-linedoc-probe", **{"<the result file>": result})
-        self.send("speaker")
         self.assertEqual(self.job("s2-open-linedoc-probe")["result"]["line_doc"],
                          "0123abcd00004000800000000000beef")
         self.speak("wait", "s2-b1-1-turn")
-        self.send("speaker")
         self.assertEqual(self.job("s2-b1-1-turn")["state"], "waiting")
         self.speak("resume", "s2-b1-1-turn")
-        self.send("speaker")
         self.assertEqual(self.job("s2-b1-1-turn")["state"], "queued")
         self.speak("claim", "s2-b1-2-observe")
-        self.send("speaker")
-        self.speak("release", time=LATER, **{"--older-than N": "--older-than 60"})
-        self.send("speaker")
+        # its claimant read as gone, an hour quiet
+        data = self.board()
+        data["jobs"]["s2-b1-2-observe"]["updated"] = "2020-01-01T00:00:00Z"
+        with open(os.path.join(self.state, "board.json"), "w") as fh:
+            json.dump(data, fh)
+        self.speak("release", **{"--older-than N": "--older-than 60"})
         self.assertEqual(self.job("s2-b1-2-observe")["state"], "queued")
         status = self.speak("status")
         self.assertIn("blocked by a failed job: none", status.stdout)
@@ -390,9 +350,35 @@ class SpeakerTest(Walk):
 
     def test_a_line_left_unfilled_fails(self):
         with self.assertRaises(AssertionError):
-            self.fill(line(SKILL, "board.py", "claim"), {"<time>": T})
+            self.fill(line(SKILL, "board.py", "claim"), {"<this sitting's id>": "s2"})
         with self.assertRaises(AssertionError):
-            self.fill(line(SKILL, "board.py", "release"), {"<time>": T})
+            self.fill(line(SKILL, "board.py", "release"), {})
+
+    def test_a_restore_is_reconciled_by_the_skill_s_line(self):
+        self.begin()
+        self.add([{"id": "s1-b1-1-fetch", "sitting": "s1", "batch": "b1", "row": "1",
+                   "kind": "fetch", "tier": "small"}])
+        from hypo import board as gate
+        gate.mark_restored(self.state, T, LATER)
+        done = self.sh(line(SKILL, "board.py", "claim"),
+                       {"<id>": "s1-b1-1-fetch", "<this sitting's id>": "s2"}, code=1)
+        self.assertIn("not reconciled", done.stdout)
+        done = self.speak("reconcile")
+        self.assertIn("superseded s1-b1-1-fetch", done.stdout)
+        self.assertEqual(self.job("s1-b1-1-fetch")["reason"], "superseded")
+
+    def test_an_old_artifact_export_is_imported_by_the_skill_s_line(self):
+        export = os.path.join(self.scratch, "speaker", "board-export")
+        os.makedirs(os.path.join(export, "meta"))
+        os.makedirs(os.path.join(export, "jobs"))
+        with open(os.path.join(export, "meta", "board.json"), "w") as fh:
+            json.dump({"schema": 1, "cap_full": 2, "max_attempts": 3, "notebook": "doc:abc",
+                       "claims": 0, "jobs": 0}, fh)
+        with open(os.path.join(self.scratch, "speaker", "board-versions.json"), "w") as fh:
+            json.dump({"meta/board": 4}, fh)
+        self.speak("import")
+        self.assertEqual(self.board()["meta"]["notebook"], "doc:abc")
+        self.assertEqual(self.speak("verify").returncode, 0)
 
 
 class ChainTest(Walk):
@@ -429,7 +415,6 @@ class ChainTest(Walk):
         self.assertEqual(self.reply(check, "page.py 0\nread.py 0\ncheck.py 0\n" + status),
                          "status: ok")
         self.coordinate("done", check)
-        self.send("coordinator")
         self.assertEqual(self.job(check)["state"], "done")
 
     def test_b2_a_broken_page_fails_it_and_the_link_is_retried(self):
@@ -438,16 +423,12 @@ class ChainTest(Walk):
         self.assertEqual(status, "status: failed")
         self.reply(check, "check.py 1\n" + status)
         self.coordinate("fail", check)
-        self.send("coordinator")
         self.assertEqual((self.job(check)["state"], self.job(check)["reason"]),
                          ("failed", "helper"))
-        # the coordinator has reported: the board is exported again before
-        # the speaker's next mode, as step 6 says
-        self.assertIn("export the board again, as step 1 does, before this session's next "
-                      "mode", flat(SKILL))
-        self.export("speaker")
+        # the coordinator has reported, and the speaker reads the board, not the report
+        self.assertIn("never trusts the report over it", flat(SKILL))
+        self.coordinate("lease", first=("drop",))
         self.speak("retry", check)
-        self.send("speaker")
         self.assertEqual(self.job(check)["state"], "queued")
 
 
@@ -510,10 +491,22 @@ class SentenceTest(unittest.TestCase):
         self.assertIn("One coordinator runs at a time", self.skill)
 
     def test_the_coordinator_confirms_its_claim_before_a_helper_starts(self):
-        self.assertIn("After sending a claim, the coordinator exports the board again and "
-                      "starts the helper only where the job stands `claimed` by "
-                      "`coordinator`; where it does not, it starts nothing for that job and "
-                      "moves on.", self.skill)
+        self.assertIn("A claim is made under the board's lock, against the job's state as "
+                      "it stands then: where it lands the job is the coordinator's, and where it "
+                      "is refused the coordinator starts nothing for that job.", self.skill)
+        coordinator = flat(COORDINATOR)
+        self.assertIn("Where the claim is refused, start nothing for it", coordinator)
+        self.assertIn("A job failed, or a mark refused, ends the drain", coordinator)
+        self.assertIn("You never retry a job.", coordinator)
+
+    def test_the_drain_is_bounded_and_never_spans_a_pair(self):
+        for text in (self.skill, flat(COORDINATOR)):
+            self.assertIn("`record`", text)
+            self.assertIn("five", text)
+        self.assertIn("A drain never spans a `record` and its `review`, nor a `seal` and its "
+                      "`grade`, of one row", self.skill)
+        self.assertIn("in the foreground", self.skill)
+        self.assertIn("that rests on the board's lease", self.skill)
 
     def test_questions_stand_where_the_reader_s_gate_opens(self):
         self.assertIn("`$SCRATCH/questions/<n>.md`", self.skill)
@@ -1004,15 +997,18 @@ class StopgapTest(unittest.TestCase):
         self.assertIn("\"Presupposes:\" stands on a line of its own, and under it, one to a "
                       "line, each line opening with \"- \"", answerer)
 
-    def test_the_board_and_the_page_named_missing(self):
+    def test_the_page_named_missing_and_the_old_board_taken_in(self):
         before = self.section("## Before anything", "## Ground rules")
-        for words in ("Publish the plugin's `web/board.html` once as a private artifact",
-                      "put its address in `.principal/notebook.json` as `board`",
-                      "Publish `web/ordo.html` once as a private artifact, with the db and user "
-                      "capabilities and rules that let only its owner read and write, and put "
-                      "its address there as `page`",
-                      "Then start the sitting again."):
+        for words in ("Publish the plugin's `web/ordo.html` once as a private artifact, with the "
+                      "db and user capabilities and rules that let only its owner read and "
+                      "write, and put its address in `.principal/notebook.json` as `page`",
+                      "Then start the sitting again.",
+                      "Where `.principal/notebook.json` still names a `board`",
+                      "taken in by the board tool's `import` mode and the key removed",
+                      "the principal, never this session, deletes the artifact"):
             self.assertIn(words, before)
+        self.assertNotIn("The project names no board", self.skill)
+        self.assertNotIn("web/board.html", self.skill)
         self.assertIn("tells the principal to publish `web/ordo.html` once as above",
                       self.skill)
 
@@ -1335,40 +1331,34 @@ class LineWalk(Walk):
                      "status: ok\n")
         with open(reply, "rb") as fh:
             fingerprint = hashlib.sha256(fh.read()).hexdigest()
-        here = gate.Board(None, {}, {}, [])
-        writes = gate.init(here, "doc:abc")
-        self.store.docs, self.store.versions = {}, {}
+        path = os.path.join(self.state, "board.json")
 
-        def apply(ws):
-            for w in ws:
-                key = "%s/%s" % (w["collection"], w["doc_id"])
-                self.store.docs[key] = w["data"]
-                self.store.versions[key] = self.store.versions.get(key, 0) + 1
+        def apply(got, at):
+            """A change written as the tool writes it, at a time of the test's."""
+            new = got if isinstance(got, gate.Board) else got[0]
+            with open(path, "w") as fh:
+                json.dump(gate.commit(gate.load(path), new, at), fh)
 
         def loaded():
-            self.export("speaker")
-            return gate.load(os.path.join(self.scratch, "speaker", "board"),
-                             os.path.join(self.scratch, "speaker", "versions.json"))
-        apply(writes)
+            return gate.load(path)
+        apply(gate.init(loaded(), "doc:abc", "2020-01-02T02:00:00Z"), "2020-01-02T02:00:00Z")
         os.makedirs(os.path.join(self.scratch, "speaker"), exist_ok=True)
         written = [w for w in lines(SKILL, "lead.py") if "--question" in w or "--line" in w]
         self.assertEqual([w.split()[1] for w in written],
                          ["job", "record", "led", "aside", "carry"])
-        self.export("speaker")
         self.sh(written[0], dict(values, **{"<job id>": jid,
                                             "<the notebook's address>": "doc:abc"}))
         with open(os.path.join(self.scratch, "speaker", "jobs.json")) as fh:
             given = json.load(fh)
         self.assertEqual(given[0]["inputs"]["question_fingerprint"], digest)
-        apply(gate.add(loaded(), given, "2020-01-02T03:00:00Z"))
-        apply(gate.claim(loaded(), jid, "coordinator", "2020-01-02T03:00:30Z"))
-        apply(gate.done(loaded(), jid, "coordinator",
-                        {"reply": reply, "fingerprint": fingerprint}, "2020-01-02T03:10:00Z"))
-        self.export("speaker")
+        for at, change in (
+                ("2020-01-02T03:00:00Z", lambda b, at: gate.add(b, given, at)),
+                ("2020-01-02T03:00:10Z", lambda b, at: gate.take_lease(b, "coordinator", at)),
+                ("2020-01-02T03:00:30Z", lambda b, at: gate.claim(b, jid, "coordinator", at)),
+                ("2020-01-02T03:10:00Z", lambda b, at: gate.done(
+                    b, jid, "coordinator", {"reply": reply, "fingerprint": fingerprint}, at))):
+            apply(change(loaded(), at), at)
         # the hooks' record of the launch, under the session's id
-        os.makedirs(os.path.join(self.project, ".principal"))
-        with open(os.path.join(self.project, ".principal", "notebook.json"), "w") as fh:
-            json.dump({"notebook": "doc:abc"}, fh)
         self.env["CLAUDE_CODE_SESSION_ID"] = "sess-1"
         where = inhand.session_dir(brief.brief_dir(os.path.realpath(self.project), self.env),
                                    "sess-1")
@@ -1797,8 +1787,8 @@ class PageTest(unittest.TestCase):
         self.assertIn("`bell-<HHMM>-<slug>`", self.contract)
 
     def test_the_page_is_named_and_kept_off_the_rule(self):
-        self.assertIn("Its address is the `page` key of `.principal/notebook.json`, beside "
-                      "`board`.", self.contract)
+        self.assertIn("Its address is the `page` key of `.principal/notebook.json`.",
+                      self.contract)
         self.assertIn("with the `db` and `user` capabilities", self.contract)
         self.assertIn("three sections in a fixed order, the action context, the next action "
                       "and the helpers' action context", self.contract)
@@ -2474,11 +2464,10 @@ class BriefLinesTest(unittest.TestCase):
         with open(os.path.join(self.scratch, "speaker", "ordo", "current.json"), "w") as fh:
             json.dump({"next": {"kind": "work", "prompt": "Water.", "put_at": T,
                                 "resolved_at": T}, "updated": T}, fh)
-        os.makedirs(os.path.join(self.scratch, "speaker", "board", "jobs"))
         from hypo import state as state_mod
         state_mod.mark(self.scratch, state_mod.SITTING_KIND)
-        with open(os.path.join(self.scratch, "speaker", "board", "board.json"), "w") as fh:
-            fh.write("{}\n")
+        with open(os.path.join(state, "board.json"), "w") as fh:
+            json.dump({"schema": 2, "rev": 1, "meta": {}, "jobs": {}}, fh)
         text = [s for s in lines(SKILL, "continuity.py") if "--state" in s][0] \
             .replace("$STATE", state).replace("$SCRATCH", self.scratch)
         text = TOOLS + text[len("tools"):]
@@ -2504,7 +2493,8 @@ class BriefLinesTest(unittest.TestCase):
                                                      "prompt": {"__delete__": True}})
         # the close's removal of graded sealed texts
         prune = [s for s in lines(SKILL, "continuity.py") if "prune" in s][0] \
-            .replace("$SCRATCH", self.scratch).replace("<this sitting's id>", "s203001020304")
+            .replace("$SCRATCH", self.scratch).replace("$STATE", state) \
+            .replace("<this sitting's id>", "s203001020304")
         self.assertIsNone(UNFILLED.search(prune), prune)
         os.makedirs(os.path.join(self.scratch, "predictions"))
         with open(os.path.join(self.scratch, "sealed.md"), "w") as fh:

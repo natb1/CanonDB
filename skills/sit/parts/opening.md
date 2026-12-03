@@ -1,4 +1,4 @@
-Read this part at the opening, once the board is exported as procedure 1 in `parts/board.md` gives it, and whenever a session resumes a sitting: what a session resuming reads, the timed jobs and the page's comments, the rest of procedure 1 and procedure 2.
+Read this part at the opening, once the board is read as procedure 1 in `parts/board.md` gives it, and whenever a session resumes a sitting: what a session resuming reads, the timed jobs and the page's comments, the rest of procedure 1 and procedure 2.
 
 **Resuming.** A session may end at any time, and the next resumes from durable state alone,
 never from what a session before it held in its context (**Continuity**). First, `tools/state.py

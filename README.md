@@ -65,8 +65,10 @@ and the AI's recorder aside, each held to inserts on its own side of it,
 `reader-gate.py` confines the clean reader's reads to the sitting's questions and the question
 reader's to a line's question, `kind-bash-gate.py`
 confines each kind's shell to the tools its work needs, and `kind-write-gate.py` confines each
-kind's file writes to its own scratch. `tools/board.py` is the gate on the board of jobs, a
-writing mode printing a batch for the session to send, and `tools/views.py` lifts the whole-tab
+kind's file writes to its own scratch and keeps the interviewer and the coordinator off
+`$STATE`. `tools/board.py` is the gate on the board of jobs, one file in the project's `$STATE`
+kept on the one machine that holds it, which the tool finds itself and writes whole under a lock
+with the clock's time, and `tools/views.py` lifts the whole-tab
 reads out of a helper's transcript, one file each. `tools/lines.py` reads an export of the
 page's open lines: it checks them, flags those whose anchored sentences moved, sweeps the few an
 answer may bear on, orders every one of them by the share it carries, times what it unblocks, over what it costs
@@ -258,11 +260,13 @@ is read and written through these entry points.
      `"canon": {"<question id>": "<canon file name>"}`. Such a document keeps a `lease` tab at
      the top level, ordered last, with `## Leases` and `## Tooling` sections, which the skills
      read and write and the reader never takes for a question. For `/principal:sit`, add
-     `"board": "<artifact address>"`: publish `web/board.html` once as a private artifact
-     with the db capability and rules that let only its owner read and write, and put its
-     address in this key; and `"page": "<artifact address>"`: publish `web/ordo.html` once the
-     same way, with the db and user capabilities, and put its address in this key. Without a
-     `page` a sitting runs with no page and says so. The AI's own record has a root tab of its
+     `"page": "<artifact address>"`: publish `web/ordo.html` once as a private artifact with
+     the db and user capabilities and rules that let only its owner read and write, and put
+     its address in this key. Without a `page` a sitting runs with no page and says so. The
+     sitting's board needs no key: it is `board.json` in the project's `$STATE`
+     (`tools/state.py set`), begun by `tools/board.py init`. A project whose file still names a
+     `board`, the board's old artifact, has its jobs taken in once with `tools/board.py import`,
+     as the sitting's opening says, and the key then removed. The AI's own record has a root tab of its
      own, made once by the AI's recorder from what `tools/ai_tab.py root --name <name>` prints, and
      its tabs are listed under `"ai_root"`, each `{"node": "<its body's node id>", "tab": "<its
      tab id>"}`, the root's first, which `tools/ai_tab.py add` writes from the batch and the

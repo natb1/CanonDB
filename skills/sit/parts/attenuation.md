@@ -19,11 +19,12 @@ What no tool decides. Hold these by reading.
   recognise gets no opinion from the gate, and the harness's own permissions decide it.
 - **The shell and the files are bound for the helpers, not for the speaker.** The plugin's
   shell gate lets the checker run its three tools and its one listing, writing only under a
-  `check` directory, and the coordinator the board's tools and a few plain programs over paths
-  under its own `coordinator` directory, and refuses every other kind the shell. The plugin's
-  write gate holds the coordinator's Write to its own `coordinator` directory, the
-  interviewer's off the project's `.principal/` and `.claude/`, the plugin's root and
-  `~/.claude`, and refuses every other kind a Write or an Edit. Each binds a kind by the
+  `check` directory, and the coordinator the board's tool in the shapes its definition gives,
+  `views.py` and a few plain programs over paths under its own `coordinator` directory, and
+  refuses every other kind the shell. The plugin's write gate holds the coordinator's Write to
+  its own `coordinator` directory, the interviewer's off the project's `.principal/` and
+  `.claude/`, the plugin's root and `~/.claude`, keeps both off `$STATE` wherever the state
+  config puts it, and refuses every other kind a Write or an Edit. Each binds a kind by the
   plugin's name in front of it, or by its bare name in a project whose own definition is byte
   for byte the plugin's or that names a notebook. A kind's own directory counts only below a
   scratch root the gates recognise. The interviewer's shell is not confined, so for the speaker
@@ -62,7 +63,27 @@ What no tool decides. Hold these by reading.
   what the helper handed back. The speaker reads a sealed reply as the coordinator wrote it.
 - **The board's gate reads spaces, not sense.** A sentence spelled without spaces, or a file
   whose name says what it holds, passes it. Read every input and result as a reader of the
-  board would.
+  board would. The board was an artifact's store, and every write to it passed the check on a
+  text leaving (`hooks/convention-gate.py`); it is now a local file, and that gate sees no
+  write of it. What keeps words off it now is `tools/board.py`'s refusal of a value with a space,
+  the write gate's refusal of a Write under `$STATE` to the interviewer and the coordinator, and
+  the speaker's reading; nothing else.
+- **The board is one machine's, and holds only against the tool.** `tools/board.py` takes the
+  board's lock for every write, so no two writers through it lose a write, and the coordinator's
+  lease keeps a second coordinator from draining beside the first. Nothing holds a writer that
+  does not go through the tool: the open way's speaker shell, and any turn that is no kind of
+  this plugin, can edit the file by hand, and the gates give them no opinion. The lock is
+  `flock` on a file beside the board, sound on one machine's local disk; on a network
+  filesystem it is not, and `tools/state.py serve` refuses a served root it can tell stands on
+  one, by the filesystem's type as the mount table gives it, and cannot tell every one. The
+  times on the board are this machine's clock, and so are the hooks' times that
+  `tools/lead.py` compares with them; a write is refused where the clock reads earlier than the
+  board's last write, and a clock wrong but moving forward is not seen. A board restored from a
+  copy is reconciled by superseding every job not done: a job done after the copy was made reads
+  as not done, and is never run again, and what it was for is put to the principal. A lease is
+  taken by an address, and every coordinator's address is `coordinator`: the lease tells one
+  launch's claims from the next, and does not tell two coordinators apart that both skip taking
+  it; that each takes it first is held by its definition.
 - **Nothing reaches the principal but through the speaker.** A helper that seems to need the
   principal is a job held with `wait`, never a helper that asks; and a permission the harness
   asks of the principal on a helper's behalf is a second voice, said as such on the page, in
@@ -151,8 +172,9 @@ What no tool decides. Hold these by reading.
   That the hooks' `tool_response` is the Agent result that names the helper's id is untested in
   a live sitting; where it is not, and a launch stands open beside the reader's, no record is
   written, the question is not put, and a new `lead` job is added under a new id once the open
-  launch's job is failed. One text is read once only as far as the board holds its jobs: a
-  reading made by any other road leaves nothing to count. A reading is of the notebook as it
+  launch's job is failed. One text is read once only as far as the board and the line's records
+  hold its readings: a reading made by any other road leaves nothing to count, and a reading
+  whose job a restored board lost and whose record was never written is not counted either. A reading is of the notebook as it
   stood when it was made, and one carried over keeps its time and its job: nothing limits how
   old a reading may be against a notebook that has grown since. A refused
   record leaves the record that stood; a record that says the question leads is final for its

@@ -1,10 +1,11 @@
-Read this part at the opening, and before the board is exported or written: a job added, a claim, a mark, a fail, a release, a retry, a wait or a resume, and before the coordinator is started.
+Read this part at the opening, and before the board is written: a job added, a claim, a mark, a fail, a release, a retry, a wait or a resume, an import or a reconcile, and before the coordinator is started.
 
 ## Which kind runs which job
 
 The inputs are addresses: a path under `$SCRATCH`, the notebook's or the line doc's address, a
 tab's name or a question's id. The board holds addresses, counts and fingerprints and never
-words, and `tools/board.py` refuses a value with a space.
+words, and `tools/board.py` refuses a value with a space. No entry text of the work in hand and
+no launch's description goes on it: a launch is described by its job's id alone.
 
 | job | tier | helper | inputs | what reaches the board |
 |---|---|---|---|---|
@@ -29,17 +30,18 @@ board; it is not `tools/clean_turn.py probe`, the check of the harness run befor
 first clean turn. A `turn` job's input `line` is a question's directory on a line, not the line. A
 `lead` job that failed, or whose reading the hooks do not attest, is never retried under its
 id: a new `lead` job is added for the question (**The line in the AI's graph**, rule 3).
-The coordinator is handed the board's address, the path of `$SCRATCH` and the path of the
-plugin's `tools/`, and nothing else; every address it puts on the board is under `$SCRATCH`. It
+The coordinator is handed the id of the job the speaker awaits, the path of `$SCRATCH` and the
+path of the plugin's `tools/`, and nothing else: no address of the board, which `tools/board.py`
+finds itself; every address it puts on the board is under `$SCRATCH`. It
 hands a clean reader the path of the question's file, which that reader may read, and the
 notebook's address; a question reader the same, its file a question's `question.md` on a
 line; a fetcher the notebook's address and the names in the `tabs` file; a checker
 the tools directory, the `views` directory, the `list` file and `$SCRATCH/check/<job id>` to
 work in. What a helper hands back in words the coordinator writes to
 `$SCRATCH/coordinator/replies/<job id>`, and only that file's address and fingerprint go on the board, as `reply` and
-`fingerprint`. After sending a claim, the coordinator exports the board again and starts the
-helper only where the job stands `claimed` by `coordinator`; where it does not, it starts
-nothing for that job and moves on. It starts each helper with the job's id as the call's description, by which the
+`fingerprint`. A claim is made under the board's lock, against the job's state as it stands then:
+where it lands the job is the coordinator's, and where it is refused the coordinator starts
+nothing for that job. It starts each helper with the job's id as the call's description, by which the
 hooks record the launch; `tools/lead.py record` reads a `lead` job's reading against that
 record (**The line in the AI's graph**, rule 3). Every helper ends its reply with one last line, `status: ok` or `status: failed`,
 by a rule its definition gives, and the coordinator reads that line and nothing else of the
@@ -54,21 +56,52 @@ that each file is named for its tab and the views directory holds the tabs and n
 Where the harness gives no transcript path, the coordinator fails the `fetch` with the reason
 `helper` (see **Attenuation**).
 
+## The board
+
+The board is one file, `$STATE/board.json`, on the one machine that holds `$STATE`, and nowhere
+else: no copy, no published page and no store of an artifact holds it. `tools/board.py` alone
+reads and writes it. It takes no path to the board: it finds `$STATE` as `tools/state.py where`
+does, from the project the shell stands in, and where that refuses, no `$STATE` recorded, the
+one recorded gone, or a served root's required mount absent, it prints `REFUSED:` and writes
+nothing. Every writing mode takes the board's lock, waiting a few seconds for it and refusing
+after; reads the board; checks the change against the job's state as it stands; and writes the
+whole file in its place, its `rev` one higher. The check under the lock is the compare-and-swap:
+two sessions or a session and the coordinator cannot both claim one job, and no write is lost to
+another. `--if-rev N`, which no line here needs, refuses where the board is not at rev N. Each
+mode reads the time from the clock, and none takes it on its command line; a write is refused
+where the clock reads earlier than the board's last write, the clock having been stepped back.
+Its modes `status`, `show`, `next` and `verify` read and write nothing; `repair` removes a
+temporary file a write cut off left beside the board and sets its count of jobs right, and
+refuses anything else. A refusal is read and the board read again, never forced; the speaker
+never writes `$STATE` with the Write tool.
+
 ## Procedure
 
 **1 — Read.** Read `ordo/current` and the open documents of `lines` first (**The open
-lines**). Then export the board with `ArtifactData`: a `list` of `jobs`, paged with
-`query.cursor` until it ends, and a `get` of `meta/board`, each with `out_dir` set to
-`$SCRATCH/speaker/board` itself; write the versions the reads returned to
-`$SCRATCH/speaker/versions.json` as `{"<collection>/<doc_id>": <version>}`. A board not yet
-begun has no `meta/board`, and the export finds none: make the directory, write `{}` as the
-versions, and run `tools/board.py init $SCRATCH/speaker/board --versions
-$SCRATCH/speaker/versions.json --notebook <the notebook's address> --out $SCRATCH/speaker/out`,
-sent as step 6 sends a batch, and export again. Then `tools/board.py status
-$SCRATCH/speaker/board --versions $SCRATCH/speaker/versions.json` and `tools/board.py verify
-$SCRATCH/speaker/board --versions $SCRATCH/speaker/versions.json`. Every writing mode takes
-`--out $SCRATCH/speaker/out`, never a directory inside the export, which the gate would read as
-a collection.
+lines**). Then the board.
+
+Where `.principal/notebook.json` still names a `board`, that is the board's old artifact, and its
+jobs are taken in once, before anything else is done on the board: export it with
+`ArtifactData`, a `list` of `jobs`, paged with `query.cursor` until it ends, and a `get` of
+`meta/board`, each with `out_dir` set to `$SCRATCH/speaker/board-export`; write the versions the
+reads returned to `$SCRATCH/speaker/board-versions.json` as `{"<collection>/<doc_id>":
+<version>}`; and run `tools/board.py import $SCRATCH/speaker/board-export --versions
+$SCRATCH/speaker/board-versions.json`, which takes the export only where no board stands yet and
+refuses an export that is partial. Then the key `board` is taken out of
+`.principal/notebook.json`: the speaker puts that to the principal as an office, since the write
+gate keeps every kind out of that file. This session never deletes the artifact; the principal
+does, once the import stands.
+
+A board not yet begun, with no old artifact to take in, is begun with `tools/board.py init
+--notebook <the notebook's address>`. Then `tools/board.py status` and `tools/board.py verify`;
+every line `verify` prints is put on the page.
+
+Where `$STATE` was restored from a copy (`tools/persist.py restore state`), the board carries the
+restore's mark, and `add` and `claim` refuse until it is reconciled: `tools/board.py reconcile
+--by <this sitting's id>` fails every job not `done` or `failed` as `superseded`, takes off any
+lease and the mark, and prints the ids it failed; the speaker puts those ids on the page. A
+restore cannot know what was done after its copy was made: a job done since reads as not done,
+and is superseded, never run again. A job `done` in the copy stays done.
 
 Before anything else, the jobs of an earlier sitting are closed, since that sitting is closed and
 none of its jobs is ever run or retried; a session resuming a sitting keeps that sitting's id and
@@ -76,46 +109,48 @@ its jobs, and closes none of them here, but names in the action context each of 
 `claimed`, whose claimant may have ended with the session before (the start's record names the
 helpers another session started and did not see end), and puts one back by `release` once its
 claimant is read as gone: each one still `queued` or `waiting` is failed
-at once, `tools/board.py fail $SCRATCH/speaker/board <id> --versions
-$SCRATCH/speaker/versions.json --by <this sitting's id> --reason superseded --now <time> --out
-$SCRATCH/speaker/out`, which needs no claim and leaves its attempts as they were; each one still
-`claimed` is first put back by `release`, below, once its claimant is read as gone, and then
-failed the same way. Each batch is sent, and the board exported again, before the next.
+at once, `tools/board.py fail <id> --by <this sitting's id> --reason superseded`, which needs no
+claim and leaves its attempts as they were; each one still `claimed` is first put back by
+`release`, below, once its claimant is read as gone, and then failed the same way.
 
-`tools/board.py release $SCRATCH/speaker/board --versions $SCRATCH/speaker/versions.json
---older-than N --now <time> --out $SCRATCH/speaker/out` puts back every claimed job quiet for
-more than N seconds, and takes no id. It is run only when every job it would catch has a
-claimant read as gone; otherwise wait. Read the line doc the last `probe` names; what stands
-there is emptied in this sitting's first batch point.
+`tools/board.py release --older-than N` puts back every claimed job quiet for more than N
+seconds, and `tools/board.py release <id> --older-than N` that one job alone; either also takes
+off a coordinator's lease not renewed for more than N seconds. It is run only when every job it
+would catch has a claimant read as gone; otherwise wait. Read the line doc the last `probe`
+names; what stands there is emptied in this sitting's first batch point.
 
-**6 — How jobs reach the board.** Write the jobs to a file as a JSON list, at most 49 new jobs to
-a file, since one batch takes 50 writes and the board's count of jobs is one of them; each with
+**6 — How jobs reach the board.** Write the jobs to a file as a JSON list, each with
 `id` `<sitting>-<batch>-<row>-<kind>` and those four parts again as `sitting`, `batch`, `row`
 and `kind`, its `tier` from the table, `waits_on` the ids of the jobs it waits on, and its
-`inputs`; export the board again as step 1 does, and run `tools/board.py add
-$SCRATCH/speaker/board --versions $SCRATCH/speaker/versions.json --jobs <file> --now <time>
---out $SCRATCH/speaker/out`, where `<time>` is `date -u +%Y-%m-%dT%H:%M:%SZ`. The tool writes
-each document to be written as a file of its own in `$SCRATCH/speaker/out` and
-`$SCRATCH/speaker/out/batch.json`, whose entries name those files by `file_path`: send the
-entries as one `ArtifactData` `batch`, as written, each pinned to the version read. A refusal is
-read and the board read again, never forced. The speaker's own marks, `claim`, `done` and `fail`
-of a `probe` or an `observe`, and `fail` with `superseded`, take `--by <the sitting's id>`, and
-every writing mode but `init` takes `--now <time>`: a claim is `tools/board.py claim
-$SCRATCH/speaker/board <id> --versions $SCRATCH/speaker/versions.json --by <this sitting's id>
---now <time> --out $SCRATCH/speaker/out`, and a mark of done is `tools/board.py done
-$SCRATCH/speaker/board <id> --versions $SCRATCH/speaker/versions.json --by <this sitting's id>
---result <the result file> --now <time> --out $SCRATCH/speaker/out`, the result file a JSON
-object the speaker writes with the Write tool, `line_doc` for a `probe` and `recorded` for an
-`observe`, as the table gives them. Each batch is sent, and the board exported again, before the
-next mode. Then start the coordinator with the Agent
-tool, as `principal:coordinator`, handed the board's address, `$SCRATCH` and the plugin's
-`tools/`; it runs one job and reports how it ended, so start it again until its report names
-the job awaited or says nothing is runnable, and export the board again, as step 1 does, before
-this session's next mode, since the coordinator writes the board through an export of its own.
-Each start of a coordinator, and of any helper
-rule 9 briefs, is recorded in the work in hand by the hooks as it launches, and marked ended when
-it stops (**The brief and the neighbourhood**). One coordinator runs at a time: the next is started
-only once the last has reported, since every coordinator works through the one
-`$SCRATCH/coordinator/` export. The coordinator is the only helper this session starts for work
-a kind carries; every such piece of work is a job on the board, every `review` included. Work no
-kind carries is rule 9's (procedure 3), and only the open way starts a helper for it.
+`inputs`, and run `tools/board.py add --jobs <file>`. The speaker's own marks, `claim`, `done` and
+`fail` of a `probe` or an `observe`, and `fail` with `superseded`, take `--by <the sitting's id>`:
+a claim is `tools/board.py claim <id> --by <this sitting's id>`, and a mark of done is
+`tools/board.py done <id> --by <this sitting's id> --result <the result file>`, the result file a
+JSON object the speaker writes with the Write tool, `line_doc` for a `probe` and `recorded` for an
+`observe`, as the table gives them. A job held for the principal is `tools/board.py wait <id>`,
+queued again with `tools/board.py resume <id>`; a failed one is queued again, one more attempt,
+with `tools/board.py retry <id>`.
+
+Then start the coordinator with the Agent tool, as `principal:coordinator`, in the foreground,
+handed the id of the job awaited, `$SCRATCH` and the plugin's `tools/`. It drains that job: it
+takes the board's lease, runs the jobs `tools/board.py next --for <id>` lists, the awaited one and
+those it waits on that are runnable, oldest first, one helper at a time and at most five, and
+stops at the first failure of any kind, a helper failed, one that could not be started or a
+refusal, retrying nothing. A drain never spans a `record` and its `review`, nor a `seal` and its
+`grade`, of one row: the coordinator stops before claiming a `review` whose `record` it ran in
+the same launch, or a `grade` whose `seal` it ran, and the board refuses that claim under the same
+lease, so that the reviewer and the grader are started by a coordinator that never held the
+other's reply. It drops the lease last, and hands back one line per job, `<id> done` or `<id>
+failed <reason>`; the speaker reads the board, `tools/board.py status` and `tools/board.py show
+<id>`, and never trusts the report over it. Where the job awaited is not yet done and nothing
+failed, the speaker starts the coordinator again.
+
+One coordinator runs at a time, and that rests on the board's lease: a coordinator takes it
+first, `tools/board.py lease take --by coordinator`, which is refused while another's stands
+renewed within the hour, and drops it last; every claim and mark of the holder renews it, and
+`release` takes off one gone quiet. Each start of a coordinator, and of any helper rule 9
+briefs, is recorded in the work in hand by the hooks as it launches, and marked ended when it
+stops (**The brief and the neighbourhood**). The coordinator is the only helper this session
+starts for work a kind carries; every such piece of work is a job on the board, every `review`
+included. Work no kind carries is rule 9's (procedure 3), and only the open way starts a helper
+for it.
