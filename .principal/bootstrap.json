@@ -661,6 +661,8 @@
         "tools/hypo/outgoing.py",
         "tools/inhand.py",
         "tools/hypo/inhand.py",
+        "tools/hypo/combined.py",
+        "tools/test_combined.py",
         "tools/test_brief.py",
         "tools/test_brief_hooks.py",
         "tools/fixtures/brief.json",

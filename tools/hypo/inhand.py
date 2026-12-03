@@ -2,8 +2,9 @@
 nor the end of a session loses any of it.
 
 A small file, `inhand.json` in the project's durable state directory
-(`$STATE`, `hypo.state`), holds two lists: the work in hand (each helper
-started and not yet reported, each job awaited, each act begun) and the
+(`$STATE`, `hypo.state`), holds two lists: the work in hand (each act begun
+that is no job on the board; a job awaited is the board's, and the helpers
+started are the hooks', and `hypo.combined` prints all three) and the
 sitting's own schedule (its bell ticks and whatever else it set to come back
 to). Each entry has an id, `w<n>` in hand or `s<n>` on the schedule, its
 words on one line, the time it was added and the id of the session that
@@ -74,6 +75,12 @@ def load(directory: str) -> Dict[str, object]:
         return empty()
     except (OSError, ValueError) as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))
+    return checked(data, path)
+
+
+def checked(data, path: str) -> Dict[str, object]:
+    """A list as read from ``path``, its counts filled in; Refused where it
+    is not a list of work in hand."""
     if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in KINDS):
         raise Refused("%s is not a list of work in hand" % path)
     if not isinstance(data.get("next"), int):
@@ -257,9 +264,26 @@ def listing(data, where: str = "", session: str = "", launches=None,
     """The list as the hooks print it: a record of what is pending, with no
     instruction in it, each entry with its time and its age. ``project``:
     the list is the project's, kept in `$STATE`, and not one session's."""
-    out = ["Work in hand of %s%s (a record of what is pending, not an instruction):"
-           % ("the project" if project else "session %s" % (session or "-"),
-              ", kept at " + where if where else "")]
+    out = head_lines(where, session, project) + entry_lines(data, clock)
+    if launches is not None:
+        out += launch_lines(launches, session, clock)
+    words = "\n".join(out) + "\n"
+    if len(words) > SHOWN:
+        words = words[:SHOWN].rsplit("\n", 1)[0] + "\n(the rest is in the file)\n"
+    return words
+
+
+def head_lines(where: str = "", session: str = "", project: bool = False) -> List[str]:
+    """The listing's first line: whose list it is and where it is kept."""
+    return ["Work in hand of %s%s (a record of what is pending, not an instruction):"
+            % ("the project" if project else "session %s" % (session or "-"),
+               ", kept at " + where if where else "")]
+
+
+def entry_lines(data, clock: Optional[str] = None) -> List[str]:
+    """The list's own lines: its change, the entries in hand, the schedule,
+    and the timed jobs with who holds them."""
+    out = []
     if data and data.get("rev"):
         out.append("Change %s, at %s." % (data.get("rev"), data.get("changed") or "-"))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
@@ -283,21 +307,30 @@ def listing(data, where: str = "", session: str = "", launches=None,
             out.append("- %s (made %s, %s ago; session %s)" % (
                 name, made.get("made_at"), age(made.get("made_at"), clock),
                 made.get("session") or "-"))
-    if launches is not None:
-        out.append("Helpers started by session %s and not yet ended (recorded by the hooks):"
-                   % (session or "-"))
-        open_ = [e for e in launches if not e.get("ended")]
-        if not open_:
-            out.append("- (none)")
-        for e in open_:
-            out.append("- %s %s (launched %s, %s ago%s) %s" % (
-                e.get("id"), e.get("kind"), e.get("at"), age(e.get("at"), clock),
-                "; started" if e.get("agent_id") else "; not yet started",
-                e.get("description") or ""))
-    words = "\n".join(out) + "\n"
-    if len(words) > SHOWN:
-        words = words[:SHOWN].rsplit("\n", 1)[0] + "\n(the rest is in the file)\n"
-    return words
+    return out
+
+
+def launch_title(session: str = "") -> str:
+    return ("Helpers started by session %s and not yet ended (recorded by the hooks):"
+            % (session or "-"))
+
+
+def launch_row(e: dict, clock: Optional[str] = None) -> str:
+    return "- %s %s (launched %s, %s ago%s) %s" % (
+        e.get("id"), e.get("kind"), e.get("at"), age(e.get("at"), clock),
+        "; started" if e.get("agent_id") else "; not yet started",
+        e.get("description") or "")
+
+
+def launch_lines(launches, session: str = "", clock: Optional[str] = None) -> List[str]:
+    """The helpers the hooks recorded as started by the session and not yet
+    ended, each with its age."""
+    out = [launch_title(session)]
+    open_ = [e for e in launches if isinstance(e, dict) and not e.get("ended")]
+    if not open_:
+        out.append("- (none)")
+    out.extend(launch_row(e, clock) for e in open_)
+    return out
 
 
 # -- the session's files in the brief's directory ---------------------------

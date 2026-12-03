@@ -178,7 +178,9 @@ taking a new one. A job a launch claimed is marked only under that launch's leas
 launch's token marks nothing of it, and it goes back by `release`.
 Each start of a coordinator, and of any helper rule 9
 briefs, is recorded in the work in hand by the hooks as it launches, and marked ended when it
-stops (**The brief and the neighbourhood**). The coordinator is the only helper this session
+stops (**The brief and the neighbourhood**). The job awaited is no entry of the work in hand: the
+view the hooks print shows every job of the board not done with its state and age, and the speaker
+adds no entry of a job awaited; an entry is for an act that is no job. The coordinator is the only helper this session
 starts for work a kind carries; every such piece of work is a job on the board, every `review`
 included. Work no kind carries is rule 9's (procedure 3), and only the open way starts a helper
 for it.

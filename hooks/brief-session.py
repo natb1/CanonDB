@@ -12,16 +12,24 @@ a preview), so the text is cut at line
 boundaries into parts of at most `PART` characters and `hooks.json` runs
 this hook once for each, `brief-session.py 1` to `brief-session.py 4`, each
 printing its own part under a line saying which it is; a part past the last
-prints nothing. Run as `brief-session.py inhand`, it prints the work in hand
-of the project: the list kept in the project's state directory, `$STATE`
+prints nothing. Run as `brief-session.py inhand`, it prints the combined
+view of the work in hand (`hypo/combined.py`), as `tools/inhand.py list`
+does: the list kept in the project's state directory, `$STATE`
 (`tools/state.py`, `tools/inhand.py`), every entry with the session that
-added it, so that a new session sees what the one before left in hand; and
-the helpers the hooks recorded as started by this session, by the session's
-id the harness gives it, and not yet ended, each with its age, and those
-another session started and did not see end. Where no state directory is
+added it, so that a new session sees what the one before left in hand, then
+the schedule and the timed jobs; the board's jobs not done, read from
+`$STATE/board.json` without its lock, a standing lease (never its token)
+and a standing restore mark; and the helpers the hooks recorded as started
+by this session, by the session's id the harness gives it, and not yet
+ended, each with its age, and those another session started and did not
+see end. It reads these stores and writes none of them; one it cannot read
+is said in one line and the rest printed, and where the whole runs past
+what it prints, rows of the board and of the launches are left out, the
+oldest first, never an entry of the list. Where no state directory is
 recorded for the project, it prints the list this session kept before in
-its own scratch, where one is recorded, and says that none is set; where a
-list any session kept stands apart from the project's, it records where.
+its own scratch, where one is recorded, and no board, and says that none is
+set; where a list any session kept stands apart from the project's, it
+records where.
 Where the state is served from a root whose required mount is absent, it
 reads nothing and says so.
 It prints a record and never an instruction.
@@ -120,41 +128,16 @@ def whole(b, directory: str) -> str:
     return "\n".join(words)
 
 
-def _others(inhand, directory: str, session, home) -> str:
-    """A record of what other sessions left: each list one kept before a
-    state directory was recorded, where it stands apart from the project's,
-    and each helper it recorded as started and not ended."""
-    words = []
-    for other in [session] + inhand.other_sessions(directory, session):
-        path = inhand.pointer(directory, other)
-        kept = ""
-        if path and os.path.isfile(path):
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    kept = fh.read().strip()
-            except OSError:
-                kept = ""
-        if kept and os.path.isfile(kept) and not (
-                home and os.path.realpath(kept) == os.path.realpath(inhand.path_of(home))):
-            words.append("A list session %s kept apart from the project's stands at %s.\n"
-                         % (other, kept))
-        if other == session:
-            continue
-        left = [e for e in inhand.launches(directory, other) if not e.get("ended")]
-        if left:
-            words.append("Helpers session %s recorded as started and not ended: %s.\n"
-                         % (other, ", ".join("%s %s" % (e.get("id"), e.get("kind"))
-                                             for e in left)))
-    return "".join(words)
-
-
 def inhand_words(b, directory: str, session, root=None) -> str:
-    """A record, never an instruction: the project's work in hand, kept in
-    its state directory; the helpers the hooks recorded as started and not
-    yet ended, this session's and the others'; and any list a session kept
-    apart from the project's. Where no state directory is recorded, this
-    session's own list kept before in its scratch."""
-    from hypo import inhand, state
+    """A record, never an instruction: the combined view
+    (`hypo.combined`), the project's work in hand kept in its state
+    directory, the board's jobs not done, a standing lease and restore mark,
+    the helpers the hooks recorded as started and not yet ended, this
+    session's and the others', and any list a session kept apart from the
+    project's. Where no state directory is recorded, this session's own list
+    kept before in its scratch, and no board. Each store that cannot be read
+    is said in one line, and the rest is printed all the same."""
+    from hypo import combined, inhand, state
     down = state.served_down(state.served_or_none(os.environ))
     if down:
         return "The work in hand is not read: %s.\n" % down
@@ -162,37 +145,33 @@ def inhand_words(b, directory: str, session, root=None) -> str:
     home = state.find(root, os.environ) if root else None
     if recorded and not home:
         return ("The state directory recorded for this project, %s, is gone.\n" % recorded
-                + _others(inhand, directory, session, None))
+                + combined.cut(combined.others_view(directory, session, None), inhand.SHOWN,
+                               "tools/inhand.py list $STATE"))
     if home:
         where = inhand.path_of(home)
-        try:
-            data = inhand.load(home) if os.path.isfile(where) else None
-        except inhand.Refused as exc:
-            return "The work in hand kept in %s cannot be read: %s\n" % (home, exc)
-        words = inhand.listing(data, where, session,
-                               inhand.launches(directory, session) if session else None,
-                               project=True)
-        if data is None:
-            words += "No work in hand is kept in %s yet.\n" % home
-        return words + _others(inhand, directory, session, home)
+        return combined.view(where, session, directory, home, where, project=True,
+                             others=True, home=home,
+                             absent="No work in hand is kept in %s yet." % home)
     path = inhand.pointer(directory, session)
     if not path:
         return ("No session's id was given and no state directory is recorded for this "
                 "project, so no work in hand can be shown.\n")
-    kept = b.read(path).strip()
-    data, where = None, ""
-    if kept and os.path.isfile(kept):
-        try:
-            data, where = inhand.load(os.path.dirname(kept)), kept
-        except inhand.Refused as exc:
-            return "The work in hand of session %s cannot be read: %s\n" % (session, exc)
-    words = inhand.listing(data, where, session, inhand.launches(directory, session))
-    if kept and not where:
-        words += "Its list was last kept at %s, which is gone.\n" % kept
-    elif not kept:
-        words += "The session has kept no list of its own.\n"
-    words += "No state directory is recorded for this project.\n"
-    return words
+    try:
+        kept = (combined.read_text(path) or "").strip()
+    except Exception as exc:  # noqa: BLE001 - a store not read is said, never raised
+        kept = ""
+        said = "Where this session kept its list could not be read: %s." % exc
+    else:
+        said = ""
+    standing = bool(kept) and os.path.isfile(kept)
+    extra = [said] if said else []
+    if kept and not standing:
+        extra.append("Its list was last kept at %s, which is gone." % kept)
+    elif not kept and not said:
+        extra.append("The session has kept no list of its own.")
+    extra.append("No state directory is recorded for this project.")
+    return combined.view(kept if standing else None, session, directory,
+                         where=kept if standing else "", extra=tuple(extra))
 
 
 def speaking(b, call) -> bool:

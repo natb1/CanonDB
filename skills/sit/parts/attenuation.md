@@ -367,7 +367,11 @@ What no tool decides. Hold these by reading.
   tool and its start and end by the session's id; a launch refused never starts and stays listed
   as not started, and two launches of one kind are matched to their starts oldest first. The
   entries the speaker adds itself, and that one is taken off only when its work is done, are
-  read.
+  read; so is that an act which is no job, and only such an act, is an entry. The view that
+  prints the three stores together reads the board without its lock, so it may be a write
+  behind, and it decides nothing: a store it cannot read is one line in it, and what a hook
+  prints of it is cut, the oldest rows of the board and the launches first, to what a hook may
+  print.
 - **Continuity is held in part by reading.** `tools/continuity.py check` sees only what it is
   handed, as it stood when it was read, and only exact things: a list's content and times, a pull
   request's state and head, a commit count, a file's time, a recorded time. What it does not

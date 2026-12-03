@@ -3,7 +3,7 @@
 
     inhand.py add DIR WORDS [--at T] [--schedule]  add an entry; prints its id
     inhand.py done DIR ID                          take an entry off
-    inhand.py list DIR                             print the list
+    inhand.py list DIR                             print the combined view
     inhand.py export DIR [--at T] [--if-version N] [--out OUT]
                                                    the write of ordo/session
     inhand.py seed DIR FILE [--at T]               take a stored ordo/session back
@@ -27,8 +27,8 @@ DIR is the project's durable state directory, `$STATE` (`tools/state.py
 where`), and the list is `DIR/inhand.json`: the project's, not one
 session's, each entry carrying the id of the session that added it, so that
 a new session sees the entries of the one before and may take any of them
-off. An entry is in hand (`w<n>`: a helper started and not yet reported, a
-job awaited, an act begun) or, with `--schedule`, on the sitting's schedule
+off. An entry is in hand (`w<n>`: an act begun that is no job on the board;
+a job awaited is the board's, which `list` shows) or, with `--schedule`, on the sitting's schedule
 (`s<n>`: a bell tick, a time to come back). Every writing mode loads,
 changes and writes the list under an exclusive lock, whole, raising its
 count of changes, `rev`, and stamping its time of change, `changed`; and
@@ -37,9 +37,14 @@ which is lost and restored (`tools/persist.py restore state`), never made
 again empty. Each writing mode also records the list's path in the brief's
 directory (`brief.py where`) under the session's id; where there is no
 project to brief, or no session's id, it says so and the list is kept all
-the same. `list` prints the entries with their ages and sessions, the
-timed jobs and who holds them, and the helpers the hooks recorded as
-started and not yet ended. `export` prints the one write that keeps the
+the same. `list` prints the combined view (`hypo/combined.py`), whole and
+writing nothing: the entries with their ages and sessions, the timed jobs
+and who holds them; the board's jobs not done in DIR's `board.json`, read
+without its lock, its standing lease (never the token) and its restore
+mark, and the list's; and the helpers the hooks recorded as started and not
+yet ended, this session's and those another session did not see end. A
+store that cannot be read is said in one line and the rest printed; `list`
+then still exits 0. `export` prints the one write that keeps the
 list in the page's store, `{"op": "set", "collection": "ordo", "doc_id":
 "session", "data": {at, rev, changed, in_hand, schedule, jobs, holder,
 scheduler, comments_read}}`; with `--out OUT` it writes instead the
@@ -74,7 +79,7 @@ from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import atomic, brief, cli, inhand, state  # noqa: E402
+from hypo import atomic, brief, cli, combined, inhand, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -190,18 +195,18 @@ def main(argv=None) -> int:
         lost = _lost(args.dir)
         if lost:
             raise inhand.Refused(lost)
+        if args.mode == "list":
+            where, _ = _brief_dir()
+            root = brief.project_root(os.getcwd(), os.environ)
+            home = state.recorded(root, os.environ) if root else None
+            ours = bool(home) and os.path.realpath(home) == os.path.realpath(args.dir)
+            sys.stdout.write(combined.view(
+                inhand.path_of(args.dir), args.session or "", where, args.dir,
+                inhand.path_of(args.dir), project=ours, others=True,
+                home=args.dir if ours else None, limit=None))
+            return 0
         if args.mode not in WRITING:
             data = inhand.load(args.dir)
-            if args.mode == "list":
-                where, _ = _brief_dir()
-                root = brief.project_root(os.getcwd(), os.environ)
-                home = state.recorded(root, os.environ) if root else None
-                sys.stdout.write(inhand.listing(
-                    data, inhand.path_of(args.dir), args.session or "",
-                    inhand.launches(where, args.session) if where else None,
-                    project=bool(home) and os.path.realpath(home)
-                    == os.path.realpath(args.dir)))
-                return 0
             if args.mode == "holds":
                 if inhand.holds(data, args.session):
                     print("yes")

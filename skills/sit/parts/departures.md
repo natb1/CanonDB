@@ -170,6 +170,10 @@ What this entry point says now that reverses what it said before:
   board could be read from any machine. This is a loss: the board can be read only where
   `$STATE` is, and a page that showed it is gone. The reason is the principal's rule that the
   board is kept on the one machine that holds `$STATE` and is not replicated in a second place.
+- The work in hand is printed as one view of three stores, the list's entries, the board's jobs
+  not done with a standing lease and restore mark, and the hooks' launches, and the speaker adds
+  no entry of a job awaited for work that is a job on the board, where before each job awaited was
+  an entry kept by hand beside the board.
 - The coordinator drains one awaited job, at most five jobs a launch, holding the board's lease,
   where before it ran one job a launch and one coordinator at a time rested on its running
   through one export of its own.
