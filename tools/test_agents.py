@@ -46,7 +46,7 @@ KINDS = {
                  "model": "fable"},
     "checker": {"tools": ["Bash", "Read"], "disallowedTools": WRITES + ["Agent"],
                 "model": "haiku"},
-    "coordinator": {"tools": [spawns(*LEAVES), "Read", "Bash", "ArtifactData", "Write"],
+    "coordinator": {"tools": [spawns(*LEAVES), "Read", "Bash", "Write"],
                     "disallowedTools": WRITES, "model": "sonnet"},
     "interviewer": {"tools": docs("read", "guide", "update", "create", "batch")
                     + ["ArtifactData", "ArtifactComments", spawns("coordinator"), "Bash", "Read",
@@ -373,20 +373,19 @@ class BodyTest(unittest.TestCase):
                                   ("review", "reviewer", "full")):
             self.assertIn("| `%s` | %s | `%s` |" % (job, helper, tier), body)
         self.assertNotIn("the helper the job's inputs name", body)
-        self.assertIn("A job of any other kind is served by no helper here", body)
+        self.assertIn("a job of any other kind is served by no helper here", body)
         self.assertNotIn("`fail` it with the reason `refused`, and start nothing", body)
 
     def test_the_coordinator_calls_the_gate_tool_as_it_stands(self):
         body = flat(self.bodies["coordinator"])
-        self.assertIn("<tools>/board.py <mode> $SCRATCH/coordinator/board [ID] --versions "
-                      "$SCRATCH/coordinator/versions.json", body)
-        self.assertIn("takes `--out $SCRATCH/coordinator/out`, never a directory inside the "
-                      "export", body)
-        self.assertNotIn("$SCRATCH/board", body)
-        self.assertNotIn("$SCRATCH/versions.json", body)
-        self.assertNotIn("$SCRATCH/out", body)
-        self.assertIn("paged with `query.cursor` until it ends", body)
-        self.assertIn("date -u +%Y-%m-%dT%H:%M:%SZ", body)
+        self.assertIn("you name no path to it, no time and no revision", body)
+        for gone in ("$SCRATCH/board", "versions.json", "$SCRATCH/out", "--now", "ArtifactData",
+                     "query.cursor", "coordinator/board"):
+            self.assertNotIn(gone, body)
+        for mode in ("lease take --by coordinator", "next --for <awaited id>",
+                     "claim <job id> --by coordinator", "show <job id>",
+                     "lease drop --by coordinator"):
+            self.assertIn("`<tools>/board.py %s`" % mode, body)
         self.assertIn("--by coordinator --result", body)
         self.assertIn("`fail` it with `--by coordinator`", body)
 
@@ -403,9 +402,11 @@ class BodyTest(unittest.TestCase):
 
     def test_the_coordinator_confirms_its_claim_before_it_starts_a_helper(self):
         body = flat(self.bodies["coordinator"])
-        self.assertIn("Then export again and read the job: go on only where it stands "
-                      "`claimed` with `claimed_by` `coordinator`. Where it does not, start "
-                      "nothing for it", body)
+        self.assertIn("`claim` it. Where the claim is refused, start nothing for it", body)
+        self.assertIn("Take the board's lease.", body)
+        self.assertIn("Drop the lease, and stop.", body)
+        self.assertIn("Stop too once you have run five jobs.", body)
+        self.assertIn("One line for each job you claimed", body)
 
     def test_the_coordinator_reads_the_last_line_and_nothing_else(self):
         body = flat(self.bodies["coordinator"])
@@ -522,8 +523,9 @@ class BodyTest(unittest.TestCase):
 
     def test_the_interviewer_starts_the_coordinator_alone(self):
         body = flat(self.bodies["interviewer"])
-        self.assertIn("you start the coordinator to run the board's jobs, every `review` "
-                      "among them, one coordinator at a time; you start no other helper", body)
+        self.assertIn("you start the coordinator, in the foreground, to run the board's jobs, "
+                      "every `review` among them, one coordinator at a time; you start no other "
+                      "helper", body)
         self.assertNotIn("a reviewer you start", body)
         self.assertNotIn("adversarial reading of the line doc", body)
 
