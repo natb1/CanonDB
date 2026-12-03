@@ -6,7 +6,9 @@
         tier full, its inputs the notebook's address, the question's path
         and the SHA-256 of the question as it stands. Refused for a text
         already read: by a record beside it, by a record set aside that says
-        it leads, or by a `lead` job of it on the board (one done with a
+        it leads, by a reading sent for it whose job the board no longer
+        holds (`lead-pending.json` beside the question, which this mode
+        writes), or by a `lead` job of it on the board (one done with a
         reply that says `does not lead` does not bar, nor one that failed
         before the coordinator wrote its reply; one that failed after bars
         by what `coordinator/replies/<job id>` says); for a text
@@ -153,8 +155,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.mode == "job":
-            print(json.dumps(lead.job(args.question, args.jid, args.notebook, _board()),
-                             indent=1))
+            made_job = lead.job(args.question, args.jid, args.notebook, _board())
+            lead.mark_pending(args.question, made_job[0]["inputs"]["question_fingerprint"],
+                              args.jid)
+            print(json.dumps(made_job, indent=1))
             return 0
         if args.mode == "aside":
             moved = lead.aside(args.line, args.start)

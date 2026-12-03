@@ -426,6 +426,29 @@ class MoveTest(Base):
         self.assertEqual(self.tool("board.py", "status").returncode, 0)
 
 
+class MoveStateOnlyTest(MoveTest):
+    def test_moving_state_alone_is_barred_by_a_lease_or_a_claim_not_a_queued_job(self):
+        self.tool("state.py", "close")
+        self.serve()
+        self.tool("board.py", "init", "--notebook", "doc:abc")
+        jobs = self.write(os.path.join(self.tmp, "jobs.json"), [
+            {"id": "s1-b1-%d-fetch" % n, "sitting": "s1", "batch": "b1", "row": str(n),
+             "kind": "fetch", "tier": "small"} for n in (1, 2)])
+        self.tool("board.py", "add", "--jobs", jobs)
+        self.tool("board.py", "claim", "s1-b1-1-fetch", "--by", "s1")
+        said = self.tool("state.py", "move", code=1).stderr
+        self.assertIn("claimed: s1-b1-1-fetch", said)
+        self.assertIn("while $STATE is copied", said)
+        self.assertNotIn("$SCRATCH a move leaves", said)
+        self.tool("board.py", "fail", "s1-b1-1-fetch", "--by", "s1", "--reason", "error")
+        token = self.tool("board.py", "lease", "take", "--by", "coordinator").stdout.split()[-1]
+        self.assertIn("lease stands", self.tool("state.py", "move", code=1).stderr)
+        self.tool("board.py", "lease", "drop", "--by", "coordinator", "--lease", token)
+        # a job queued stays queued, and $STATE moves with it
+        self.assertIn("state: moved", self.tool("state.py", "move").stdout)
+        self.assertIn("queued 1", self.tool("board.py", "status").stdout)
+
+
 class NetworkTest(Base):
     def test_serve_refuses_a_network_filesystem(self):
         with mock.patch.object(state, "_mount_rows", lambda: [("/", "ext4"),
@@ -497,8 +520,8 @@ class GateServedTest(unittest.TestCase):
 
     def board(self, base):
         m = base + "/coordinator"
-        return "%s/board.py done s1-b1-r1-seal --by coordinator --result %s/results/x.json" % (
-            TOOLS, m)
+        return ("%s/board.py done s1-b1-r1-seal --by coordinator --result %s/results/x.json "
+                "--lease 0123456789abcdef" % (TOOLS, m))
 
     def test_unset_none_of_it_is_recognised(self):
         self.assertEqual(self.write_gate(self.scratch + "/coordinator/x"), "deny")

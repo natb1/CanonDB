@@ -191,14 +191,18 @@ class Walk(unittest.TestCase):
     # -- the coordinator's lines -------------------------------------------
 
     def coordinate(self, mode, jid=None, reason="helper", first=(), code=0):
-        values = {"<job id>": jid or "", "<awaited id>": jid or "", "<reason>": reason}
-        return self.sh(line(COORDINATOR, "board.py", mode, *first), values, kind="coordinator",
+        values = {"<job id>": jid or "", "<awaited id>": jid or "", "<reason>": reason,
+                  "<token>": getattr(self, "token", "")}
+        done = self.sh(line(COORDINATOR, "board.py", mode, *first), values, kind="coordinator",
                        code=code)
+        if mode == "lease" and first == ("take",):
+            self.token = done.stdout.splitlines()[-1].split()[1]
+        return done
 
     def claim(self, jid):
         """Steps 1, 2 and 4: the lease taken where this launch holds none,
-        `next --for`, `claim`, and the job read back with `show`, claimed by
-        the coordinator."""
+        its token kept, `next --for`, `claim`, and the job read back with
+        `show`, claimed by the coordinator."""
         if not self.board()["meta"].get("lease"):
             self.coordinate("lease", first=("take",))
         self.assertIn(jid, self.coordinate("next", jid).stdout.split())
@@ -498,6 +502,16 @@ class SentenceTest(unittest.TestCase):
         self.assertIn("Where the claim is refused, start nothing for it", coordinator)
         self.assertIn("A job failed, or a mark refused, ends the drain", coordinator)
         self.assertIn("You never retry a job.", coordinator)
+
+    def test_the_old_board_is_imported_once_and_restamp_is_the_principal_s(self):
+        self.assertIn("Where the board's `status` already shows a board standing, they were "
+                      "taken in: the export and the import are not run again", self.skill)
+        self.assertIn("`tools/board.py restamp --by <this sitting's id>`", self.skill)
+        self.assertIn("The speaker runs it only at the principal's word", self.skill)
+        self.assertIn("The jobs of a board lost and not in the copy are never added again",
+                      self.skill)
+        self.assertIn("the jobs of the board left behind are not added again", self.skill)
+        self.assertIn("carries that token", self.skill)
 
     def test_the_drain_is_bounded_and_never_spans_a_pair(self):
         for text in (self.skill, flat(COORDINATOR)):
@@ -1353,10 +1367,13 @@ class LineWalk(Walk):
         self.assertEqual(given[0]["inputs"]["question_fingerprint"], digest)
         for at, change in (
                 ("2020-01-02T03:00:00Z", lambda b, at: gate.add(b, given, at)),
-                ("2020-01-02T03:00:10Z", lambda b, at: gate.take_lease(b, "coordinator", at)),
-                ("2020-01-02T03:00:30Z", lambda b, at: gate.claim(b, jid, "coordinator", at)),
+                ("2020-01-02T03:00:10Z",
+                 lambda b, at: gate.take_lease(b, "coordinator", at, "0123456789abcdef")),
+                ("2020-01-02T03:00:30Z",
+                 lambda b, at: gate.claim(b, jid, "coordinator", at, "0123456789abcdef")),
                 ("2020-01-02T03:10:00Z", lambda b, at: gate.done(
-                    b, jid, "coordinator", {"reply": reply, "fingerprint": fingerprint}, at))):
+                    b, jid, "coordinator", {"reply": reply, "fingerprint": fingerprint}, at,
+                    "0123456789abcdef"))):
             apply(change(loaded(), at), at)
         # the hooks' record of the launch, under the session's id
         self.env["CLAUDE_CODE_SESSION_ID"] = "sess-1"

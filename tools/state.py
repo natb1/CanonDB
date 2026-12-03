@@ -77,9 +77,11 @@
                             there stands and is not a whole copy; an old
                             directory left by a cut is removed only where
                             the place recorded holds all of it, under the
-                            same marker; refused in a checkout, and while
-                            the board in $STATE holds a job queued,
-                            claimed or waiting, or a coordinator's lease
+                            same marker; refused in a checkout, while a
+                            coordinator's lease stands on the board, while
+                            a job is claimed where $STATE moves, and while
+                            a job is queued, claimed or waiting where the
+                            open sitting's $SCRATCH moves
 
 The record is kept in `<config home>/principal/state.json`, outside every
 repository, keyed by the project's notebook (`hypo.state.project_key`), so

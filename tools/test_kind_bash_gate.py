@@ -241,17 +241,19 @@ class CoordinatorTest(Gate):
                 "%s/board.py next" % t,
                 "%s/board.py next --for s1-b1-r1-review" % t,
                 "%s/board.py next --for s1-b1-r1-review --json" % t,
-                "%s/board.py claim s1-b1-r1-seal --by coordinator" % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --lease 0123456789abcdef" % t,
                 "%s/board.py done s1-b1-r1-seal --by coordinator --result "
-                "%s/results/s1-b1-r1-seal.json" % (t, m),
-                "%s/board.py fail s1-b1-r1-seal --by coordinator --reason helper" % t,
-                "%s/board.py fail s1-b1-r1-seal --reason refused --by coordinator" % t,
+                "%s/results/s1-b1-r1-seal.json --lease 0123456789abcdef" % (t, m),
+                "%s/board.py fail s1-b1-r1-seal --by coordinator --reason helper "
+                "--lease 0123456789abcdef" % t,
+                "%s/board.py fail s1-b1-r1-seal --lease 0123456789abcdef --reason refused "
+                "--by coordinator" % t,
                 "%s/board.py status" % t,
                 "%s/board.py status --json" % t,
                 "%s/board.py verify" % t,
                 "%s/board.py show s1-b1-r1-seal" % t,
                 "%s/board.py lease take --by coordinator" % t,
-                "%s/board.py lease drop --by coordinator" % t,
+                "%s/board.py lease drop --by coordinator --lease 0123456789abcdef" % t,
                 "%s/views.py %s/t.jsonl %s/lists/j1 --list-only" % (t, m, m),
                 "%s/views.py %s %s/lists/j1 --list-only" % (t, transcript, m),
                 "%s/views.py %s %s/views/j1 --doc %s/lists/j1/doc-p1.json"
@@ -272,7 +274,8 @@ class CoordinatorTest(Gate):
         for scratch in (os.path.join(self.base, SESSION), os.path.join(self.home, JOBS)):
             m = scratch + "/coordinator"
             for command in ("%s/board.py done s1-b1-r1-seal --by coordinator --result "
-                            "%s/results/s1-b1-r1-seal.json" % (TOOLS, m),
+                            "%s/results/s1-b1-r1-seal.json --lease 0123456789abcdef"
+                            % (TOOLS, m),
                             "mkdir -p %s/out" % m,
                             "%s/views.py %s/t.jsonl %s/views/j1 --doc %s/lists/j1/doc-p.json"
                             % (TOOLS, m, m, m)):
@@ -336,6 +339,12 @@ class CoordinatorTest(Gate):
                 "%s/board.py lease take" % t,
                 "%s/board.py lease take --by s2" % t,
                 "%s/board.py lease steal --by coordinator" % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --lease xyz" % t,
+                "%s/board.py claim s1-b1-r1-seal --by coordinator --lease 01234567" % t,
+                "%s/board.py lease take --by coordinator --lease 0123456789abcdef" % t,
+                "%s/board.py lease drop --by coordinator" % t,
+                "%s/board.py restamp --by coordinator" % t,
+                "%s/board.py restamp --by s2" % t,
                 "%s/board.py show" % t,
                 "%s/board.py verify --if-rev 1" % t,
                 "%s/board.py next -h" % t,
@@ -525,6 +534,30 @@ class HooksFileTest(unittest.TestCase):
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/kind-bash-gate.py\""}]},
             entries)
 
+
+
+class LinkTest(Gate):
+    def test_a_link_to_the_tool_where_the_coordinator_writes_is_refused(self):
+        os.makedirs(self.mine, exist_ok=True)
+        link = os.path.join(self.mine, "board.py")
+        os.symlink(os.path.join(TOOLS, "board.py"), link)
+        why = self.denied("principal:coordinator", "%s status" % link)
+        self.assertIn("a coordinator runs only", why)
+        self.silent("principal:coordinator", "%s/board.py status" % TOOLS)
+
+    def test_the_tool_finds_its_own_modules_through_a_link(self):
+        import subprocess
+        import sys
+        where = os.path.join(self.base, "shadow")
+        os.makedirs(os.path.join(where, "hypo"))
+        with open(os.path.join(where, "hypo", "__init__.py"), "w") as fh:
+            fh.write("raise SystemExit('shadow imported')\n")
+        for tool in ("board.py", "views.py"):
+            os.symlink(os.path.join(TOOLS, tool), os.path.join(where, tool))
+            done = subprocess.run([sys.executable, "-B", os.path.join(where, tool), "--help"],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertNotIn("shadow imported", done.stdout + done.stderr)
 
 if __name__ == "__main__":
     unittest.main()

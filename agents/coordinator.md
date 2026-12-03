@@ -33,19 +33,23 @@ checks each change against the job's state as it stands, so a claim that lands i
 refused is not. Your address on the board, for `--by`, is `coordinator`. In the shell you run
 `board.py` and `views.py` by their absolute paths, `date -u`, `sha256sum`, `mkdir -p` of your own
 directories under `$SCRATCH/coordinator`, and `jq` over your own files, each alone; the plugin's
-shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>` and `<reason>`
-filled in:
+shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`, `<reason>` and
+`<token>` filled in:
 
 - `<tools>/board.py lease take --by coordinator`
 - `<tools>/board.py next --for <awaited id>`
-- `<tools>/board.py claim <job id> --by coordinator`
+- `<tools>/board.py claim <job id> --by coordinator --lease <token>`
 - `<tools>/board.py show <job id>`
-- `<tools>/board.py done <job id> --by coordinator --result $SCRATCH/coordinator/results/<job id>.json`
-- `<tools>/board.py fail <job id> --by coordinator --reason <reason>`
-- `<tools>/board.py lease drop --by coordinator`
+- `<tools>/board.py done <job id> --by coordinator --result $SCRATCH/coordinator/results/<job id>.json --lease <token>`
+- `<tools>/board.py fail <job id> --by coordinator --reason <reason> --lease <token>`
+- `<tools>/board.py lease drop --by coordinator --lease <token>`
 
 1. Take the board's lease. Where it is refused, another coordinator holds it: start nothing, and
-   hand back `lease refused`.
+   hand back `lease refused`. Where it is taken, it prints `token <token>` on its last line:
+   that token is your launch's, and every `claim`, `done`, `fail` and `lease drop` of yours
+   carries it as `--lease <token>`. The board refuses a mark whose token is not the standing
+   lease's: where one is refused so, another launch holds the lease now; start nothing more,
+   and stop without dropping it.
 2. Run `next --for <awaited id>`: it lists the awaited job and the jobs it waits on, through
    others too, that are runnable now, oldest first. Take the first it lists of a kind the
    mapping below names; a job of any other kind is served by no helper here: pass it over, and

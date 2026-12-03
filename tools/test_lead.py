@@ -23,6 +23,8 @@ SESSION = "sess-1"
 #: a board begun that holds no job
 EMPTY = board.Board({"cap_full": 2, "max_attempts": 3, "notebook": "doc1", "jobs": 0,
                      "stamp": ADDED}, {}, 1, [])
+#: the token of the coordinator's lease in these tests
+TOKEN = "0123456789abcdef"
 REPLY = "verdict: does not lead\nreason: It states the case and the ends to be served.\nstatus: ok\n"
 
 
@@ -68,8 +70,8 @@ class Store:
     def claim(self, jid, at):
         """A claim by the coordinator, under its lease."""
         if not self.load().meta.get("lease"):
-            self.send(board.take_lease(self.load(), "coordinator", at))
-        self.send(board.claim(self.load(), jid, "coordinator", at))
+            self.send(board.take_lease(self.load(), "coordinator", at, TOKEN))
+        self.send(board.claim(self.load(), jid, "coordinator", at, TOKEN))
 
 
 class Base(unittest.TestCase):
@@ -118,7 +120,7 @@ class Base(unittest.TestCase):
             got = sha(fh.read())
         self.store.send(board.done(self.store.load(), jid, "coordinator",
                                    {"reply": self.reply, "fingerprint": fingerprint or got},
-                                   self.DONE))
+                                   self.DONE, TOKEN))
 
     def record(self, clock=CLOCK, launches=None):
         return lead.record(self.question, self.store.load(), JOB,
@@ -394,6 +396,17 @@ class RolledBackTest(Base):
         self.assertNotIn(JOB, rolled_back.jobs)
         with self.assertRaisesRegex(lead.Refused, "read already"):
             lead.job(self.question, "s1-b2-1-lead", "doc1", rolled_back)
+
+    def test_a_reading_sent_and_lost_with_the_board_bars_by_its_pending_mark(self):
+        # the job sent for this text, its reading never recorded, and the
+        # board restored from a copy older than the job
+        lead.mark_pending(self.question, self.qsha(), JOB)
+        with self.assertRaisesRegex(lead.Refused, "which the board no longer holds"):
+            lead.job(self.question, "s1-b2-1-lead", "doc1", EMPTY)
+        # while the board holds the job, the board's rules decide
+        self.assertEqual(lead.pending(self.question), [{"sha256": self.qsha(), "job": JOB}])
+        with self.assertRaisesRegex(lead.Refused, "on the board already"):
+            lead.job(self.question, "s1-b2-1-lead", "doc1", self.store.load())
 
     def test_a_reading_set_aside_bars_it_with_the_job_gone_too(self):
         self.write_reply("verdict: leads\nreason: It states the design.\nstatus: ok\n")
@@ -706,7 +719,8 @@ class BoardReadingTest(Base):
             with self.assertRaisesRegex(lead.Refused, "on the board already"):
                 lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
         self.store.claim(JOB, self.CLAIMED)
-        self.store.send(board.fail(self.store.load(), JOB, "coordinator", "timeout", self.DONE))
+        self.store.send(board.fail(self.store.load(), JOB, "coordinator", "timeout", self.DONE,
+                                   TOKEN))
         self.assertEqual(lead.job(self.question, "s1-b1-5-lead", "doc1",
                                   self.store.load())[0]["id"], "s1-b1-5-lead")
 
@@ -737,7 +751,8 @@ class BoardReadingTest(Base):
 
     def fail(self, jid=JOB):
         self.store.claim(jid, self.CLAIMED)
-        self.store.send(board.fail(self.store.load(), jid, "coordinator", "timeout", self.DONE))
+        self.store.send(board.fail(self.store.load(), jid, "coordinator", "timeout", self.DONE,
+                                   TOKEN))
 
     def test_a_job_that_failed_after_its_reply_was_written_bars_by_that_reply(self):
         self.write_reply("verdict: leads\nreason: Its list of choices.\nstatus: ok\n")

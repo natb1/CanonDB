@@ -383,10 +383,11 @@ class BodyTest(unittest.TestCase):
                      "query.cursor", "coordinator/board"):
             self.assertNotIn(gone, body)
         for mode in ("lease take --by coordinator", "next --for <awaited id>",
-                     "claim <job id> --by coordinator", "show <job id>",
-                     "lease drop --by coordinator"):
+                     "claim <job id> --by coordinator --lease <token>", "show <job id>",
+                     "lease drop --by coordinator --lease <token>"):
             self.assertIn("`<tools>/board.py %s`" % mode, body)
         self.assertIn("--by coordinator --result", body)
+        self.assertIn("carries it as `--lease <token>`", body)
         self.assertIn("`fail` it with `--by coordinator`", body)
 
     def test_the_coordinator_lifts_a_fetch_s_views_named_by_the_tab_list(self):

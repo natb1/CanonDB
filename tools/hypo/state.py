@@ -879,8 +879,10 @@ def move_in(root: str, env) -> List[str]:
     not private, where a place there stands and is not a whole copy of what
     is to move, where a directory to move is lost or carries no marker of
     its tool, where the open sitting was recorded by a restore and is
-    not confirmed, and where the board in `$STATE` holds a job queued,
-    claimed or waiting or a coordinator's lease (`hypo.board.unfinished`).
+    not confirmed, and where the board in `$STATE` bars it
+    (`hypo.board.unfinished`): a coordinator's lease standing; a job
+    claimed, where `$STATE` moves; a job queued, claimed or waiting, where
+    the open sitting's `$SCRATCH` moves.
     Returns a line for each thing done."""
     got = guard(env)
     if not got:
@@ -946,10 +948,11 @@ def _move_locked(root: str, env, got: dict, jpath: str) -> List[str]:
             got["root"], SERVED_SITTINGS, open_["id"])))
     if moves and home and os.path.isdir(home):
         from . import board
-        why = board.unfinished(os.path.join(home, board.FILE))
+        why = board.unfinished(os.path.join(home, board.FILE),
+                               state_moves=any(m[0] == "state" for m in moves),
+                               scratch_moves=any(m[0] == "scratch" for m in moves))
         if why:
-            raise Refused("%s: a job names paths under the $SCRATCH a move leaves; move at a "
-                          "batch point with none" % why)
+            raise Refused("%s; move at a batch point with none" % why)
     if not moves:
         _keep_journal(jpath, journal)
         return said or ["nothing to move: $STATE and the open sitting's $SCRATCH, where "

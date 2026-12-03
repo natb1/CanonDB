@@ -45,7 +45,10 @@ missing, never over one that stands, into a temporary sibling renamed into
 place only once whole, so that a restore cut off leaves nothing there and
 the next removes what it left. Each prints the time of the copy it restored
 from, and records it in `RESTORED` in what it restored, with the time of
-the restore.
+the restore. A restored `$STATE` carries the board's mark of a restore
+too, `BOARD-RESTORED`, whether the copy holds a board or not, which only
+`tools/board.py reconcile` clears and while which `add`, `claim`, `init`
+and `import` refuse.
 
 Where the state config names a served root (`tools/state.py serve`),
 `$STATE` and the open sitting's `$SCRATCH` are served from that root, which
@@ -143,10 +146,10 @@ def main(argv=None) -> int:
                 print("not yet reconciled: what the page's session record gained after that "
                       "copy is taken back with tools/inhand.py reconcile %s <the stored "
                       "ordo/session>, before the list is exported" % target)
-                if os.path.exists(os.path.join(target, board.RESTORED)):
-                    print("board not yet reconciled: a job done after that copy reads as not "
-                          "done; tools/board.py reconcile --by <the sitting's id> supersedes "
-                          "every job not done or failed, and add and claim refuse until then")
+                print("board not yet reconciled: a job done after that copy reads as not "
+                      "done; tools/board.py reconcile --by <the sitting's id> supersedes "
+                      "every job not done or failed, and add, claim, init and import refuse "
+                      "until then")
             return 0
         if served and state_served:
             said, skipped = persist.backup(config, home, at, project, open_,

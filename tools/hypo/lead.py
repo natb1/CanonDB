@@ -36,7 +36,9 @@ record ``clean_turn.py answer --lead`` demands only where:
   and the hooks' are both read from this machine's one clock, so the two
   compare);
 - and the text may be read (``may_read``): it was not read already, by a
-  record beside it, by a record set aside on the line, or by another
+  record beside it, by a record set aside on the line, by a reading sent
+  for it (``lead-pending.json``, which ``lead.py job`` writes beside the
+  question) whose job the board no longer holds, or by another
   ``lead`` job the board holds of it (one done and clear does not bar, nor
   one that failed with no reply written; one that failed after its reply
   was written bars by that reply); its number holds no record that says it leads; and fewer than
@@ -98,6 +100,9 @@ REASON = 300
 COORDINATOR = "coordinator"
 #: the record's name in a question's directory
 LEAD = "lead.json"
+#: the readings sent for a question's texts, beside it: each text's SHA-256
+#: and the job's id, written by ``lead.py job`` as it prints the jobs file
+PENDING = "lead-pending.json"
 
 
 class Refused(ValueError):
@@ -414,6 +419,33 @@ def carried(question: str, qsha: str) -> Optional[str]:
     return found
 
 
+def pending(question: str) -> List[dict]:
+    """The readings sent for this question's texts, as ``lead.py job``
+    recorded them beside it; a file that cannot be read is one entry that
+    bars every text."""
+    path = os.path.join(os.path.dirname(os.path.abspath(question)), PENDING)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return [{"sha256": None, "job": None}]
+    if not isinstance(got, list):
+        return [{"sha256": None, "job": None}]
+    return [e for e in got if isinstance(e, dict)]
+
+
+def mark_pending(question: str, qsha: str, jid: str) -> None:
+    """Record beside the question that its text was sent to a reading in
+    ``jid``, so that a board restored from a copy that lost the job still
+    bars a second reading of it."""
+    path = os.path.join(os.path.dirname(os.path.abspath(question)), PENDING)
+    got = [e for e in pending(question) if e.get("sha256")]
+    got.append({"sha256": qsha, "job": jid})
+    write(path, got)
+
+
 def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
              but: Optional[str] = None) -> None:
     """Refuse a reading of a text already read, by its record, by a record
@@ -438,6 +470,16 @@ def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
     if barring:
         raise Refused("this text is on the board already, in the lead job(s) %s: one reading "
                       "for one text" % ", ".join(barring))
+    held_jobs = export.jobs if export is not None else {}
+    for entry in pending(question):
+        if entry.get("job") is not None and (entry["job"] == but or entry["job"] in held_jobs):
+            continue
+        # a reading sent whose job the board no longer holds: a board restored
+        # from a copy older than the job, which cannot say what it read
+        if entry.get("sha256") in (qsha, None):
+            raise Refused("this text was sent to a reading, job %s, which the board no longer "
+                          "holds: one reading for one text; draft it again" % entry.get("job"))
+        drafts.add(entry["sha256"])
     drafts |= {r.get("sha256") for r in held if r.get("verdict") != CLEAR}
     drafts.discard(qsha)
     if len(drafts) >= DRAFTS:

@@ -75,15 +75,45 @@ What no tool decides. Hold these by reading.
   this plugin, can edit the file by hand, and the gates give them no opinion. The lock is
   `flock` on a file beside the board, sound on one machine's local disk; on a network
   filesystem it is not, and `tools/state.py serve` refuses a served root it can tell stands on
-  one, by the filesystem's type as the mount table gives it, and cannot tell every one. The
+  one, by the filesystem's type as the mount table gives it, and cannot tell every one;
+  `tools/board.py verify` warns, and does not fail, where `$STATE` stands on one it can tell. The
   times on the board are this machine's clock, and so are the hooks' times that
   `tools/lead.py` compares with them; a write is refused where the clock reads earlier than the
-  board's last write, and a clock wrong but moving forward is not seen. A board restored from a
+  board's last write, and a clock wrong but moving forward is not seen. A board whose stamp is
+  ahead of the clock is set back only by `restamp`, at the principal's word; it cannot know
+  which times on the board were written by the clock while it ran ahead, and leaves every job's
+  `created` and `updated` as they stand. A job's `updated` ahead of the clock then reads as never
+  quiet to `release` until the clock passes it, and `tools/lead.py record` refuses a reading
+  whose job was marked done after the clock's time of the record, until the clock passes the
+  mark, and takes no launch the hooks recorded before a `created` ahead of the clock, which
+  reads as made before the job stood on the board: a mark ahead is waited out or the job added
+  anew, never forced. A board restored from a
   copy is reconciled by superseding every job not done: a job done after the copy was made reads
-  as not done, and is never run again, and what it was for is put to the principal. A lease is
-  taken by an address, and every coordinator's address is `coordinator`: the lease tells one
-  launch's claims from the next, and does not tell two coordinators apart that both skip taking
-  it; that each takes it first is held by its definition.
+  as not done, and is never run again, and what it was for is put to the principal; a board lost
+  and absent from the copy is not known at all.
+- **The lease holds by its token, and the rest of a launch's bounds by its definition.** `lease
+  take` prints a token, and the board refuses the coordinator a claim, a mark or a drop that does
+  not carry the standing lease's: a second coordinator refused the lease claims nothing under
+  the first's and cannot drop it, and a launch whose lease another took once it went quiet past
+  the hour marks nothing more. The token is printed into the launch's own context and nowhere
+  else; a turn that reads the board's file, `meta.lease.token` among it, can read it, and nothing
+  but the gates' keeping the kinds off `$STATE` and the coordinator's definition keeps a launch
+  from carrying another's. The count of five and the pairs of `record` and `review`, `seal` and
+  `grade`, hold across a drop and a take of the same address within two minutes, and do not
+  hold for a launch that waits longer between them: that a launch drops the lease only last and
+  stops after it is held by its definition. A launch whose lease was taken over leaves its job
+  `claimed`; `release` puts it back.
+- **`$STATE` is kept from the kinds by where it is, its marker and its files.** The write gate
+  refuses the interviewer and the coordinator a write under the config home's `principal/`, a
+  served root's `state/`, every `$STATE` the state config records, and any directory that carries
+  the marker `tools/state.py` writes into a `$STATE`; where the state config stands and cannot be
+  read, also a file named `board.json` or `inhand.json` and any file beside one. A `$STATE` that
+  lost its marker, recorded in a config that cannot be read, and holding neither file, is not
+  told; and the gates hold the kinds' tools, never the interviewer's shell.
+- **A tool is run by the file itself.** The shell gate admits the coordinator's and the
+  checker's tools by the file in the plugin's `tools/`, never a link to it, and each tool reads
+  its modules from beside the file it is, its links resolved, so that a `hypo/` placed beside a
+  link is never imported.
 - **Nothing reaches the principal but through the speaker.** A helper that seems to need the
   principal is a job held with `wait`, never a helper that asks; and a permission the harness
   asks of the principal on a helper's behalf is a second voice, said as such on the page, in

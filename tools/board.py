@@ -21,11 +21,16 @@ prints one `REFUSED:` line and reads and writes nothing.
     release [ID] --older-than SECONDS    claimed and quiet, back to queued;
                                          a lease as quiet taken off
     wait ID / resume ID                  queued to waiting and back
-    lease take --by ADDR / lease drop --by ADDR
-                                         the coordinator's lease
+    lease take --by ADDR / lease drop --by ADDR [--lease TOKEN]
+                                         the coordinator's lease; take prints
+                                         its token, which the coordinator's
+                                         claim, done, fail and drop carry as
+                                         --lease
     reconcile --by SITTING               after a restore: every job not done
                                          or failed, failed superseded; the
                                          restore's mark cleared
+    restamp --by SITTING                 a stamp ahead of the clock set to the
+                                         clock, at the principal's word only
     import DIR --versions FILE           take an export of the board's old
                                          artifact store, where no board stands
     status [--json]                      rev, lease, counts, waits, blocks, fit
@@ -42,8 +47,9 @@ change against it, and writes the whole file by a temporary file in
 refuses where the board's rev is not N; without it, the check of the
 job's state under the lock is the compare-and-swap. The time of every
 change is the clock's, read here; a change is refused where the clock reads
-earlier than the board's last write. While a restore's mark stands
-(`$STATE/BOARD-RESTORED`), `add` and `claim` refuse. A refusal is one
+earlier than the board's last write; a stamp ahead of the clock is set
+back only by `restamp`. While a restore's mark stands
+(`$STATE/BOARD-RESTORED`), `add`, `claim`, `init` and `import` refuse. A refusal is one
 `REFUSED:` line per reason, writes nothing, and exits 1.
 """
 
@@ -53,9 +59,12 @@ import argparse
 import datetime
 import json
 import os
+import secrets
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# the tool's own directory, its links resolved, so that a link to it placed
+# elsewhere never imports a `hypo` that stands beside the link
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from hypo import atomic, board, brief, cli, state  # noqa: E402
 
@@ -65,7 +74,9 @@ cli.quiet_pipe()
 LOCK_TIMEOUT = 5.0
 #: the modes that write the board
 WRITING = ("init", "add", "claim", "done", "fail", "retry", "release", "wait", "resume",
-           "lease", "reconcile", "import", "repair")
+           "lease", "reconcile", "import", "repair", "restamp")
+#: the modes a coordinator's mark carries its lease's token on
+TOKENED = ("claim", "done", "fail", "lease")
 
 
 def clock() -> str:
@@ -85,6 +96,9 @@ def _parser() -> argparse.ArgumentParser:
         if name in WRITING:
             p.add_argument("--if-rev", type=int, metavar="N",
                            help="refuse where the board's rev is not N")
+        if name in TOKENED:
+            p.add_argument("--lease", metavar="TOKEN",
+                           help="the token lease take printed; the coordinator's marks carry it")
         return p
 
     p = mode("init")
@@ -114,6 +128,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("act", choices=("take", "drop"))
     p.add_argument("--by", required=True, metavar="ADDR")
     p = mode("reconcile")
+    p.add_argument("--by", required=True, metavar="SITTING")
+    p = mode("restamp")
     p.add_argument("--by", required=True, metavar="SITTING")
     p = mode("import")
     p.add_argument("export", help="the directory the old store was exported to")
@@ -158,13 +174,16 @@ def _change(found: board.Board, args, now: str):
         new, added = board.add(found, _file(args.jobs, "jobs"), now)
         return new, ["added %s" % jid for jid in added]
     if m == "claim":
-        return board.claim(found, args.id, args.by, now), ["claimed %s" % args.id]
+        return board.claim(found, args.id, args.by, now, args.lease), ["claimed %s" % args.id]
     if m == "done":
-        return board.done(found, args.id, args.by, _file(args.result, "result"), now), [
-            "done %s" % args.id]
+        return board.done(found, args.id, args.by, _file(args.result, "result"), now,
+                          args.lease), ["done %s" % args.id]
     if m == "fail":
-        return board.fail(found, args.id, args.by, args.reason, now), [
+        return board.fail(found, args.id, args.by, args.reason, now, args.lease), [
             "failed %s: %s" % (args.id, args.reason)]
+    if m == "restamp":
+        new, old = board.restamp(found, args.by, now)
+        return new, ["restamped: %s, ahead of the clock, to %s" % (old, now)]
     if m == "retry":
         return board.retry(found, args.id, now), ["queued %s again" % args.id]
     if m == "release":
@@ -175,8 +194,15 @@ def _change(found: board.Board, args, now: str):
         return board.resume(found, args.id, now), ["queued %s again" % args.id]
     if m == "lease":
         if args.act == "take":
-            return board.take_lease(found, args.by, now), ["lease taken by %s" % args.by]
-        return board.drop_lease(found, args.by, now), ["lease dropped by %s" % args.by]
+            token = secrets.token_hex(8)
+            new = board.take_lease(found, args.by, now, token)
+            carried = new.meta["lease"]["jobs"]
+            return new, ["lease taken by %s%s" % (args.by, ", carrying %d job(s) claimed under "
+                                                  "the lease dropped just before"
+                                                  % len(carried) if carried else ""),
+                         "token %s" % token]
+        return board.drop_lease(found, args.by, now, args.lease), [
+            "lease dropped by %s" % args.by]
     new, failed = board.reconcile(found, args.by, now)
     return new, ["superseded %s" % jid for jid in failed]
 
@@ -190,13 +216,21 @@ def _write(path: str, args) -> int:
         mark = board.restored(home)
         if args.mode == "repair":
             return _repair(path, found)
-        if mark is not None and args.mode in ("add", "claim"):
+        if mark is not None and args.mode in ("add", "claim", "init", "import"):
             raise board.Refused([restored_refusal(mark)])
         if args.mode == "reconcile" and mark is None:
             raise board.Refused(["the board carries no mark of a restore; nothing to reconcile"])
+        if args.mode == "reconcile" and found.meta is None and not found.problems:
+            # the copy held no board: nothing of a board lost since is known
+            os.remove(os.path.join(home, board.RESTORED))
+            print("no board stood in the restored copy: nothing of a board lost since is "
+                  "known, and none of its jobs is added again")
+            print("the restore's mark cleared")
+            print("nothing to write", file=sys.stderr)
+            return 0
         now = clock()
         new, said = _change(found, args, now)
-        if said or args.mode in ("init", "import"):
+        if found.meta is None or new.meta != found.meta or new.jobs != found.jobs:
             atomic.write_json(path, board.commit(found, new, now))
             rev = found.rev + 1
         else:
@@ -211,7 +245,7 @@ def _write(path: str, args) -> int:
 
 
 def restored_refusal(mark: dict) -> str:
-    return "%s; until then add and claim refuse" % board.restored_words(mark)
+    return "%s; until then add, claim, init and import refuse" % board.restored_words(mark)
 
 
 def _repair(path: str, found: board.Board) -> int:
@@ -246,6 +280,10 @@ def _read(path: str, args) -> int:
         mark = board.restored(home)
         if mark is not None:
             problems.append(board.restored_words(mark))
+        network = state.on_network(home)
+        if network:
+            print("WARNING: $STATE stands on a network filesystem (%s), on which the board's "
+                  "lock is not safe" % network, file=sys.stderr)
         for p in problems:
             print(p)
         if problems:

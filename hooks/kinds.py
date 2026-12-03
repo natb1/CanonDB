@@ -438,6 +438,21 @@ def config_home(env) -> str:
     return base
 
 
+def _state_config(env):
+    """The state config as read for a refusal: the data, None where no file
+    stands, and False where it stands and cannot be read as an object."""
+    path = os.path.join(config_home(env), STATE_CONFIG)
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(STATE_CONFIG_MAX + 1)
+        data = json.loads(raw.decode("utf-8")) if len(raw) <= STATE_CONFIG_MAX else None
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return False
+    return data if isinstance(data, dict) else False
+
+
 def state_places(env) -> list:
     """Every place a project's `$STATE` stands or would stand: the config
     home's `principal/`, which holds the state config and the default
@@ -445,15 +460,9 @@ def state_places(env) -> list:
     served root; and every `$STATE` it records. Read for a refusal alone,
     so it asks nothing of the file's owner or modes: a place named here is
     only ever refused, never admitted."""
-    base = config_home(env)
-    out = [os.path.join(base, "principal")]
-    try:
-        with open(os.path.join(base, STATE_CONFIG), "rb") as fh:
-            raw = fh.read(STATE_CONFIG_MAX + 1)
-        data = json.loads(raw.decode("utf-8")) if len(raw) <= STATE_CONFIG_MAX else None
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
-        data = None
-    if isinstance(data, dict):
+    out = [os.path.join(config_home(env), "principal")]
+    data = _state_config(env)
+    if data:
         root = data.get("served_root")
         if isinstance(root, str) and os.path.isabs(root) and "\0" not in root:
             out.append(os.path.join(root, "state"))
@@ -464,16 +473,49 @@ def state_places(env) -> list:
     return [os.path.normpath(p) for p in out]
 
 
+#: the marker `tools/state.py` writes into a `$STATE` it makes, and its kind
+STATE_MARKER, STATE_KIND = ".principal-dir", "state"
+#: the files of `$STATE` that name it where its marker and the config fail
+STATE_FILES = ("board.json", "inhand.json")
+
+
+def _marked_state(directory: str) -> bool:
+    try:
+        with open(os.path.join(directory, STATE_MARKER), encoding="utf-8") as fh:
+            return fh.read(200).split()[:1] == [STATE_KIND]
+    except (OSError, ValueError):
+        return False
+
+
 def in_state(path, env) -> bool:
-    """Whether an absolute path stands at or under a place of `$STATE`
-    (`state_places`), read as written and with its links resolved, its
-    case folded."""
+    """Whether an absolute path stands at or under a place of `$STATE`: a
+    place `state_places` names, read as written and with its links
+    resolved, its case folded; a directory at or above it that carries the
+    marker of a `$STATE`, wherever it stands; and, where the state config
+    stands and cannot be read, so that the places it records cannot be
+    told, a file named as a file of `$STATE` or one in a directory that
+    holds one."""
     if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
         return False
     for top in state_places(env):
         for where, there in ((os.path.normpath(path), top), (_real(path), _real(top))):
             if within_folded(where, there):
                 return True
+    for start in {os.path.normpath(path), _real(path)}:
+        here = start
+        while True:
+            if os.path.isdir(here) and _marked_state(here):
+                return True
+            up = os.path.dirname(here)
+            if up == here:
+                break
+            here = up
+    if _state_config(env) is False:
+        if os.path.basename(path) in STATE_FILES:
+            return True
+        parent = os.path.dirname(os.path.normpath(path))
+        if any(os.path.exists(os.path.join(parent, f)) for f in STATE_FILES):
+            return True
     return False
 
 

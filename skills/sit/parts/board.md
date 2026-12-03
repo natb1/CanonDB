@@ -70,6 +70,11 @@ two sessions or a session and the coordinator cannot both claim one job, and no 
 another. `--if-rev N`, which no line here needs, refuses where the board is not at rev N. Each
 mode reads the time from the clock, and none takes it on its command line; a write is refused
 where the clock reads earlier than the board's last write, the clock having been stepped back.
+Such a board refuses every write, `release` and `reconcile` among them, until its stamp is set
+back to the clock with `tools/board.py restamp --by <this sitting's id>`, which records who did
+it, when and the stamp it had, and refuses a stamp that is not ahead. The speaker runs it only
+at the principal's word, put to the principal as an action with the two times; it leaves every
+job's own times as they stand (**Attenuation**).
 Its modes `status`, `show`, `next` and `verify` read and write nothing; `repair` removes a
 temporary file a write cut off left beside the board and sets its count of jobs right, and
 refuses anything else. A refusal is read and the board read again, never forced; the speaker
@@ -81,7 +86,10 @@ never writes `$STATE` with the Write tool.
 lines**). Then the board.
 
 Where `.principal/notebook.json` still names a `board`, that is the board's old artifact, and its
-jobs are taken in once, before anything else is done on the board: export it with
+jobs are taken in once, before anything else is done on the board. Where the board's `status`
+already shows a board standing, they were taken in: the export and the import are not run again,
+and only the office below is put to the principal again, until the key is gone and the
+artifact deleted. Where no board stands, export it with
 `ArtifactData`, a `list` of `jobs`, paged with `query.cursor` until it ends, and a `get` of
 `meta/board`, each with `out_dir` set to `$SCRATCH/speaker/board-export`; write the versions the
 reads returned to `$SCRATCH/speaker/board-versions.json` as `{"<collection>/<doc_id>":
@@ -96,12 +104,16 @@ A board not yet begun, with no old artifact to take in, is begun with `tools/boa
 --notebook <the notebook's address>`. Then `tools/board.py status` and `tools/board.py verify`;
 every line `verify` prints is put on the page.
 
-Where `$STATE` was restored from a copy (`tools/persist.py restore state`), the board carries the
-restore's mark, and `add` and `claim` refuse until it is reconciled: `tools/board.py reconcile
---by <this sitting's id>` fails every job not `done` or `failed` as `superseded`, takes off any
-lease and the mark, and prints the ids it failed; the speaker puts those ids on the page. A
+Where `$STATE` was restored from a copy (`tools/persist.py restore state`), it carries the
+restore's mark, whether the copy held a board or not, and `add`, `claim`, `init` and `import`
+refuse until it is reconciled: `tools/board.py reconcile --by <this sitting's id>` fails every job
+not `done` or `failed` as `superseded`, takes off any lease and the mark, records who reconciled
+and when, and prints the ids it failed; the speaker puts those ids on the page. Where the copy
+held no board, it takes off the mark alone and says that nothing of the board lost is known. A
 restore cannot know what was done after its copy was made: a job done since reads as not done,
-and is superseded, never run again. A job `done` in the copy stays done.
+and is superseded, never run again. A job `done` in the copy stays done. The jobs of a board
+lost and not in the copy are never added again; what they were for, where still owed, is drawn
+anew as new jobs.
 
 Before anything else, the jobs of an earlier sitting are closed, since that sitting is closed and
 none of its jobs is ever run or retried; a session resuming a sitting keeps that sitting's id and
@@ -147,8 +159,15 @@ failed, the speaker starts the coordinator again.
 
 One coordinator runs at a time, and that rests on the board's lease: a coordinator takes it
 first, `tools/board.py lease take --by coordinator`, which is refused while another's stands
-renewed within the hour, and drops it last; every claim and mark of the holder renews it, and
-`release` takes off one gone quiet. Each start of a coordinator, and of any helper rule 9
+renewed within the hour and prints a token where it is taken; every `claim`, `done`, `fail` and
+`lease drop` of the coordinator's carries that token, and the board refuses one that is not the
+standing lease's, so that a launch refused the lease, or one whose lease another launch took
+once it went quiet, claims, marks and drops nothing. Every claim and mark of the holder renews
+the lease, and `release` takes off one gone quiet. A lease taken again within two minutes of its
+drop carries the claims made under the one dropped, so that dropping and taking again resets
+neither the count of five nor the pairs; a coordinator started for a `review` right after the
+launch that ran its `record` is refused that claim and stops, and the speaker starts it again
+once two minutes have passed. Each start of a coordinator, and of any helper rule 9
 briefs, is recorded in the work in hand by the hooks as it launches, and marked ended when it
 stops (**The brief and the neighbourhood**). The coordinator is the only helper this session
 starts for work a kind carries; every such piece of work is a job on the board, every `review`

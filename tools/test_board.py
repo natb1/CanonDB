@@ -25,6 +25,11 @@ KEY = "notebook:x#"
 META = {"cap_full": 2, "max_attempts": 3, "notebook": "doc:abc/project:p1", "stamp": T0}
 
 TOOL = importlib.import_module("board")
+TOK = "0123456789abcdef"
+
+
+def lease(at=T0, jobs=(), by="coordinator", token=TOK):
+    return {"by": by, "at": at, "jobs": list(jobs), "token": token}
 
 
 def job(sitting="s1", batch="b1", row="r1", kind="seal", tier="small", state="queued",
@@ -117,6 +122,12 @@ class Home:
     def begun(self, jobs=(), meta=None, rev=1):
         self.put(content(jobs, meta, rev))
         return self
+
+    def take(self, at=T1):
+        """The coordinator's lease taken; its token."""
+        done = self.run("lease", "take", "--by", "coordinator", at=at)
+        self.test.assertEqual(done.returncode, 0, done.stdout)
+        return done.stdout.splitlines()[-1].split()[1]
 
 
 class Refusals:
@@ -567,64 +578,128 @@ class NextTest(unittest.TestCase):
 class LeaseTest(Refusals, unittest.TestCase):
     def test_take_and_drop(self):
         h = Home(self).begun()
-        self.assertEqual(h.run("lease", "take", "--by", "coordinator").returncode, 0)
-        self.assertEqual(h.data()["meta"]["lease"], {"by": "coordinator", "at": T1, "jobs": []})
+        token = h.take()
+        self.assertRegex(token, r"\A[0-9a-f]{16}\Z")
+        self.assertEqual(h.data()["meta"]["lease"], lease(T1, token=token))
         self.refused(h.run("lease", "take", "--by", "coordinator", at=T1),
                      "one coordinator at a time")
         self.refused(h.run("lease", "drop", "--by", "s2"), "held by coordinator, not s2")
-        self.assertEqual(h.run("lease", "drop", "--by", "coordinator").returncode, 0)
+        self.refused(h.run("lease", "drop", "--by", "coordinator"), "not the standing lease's")
+        self.refused(h.run("lease", "drop", "--by", "coordinator", "--lease", TOK),
+                     "not the standing lease's")
+        self.assertEqual(h.run("lease", "drop", "--by", "coordinator", "--lease",
+                               token).returncode, 0)
         self.assertNotIn("lease", h.data()["meta"])
-        self.refused(h.run("lease", "drop", "--by", "coordinator"), "no lease stands")
+        self.assertEqual(h.data()["meta"]["dropped"], {"by": "coordinator", "at": T1, "jobs": []})
+        self.refused(h.run("lease", "drop", "--by", "coordinator", "--lease", token),
+                     "no lease stands")
 
     def test_a_lease_older_than_the_bound_may_be_taken(self):
-        lease = {"by": "coordinator", "at": T0, "jobs": []}
-        h = Home(self).begun(meta=dict(META, lease=lease))
-        self.assertEqual(h.run("lease", "take", "--by", "coordinator", at=T2).returncode, 0)
+        h = Home(self).begun(meta=dict(META, lease=lease(T0)))
+        token = h.take(at=T2)
         self.assertEqual(h.data()["meta"]["lease"]["at"], T2)
+        self.assertNotEqual(token, TOK)
 
-    def test_a_coordinator_s_claim_needs_the_lease_and_renews_it(self):
+    def test_a_coordinator_s_claim_needs_the_lease_and_its_token_and_renews_it(self):
         a = job()
         h = Home(self).begun([a])
         self.refused(h.run("claim", a["id"], "--by", "coordinator"), "holds no lease")
-        h.run("lease", "take", "--by", "coordinator", at=T0)
-        self.assertEqual(h.run("claim", a["id"], "--by", "coordinator", at=T1).returncode, 0)
-        self.assertEqual(h.data()["meta"]["lease"], {"by": "coordinator", "at": T1,
-                                                     "jobs": [a["id"]]})
+        token = h.take(at=T0)
+        self.refused(h.run("claim", a["id"], "--by", "coordinator"), "not the standing lease's")
+        self.refused(h.run("claim", a["id"], "--by", "coordinator", "--lease", TOK),
+                     "not the standing lease's")
+        self.assertEqual(h.run("claim", a["id"], "--by", "coordinator", "--lease", token,
+                               at=T1).returncode, 0)
+        self.assertEqual(h.data()["meta"]["lease"], lease(T1, [a["id"]], token=token))
         result = h.file("r.json", {"reply": "/x"})
-        h.run("done", a["id"], "--by", "coordinator", "--result", result, at=T2)
+        self.refused(h.run("done", a["id"], "--by", "coordinator", "--result", result),
+                     "not the standing lease's")
+        h.run("done", a["id"], "--by", "coordinator", "--result", result, "--lease", token, at=T2)
         self.assertEqual(h.data()["meta"]["lease"]["at"], T2)
+
+    def test_a_coordinator_refused_take_cannot_use_the_first_s_lease(self):
+        """The second launch, its take refused, has no token: it claims
+        nothing, marks nothing and drops nothing of the first's."""
+        a, b = job(row="r1"), job(row="r2", state="claimed", claimed_by="coordinator")
+        h = Home(self).begun([a, b])
+        first = h.take()
+        self.refused(h.run("lease", "take", "--by", "coordinator"), "one coordinator at a time")
+        for args in (("claim", a["id"], "--by", "coordinator"),
+                     ("fail", b["id"], "--by", "coordinator", "--reason", "helper"),
+                     ("lease", "drop", "--by", "coordinator")):
+            with self.subTest(args=args):
+                self.refused(h.run(*args), "not the standing lease's")
+        self.assertEqual(h.data()["meta"]["lease"]["token"], first)
+
+    def test_a_launch_whose_lease_was_taken_over_marks_nothing(self):
+        """A helper ran past the bound and a second launch took the lease: the
+        first launch's later marks and drop carry the old token, and are
+        refused, so none counts under the second's lease or ends it."""
+        a = job(state="claimed", claimed_by="coordinator")
+        h = Home(self).begun([a], meta=dict(META, lease=lease(T0, [a["id"]])))
+        second = h.take(at=T2)
+        result = h.file("r.json", {"reply": "/x"})
+        self.refused(h.run("done", a["id"], "--by", "coordinator", "--result", result,
+                           "--lease", TOK, at=T2), "not the standing lease's")
+        self.refused(h.run("lease", "drop", "--by", "coordinator", "--lease", TOK, at=T2),
+                     "not the standing lease's")
+        self.assertEqual(h.data()["meta"]["lease"]["token"], second)
+        self.assertEqual(h.data()["meta"]["lease"]["jobs"], [])
 
     def test_one_launch_claims_at_most_five(self):
         jobs = [job(row="r%d" % n) for n in range(6)]
         h = Home(self).begun(jobs)
-        h.run("lease", "take", "--by", "coordinator")
+        token = h.take()
         for j in jobs[:5]:
-            self.assertEqual(h.run("claim", j["id"], "--by", "coordinator").returncode, 0)
-        self.refused(h.run("claim", jobs[5]["id"], "--by", "coordinator"),
+            self.assertEqual(h.run("claim", j["id"], "--by", "coordinator", "--lease",
+                                   token).returncode, 0)
+        self.refused(h.run("claim", jobs[5]["id"], "--by", "coordinator", "--lease", token),
                      "5 jobs were claimed under this lease")
 
     def test_a_drain_never_spans_record_to_review_nor_seal_to_grade(self):
         for first, then in (("record", "review"), ("seal", "grade")):
             with self.subTest(first=first):
-                a = job(row="r1", kind=first, state="done", claimed_by="coordinator")
+                a = job(row="r1", kind=first)
                 b = job(row="r1", kind=then, waits_on=[a["id"]])
                 c = job(row="r2", kind=then)
-                lease = {"by": "coordinator", "at": T0, "jobs": [a["id"]]}
-                h = Home(self).begun([a, b, c], meta=dict(META, lease=lease))
-                self.refused(h.run("claim", b["id"], "--by", "coordinator"),
-                             "never held the %s's reply" % first)
+                h = Home(self).begun([a, b, c])
+                token = h.take(at=T0)
+                h.run("claim", a["id"], "--by", "coordinator", "--lease", token, at=T0)
+                h.run("done", a["id"], "--by", "coordinator", "--result",
+                      h.file("r.json", {"reply": "/x"}), "--lease", token, at=T0)
+                self.refused(h.run("claim", b["id"], "--by", "coordinator", "--lease", token,
+                                   at=T0), "never held the %s's reply" % first)
                 # another row's is not this launch's pair
-                self.assertEqual(h.run("claim", c["id"], "--by", "coordinator").returncode, 0)
-                # a new launch, under a new lease, takes it
-                h.run("lease", "drop", "--by", "coordinator")
-                h.run("lease", "take", "--by", "coordinator")
-                self.assertEqual(h.run("claim", b["id"], "--by", "coordinator").returncode, 0)
+                self.assertEqual(h.run("claim", c["id"], "--by", "coordinator", "--lease",
+                                       token, at=T0).returncode, 0)
+                # dropped and taken again at once: the claims are carried
+                h.run("lease", "drop", "--by", "coordinator", "--lease", token, at=T0)
+                again = h.take(at=T0)
+                self.assertEqual(h.data()["meta"]["lease"]["jobs"], [a["id"], c["id"]])
+                self.refused(h.run("claim", b["id"], "--by", "coordinator", "--lease", again,
+                                   at=T0), "never held the %s's reply" % first)
+                # a new launch, past the bound of a retake, takes it
+                h.run("lease", "drop", "--by", "coordinator", "--lease", again, at=T0)
+                later = h.take(at=T1)
+                self.assertEqual(h.data()["meta"]["lease"]["jobs"], [])
+                self.assertEqual(h.run("claim", b["id"], "--by", "coordinator", "--lease",
+                                       later, at=T1).returncode, 0)
+
+    def test_the_count_is_carried_across_a_quick_retake(self):
+        jobs = [job(row="r%d" % n) for n in range(6)]
+        h = Home(self).begun(jobs)
+        token = h.take()
+        for j in jobs[:5]:
+            h.run("claim", j["id"], "--by", "coordinator", "--lease", token)
+        h.run("lease", "drop", "--by", "coordinator", "--lease", token)
+        again = h.take()
+        self.refused(h.run("claim", jobs[5]["id"], "--by", "coordinator", "--lease", again),
+                     "5 jobs were claimed under this lease")
 
     def test_release_clears_a_quiet_lease_and_one_job_by_id(self):
         a = job(row="r1", state="claimed", claimed_by="coordinator", updated=T0)
         b = job(row="r2", state="claimed", claimed_by="coordinator", updated=T0)
-        lease = {"by": "coordinator", "at": T0, "jobs": [a["id"], b["id"]]}
-        h = Home(self).begun([a, b], meta=dict(META, lease=lease))
+        h = Home(self).begun([a, b], meta=dict(META, lease=lease(T0, [a["id"], b["id"]])))
         done = h.run("release", a["id"], "--older-than", "60")
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn("released %s" % a["id"], done.stdout)
@@ -665,7 +740,7 @@ class RestoreTest(Refusals, unittest.TestCase):
         before = h.data()
         self.refused(h.run("claim", a["id"], "--by", "s2"), "restored from a copy of %s" % T0)
         self.refused(h.run("add", "--jobs", h.file("j.json", [given(job(row="r2"))])),
-                     "until then add and claim refuse")
+                     "until then add, claim, init and import refuse")
         self.unchanged(h, before)
         self.assertIn("not reconciled", h.run("verify").stdout)
         self.assertIn("not reconciled", h.run("status").stdout)
@@ -674,8 +749,8 @@ class RestoreTest(Refusals, unittest.TestCase):
         jobs = [job(row="r1", state="done", claimed_by="coordinator"),
                 job(row="r2"), job(row="r3", state="claimed", claimed_by="coordinator"),
                 job(row="r4", state="waiting"), job(row="r5", state="failed", reason="error")]
-        lease = {"by": "coordinator", "at": T0, "jobs": []}
-        h = Home(self).begun(jobs, meta=dict(META, lease=lease))
+        lease_ = lease(T0)
+        h = Home(self).begun(jobs, meta=dict(META, lease=lease_))
         board.mark_restored(h.state, T0, T1)
         done = h.run("reconcile", "--by", "s3")
         self.assertEqual(done.returncode, 0, done.stdout)
@@ -705,6 +780,224 @@ class RestoreTest(Refusals, unittest.TestCase):
         target = os.path.join(tmp, "state")
         persist.restore({"destination": dest}, "p", "state", target, T1)
         self.assertEqual(board.restored(target)["restored_at"], T1)
+        # a copy that holds no board leaves the mark all the same
+        os.remove(os.path.join(copy, board.FILE))
+        with open(os.path.join(copy, "inhand.json"), "w") as fh:
+            fh.write("{}")
+        other = os.path.join(tmp, "state2")
+        persist.restore({"destination": dest}, "p", "state", other, T1)
+        self.assertIsNotNone(board.restored(other))
+
+    def test_a_reconcile_with_nothing_open_still_takes_off_the_lease(self):
+        h = Home(self).begun([job(state="done", claimed_by="coordinator")],
+                             meta=dict(META, lease=lease(T0)))
+        board.mark_restored(h.state, T0, T1)
+        done = h.run("reconcile", "--by", "s3")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertNotIn("lease", h.data()["meta"])
+        self.assertEqual(h.data()["meta"]["reconciled"], {"by": "s3", "at": T1})
+        self.assertEqual(h.data()["rev"], 2)
+        self.assertIsNone(board.restored(h.state))
+
+    def test_a_restore_with_no_board_reconciles_the_mark_alone_and_bars_init_till_then(self):
+        h = Home(self)
+        board.mark_restored(h.state, T0, T1)
+        self.refused(h.run("init", "--notebook", "doc:abc"), "not reconciled")
+        self.assertFalse(os.path.exists(h.path))
+        done = h.run("reconcile", "--by", "s3")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("nothing of a board lost since is known", done.stdout)
+        self.assertIsNone(board.restored(h.state))
+        self.assertEqual(h.run("init", "--notebook", "doc:abc").returncode, 0)
+
+
+class RestampTest(Refusals, unittest.TestCase):
+    def test_a_stamp_ahead_of_the_clock_refuses_every_write_until_restamped(self):
+        a = job(state="claimed", claimed_by="x", updated=T0)
+        h = Home(self).begun([a], meta=dict(META, stamp=T2))
+        board.mark_restored(h.state, T0, T1)
+        for args in (("release", "--older-than", "60"), ("reconcile", "--by", "s3")):
+            with self.subTest(args=args):
+                self.refused(h.run(*args, at=T1), "stepped back")
+        done = h.run("restamp", "--by", "s3", at=T1)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("restamped: %s, ahead of the clock, to %s" % (T2, T1), done.stdout)
+        meta = h.data()["meta"]
+        self.assertEqual(meta["stamp"], T1)
+        self.assertEqual(meta["restamped"], {"by": "s3", "at": T1, "from": T2})
+        self.assertEqual(h.data()["jobs"][a["id"]]["updated"], T0)
+        self.assertEqual(h.run("reconcile", "--by", "s3", at=T1).returncode, 0)
+        self.refused(h.run("restamp", "--by", "s3", at=T1), "not ahead of the clock")
+
+
+class VerifyWarningTest(unittest.TestCase):
+    def test_verify_warns_of_a_network_filesystem_and_does_not_fail(self):
+        h = Home(self).begun()
+        with mock.patch.object(TOOL.state, "on_network", lambda path: "nfs4"):
+            done = h.run("verify")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("WARNING: $STATE stands on a network filesystem (nfs4)", done.stderr)
+
+
+class RefusalsTest(Refusals, unittest.TestCase):
+    """The module's refusals, each as it stood before the board was a file."""
+
+    def test_claim_refused_at_the_cap_and_for_a_wait_not_done(self):
+        held = [job(row="r%d" % n, tier="full", state="claimed", claimed_by="x")
+                for n in range(2)]
+        full = job(row="r9", tier="full")
+        a = job(row="r5")
+        b = job(row="r6", waits_on=[a["id"]])
+        found = made(held + [full, a, b])
+        with self.assertRaisesRegex(board.Refused, "the cap is reached: 2 of the full tier"):
+            board.claim(found, full["id"], "s2", T1)
+        with self.assertRaisesRegex(board.Refused, "waits on %s, not done" % a["id"]):
+            board.claim(found, b["id"], "s2", T1)
+        self.assertEqual(board.claim(made([full]), full["id"], "s2", T1)
+                         .jobs[full["id"]]["state"], "claimed")
+        one = job(row="r8", tier="full", state="claimed", claimed_by="x")
+        with self.assertRaisesRegex(board.Refused, "the cap is reached: 1 of the full tier"):
+            board.claim(made([full, one], meta=dict(META, cap_full=1)), full["id"], "s2", T1)
+
+    def test_retry_off_failed_and_at_the_limit(self):
+        with self.assertRaisesRegex(board.Refused, "is queued, not failed"):
+            board.retry(made([job()]), "s1-b1-r1-seal", T1)
+        with self.assertRaisesRegex(board.Refused, "at the limit of 3 attempts"):
+            board.retry(made([job(state="failed", reason="error", attempts=3)]),
+                        "s1-b1-r1-seal", T1)
+
+    def test_wait_and_resume_in_the_wrong_state(self):
+        with self.assertRaisesRegex(board.Refused, "is waiting, not queued"):
+            board.wait(made([job(state="waiting")]), "s1-b1-r1-seal", T1)
+        with self.assertRaisesRegex(board.Refused, "is queued, not waiting"):
+            board.resume(made([job()]), "s1-b1-r1-seal", T1)
+
+    def test_done_and_fail_on_a_job_not_claimed_and_an_unknown_reason(self):
+        found = made([job()])
+        with self.assertRaisesRegex(board.Refused, "is queued, not claimed"):
+            board.done(found, "s1-b1-r1-seal", "s2", {}, T1)
+        with self.assertRaisesRegex(board.Refused, "is queued, not claimed"):
+            board.fail(found, "s1-b1-r1-seal", "s2", "error", T1)
+        with self.assertRaisesRegex(board.Refused, "the reason 'bored' is not one of"):
+            board.fail(made([job(state="claimed", claimed_by="s2")]), "s1-b1-r1-seal", "s2",
+                       "bored", T1)
+
+    def test_superseded_passes_neither_the_cap_nor_a_claim(self):
+        claimed = job(row="r1", state="claimed", claimed_by="x")
+        with self.assertRaisesRegex(board.Refused, "claimed by x, not s2"):
+            board.fail(made([claimed]), claimed["id"], "s2", "superseded", T1)
+        held = [job(row="r%d" % n, tier="full", state="claimed", claimed_by="x")
+                for n in range(2)]
+        full = job(row="r9", tier="full")
+        got = board.fail(made(held + [full]), full["id"], "s2", "superseded", T1)
+        self.assertEqual(board.claimed_full(got), 2)
+
+    def test_add_twice_in_one_file_a_skip_and_a_cycle(self):
+        a = job()
+        with self.assertRaisesRegex(board.Refused, "given twice with different fields"):
+            board.add(made(), [given(a), dict(given(a), tier="full")], T1)
+        self.assertEqual(board.add(made(), [given(a), given(a)], T1)[1], [a["id"]])
+        b = job(row="r2", waits_on=[a["id"], "s1-b1-r3-seal"])
+        c = job(row="r3")
+        found = made([a, b, c])
+        moved = dict(given(b), waits_on=["s1-b1-r3-seal", a["id"]])
+        self.assertEqual(board.add(found, [moved, given(c)], T1)[1], [])
+        x = job(row="x1", waits_on=["s1-b1-x2-seal"])
+        y = job(row="x2", waits_on=["s1-b1-x1-seal"])
+        with self.assertRaisesRegex(board.Refused, "would run in a cycle"):
+            board.add(made(), [given(x), given(y)], T1)
+
+    def test_release_bounds(self):
+        a = job(state="claimed", claimed_by="x", updated=T0)
+        with self.assertRaisesRegex(board.Refused, "--older-than is not a whole number"):
+            board.release(made([a]), -1, T1)
+        # exactly the limit of seconds is not more than it
+        at = "2030-01-02T03:05:05Z"
+        self.assertEqual(board.release(made([a]), 60, at)[1], [])
+        # a claim updated after now is not quiet
+        late = job(state="claimed", claimed_by="x", updated=T2)
+        self.assertEqual(board.release(made([late]), 0, T2)[1], [])
+
+    def test_oldest_is_by_the_time_not_its_spelling(self):
+        a = job(row="r1", created="2030-01-02T03:04:05Z")
+        b = job(row="r2", created="2030-01-02T03:04:04Z")
+        self.assertEqual(board.runnable(made([a, b]))[0], [b["id"], a["id"]])
+
+    def test_shape_of_meta_lease_and_job(self):
+        cases = [
+            (dict(META, max_attempts=-1), "meta max_attempts"),
+            (dict(META, notebook="a b"), "notebook is not an address"),
+            (dict(META, stamp="soon"), "stamp is not an ISO 8601"),
+            (dict(META, lease=dict(lease(), token="X")), "lease token is not a token"),
+            (dict(META, lease=dict(lease(), at="soon")), "lease at"),
+            (dict(META, lease=dict(lease(), jobs=["nope"])), "lease jobs"),
+            (dict(META, lease=dict(lease(), extra=1)), "lease carries an unknown field"),
+            (dict(META, dropped={"by": "a b", "at": T0, "jobs": []}), "dropped by"),
+            (dict(META, reconciled={"by": "s3"}), "reconciled at"),
+            (dict(META, restamped={"by": "s3", "at": T0}), "restamped from"),
+        ]
+        for meta, words in cases:
+            with self.subTest(words=words):
+                _, _, _, problems = board.problems_of(content(meta=meta))
+                self.assertTrue(any(words in p for p in problems), problems)
+        for j, words in ((job(state="claimed", claimed_by="two words"), "claimed_by"),
+                         (job(state="failed", reason="bored"), "reason 'bored'"),
+                         (job(attempts=1.0), "attempts"),
+                         (job(updated="yesterday"), "updated is not")):
+            with self.subTest(words=words):
+                _, _, _, problems = board.problems_of(content([j]))
+                self.assertTrue(any(words in p for p in problems), problems)
+
+
+class ImportRefusalTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.dir = os.path.join(self.tmp, "export")
+        os.makedirs(os.path.join(self.dir, "meta"))
+        os.makedirs(os.path.join(self.dir, "jobs"))
+        self.put("meta", "board", {"schema": 1, "cap_full": 2, "max_attempts": 3,
+                                   "notebook": "doc:abc", "claims": 0, "jobs": 1})
+        self.put("jobs", "s1-b1-r1-seal", job())
+        self.versions = self.write({"meta/board": 1, "jobs/s1-b1-r1-seal": 1})
+
+    def put(self, coll, doc, data):
+        os.makedirs(os.path.join(self.dir, coll), exist_ok=True)
+        with open(os.path.join(self.dir, coll, doc + ".json"), "w") as fh:
+            json.dump(data, fh)
+
+    def write(self, data):
+        path = os.path.join(self.tmp, "versions.json")
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        return path
+
+    def problems(self):
+        return board.load_export(self.dir, self.versions)[2]
+
+    def test_a_sound_export_has_no_problem(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_each_refusal(self):
+        os.remove(self.versions)
+        self.assertTrue(any("versions file cannot be read" in p for p in self.problems()))
+        self.versions = self.write({"meta/board": 1})
+        self.assertTrue(any("does not name jobs/s1-b1-r1-seal" in p for p in self.problems()))
+        self.versions = self.write({"meta/board": 1, "jobs/s1-b1-r1-seal": 1})
+        self.put("notes", "n1", {})
+        self.put("meta", "other", {})
+        found = self.problems()
+        self.assertTrue(any("unknown collection notes" in p for p in found), found)
+        self.assertTrue(any("unknown document meta/other" in p for p in found), found)
+        shutil.rmtree(os.path.join(self.dir, "notes"))
+        os.remove(os.path.join(self.dir, "meta", "other.json"))
+        self.put("meta", "board", {"schema": 2, "cap_full": 2, "max_attempts": 3,
+                                   "notebook": "doc:abc", "claims": 0, "jobs": 1})
+        self.assertTrue(any("schema is 2, not 1" in p for p in self.problems()))
+        with self.assertRaisesRegex(board.Refused, "the export does not verify"):
+            board.import_export(board.Board(None, {}, 0, []), self.dir, self.versions, T1)
+        shutil.rmtree(self.dir)
+        self.assertTrue(any("no export directory" in p for p in self.problems()))
 
 
 class ImportTest(Refusals, unittest.TestCase):
@@ -751,8 +1044,8 @@ class StatusTest(unittest.TestCase):
         b = job(row="r2", waits_on=[a["id"]])
         c = job(row="r3", state="waiting")
         d = job(row="r4", state="failed", reason="superseded")
-        lease = {"by": "coordinator", "at": T0, "jobs": []}
-        h = Home(self).begun([a, b, c, d], meta=dict(META, lease=lease), rev=7)
+        lease_ = lease(T0)
+        h = Home(self).begun([a, b, c, d], meta=dict(META, lease=lease_), rev=7)
         lines = h.run("status").stdout.splitlines()
         self.assertEqual(lines[0], "rev 7, last written %s" % T0)
         self.assertEqual(lines[1], "lease: coordinator, renewed %s, 0 job(s) claimed under it"
@@ -771,15 +1064,20 @@ class StatusTest(unittest.TestCase):
 
 
 class MoveTest(unittest.TestCase):
-    def test_unfinished_names_what_a_move_would_strand(self):
+    def test_unfinished_names_what_a_move_would_strand_and_why(self):
         h = Home(self)
         self.assertIsNone(board.unfinished(h.path))
         h.begun([job(state="done")])
         self.assertIsNone(board.unfinished(h.path))
         h.begun([job()])
-        self.assertIn("queued, claimed or waiting", board.unfinished(h.path))
-        h.begun(meta=dict(META, lease={"by": "coordinator", "at": T0, "jobs": []}))
-        self.assertIn("lease", board.unfinished(h.path))
+        self.assertIn("$SCRATCH a move leaves", board.unfinished(h.path))
+        self.assertIsNone(board.unfinished(h.path, state_moves=True, scratch_moves=False))
+        h.begun([job(state="claimed", claimed_by="x")])
+        self.assertIn("while $STATE is copied",
+                      board.unfinished(h.path, state_moves=True, scratch_moves=False))
+        h.begun(meta=dict(META, lease=lease()))
+        for moves in ((True, False), (False, True)):
+            self.assertIn("lease stands", board.unfinished(h.path, *moves))
 
 
 class UsageTest(unittest.TestCase):

@@ -36,12 +36,16 @@ gate binds. So a kind that holds it is held here to its work:
   root, held as above (`mkdir -p` may name that directory itself).
   `board.py` finds the board itself, so no path to it is given; the
   coordinator runs these shapes of it and no other: `next [--for ID]
-  [--json]`, `claim ID --by coordinator`, `done ID --by coordinator
-  --result FILE` (the file under its `coordinator` directory), `fail ID
-  --by coordinator --reason CODE` (`refused`, `error`, `timeout` or
-  `helper`: never `superseded`, which fails a job no one claimed),
-  `status [--json]`, `verify`, `show ID`, and `lease take|drop --by
-  coordinator`; each option once, an ID a job's id, and never `--if-rev`;
+  [--json]`, `claim ID --by coordinator --lease TOKEN`, `done ID --by
+  coordinator --result FILE --lease TOKEN` (the file under its
+  `coordinator` directory), `fail ID --by coordinator --reason CODE --lease
+  TOKEN` (`refused`, `error`, `timeout` or `helper`: never `superseded`,
+  which fails a job no one claimed), `status [--json]`, `verify`, `show
+  ID`, `lease take --by coordinator` and `lease drop --by coordinator
+  --lease TOKEN`; each option once, an ID a job's id, a TOKEN lower-case
+  hexadecimal, and never `--if-rev`, `restamp`, `reconcile` or any other
+  mode. A tool is named by the file itself, never by a link to it, in a
+  directory that is the plugin's `tools/`, its links resolved;
   `views.py`'s out dir, `--doc` and `--names`, and its
   transcript, which may also be a `.jsonl` file under
   `~/.claude/projects/<the session's project>/`, where the harness keeps a
@@ -139,13 +143,15 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 #: the options it may take (a path, a value or a flag), and those it must
 BOARD_SHAPES = {
     "next": (False, {"--for": "id", "--json": None}, ()),
-    "claim": (True, {"--by": "by"}, ("--by",)),
-    "done": (True, {"--by": "by", "--result": "path"}, ("--by", "--result")),
-    "fail": (True, {"--by": "by", "--reason": "reason"}, ("--by", "--reason")),
+    "claim": (True, {"--by": "by", "--lease": "token"}, ("--by", "--lease")),
+    "done": (True, {"--by": "by", "--result": "path", "--lease": "token"},
+             ("--by", "--result", "--lease")),
+    "fail": (True, {"--by": "by", "--reason": "reason", "--lease": "token"},
+             ("--by", "--reason", "--lease")),
     "status": (False, {"--json": None}, ()),
     "verify": (False, {}, ()),
     "show": (True, {}, ()),
-    "lease": (False, {"--by": "by"}, ("--by",)),
+    "lease": (False, {"--by": "by", "--lease": "token"}, ("--by",)),
 }
 BOARD_MODES = tuple(BOARD_SHAPES)
 #: the acts of `lease`
@@ -153,6 +159,8 @@ LEASE_ACTS = ("take", "drop")
 #: the reasons the coordinator fails a job it claimed with
 COORDINATOR_REASONS = ("refused", "error", "timeout", "helper")
 JOB_ID = re.compile(r"[a-z0-9]+-[a-z0-9]+-[a-z0-9]+-[a-z]+")
+#: a lease's token, as `board.py lease take` prints it
+TOKEN = re.compile(r"[0-9a-f]{16,64}")
 VIEWS_PATHS = ("--doc", "--names")
 VIEWS_FLAGS = ("--list-only",)
 #: jq's options the coordinator may give, and what its program may not name
@@ -231,7 +239,14 @@ def is_tool(word: str, names: tuple, env) -> bool:
         return False
     if os.path.basename(word) not in names or not os.path.isfile(word):
         return False
+    # a link to the tool, placed where a kind may write, would run the
+    # tool beside whatever stands there: the word names the file itself,
+    # in a directory that is the plugin's tools directory, links resolved
+    if os.path.islink(word):
+        return False
     where = os.path.realpath(word)
+    if os.path.realpath(os.path.dirname(word)) not in tools_dirs(env):
+        return False
     return any(where == os.path.join(d, os.path.basename(word)) for d in tools_dirs(env))
 
 
@@ -356,7 +371,7 @@ def board(args: list, cwd, env) -> None:
     takes_id, allowed, required = BOARD_SHAPES[mode]
     positional, options = parse(
         args[1:], paths=tuple(o for o, k in allowed.items() if k == "path"),
-        values=tuple(o for o, k in allowed.items() if k in ("id", "by", "reason")),
+        values=tuple(o for o, k in allowed.items() if k in ("id", "by", "reason", "token")),
         flags=tuple(o for o, k in allowed.items() if k is None))
     named = [o for o, _ in options]
     if len(set(named)) != len(named):
@@ -366,6 +381,8 @@ def board(args: list, cwd, env) -> None:
     if mode == "lease":
         if positional not in (["take"], ["drop"]):
             raise Refused("board.py lease other than take or drop")
+        if ("--lease" in named) != (positional == ["drop"]):
+            raise Refused("board.py lease take with a token, or drop without one")
     elif len(positional) != (1 if takes_id else 0):
         raise Refused("board.py %s other than %s" % (
             mode, "a job's id" if takes_id else "with no word but its options"))
@@ -381,6 +398,8 @@ def board(args: list, cwd, env) -> None:
             raise Refused("--reason other than %s" % ", ".join(COORDINATOR_REASONS))
         elif kind == "id" and not JOB_ID.fullmatch(value):
             raise Refused("--for other than a job's id")
+        elif kind == "token" and not TOKEN.fullmatch(value):
+            raise Refused("--lease other than a lease's token")
 
 
 def session_projects(env) -> list:

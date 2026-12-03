@@ -185,6 +185,31 @@ class StateTest(Gate):
         self.silent(None, recorded + "/board.json")
 
 
+class StateFailClosedTest(Gate):
+    def test_a_state_carrying_its_marker_is_refused_wherever_it_stands(self):
+        place = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, place, ignore_errors=True)
+        with open(os.path.join(place, ".principal-dir"), "w") as fh:
+            fh.write("state 0123abcd\n")
+        for agent in ("principal:interviewer", "principal:coordinator"):
+            self.denied(agent, place + "/board.json")
+            self.denied(agent, place + "/sub/new.json")
+
+    def test_a_config_that_cannot_be_read_refuses_what_names_state(self):
+        path = os.path.join(self.home, ".claude", "principal", "state.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("{not json")
+        place = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, place, ignore_errors=True)
+        with open(os.path.join(place, "inhand.json"), "w") as fh:
+            fh.write("{}")
+        for path_ in (place + "/board.json", place + "/x.json", "/somewhere/else/board.json"):
+            with self.subTest(path=path_):
+                self.denied("principal:interviewer", path_)
+        self.silent("principal:interviewer", self.scratch + "/questions/1.md")
+
+
 class WhoTest(Gate):
     def test_the_kinds_that_write_no_file(self):
         for kind in NO_WRITE:

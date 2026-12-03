@@ -77,11 +77,12 @@ project's copy is the plugin's or the project names a notebook.
 
 Where `.principal/notebook.json` still names a `board`, its old artifact, it is first exported
 once, taken in by the board tool's `import` mode and the key removed (`board.md`); the principal,
-never this session, deletes the artifact. Where the file names no `page`, the sitting runs without one and says so, in
-these words: "The project names no page. Publish the plugin's `web/ordo.html` once as a private
-artifact, with the db and user capabilities and rules that let only its owner read and write,
-and put its address in `.principal/notebook.json` as `page`. Then start the sitting again." This
-session publishes nothing (**The page**).
+never this session, deletes the artifact; where a board stands already, the key's removal and
+the deletion alone are put to the principal again. Where the file names no `page`, the sitting
+runs without one and says so, in these words: "The project names no page. Publish the plugin's
+`web/ordo.html` once as a private artifact, with the db and user capabilities and rules that let
+only its owner read and write, and put its address in `.principal/notebook.json` as `page`. Then
+start the sitting again." This session publishes nothing (**The page**).
 
 ## On every turn
 
@@ -95,14 +96,13 @@ the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_
 
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
-sealed texts and rows files are kept in `$SCRATCH` and nowhere else but the
-backup's copy, where one is made, or the served root's own backup, where `$SCRATCH` is served (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
-each party keeps its own files under `$SCRATCH/<party>/`. The shell
-never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
+sealed texts and rows files are kept in `$SCRATCH` and nowhere else but the backup's copy, where
+one is made, or the served root's own backup, where `$SCRATCH` is served (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
+each party keeps its own files under `$SCRATCH/<party>/`. The shell never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
 never through the shell, and what a tool prints is sent to its file, never retyped. No helper is
 started that is not one of the plugin's kinds for work a kind carries. `$SCRATCH` outlives the
 session, recorded while the sitting is open; `$STATE` (`tools/state.py where`) keeps the board,
-the work in hand, the timed jobs and the backup's time; under a served root where one is set.
+the work in hand, the timed jobs and the backup's time, under a served root where one is set.
 
 **Ground rules** (`ground-rules.md`).
 
@@ -221,9 +221,9 @@ writes with `ArtifactData`, never by republishing; a refusal is read and the doc
 again, never forced. `ordo/rule`, `ordo/agenda` and the collection `lines` are the principal's
 private data, never written into this repository, a line doc, the board or anything published.
 The board, `$STATE/board.json` on the one machine that holds `$STATE`, holds addresses, counts
-and fingerprints and never words; only `tools/board.py` writes it, under its lock and by the
-clock. One coordinator at a time, holding the lease, in the foreground for one awaited job, is
-the only helper started for work a kind carries; the board is read after it, never its report.
+and fingerprints, never words, and only `tools/board.py` writes it. One coordinator at a time,
+holding the lease, in the foreground for one awaited job, is the only helper started for work a
+kind carries; the board is read after it, never its report.
 
 ## The parts
 

@@ -111,4 +111,8 @@ the questions, the sealed texts, the answers as restated, the rows files and the
 directories stay there and nowhere else but the backup's copy, where one is made, and
 the copies the served root's own backup keeps, where `$SCRATCH` is served, as above. The speaker writes `$STATE` by the
 tools alone, never with the Write tool, and the write gate refuses the interviewer and the
-coordinator a Write there.
+coordinator a Write there. A `$STATE` left with a served root (`tools/state.py leave`) and set
+anew (`tools/state.py set`) holds no board and no restore's mark: the board tool's `init` begins an
+empty board there, and the jobs of the board left behind are not added again; what they were
+for, where still owed, is drawn anew. Only `tools/persist.py restore state` brings a copy of the
+old board back, with its mark.
