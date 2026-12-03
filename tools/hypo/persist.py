@@ -43,7 +43,9 @@ stands, by a temporary sibling renamed into place once whole, and writes
 into it RESTORED, the copy's time and the restore's; a restored `$STATE`
 also carries the mark of a list not yet reconciled with the page's session
 record (`hypo.inhand.UNRECONCILED`), which only `inhand.py reconcile`
-clears.
+clears, and a restored board, `$STATE/board.json`, the mark of a board not
+yet reconciled (`hypo.board.RESTORED`), which only `board.py reconcile`
+clears and while which `board.py add` and `claim` refuse.
 
 Where `require_mount` is given, the backup is refused unless it is a mount
 point and the destination's parent is it or under it, so that nothing is
@@ -74,7 +76,7 @@ import shutil
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
-from . import atomic, brief, inhand, state as state_mod
+from . import atomic, board, brief, inhand, state as state_mod
 
 CONFIG = "persist.json"
 STATE_NAME = "state"
@@ -457,6 +459,8 @@ def restore(config: dict, project: str, name: str, target: str, now: str
             if at:
                 stamp(os.path.join(tmp, LAST_BACKUP), at)
             inhand.mark_unreconciled(tmp, at, now)
+            if os.path.isfile(os.path.join(tmp, board.FILE)):
+                board.mark_restored(tmp, at, now)
         os.rename(tmp, target)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)

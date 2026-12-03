@@ -1,13 +1,25 @@
 """board — the jobs of a sitting, and the gate every change to them passes.
 
 One session speaks with the principal; everything else is done by helpers,
-and every piece of that work is a **job** on the board. The board is a
-published page with its own store. A session exports the store to a
-directory, one JSON file per document at ``<dir>/<collection>/<doc_id>.json``,
-with a versions file beside it naming the version of every document it
-exported; this module reads the two and nothing else. It never reaches the
-network and never writes the store: what it decides is a list of writes,
-each pinned to the version it read, for the session to send as one batch.
+and every piece of that work is a **job** on the board. The board is one
+file, ``board.json`` in the project's `$STATE` (`hypo.state.where`), kept on
+the one machine that holds `$STATE` and nowhere else:
+
+    {"schema": 2, "rev": <n>,
+     "meta": {"cap_full": 2, "max_attempts": 3, "notebook": "<address>",
+              "jobs": <how many jobs it holds>, "stamp": "<the last write's time>",
+              "lease": {"by": "coordinator", "at": "<time>", "jobs": ["<id>", …]}},
+     "jobs": {"<id>": {…}, …}}
+
+``rev`` is raised by one on every write, and ``stamp`` is the time of the
+last. ``jobs`` in the meta is the count of the jobs the file holds, derived
+and checked, so that a file edited by hand that lost a job does not verify;
+``lease`` stands only while a coordinator holds it. This module reads the
+file and decides; it never writes it and never reads a clock. Each change
+is a function of the board as read and the time, handed in, and returns the
+board as it is to be written; `tools/board.py` takes the lock, reads, calls
+it, and writes the file whole (`commit`). A change is refused where the time
+handed in is earlier than the board's ``stamp``: the clock was stepped back.
 
 The board holds addresses and kinds of act and never prose. Every value in a
 job's ``inputs`` and ``result`` is an address (a string of the characters
@@ -23,16 +35,25 @@ released, each time with one more attempt, up to the board's
 runnable when it is queued and every job it waits on is done, and no more
 than ``cap_full`` jobs of the full tier are claimed at once.
 
-What a batch reads, it pins. A write pins the job it changes; a claim of
-the full tier also writes the meta document, pinned, with its ``claims``
-counter one higher, so two claims counted from one export cannot both land
-and overrun the cap; an ``add`` writes the meta document, pinned, with the
-board's new count of ``jobs``, so two adds cannot both land unseen and an
-export that lost a job no longer verifies.
+One coordinator runs at a time, and that rests on the lease: a coordinator
+takes it first (`take_lease`) and drops it last, a second take is refused
+while one stands younger than ``LEASE_BOUND`` seconds, and every claim,
+mark of done and fail by the lease's holder renews it. A claim by the
+coordinator needs the lease, and the lease bounds one launch: at most
+``LAUNCH_JOBS`` claims under one lease, and no ``review`` claimed under the
+lease that claimed its row's ``record``, nor a ``grade`` under the one that
+claimed its row's ``seal``, so that the reviewer and the grader are started
+by a coordinator that never held the other's reply. ``release`` clears a
+lease gone quiet.
 
-Times are ISO 8601 UTC strings a session hands in, such as
-``2030-01-02T03:04:05Z``; nothing here reads a clock. Each is checked where
-it is stored, and only ``release`` does arithmetic with them.
+A board restored from a copy (`tools/persist.py restore state`) carries a
+mark beside it, ``BOARD-RESTORED`` in `$STATE`, while it stands: ``add``
+and ``claim`` refuse, and ``reconcile`` fails every job not done or failed
+as ``superseded`` and clears it. A restore cannot know what was done after
+the copy was made: such a job reads as not done, and is superseded, never
+run again.
+
+Times are ISO 8601 UTC strings such as ``2030-01-02T03:04:05Z``.
 """
 
 from __future__ import annotations
@@ -43,24 +64,28 @@ import os
 import re
 from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-#: the collections this round exports, and the one document of the first
-META = "meta"
-BOARD = "board"
-JOBS = "jobs"
-COLLECTIONS = (META, JOBS)
-META_KEY = "%s/%s" % (META, BOARD)
+#: the board's file in `$STATE`, and the mark a restore leaves beside it
+FILE = "board.json"
+RESTORED = "BOARD-RESTORED"
 
-#: what the meta document holds: ``claims`` counts claims of the full tier
-#: ever made, and moves so that each pins the next; ``jobs`` is how many
-#: jobs the board holds
-SCHEMA = 1
-META_FIELDS = ("schema", "cap_full", "max_attempts", "notebook", "claims", "jobs")
+SCHEMA = 2
+TOP_FIELDS = ("schema", "rev", "meta", "jobs")
+META_FIELDS = ("cap_full", "max_attempts", "notebook", "jobs", "stamp", "lease")
+META_REQUIRED = ("cap_full", "max_attempts", "notebook", "jobs", "stamp")
+LEASE_FIELDS = ("by", "at", "jobs")
 CAP_FULL = 2
 MAX_ATTEMPTS = 3
+#: how long a lease stands without a renewal before another may take it
+LEASE_BOUND = 3600
+#: the most jobs one launch of the coordinator claims, under one lease
+LAUNCH_JOBS = 5
+#: the claimant every helper's job is done by, and who holds the lease
+COORDINATOR = "coordinator"
+#: a job of the first kind is not claimed under the lease that claimed its
+#: row's job of the second
+PAIRS = {"review": "record", "grade": "seal"}
 
-#: the most writes the store takes in one batch
-BATCH_LIMIT = 50
-#: the longest document id the store takes
+#: the longest job id the board takes
 ID_LIMIT = 200
 
 KINDS = ("seal", "state", "grade", "remedy", "record", "check", "review", "fetch",
@@ -69,6 +94,8 @@ TIERS = ("full", "mid", "small")
 FULL = "full"
 STATES = ("queued", "claimed", "done", "failed", "waiting")
 QUEUED, CLAIMED, DONE, FAILED, WAITING = STATES
+#: the states of a job not yet finished
+OPEN = (QUEUED, CLAIMED, WAITING)
 REASONS = ("refused", "error", "timeout", "superseded", "helper")
 TIMEOUT = "timeout"
 #: the reason a job of a sitting that closed is closed, which may close a job
@@ -98,12 +125,11 @@ class Refused(Exception):
 
 
 class Board(NamedTuple):
-    """An export as the gate sees it: the meta document or None, the jobs by
-    id, the version of every exported document by ``<collection>/<doc_id>``,
-    and every problem with the export's shape."""
+    """The board as read: the meta or None where no board stands, the jobs
+    by id, the rev (0 where no board stands), and every problem of shape."""
     meta: Optional[dict]
     jobs: Dict[str, dict]
-    versions: Dict[str, int]
+    rev: int
     problems: List[str]
 
 
@@ -141,6 +167,11 @@ def is_time(value) -> bool:
     return True
 
 
+def stamp_of(when: datetime.datetime) -> str:
+    """A time as the board stores it."""
+    return when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _values(where: str, value, allow_fingerprint: bool) -> List[str]:
     """What is wrong with an ``inputs`` or ``result`` object."""
     if not isinstance(value, dict):
@@ -171,25 +202,44 @@ def job_id(sitting: str, batch: str, row: str, kind: str) -> str:
     return "%s-%s-%s-%s" % (sitting, batch, row, kind)
 
 
-# --- the shape of a document ---------------------------------------------
+# --- the shape of the file -----------------------------------------------
+
+def lease_problems(lease) -> List[str]:
+    if not isinstance(lease, dict):
+        return ["meta lease is not an object"]
+    out: List[str] = []
+    for key in sorted(set(lease) - set(LEASE_FIELDS), key=str):
+        out.append("meta lease carries an unknown field %r" % key)
+    if not is_address(lease.get("by")):
+        out.append("meta lease by is not an address")
+    if not is_time(lease.get("at")):
+        out.append("meta lease at is not an ISO 8601 UTC time")
+    jobs = lease.get("jobs")
+    if not isinstance(jobs, list) or not all(isinstance(j, str) and JOB_ID.fullmatch(j)
+                                             for j in jobs):
+        out.append("meta lease jobs is not a list of job ids")
+    return out
+
 
 def meta_problems(doc) -> List[str]:
-    """What is wrong with the meta document."""
+    """What is wrong with the board's meta."""
     if not isinstance(doc, dict):
-        return ["meta/board is not an object"]
+        return ["meta is not an object"]
     out: List[str] = []
     for key in sorted(set(doc) - set(META_FIELDS), key=str):
-        out.append("meta/board carries an unknown field %r" % key)
-    for key in META_FIELDS:
+        out.append("meta carries an unknown field %r" % key)
+    for key in META_REQUIRED:
         if key not in doc:
-            out.append("meta/board has no %s" % key)
-    if "schema" in doc and doc["schema"] != SCHEMA:
-        out.append("meta/board schema is %r, not %d" % (doc["schema"], SCHEMA))
+            out.append("meta has no %s" % key)
     if "notebook" in doc and not is_address(doc["notebook"]):
-        out.append("meta/board notebook is not an address")
-    for key, least in (("cap_full", 1), ("max_attempts", 0), ("claims", 0), ("jobs", 0)):
+        out.append("meta notebook is not an address")
+    for key, least in (("cap_full", 1), ("max_attempts", 0), ("jobs", 0)):
         if key in doc and not (is_int(doc[key]) and doc[key] >= least):
-            out.append("meta/board %s is not a whole number of at least %d" % (key, least))
+            out.append("meta %s is not a whole number of at least %d" % (key, least))
+    if "stamp" in doc and not is_time(doc["stamp"]):
+        out.append("meta stamp is not an ISO 8601 UTC time")
+    if "lease" in doc:
+        out.extend(lease_problems(doc["lease"]))
     return out
 
 
@@ -301,137 +351,155 @@ def cycle(jobs: Dict[str, dict]) -> Optional[List[str]]:
     return None
 
 
-def waited_first(jobs: Dict[str, dict]) -> List[str]:
-    """The ids of acyclic jobs with every job one waits on before it, and
-    by id where the waits leave the order open."""
+def _job_set_problems(jobs: Dict[str, dict]) -> List[str]:
     out: List[str] = []
-    placed = set()
-
-    def place(jid: str) -> None:
-        stack = [(jid, iter(sorted(_waits(jobs[jid]))))]
-        while stack:
-            top, waits = stack[-1]
-            nxt = next(waits, None)
-            if nxt is None:
-                stack.pop()
-                if top not in placed:
-                    placed.add(top)
-                    out.append(top)
-            elif nxt in jobs and nxt not in placed:
-                stack.append((nxt, iter(sorted(_waits(jobs[nxt])))))
-
-    for jid in sorted(jobs):
-        if jid not in placed:
-            place(jid)
-    return out
-
-
-# --- reading an export ---------------------------------------------------
-
-def _read_json(path: str):
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def load(directory: str, versions_path: str) -> Board:
-    """The export and its versions, with every problem of shape: a document
-    against its schema, a wait on a job not on the board, a cycle among the
-    waits, a document the versions file does not name or names without its
-    document, and a count of jobs other than the board's own."""
-    problems: List[str] = []
-    meta: Optional[dict] = None
-    jobs: Dict[str, dict] = {}
-    versions: Dict[str, int] = {}
-    try:
-        raw = _read_json(versions_path)
-    except (OSError, ValueError) as exc:
-        problems.append("the versions file cannot be read: %s" % exc)
-        raw = {}
-    if not isinstance(raw, dict):
-        problems.append("the versions file is not an object")
-        raw = {}
-    for key, value in raw.items():
-        if not (is_int(value) and value >= 1):
-            problems.append("the version of %s is not a whole number of at least 1" % key)
-            continue
-        versions[key] = value
-    if not os.path.isdir(directory):
-        problems.append("no export directory at %s" % directory)
-        return Board(meta, jobs, versions, problems)
-    exported: List[str] = []
-    for collection in sorted(os.listdir(directory)):
-        where = os.path.join(directory, collection)
-        if not os.path.isdir(where):
-            continue
-        if collection not in COLLECTIONS:
-            problems.append("the export holds an unknown collection %s" % collection)
-            continue
-        for name in sorted(os.listdir(where)):
-            if not name.endswith(".json"):
-                continue
-            doc_id = name[:-5]
-            key = "%s/%s" % (collection, doc_id)
-            exported.append(key)
-            try:
-                doc = _read_json(os.path.join(where, name))
-            except (OSError, ValueError) as exc:
-                problems.append("%s cannot be read: %s" % (key, exc))
-                continue
-            if collection == META:
-                if doc_id != BOARD:
-                    problems.append("the export holds an unknown document %s" % key)
-                    continue
-                meta = doc if isinstance(doc, dict) else None
-                problems.extend(meta_problems(doc))
-                continue
-            problems.extend(job_problems(doc, key))
-            if isinstance(doc, dict):
-                if doc.get("id") != doc_id:
-                    problems.append("%s holds the job %r" % (key, doc.get("id")))
-                jobs[doc_id] = doc
     for jid in sorted(jobs):
         for w in _waits(jobs[jid]):
             if w not in jobs:
-                problems.append("jobs/%s waits on %s, which is not on the board" % (jid, w))
+                out.append("jobs/%s waits on %s, which is not on the board" % (jid, w))
     loop = cycle(jobs)
     if loop:
-        problems.append("the waits run in a cycle: %s" % " -> ".join(loop))
-    for key in exported:
-        if key not in versions:
-            problems.append("the versions file does not name %s" % key)
-    for key in sorted(set(versions) - set(exported)):
-        problems.append("the versions file names %s, which the export does not hold" % key)
-    if meta is not None and is_int(meta.get("jobs")) and meta["jobs"] != len(jobs):
-        problems.append("the board holds %d job(s) and the export %d: the export is partial"
-                        % (meta["jobs"], len(jobs)))
-    return Board(meta, jobs, versions, problems)
-
-
-# --- the writes ----------------------------------------------------------
-
-def entry(collection: str, doc_id: str, data: dict, version: Optional[int]) -> dict:
-    """One write of the batch: a whole document, pinned to the version read,
-    or, for a document being created, not pinned."""
-    out = {"op": "set", "collection": collection, "doc_id": doc_id, "data": data}
-    if version is not None:
-        out["if_version"] = version
+        out.append("the waits run in a cycle: %s" % " -> ".join(loop))
     return out
 
 
-def _sound(board: Board) -> None:
-    """Refuse to decide anything over an export that does not verify, or
-    one with no board yet."""
-    if board.problems:
-        raise Refused(["the export does not verify: %s" % p for p in board.problems])
-    if board.meta is None:
-        raise Refused(["the board has no meta/board; run init first"])
+def problems_of(data) -> Tuple[Optional[dict], Dict[str, dict], int, List[str]]:
+    """The meta, the jobs, the rev and every problem of the file's content."""
+    if not isinstance(data, dict):
+        return None, {}, 0, ["the board is not an object"]
+    problems: List[str] = []
+    for key in sorted(set(data) - set(TOP_FIELDS), key=str):
+        problems.append("the board carries an unknown field %r" % key)
+    if data.get("schema") != SCHEMA:
+        problems.append("the board's schema is %r, not %d" % (data.get("schema"), SCHEMA))
+    rev = data.get("rev")
+    if not (is_int(rev) and rev >= 1):
+        problems.append("the board's rev is not a whole number of at least 1")
+        rev = 0
+    meta = data.get("meta")
+    problems.extend(meta_problems(meta))
+    if not isinstance(meta, dict):
+        meta = None
+    raw = data.get("jobs")
+    jobs: Dict[str, dict] = {}
+    if not isinstance(raw, dict):
+        problems.append("the board's jobs is not an object")
+    else:
+        for key in sorted(raw, key=str):
+            doc = raw[key]
+            where = "jobs/%s" % key
+            problems.extend(job_problems(doc, where))
+            if isinstance(doc, dict):
+                if doc.get("id") != key:
+                    problems.append("%s holds the job %r" % (where, doc.get("id")))
+                jobs[key] = doc
+    problems.extend(_job_set_problems(jobs))
+    if meta is not None and is_int(meta.get("jobs")) and meta["jobs"] != len(jobs):
+        problems.append("the board counts %d job(s) and holds %d" % (meta["jobs"], len(jobs)))
+    return meta, jobs, rev, problems
 
 
-def _time(now: str) -> None:
+def load(path: str) -> Board:
+    """The board at ``path``, with every problem of shape; where no file
+    stands, a board with no meta, no job, rev 0 and no problem."""
     try:
-        parse_time(now)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return Board(None, {}, 0, [])
+    except (OSError, ValueError) as exc:
+        return Board(None, {}, 0, ["the board %s cannot be read: %s" % (path, exc)])
+    meta, jobs, rev, problems = problems_of(data)
+    return Board(meta, jobs, rev, problems)
+
+
+def only_count_wrong(board: Board) -> bool:
+    """Whether the board's one problem is its count of jobs, which `repair`
+    mends."""
+    return len(board.problems) == 1 and board.problems[0].startswith("the board counts ")
+
+
+def commit(old: Board, new: Board, now: str) -> dict:
+    """The file's content for ``new``, written over ``old``: its rev one
+    higher than the one read, its stamp ``now``, its count of jobs the
+    number it holds."""
+    meta = dict(new.meta)
+    meta["jobs"] = len(new.jobs)
+    meta["stamp"] = now
+    return {"schema": SCHEMA, "rev": old.rev + 1, "meta": meta,
+            "jobs": {jid: new.jobs[jid] for jid in sorted(new.jobs)}}
+
+
+# --- the restore's mark and what stands beside the file ------------------
+
+def mark_restored(directory: str, copy_at: Optional[str], restored_at: str) -> None:
+    """Leave the restore's mark beside a board just restored."""
+    path = os.path.join(directory, RESTORED)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"copy_at": copy_at, "restored_at": restored_at}, fh)
+        fh.write("\n")
+    os.chmod(path, 0o600)
+
+
+def restored(directory: str) -> Optional[dict]:
+    """The restore's mark in ``directory``, {copy_at, restored_at}; None
+    where none stands."""
+    path = os.path.join(directory, RESTORED)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"copy_at": None, "restored_at": None}
+    return got if isinstance(got, dict) else {"copy_at": None, "restored_at": None}
+
+
+def restored_words(mark: dict) -> str:
+    return ("the board was restored from a copy of %s and is not reconciled: run board.py "
+            "reconcile --by <the sitting's id>" % (mark.get("copy_at") or "an unknown time"))
+
+
+def unfinished(path: str) -> Optional[str]:
+    """Why the board at ``path`` holds work not finished: a job queued,
+    claimed or waiting, a lease standing, or a board that cannot be read;
+    None where none stands or it holds none."""
+    found = load(path)
+    if found.problems:
+        return "the board %s does not verify" % path
+    if found.meta is None:
+        return None
+    open_ = [jid for jid in sorted(found.jobs) if found.jobs[jid].get("state") in OPEN]
+    if open_:
+        return "the board holds job(s) queued, claimed or waiting: %s" % ", ".join(open_)
+    if found.meta.get("lease"):
+        return "a coordinator's lease stands on the board"
+    return None
+
+
+# --- the changes ---------------------------------------------------------
+
+def _sound(board: Board) -> None:
+    """Refuse to decide anything over a board that does not verify, or
+    one not yet begun."""
+    if board.problems:
+        raise Refused(["the board does not verify: %s" % p for p in board.problems])
+    if board.meta is None:
+        raise Refused(["no board stands yet; run board.py init first"])
+
+
+def _time(board: Board, now: str) -> datetime.datetime:
+    """The time handed in, refused where it is not one or reads earlier than
+    the board's last stamp."""
+    try:
+        at = parse_time(now)
     except ValueError as exc:
-        raise Refused(["--now: %s" % exc])
+        raise Refused(["the clock: %s" % exc])
+    last = board.meta.get("stamp") if board.meta else None
+    if last and at < parse_time(last):
+        raise Refused(["the clock reads %s, earlier than the board's last write at %s: the "
+                       "clock was stepped back, and nothing is written" % (now, last)])
+    return at
 
 
 def _job(board: Board, jid: str) -> dict:
@@ -441,48 +509,59 @@ def _job(board: Board, jid: str) -> dict:
     return job
 
 
-def _write(board: Board, job: dict, **changes) -> dict:
-    """The job's whole document after ``changes``, pinned; a change to None
-    takes the field off."""
+def _set(job: dict, **changes) -> dict:
+    """The job after ``changes``; a change to None takes the field off."""
     data = dict(job)
     for key, value in changes.items():
         if value is None:
             data.pop(key, None)
         else:
             data[key] = value
-    return entry(JOBS, job["id"], data, board.versions["%s/%s" % (JOBS, job["id"])])
+    return data
 
 
-def _meta(board: Board, **changes) -> dict:
-    """The meta document after ``changes``, pinned."""
-    data = dict(board.meta)
-    data.update(changes)
-    return entry(META, BOARD, data, board.versions[META_KEY])
+def _with(board: Board, jobs: Optional[Dict[str, dict]] = None,
+          meta: Optional[dict] = None) -> Board:
+    every = dict(board.jobs)
+    every.update(jobs or {})
+    return Board(dict(board.meta if meta is None else meta), every, board.rev, [])
 
 
-def init(board: Board, notebook, cap: int = CAP_FULL,
-         max_attempts: int = MAX_ATTEMPTS) -> List[dict]:
-    """The write that creates the board's meta document."""
-    reasons = ["the export does not verify: %s" % p for p in board.problems]
-    if board.meta is not None or META_KEY in board.versions:
+def _renew(meta: dict, by, now: str, claimed: Optional[str] = None) -> dict:
+    """The meta with its lease renewed at ``now`` where ``by`` holds it, and
+    ``claimed`` counted under it."""
+    lease = meta.get("lease")
+    if not lease or lease.get("by") != by:
+        return meta
+    lease = dict(lease, at=now)
+    if claimed:
+        lease["jobs"] = list(lease.get("jobs", [])) + [claimed]
+    return dict(meta, lease=lease)
+
+
+def init(board: Board, notebook, now: str, cap: int = CAP_FULL,
+         max_attempts: int = MAX_ATTEMPTS) -> Board:
+    """The board begun: no job, the settings given."""
+    reasons = ["the board does not verify: %s" % p for p in board.problems]
+    if board.meta is not None or board.rev:
         reasons.append("the board already exists")
-    data = {"schema": SCHEMA, "cap_full": cap, "max_attempts": max_attempts,
-            "notebook": notebook, "claims": 0, "jobs": len(board.jobs)}
-    reasons.extend(meta_problems(data))
+    if not is_time(now):
+        reasons.append("the clock: %r is not an ISO 8601 UTC time" % (now,))
+    meta = {"cap_full": cap, "max_attempts": max_attempts, "notebook": notebook, "jobs": 0,
+            "stamp": now}
+    reasons.extend(meta_problems(meta))
     if reasons:
         raise Refused(reasons)
-    return [entry(META, BOARD, data, None)]
+    return Board(meta, {}, 0, [])
 
 
-def add(board: Board, given, now: str) -> List[dict]:
-    """The writes that put the jobs of a jobs file on the board, queued, each
-    after the jobs it waits on, with the meta document's count of jobs
-    raised and pinned. A job already there with the same fields is skipped;
-    one with other fields, a wait on a job neither there nor in the file, a
-    cycle, an id that does not match its own parts, and more jobs than one
-    batch holds are refused."""
+def add(board: Board, given, now: str) -> Tuple[Board, List[str]]:
+    """The jobs of a jobs file put on the board, queued. A job already there
+    with the same fields is skipped; one with other fields, a wait on a job
+    neither there nor in the file, a cycle and an id that does not match its
+    own parts are refused. Returns the board and the ids added."""
     _sound(board)
-    _time(now)
+    _time(board, now)
     if not isinstance(given, list):
         raise Refused(["the jobs file is not a list"])
     reasons: List[str] = []
@@ -527,21 +606,12 @@ def add(board: Board, given, now: str) -> List[dict]:
     loop = cycle(every)
     if loop:
         reasons.append("the waits would run in a cycle: %s" % " -> ".join(loop))
-    if len(new) + 1 > BATCH_LIMIT:
-        reasons.append("%d new jobs and the board's count make %d writes, over the %d one "
-                       "batch takes: split the jobs file, what is waited on first"
-                       % (len(new), len(new) + 1, BATCH_LIMIT))
     if reasons:
         raise Refused(reasons)
-    if not new:
-        return []
-    out: List[dict] = [_meta(board, jobs=len(board.jobs) + len(new))]
-    for jid in waited_first(new):
-        data = dict(new[jid])
-        data.update({"state": QUEUED, "result": {}, "attempts": 0, "created": now,
-                     "updated": now})
-        out.append(entry(JOBS, jid, data, None))
-    return out
+    added = {}
+    for jid, job in new.items():
+        added[jid] = dict(job, state=QUEUED, result={}, attempts=0, created=now, updated=now)
+    return _with(board, added), sorted(added)
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -593,23 +663,45 @@ def _oldest(job: dict):
     return (parse_time(job["created"]), job["id"])
 
 
-def runnable(board: Board) -> Tuple[List[str], List[str]]:
+def waited_on(board: Board, jid: str) -> List[str]:
+    """``jid`` and every job it waits on, directly or through others."""
+    seen, stack = [], [jid]
+    while stack:
+        top = stack.pop()
+        if top in seen or top not in board.jobs:
+            continue
+        seen.append(top)
+        stack.extend(_waits(board.jobs[top]))
+    return seen
+
+
+def runnable(board: Board, only: Optional[str] = None) -> Tuple[List[str], List[str]]:
     """The runnable jobs, oldest first then by id, and those of them the cap
-    on the full tier withholds."""
+    on the full tier withholds; with ``only``, among that job and the jobs
+    it waits on, directly or through others, alone."""
     _sound(board)
-    ready = sorted((j for j in board.jobs.values() if is_runnable(board, j)), key=_oldest)
+    among = board.jobs.values()
+    if only is not None:
+        _job(board, only)
+        among = [board.jobs[j] for j in waited_on(board, only)]
+    ready = sorted((j for j in among if is_runnable(board, j)), key=_oldest)
     full = claimed_full(board) >= board.meta["cap_full"]
     shown = [j["id"] for j in ready if not (full and j["tier"] == FULL)]
     held = [j["id"] for j in ready if full and j["tier"] == FULL]
     return shown, held
 
 
-def claim(board: Board, jid: str, by, now: str) -> List[dict]:
-    """A runnable job claimed. A claim of the full tier also raises the meta
-    document's ``claims``, pinned, so that of two claims counted from one
-    export only the first can land."""
+def _row_job(job: dict, kind: str) -> str:
+    return job_id(job["sitting"], job["batch"], job["row"], kind)
+
+
+def claim(board: Board, jid: str, by, now: str) -> Board:
+    """A runnable job claimed. A claim by the coordinator needs the lease,
+    renews it and is counted under it: refused past ``LAUNCH_JOBS`` claims
+    under one lease, and for a ``review`` or a ``grade`` whose row's
+    ``record`` or ``seal`` was claimed under the same lease."""
     _sound(board)
-    _time(now)
+    _time(board, now)
     job = _job(board, jid)
     reasons: List[str] = []
     if not is_address(by):
@@ -623,12 +715,25 @@ def claim(board: Board, jid: str, by, now: str) -> List[dict]:
     if job["tier"] == FULL and claimed_full(board) >= board.meta["cap_full"]:
         reasons.append("the cap is reached: %d of the full tier claimed, cap %d"
                        % (claimed_full(board), board.meta["cap_full"]))
+    if by == COORDINATOR:
+        lease = board.meta.get("lease")
+        if not lease or lease.get("by") != COORDINATOR:
+            reasons.append("the coordinator holds no lease: board.py lease take --by "
+                           "coordinator first")
+        else:
+            under = list(lease.get("jobs", []))
+            if len(under) >= LAUNCH_JOBS:
+                reasons.append("%d jobs were claimed under this lease, the most one launch "
+                               "runs: drop the lease and stop" % LAUNCH_JOBS)
+            first = PAIRS.get(job["kind"])
+            if first and _row_job(job, first) in under:
+                reasons.append("the %s of job %s's row was claimed under this lease: its %s "
+                               "is started by another launch, which never held the %s's reply"
+                               % (first, jid, job["kind"], first))
     if reasons:
         raise Refused(reasons)
-    out = [_write(board, job, state=CLAIMED, claimed_by=by, updated=now)]
-    if job["tier"] == FULL:
-        out.insert(0, _meta(board, claims=board.meta["claims"] + 1))
-    return out
+    meta = _renew(board.meta, by, now, claimed=jid)
+    return _with(board, {jid: _set(job, state=CLAIMED, claimed_by=by, updated=now)}, meta)
 
 
 def _held_by(job: dict, by, reasons: List[str]) -> None:
@@ -638,27 +743,28 @@ def _held_by(job: dict, by, reasons: List[str]) -> None:
         reasons.append("job %s is claimed by %s, not %s" % (job["id"], job["claimed_by"], by))
 
 
-def done(board: Board, jid: str, by, result, now: str) -> List[dict]:
+def done(board: Board, jid: str, by, result, now: str) -> Board:
     """A claimed job done by its claimant, with its result."""
     _sound(board)
-    _time(now)
+    _time(board, now)
     job = _job(board, jid)
     reasons: List[str] = []
     _held_by(job, by, reasons)
     reasons.extend(result_problems(result))
     if reasons:
         raise Refused(reasons)
-    return [_write(board, job, state=DONE, result=dict(result), updated=now)]
+    return _with(board, {jid: _set(job, state=DONE, result=dict(result), updated=now)},
+                 _renew(board.meta, by, now))
 
 
-def fail(board: Board, jid: str, by, reason: str, now: str) -> List[dict]:
+def fail(board: Board, jid: str, by, reason: str, now: str) -> Board:
     """A claimed job failed by its claimant, with the code of the reason.
     A job ``queued`` or ``waiting`` is failed ``superseded`` with no claim,
     its attempts unchanged, since a job that waits on one not done can never
     be claimed and a sitting that ended left its jobs to no one; every other
     reason needs the claim."""
     _sound(board)
-    _time(now)
+    _time(board, now)
     job = _job(board, jid)
     reasons: List[str] = []
     if not is_address(by):
@@ -669,14 +775,15 @@ def fail(board: Board, jid: str, by, reason: str, now: str) -> List[dict]:
         reasons.append("the reason %r is not one of %s" % (reason, ", ".join(REASONS)))
     if reasons:
         raise Refused(reasons)
-    return [_write(board, job, state=FAILED, reason=reason, updated=now)]
+    return _with(board, {jid: _set(job, state=FAILED, reason=reason, updated=now)},
+                 _renew(board.meta, by, now))
 
 
-def retry(board: Board, jid: str, now: str) -> List[dict]:
+def retry(board: Board, jid: str, now: str) -> Board:
     """A failed job queued again, with one more attempt; refused once its
     attempts are at the board's limit."""
     _sound(board)
-    _time(now)
+    _time(board, now)
     job = _job(board, jid)
     reasons: List[str] = []
     if job["state"] != FAILED:
@@ -686,8 +793,12 @@ def retry(board: Board, jid: str, now: str) -> List[dict]:
                        % (jid, board.meta["max_attempts"]))
     if reasons:
         raise Refused(reasons)
-    return [_write(board, job, state=QUEUED, attempts=job["attempts"] + 1, reason=None,
-                   claimed_by=None, updated=now)]
+    return _with(board, {jid: _set(job, state=QUEUED, attempts=job["attempts"] + 1,
+                                   reason=None, claimed_by=None, updated=now)})
+
+
+def _quiet(when: str, at: datetime.datetime, older_than: int) -> bool:
+    return (at - parse_time(when)).total_seconds() > older_than
 
 
 def stale(board: Board, older_than: int, now: str) -> List[dict]:
@@ -695,57 +806,124 @@ def stale(board: Board, older_than: int, now: str) -> List[dict]:
     before ``now``, longest quiet first."""
     at = parse_time(now)
     found = [j for j in board.jobs.values() if j["state"] == CLAIMED
-             and (at - parse_time(j["updated"])).total_seconds() > older_than]
+             and _quiet(j["updated"], at, older_than)]
     return sorted(found, key=lambda j: (parse_time(j["updated"]), j["id"]))
 
 
-def release(board: Board, older_than: int, now: str) -> Tuple[List[dict], int]:
+def release(board: Board, older_than: int, now: str,
+            jid: Optional[str] = None) -> Tuple[Board, List[str]]:
     """Every claimed job not updated for more than ``older_than`` seconds,
-    queued again with one more attempt, or failed with ``timeout`` once its
-    attempts are at the limit; the longest quiet first, as many as one batch
-    takes, with the number left for another run."""
+    or with ``jid`` that one alone, queued again with one more attempt, or
+    failed with ``timeout`` once its attempts are at the limit; and a lease
+    not renewed for more than ``older_than`` seconds taken off. Returns the
+    board and a line for each thing done."""
     _sound(board)
-    _time(now)
+    at = _time(board, now)
     if not (is_int(older_than) and older_than >= 0):
         raise Refused(["--older-than is not a whole number of seconds"])
     quiet = stale(board, older_than, now)
-    out: List[dict] = []
-    for job in quiet[:BATCH_LIMIT]:
+    if jid is not None:
+        job = _job(board, jid)
+        if job["state"] != CLAIMED:
+            raise Refused(["job %s is %s, not claimed" % (jid, job["state"])])
+        if job not in quiet:
+            raise Refused(["job %s was updated %s, not more than %d seconds before %s"
+                           % (jid, job["updated"], older_than, now)])
+        quiet = [job]
+    changed: Dict[str, dict] = {}
+    said: List[str] = []
+    for job in quiet:
         if job["attempts"] >= board.meta["max_attempts"]:
-            out.append(_write(board, job, state=FAILED, reason=TIMEOUT, updated=now))
+            changed[job["id"]] = _set(job, state=FAILED, reason=TIMEOUT, updated=now)
+            said.append("failed %s: timeout, at the limit of attempts" % job["id"])
         else:
-            out.append(_write(board, job, state=QUEUED, attempts=job["attempts"] + 1,
-                              claimed_by=None, updated=now))
-    return out, max(0, len(quiet) - BATCH_LIMIT)
+            changed[job["id"]] = _set(job, state=QUEUED, attempts=job["attempts"] + 1,
+                                      claimed_by=None, updated=now)
+            said.append("released %s: queued again" % job["id"])
+    meta = dict(board.meta)
+    lease = meta.get("lease")
+    if lease and _quiet(lease["at"], at, older_than):
+        meta.pop("lease")
+        said.append("cleared the lease of %s, quiet since %s" % (lease["by"], lease["at"]))
+    return _with(board, changed, meta), said
 
 
-def wait(board: Board, jid: str, now: str) -> List[dict]:
+def wait(board: Board, jid: str, now: str) -> Board:
     """A queued job held for the principal."""
     _sound(board)
-    _time(now)
+    _time(board, now)
     job = _job(board, jid)
     if job["state"] != QUEUED:
         raise Refused(["job %s is %s, not queued" % (jid, job["state"])])
-    return [_write(board, job, state=WAITING, updated=now)]
+    return _with(board, {jid: _set(job, state=WAITING, updated=now)})
 
 
-def resume(board: Board, jid: str, now: str) -> List[dict]:
+def resume(board: Board, jid: str, now: str) -> Board:
     """A job the principal held, queued again."""
     _sound(board)
-    _time(now)
+    _time(board, now)
     job = _job(board, jid)
     if job["state"] != WAITING:
         raise Refused(["job %s is %s, not waiting" % (jid, job["state"])])
-    return [_write(board, job, state=QUEUED, updated=now)]
+    return _with(board, {jid: _set(job, state=QUEUED, updated=now)})
+
+
+def take_lease(board: Board, by, now: str) -> Board:
+    """The lease taken by ``by``: refused while one stands that was renewed
+    no more than ``LEASE_BOUND`` seconds before ``now``."""
+    _sound(board)
+    at = _time(board, now)
+    if not is_address(by):
+        raise Refused(["the taker %r is not an address" % by])
+    lease = board.meta.get("lease")
+    if lease and not _quiet(lease["at"], at, LEASE_BOUND):
+        raise Refused(["a lease of %s stands, renewed at %s: one coordinator at a time; stop"
+                       % (lease["by"], lease["at"])])
+    return _with(board, meta=dict(board.meta, lease={"by": by, "at": now, "jobs": []}))
+
+
+def drop_lease(board: Board, by, now: str) -> Board:
+    """The lease dropped by its holder."""
+    _sound(board)
+    _time(board, now)
+    lease = board.meta.get("lease")
+    if not lease:
+        raise Refused(["no lease stands"])
+    if lease.get("by") != by:
+        raise Refused(["the lease is held by %s, not %s" % (lease.get("by"), by)])
+    meta = dict(board.meta)
+    meta.pop("lease")
+    return _with(board, meta=meta)
+
+
+def reconcile(board: Board, by, now: str) -> Tuple[Board, List[str]]:
+    """A board restored from a copy, reconciled: every job not done or failed
+    failed ``superseded``, whatever its state, and the lease taken off. A
+    job done in the copy stays done. Returns the board and the ids failed."""
+    _sound(board)
+    _time(board, now)
+    if not is_address(by):
+        raise Refused(["the sitting %r is not an address" % by])
+    changed = {jid: _set(j, state=FAILED, reason=SUPERSEDED, updated=now)
+               for jid, j in board.jobs.items() if j["state"] in OPEN}
+    meta = dict(board.meta)
+    meta.pop("lease", None)
+    return _with(board, changed, meta), sorted(changed)
+
+
+def show(board: Board, jid: str) -> dict:
+    _sound(board)
+    return _job(board, jid)
 
 
 def status(board: Board) -> dict:
     """Counts by state and by kind, the ids waiting on the principal, the
     queued ids a failure blocks, and per kind how many jobs failed and how
     many took more than one attempt: the measure of how well a helper fits
-    its work. A job failed ``superseded`` is counted by state and kind and
-    not in the fit, failed or retried: it was closed with its sitting, and
-    says nothing of the helper."""
+    its work; with the rev, the last write's time and the lease. A job
+    failed ``superseded`` is counted by state and kind and not in the fit,
+    failed or retried: it was closed with its sitting, and says nothing of
+    the helper."""
     _sound(board)
     jobs = [board.jobs[j] for j in sorted(board.jobs)]
     states = {s: sum(1 for j in jobs if j["state"] == s) for s in STATES}
@@ -755,14 +933,20 @@ def status(board: Board) -> dict:
     fit = {k: {"failed": sum(1 for j in measured if j["kind"] == k and j["state"] == FAILED),
                "retried": sum(1 for j in measured if j["kind"] == k and j["attempts"] > 0)}
            for k in kinds}
-    return {"states": states, "kinds": kinds,
+    return {"rev": board.rev, "stamp": board.meta["stamp"], "lease": board.meta.get("lease"),
+            "states": states, "kinds": kinds,
             "waiting": [j["id"] for j in jobs if j["state"] == WAITING],
             "blocked": blocked(board), "fit": fit}
 
 
 def status_lines(found: dict) -> List[str]:
     """The status as the command prints it."""
-    out = ["states: " + ", ".join("%s %d" % (s, n) for s, n in found["states"].items())]
+    lease = found.get("lease")
+    out = ["rev %d, last written %s" % (found["rev"], found["stamp"])]
+    out.append("lease: " + ("%s, renewed %s, %d job(s) claimed under it"
+                            % (lease["by"], lease["at"], len(lease.get("jobs", [])))
+                            if lease else "none"))
+    out.append("states: " + ", ".join("%s %d" % (s, n) for s, n in found["states"].items()))
     out.append("kinds: " + (", ".join("%s %d" % (k, n) for k, n in found["kinds"].items())
                             or "none"))
     out.append("waiting on the principal: " + (", ".join(found["waiting"]) or "none"))
@@ -770,3 +954,104 @@ def status_lines(found: dict) -> List[str]:
     for kind, f in found["fit"].items():
         out.append("fit %s: failed %d, retried %d" % (kind, f["failed"], f["retried"]))
     return out
+
+
+# --- the old shape, taken once -------------------------------------------
+
+#: the collections the artifact's store was exported in, and its one meta
+#: document
+EXPORT_META, EXPORT_BOARD, EXPORT_JOBS = "meta", "board", "jobs"
+EXPORT_META_FIELDS = ("schema", "cap_full", "max_attempts", "notebook", "claims", "jobs")
+
+
+def load_export(directory: str, versions_path: str) -> Tuple[Optional[dict], Dict[str, dict],
+                                                              List[str]]:
+    """An export of the board as the artifact's store held it, one JSON file
+    per document at ``<dir>/<collection>/<doc_id>.json``, with the versions
+    file naming the version of each: its meta document, its jobs and every
+    problem of its shape, a partial export among them."""
+    problems: List[str] = []
+    meta: Optional[dict] = None
+    jobs: Dict[str, dict] = {}
+    try:
+        with open(versions_path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError) as exc:
+        problems.append("the versions file cannot be read: %s" % exc)
+        raw = {}
+    if not isinstance(raw, dict):
+        problems.append("the versions file is not an object")
+        raw = {}
+    versions = {k: v for k, v in raw.items() if is_int(v) and v >= 1}
+    for key in sorted(set(raw) - set(versions)):
+        problems.append("the version of %s is not a whole number of at least 1" % key)
+    if not os.path.isdir(directory):
+        return None, {}, problems + ["no export directory at %s" % directory]
+    exported: List[str] = []
+    for collection in sorted(os.listdir(directory)):
+        where = os.path.join(directory, collection)
+        if not os.path.isdir(where):
+            continue
+        if collection not in (EXPORT_META, EXPORT_JOBS):
+            problems.append("the export holds an unknown collection %s" % collection)
+            continue
+        for name in sorted(os.listdir(where)):
+            if not name.endswith(".json"):
+                continue
+            doc_id = name[:-5]
+            key = "%s/%s" % (collection, doc_id)
+            exported.append(key)
+            try:
+                with open(os.path.join(where, name), encoding="utf-8") as fh:
+                    doc = json.load(fh)
+            except (OSError, ValueError) as exc:
+                problems.append("%s cannot be read: %s" % (key, exc))
+                continue
+            if collection == EXPORT_META:
+                if doc_id != EXPORT_BOARD:
+                    problems.append("the export holds an unknown document %s" % key)
+                    continue
+                if not isinstance(doc, dict):
+                    problems.append("meta/board is not an object")
+                    continue
+                meta = doc
+                for field in sorted(set(doc) - set(EXPORT_META_FIELDS)):
+                    problems.append("meta/board carries an unknown field %r" % field)
+                if doc.get("schema") != 1:
+                    problems.append("meta/board schema is %r, not 1" % doc.get("schema"))
+                continue
+            problems.extend(job_problems(doc, key))
+            if isinstance(doc, dict):
+                if doc.get("id") != doc_id:
+                    problems.append("%s holds the job %r" % (key, doc.get("id")))
+                jobs[doc_id] = doc
+    problems.extend(_job_set_problems(jobs))
+    for key in exported:
+        if key not in versions:
+            problems.append("the versions file does not name %s" % key)
+    for key in sorted(set(versions) - set(exported)):
+        problems.append("the versions file names %s, which the export does not hold" % key)
+    if meta is None:
+        problems.append("the export holds no meta/board")
+    elif is_int(meta.get("jobs")) and meta["jobs"] != len(jobs):
+        problems.append("the board held %d job(s) and the export %d: the export is partial"
+                        % (meta["jobs"], len(jobs)))
+    return meta, jobs, problems
+
+
+def import_export(board: Board, directory: str, versions_path: str, now: str) -> Board:
+    """The board the artifact's export holds, taken into the file where no
+    board stands yet: its settings and its jobs as they were, no lease."""
+    if board.meta is not None or board.rev or board.problems:
+        raise Refused(["a board stands already; an export is taken only where none does"])
+    if not is_time(now):
+        raise Refused(["the clock: %r is not an ISO 8601 UTC time" % (now,)])
+    meta, jobs, problems = load_export(directory, versions_path)
+    if problems:
+        raise Refused(["the export does not verify: %s" % p for p in problems])
+    new = {"cap_full": meta.get("cap_full"), "max_attempts": meta.get("max_attempts"),
+           "notebook": meta.get("notebook"), "jobs": len(jobs), "stamp": now}
+    reasons = meta_problems(new)
+    if reasons:
+        raise Refused(["the export's meta/board: %s" % p for p in reasons])
+    return Board(new, dict(jobs), 0, [])

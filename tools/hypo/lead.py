@@ -16,10 +16,10 @@ address, the question's path and its SHA-256. The coordinator starts the
 reader as ``principal:question-reader`` with the job's id as the launch's
 description, writes its reply whole to ``$SCRATCH/coordinator/replies/<job
 id>``, and marks the job done with the reply's address and fingerprint.
-``record`` takes the board's export, the question's file and the record the
-plugin's hooks keep of the session's helpers (``hypo/inhand.py``,
-``launches.json``), and writes the record ``clean_turn.py answer --lead``
-demands only where:
+``record`` takes the board (`$STATE/board.json`, read as ``hypo.board.load``
+reads it), the question's file and the record the plugin's hooks keep of
+the session's helpers (``hypo/inhand.py``, ``launches.json``), and writes the
+record ``clean_turn.py answer --lead`` demands only where:
 
 - the job is on the board, of the kind ``lead``, ``done`` by the
   ``coordinator``, its ``question`` input this file, and its
@@ -32,7 +32,9 @@ demands only where:
   the job's id while the job stood on the board, and the start and end of
   the helper it ran, no earlier than the launch and no later than the job's
   mark of done (``launch`` says which helper that is);
-- the clock reads no earlier than the job's mark of done;
+- the clock reads no earlier than the job's mark of done (the board's times
+  and the hooks' are both read from this machine's one clock, so the two
+  compare);
 - and the text may be read (``may_read``): it was not read already, by a
   record beside it, by a record set aside on the line, or by another
   ``lead`` job the board holds of it (one done and clear does not bar, nor
@@ -40,6 +42,11 @@ demands only where:
   was written bars by that reply); its number holds no record that says it leads; and fewer than
   ``DRAFTS`` other texts of its number were read as leading or are not known
   clear, counted from the records set aside and from the board.
+
+A board rolled back, restored from a copy made before a reading, no longer
+holds that reading's job; the records the line keeps, beside the question and
+set aside, still hold it, and ``may_read`` reads them first, so a text whose
+reading was recorded is never read again whatever the board says.
 
 ``job`` refuses by the same rule before a job is added. The record holds the
 question's SHA-256, the verdict, the time from the clock, the job's id, the
@@ -439,12 +446,21 @@ def may_read(question: str, qsha: str, export: Optional[board.Board] = None,
                       "without leading" % (DRAFTS, n))
 
 
+def _sound(export: Optional[board.Board]) -> None:
+    """Refuse a board that was not read, that does not verify, or that does
+    not stand."""
+    if export is None:
+        raise Refused("the board is not sound: no board was read")
+    if export.problems:
+        raise Refused("the board is not sound: %s" % "; ".join(export.problems))
+    if export.meta is None:
+        raise Refused("the board is not sound: no board stands (board.py init)")
+
+
 def job(question: str, jid: str, notebook: str,
         export: Optional[board.Board] = None) -> List[dict]:
     """The jobs file of one ``lead`` job reading ``question`` as it stands."""
-    if export is None or export.problems:
-        raise Refused("the board's export is not sound: %s"
-                      % ("no board was read" if export is None else "; ".join(export.problems)))
+    _sound(export)
     if jid in export.jobs:
         raise Refused("the board holds a job %s already" % jid)
     found = board.JOB_ID.fullmatch(jid or "")
@@ -508,11 +524,8 @@ def aside(line_dir: str, n: str) -> Dict[str, object]:
 def record(question: str, export: Optional[board.Board], job_id: str, launches: List[dict],
            plugin: str, clock: str) -> Dict[str, object]:
     """The record of one reading of ``question``, checked against the
-    board's export and the hooks' launches; Refused where any check fails."""
-    if export is None:
-        raise Refused("no board was read")
-    if export.problems:
-        raise Refused("the board's export is not sound: %s" % "; ".join(export.problems))
+    board and the hooks' launches; Refused where any check fails."""
+    _sound(export)
     job = export.jobs.get(job_id)
     if job is None:
         raise Refused("the board holds no job %s" % job_id)

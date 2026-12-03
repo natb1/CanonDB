@@ -50,8 +50,10 @@
                             account (its owner, its mode, an access list
                             it can read), made so where it is new, outside
                             every checkout, the project, ~/.claude and the
-                            config home; PATH, where given, is a mount
-                            point at or above DIR, mounted now
+                            config home, and not on a network filesystem,
+                            on which the board's lock is not safe; PATH,
+                            where given, is a mount point at or above DIR,
+                            mounted now
     state.py unserve        take the served root off the config; refused
                             while the open sitting's scratch is under it,
                             or a $STATE is recorded under a root that is
@@ -75,7 +77,9 @@
                             there stands and is not a whole copy; an old
                             directory left by a cut is removed only where
                             the place recorded holds all of it, under the
-                            same marker; refused in a checkout
+                            same marker; refused in a checkout, and while
+                            the board in $STATE holds a job queued,
+                            claimed or waiting, or a coordinator's lease
 
 The record is kept in `<config home>/principal/state.json`, outside every
 repository, keyed by the project's notebook (`hypo.state.project_key`), so
@@ -231,17 +235,7 @@ def main(argv=None) -> int:
                 return 1
             print("%s\n%s\n%s" % (got["id"], got["scratch"], _age(got["id"], args.now)))
             return 0
-        found = state.recorded(root, os.environ)
-        if found and not os.path.isdir(found):
-            print("REFUSED: the state directory %s is recorded and is gone: it is lost, and is "
-                  "not made again empty; restore it (tools/persist.py restore)" % found,
-                  file=sys.stderr)
-            return 1
-        if not found:
-            print("REFUSED: no state directory is recorded for %s in %s; set one with "
-                  "tools/state.py set" % (root, state.config_path(os.environ)), file=sys.stderr)
-            return 1
-        print(found)
+        print(state.where(root, os.environ))
     except (state.Refused, OSError, ValueError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

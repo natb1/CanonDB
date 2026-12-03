@@ -1,55 +1,76 @@
 #!/usr/bin/env python3
-"""board.py <mode> <export dir> [ID] --versions FILE [--out DIR] … — the gate on the board of jobs.
+"""board.py <mode> [ID] … — the gate on the board of jobs, `$STATE/board.json`.
 
-A session exports the board's store to a directory, one JSON file per
-document at ``<dir>/<collection>/<doc_id>.json``, with a versions file
-naming the version of each, and runs a mode over the two:
+The board is one file in the project's `$STATE`, found as `tools/state.py
+where` finds it, from the project the cwd stands in; no mode takes its
+path. Where no `$STATE` is recorded, where the one recorded is gone, or
+where a served root is set and its required mount is absent, every mode
+prints one `REFUSED:` line and reads and writes nothing.
 
-    init <dir> --notebook ADDR [--cap N] [--max-attempts N]   create meta/board
-    add <dir> --jobs FILE --now T             queue the jobs of a jobs file
-    next <dir> [--json]                       the runnable jobs, oldest first
-    claim <dir> ID --by ADDR --now T          queued to claimed
-    done <dir> ID --by ADDR --result FILE --now T   claimed to done, by its claimant
-    fail <dir> ID --by ADDR --reason CODE --now T   claimed to failed, by its claimant;
-                                              queued or waiting to failed, with
-                                              --reason superseded only
-    retry <dir> ID --now T                    failed to queued, one more attempt
-    release <dir> --older-than SECONDS --now T   claimed and quiet, back to queued
-    wait <dir> ID --now T / resume <dir> ID --now T   queued to waiting and back
-    status <dir> [--json]                     counts, waits, blocks and fit by kind
-    verify <dir>                              the export against the schema
+    init --notebook ADDR [--cap N] [--max-attempts N]   begin the board
+    add --jobs FILE                      queue the jobs of a jobs file
+    next [--for ID] [--json]             the runnable jobs, oldest first; with
+                                         --for, ID and the jobs it waits on
+                                         (through others too) alone
+    claim ID --by ADDR                   queued to claimed
+    done ID --by ADDR --result FILE      claimed to done, by its claimant
+    fail ID --by ADDR --reason CODE      claimed to failed, by its claimant;
+                                         queued or waiting to failed, with
+                                         --reason superseded only
+    retry ID                             failed to queued, one more attempt
+    release [ID] --older-than SECONDS    claimed and quiet, back to queued;
+                                         a lease as quiet taken off
+    wait ID / resume ID                  queued to waiting and back
+    lease take --by ADDR / lease drop --by ADDR
+                                         the coordinator's lease
+    reconcile --by SITTING               after a restore: every job not done
+                                         or failed, failed superseded; the
+                                         restore's mark cleared
+    import DIR --versions FILE           take an export of the board's old
+                                         artifact store, where no board stands
+    status [--json]                      rev, lease, counts, waits, blocks, fit
+    show ID                              one job, as JSON
+    verify                               every problem of the board
+    repair                               remove a temporary file a write cut
+                                         off left, and set the count of jobs
+                                         right; nothing else
 
-Every mode takes ``--versions FILE``. A writing mode first removes
-``<out>/batch.json`` and every ``<out>/write-<n>.json`` (``--out`` defaults
-to the export directory), then writes the new ones whole: each document to
-be written as ``write-<n>.json``, and ``batch.json``, the writes, each
-naming its document's file by ``file_path`` and pinned to the version read,
-for the session to send as one batch, entry for entry, so that no document
-passes through the session's words. Where nothing needs writing it leaves
-no file and says so. A refusal is one ``REFUSED:`` line per reason, leaves no
-file and exits 1. ``T`` is an ISO 8601 UTC time such as
-``2030-01-02T03:04:05Z``. Nothing here reaches the network or reads a clock.
+Every writing mode takes the board's lock (`board.json.lock`, waited for at
+most LOCK_TIMEOUT seconds, else refused), reads the board, checks the
+change against it, and writes the whole file by a temporary file in
+`$STATE` renamed over it, synced; `rev` is raised by one. `--if-rev N`
+refuses where the board's rev is not N; without it, the check of the
+job's state under the lock is the compare-and-swap. The time of every
+change is the clock's, read here; a change is refused where the clock reads
+earlier than the board's last write. While a restore's mark stands
+(`$STATE/BOARD-RESTORED`), `add` and `claim` refuse. A refusal is one
+`REFUSED:` line per reason, writes nothing, and exits 1.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import board, cli  # noqa: E402
+from hypo import atomic, board, brief, cli, state  # noqa: E402
 
 cli.quiet_pipe()
 
-BATCH = "batch.json"
-#: each written document's own file: write-<n>.json
-WRITE = re.compile(r"write-[0-9]+\.json\Z")
-#: the modes that write a batch
-WRITING = ("init", "add", "claim", "done", "fail", "retry", "release", "wait", "resume")
+#: how long a writing mode waits for the board's lock
+LOCK_TIMEOUT = 5.0
+#: the modes that write the board
+WRITING = ("init", "add", "claim", "done", "fail", "retry", "release", "wait", "resume",
+           "lease", "reconcile", "import", "repair")
+
+
+def clock() -> str:
+    """The time now, as the board stores it."""
+    return board.stamp_of(datetime.datetime.now(datetime.timezone.utc))
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -57,46 +78,51 @@ def _parser() -> argparse.ArgumentParser:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
 
-    def mode(name, *, job=False, now=False):
+    def mode(name, *, job=False):
         p = sub.add_parser(name)
-        p.add_argument("export", help="the directory the store was exported to")
         if job:
             p.add_argument("id", help="the job's id, <sitting>-<batch>-<row>-<kind>")
-        p.add_argument("--versions", required=True, metavar="FILE",
-                       help='{"<collection>/<doc_id>": version} for every exported document')
         if name in WRITING:
-            p.add_argument("--out", metavar="DIR",
-                           help="where batch.json goes (default: the export)")
-        if now:
-            p.add_argument("--now", required=True, metavar="T",
-                           help="the time, ISO 8601 UTC, as handed in")
+            p.add_argument("--if-rev", type=int, metavar="N",
+                           help="refuse where the board's rev is not N")
         return p
 
     p = mode("init")
     p.add_argument("--notebook", required=True, metavar="ADDR")
     p.add_argument("--cap", type=int, default=board.CAP_FULL, metavar="N")
     p.add_argument("--max-attempts", type=int, default=board.MAX_ATTEMPTS, metavar="N")
-    p = mode("add", now=True)
+    p = mode("add")
     p.add_argument("--jobs", required=True, metavar="FILE")
     p = mode("next")
+    p.add_argument("--for", dest="only", metavar="ID")
     p.add_argument("--json", action="store_true")
-    p = mode("claim", job=True, now=True)
+    p = mode("claim", job=True)
     p.add_argument("--by", required=True, metavar="ADDR")
-    p = mode("done", job=True, now=True)
+    p = mode("done", job=True)
     p.add_argument("--by", required=True, metavar="ADDR", help="the claimant")
     p.add_argument("--result", required=True, metavar="FILE")
-    p = mode("fail", job=True, now=True)
+    p = mode("fail", job=True)
     p.add_argument("--by", required=True, metavar="ADDR", help="the claimant")
-    p.add_argument("--reason", required=True, metavar="CODE",
-                   help=", ".join(board.REASONS))
-    mode("retry", job=True, now=True)
-    p = mode("release", now=True)
+    p.add_argument("--reason", required=True, metavar="CODE", help=", ".join(board.REASONS))
+    mode("retry", job=True)
+    p = mode("release")
+    p.add_argument("id", nargs="?", help="the one claimed job to put back")
     p.add_argument("--older-than", required=True, type=int, metavar="SECONDS")
-    mode("wait", job=True, now=True)
-    mode("resume", job=True, now=True)
+    mode("wait", job=True)
+    mode("resume", job=True)
+    p = mode("lease")
+    p.add_argument("act", choices=("take", "drop"))
+    p.add_argument("--by", required=True, metavar="ADDR")
+    p = mode("reconcile")
+    p.add_argument("--by", required=True, metavar="SITTING")
+    p = mode("import")
+    p.add_argument("export", help="the directory the old store was exported to")
+    p.add_argument("--versions", required=True, metavar="FILE")
     p = mode("status")
     p.add_argument("--json", action="store_true")
+    mode("show", job=True)
     mode("verify")
+    mode("repair")
     return ap
 
 
@@ -108,94 +134,155 @@ def _file(path: str, what: str):
         raise board.Refused(["the %s file cannot be read: %s" % (what, exc)])
 
 
-def _writes(found: board.Board, args) -> list:
+def where(env=None) -> str:
+    """The board's file, `$STATE/board.json`, as `tools/state.py where`
+    finds `$STATE`; Refused as it refuses."""
+    env = os.environ if env is None else env
+    try:
+        home = state.where(brief.project_root(os.getcwd(), env), env)
+    except (state.Refused, OSError) as exc:
+        raise board.Refused([str(exc)])
+    return os.path.join(home, board.FILE)
+
+
+def _change(found: board.Board, args, now: str):
+    """The board to write and the lines to print, for a writing mode."""
     m = args.mode
     if m == "init":
-        return board.init(found, args.notebook, args.cap, args.max_attempts)
+        return board.init(found, args.notebook, now, args.cap, args.max_attempts), [
+            "begun: cap %d of the full tier, %d attempts" % (args.cap, args.max_attempts)]
+    if m == "import":
+        new = board.import_export(found, args.export, args.versions, now)
+        return new, ["imported %d job(s)" % len(new.jobs)]
     if m == "add":
-        return board.add(found, _file(args.jobs, "jobs"), args.now)
+        new, added = board.add(found, _file(args.jobs, "jobs"), now)
+        return new, ["added %s" % jid for jid in added]
     if m == "claim":
-        return board.claim(found, args.id, args.by, args.now)
+        return board.claim(found, args.id, args.by, now), ["claimed %s" % args.id]
     if m == "done":
-        return board.done(found, args.id, args.by, _file(args.result, "result"), args.now)
+        return board.done(found, args.id, args.by, _file(args.result, "result"), now), [
+            "done %s" % args.id]
     if m == "fail":
-        return board.fail(found, args.id, args.by, args.reason, args.now)
+        return board.fail(found, args.id, args.by, args.reason, now), [
+            "failed %s: %s" % (args.id, args.reason)]
     if m == "retry":
-        return board.retry(found, args.id, args.now)
+        return board.retry(found, args.id, now), ["queued %s again" % args.id]
     if m == "release":
-        writes, left = board.release(found, args.older_than, args.now)
-        if left:
-            print("%d more quiet claim(s) than one batch takes: send this one, export "
-                  "again and release again" % left, file=sys.stderr)
-        return writes
+        return board.release(found, args.older_than, now, args.id)
     if m == "wait":
-        return board.wait(found, args.id, args.now)
-    return board.resume(found, args.id, args.now)
+        return board.wait(found, args.id, now), ["waiting %s" % args.id]
+    if m == "resume":
+        return board.resume(found, args.id, now), ["queued %s again" % args.id]
+    if m == "lease":
+        if args.act == "take":
+            return board.take_lease(found, args.by, now), ["lease taken by %s" % args.by]
+        return board.drop_lease(found, args.by, now), ["lease dropped by %s" % args.by]
+    new, failed = board.reconcile(found, args.by, now)
+    return new, ["superseded %s" % jid for jid in failed]
 
 
-def _clear(path: str) -> None:
-    """Take off a batch an earlier run left, and the documents it named, so
-    that none can be sent for this one."""
-    where = os.path.dirname(path) or "."
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        raise board.Refused(["the earlier batch at %s cannot be removed: %s" % (path, exc)])
-    try:
-        names = os.listdir(where)
-    except (FileNotFoundError, NotADirectoryError):
-        return
-    except OSError as exc:
-        raise board.Refused(["the earlier batch's directory %s cannot be read: %s"
-                             % (where, exc)])
-    for name in names:
-        if WRITE.match(name):
-            try:
-                os.remove(os.path.join(where, name))
-            except OSError as exc:
-                raise board.Refused(["the earlier write %s cannot be removed: %s"
-                                     % (name, exc)])
+def _write(path: str, args) -> int:
+    home = os.path.dirname(path)
+    with atomic.locked(path, timeout=LOCK_TIMEOUT):
+        found = board.load(path)
+        if args.if_rev is not None and found.rev != args.if_rev:
+            raise board.Refused(["the board is at rev %d, not %d" % (found.rev, args.if_rev)])
+        mark = board.restored(home)
+        if args.mode == "repair":
+            return _repair(path, found)
+        if mark is not None and args.mode in ("add", "claim"):
+            raise board.Refused([restored_refusal(mark)])
+        if args.mode == "reconcile" and mark is None:
+            raise board.Refused(["the board carries no mark of a restore; nothing to reconcile"])
+        now = clock()
+        new, said = _change(found, args, now)
+        if said or args.mode in ("init", "import"):
+            atomic.write_json(path, board.commit(found, new, now))
+            rev = found.rev + 1
+        else:
+            rev = None
+        if args.mode == "reconcile":
+            os.remove(os.path.join(home, board.RESTORED))
+            said.append("the restore's mark cleared")
+    for line in said:
+        print(line)
+    print("rev %d" % rev if rev is not None else "nothing to write", file=sys.stderr)
+    return 0
 
 
-def _dump(path: str, value) -> None:
-    """One file, written under another name and moved into place whole."""
-    part = path + ".part"
-    try:
-        with open(part, "w", encoding="utf-8") as fh:
-            json.dump(value, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-        os.replace(part, path)
-    except OSError:
-        try:
-            os.remove(part)
-        except OSError:
-            pass
-        raise
+def restored_refusal(mark: dict) -> str:
+    return "%s; until then add and claim refuse" % board.restored_words(mark)
 
 
-def _save(path: str, writes: list) -> None:
-    """Each document to its own file, then the batch naming them; the batch
-    last, so that a batch on disk always names files that are there."""
-    where = os.path.abspath(os.path.dirname(path) or ".")
-    entries = []
-    try:
-        os.makedirs(where, exist_ok=True)
-        for n, w in enumerate(writes, 1):
-            doc = os.path.join(where, "write-%d.json" % n)
-            _dump(doc, w["data"])
-            entry = {k: v for k, v in w.items() if k != "data"}
-            entry["file_path"] = doc
-            entries.append(entry)
-        _dump(path, entries)
-    except OSError as exc:
-        for n in range(1, len(writes) + 1):
-            try:
-                os.remove(os.path.join(where, "write-%d.json" % n))
-            except OSError:
-                pass
-        raise board.Refused(["the batch cannot be written to %s: %s" % (path, exc)])
+def _repair(path: str, found: board.Board) -> int:
+    """Remove the temporaries a write cut off left, and set the count of
+    jobs right where it is the board's one problem; refuse everything else.
+    Called under the lock."""
+    for tmp in atomic.temporaries(path):
+        os.remove(tmp)
+        print("removed %s, left by a write cut off" % tmp)
+    if board.only_count_wrong(found):
+        fixed = board.Board(found.meta, found.jobs, found.rev, [])
+        data = board.commit(found, fixed, found.meta["stamp"])
+        atomic.write_json(path, data)
+        print("set the count of jobs to %d" % len(found.jobs))
+        return 0
+    if found.problems:
+        raise board.Refused(["repair mends a temporary file and the count of jobs alone: %s"
+                             % p for p in found.problems])
+    print("nothing else to repair", file=sys.stderr)
+    return 0
+
+
+def _read(path: str, args) -> int:
+    found = board.load(path)
+    home = os.path.dirname(path)
+    if args.mode == "verify":
+        problems = list(found.problems)
+        if found.meta is None and not found.problems:
+            problems.append("no board stands at %s; run board.py init" % path)
+        for tmp in atomic.temporaries(path):
+            problems.append("%s stands, left by a write cut off: run board.py repair" % tmp)
+        mark = board.restored(home)
+        if mark is not None:
+            problems.append(board.restored_words(mark))
+        for p in problems:
+            print(p)
+        if problems:
+            return 1
+        print("the board verifies: rev %d, %d job(s)" % (found.rev, len(found.jobs)),
+              file=sys.stderr)
+        return 0
+    if args.mode == "next":
+        shown, held = board.runnable(found, args.only)
+        if args.json:
+            print(json.dumps({"runnable": shown, "withheld": held}))
+        else:
+            for jid in shown:
+                print(jid)
+        for jid in held:
+            print("withheld by the cap: %s" % jid, file=sys.stderr)
+        among = set(board.waited_on(found, args.only)) if args.only else None
+        for jid in board.blocked(found):
+            if among is None or jid in among:
+                print("blocked by a failed job: %s" % jid, file=sys.stderr)
+        if args.only and found.jobs[args.only]["state"] != board.QUEUED:
+            print("job %s is %s" % (args.only, found.jobs[args.only]["state"]), file=sys.stderr)
+        return 0
+    if args.mode == "show":
+        print(json.dumps(board.show(found, args.id), indent=1, sort_keys=True))
+        return 0
+    counted = board.status(found)
+    mark = board.restored(home)
+    if args.json:
+        counted["restored"] = mark
+        print(json.dumps(counted, indent=2))
+    else:
+        for line in board.status_lines(counted):
+            print(line)
+        if mark is not None:
+            print(restored_refusal(mark))
+    return 0
 
 
 def main(argv=None) -> int:
@@ -203,53 +290,21 @@ def main(argv=None) -> int:
         return 1
     args = _parser().parse_args(argv)
     try:
-        path = None
+        path = where()
         if args.mode in WRITING:
-            path = os.path.join(args.out or args.export, BATCH)
-            _clear(path)
-        found = board.load(args.export, args.versions)
-        if args.mode == "verify":
-            for p in found.problems:
-                print(p)
-            if found.problems:
-                return 1
-            print("the board verifies: %d job(s)" % len(found.jobs), file=sys.stderr)
-            return 0
-        if args.mode == "next":
-            shown, held = board.runnable(found)
-            if args.json:
-                print(json.dumps({"runnable": shown, "withheld": held}))
-            else:
-                for jid in shown:
-                    print(jid)
-            for jid in held:
-                print("withheld by the cap: %s" % jid, file=sys.stderr)
-            for jid in board.blocked(found):
-                print("blocked by a failed job: %s" % jid, file=sys.stderr)
-            return 0
-        if args.mode == "status":
-            counted = board.status(found)
-            if args.json:
-                print(json.dumps(counted, indent=2))
-            else:
-                for line in board.status_lines(counted):
-                    print(line)
-            return 0
-        writes = _writes(found, args)
-        if not writes:
-            print("nothing to write")
-            return 0
-        _save(path, writes)
+            return _write(path, args)
+        return _read(path, args)
+    except atomic.Busy:
+        print("REFUSED: the board's lock was not had within %g seconds: another write holds "
+              "it; read the board again and try once more" % LOCK_TIMEOUT)
+        return 1
     except board.Refused as exc:
         for reason in exc.reasons:
             print("REFUSED: %s" % reason)
         return 1
-    for w in writes:
-        print("%s %s/%s%s" % (w["op"], w["collection"], w["doc_id"],
-                              " if_version %d" % w["if_version"] if "if_version" in w
-                              else " (new)"))
-    print("wrote %s: %d write(s)" % (path, len(writes)), file=sys.stderr)
-    return 0
+    except OSError as exc:
+        print("REFUSED: %s" % exc)
+        return 1
 
 
 if __name__ == "__main__":

@@ -20,8 +20,9 @@ ADDED = "2030-01-02T03:00:00Z"
 DONE = "2030-01-02T03:10:00Z"
 CLOCK = "2030-01-02T03:11:00Z"
 SESSION = "sess-1"
-#: a board that holds no job
-EMPTY = board.Board(None, {}, {}, [])
+#: a board begun that holds no job
+EMPTY = board.Board({"cap_full": 2, "max_attempts": 3, "notebook": "doc1", "jobs": 0,
+                     "stamp": ADDED}, {}, 1, [])
 REPLY = "verdict: does not lead\nreason: It states the case and the ends to be served.\nstatus: ok\n"
 
 
@@ -30,32 +31,45 @@ def sha(data: bytes) -> str:
 
 
 class Store:
-    """A board's store, exported as the gate reads it."""
+    """The board's file in a `$STATE` of its own, written as the tool writes
+    it: each change committed whole, its stamp the latest time it holds."""
 
     def __init__(self, directory):
         self.dir = directory
-        self.versions_path = os.path.join(directory, "versions.json")
-        self.export = os.path.join(directory, "board")
-        self.versions = {}
-        os.makedirs(self.export)
-        self.save()
+        os.makedirs(directory)
+        self.path = os.path.join(directory, board.FILE)
 
-    def save(self):
-        with open(self.versions_path, "w") as fh:
-            json.dump(self.versions, fh)
-
-    def send(self, writes):
-        for w in writes:
-            where = os.path.join(self.export, w["collection"])
-            os.makedirs(where, exist_ok=True)
-            with open(os.path.join(where, w["doc_id"] + ".json"), "w") as fh:
-                json.dump(w["data"], fh)
-            key = "%s/%s" % (w["collection"], w["doc_id"])
-            self.versions[key] = self.versions.get(key, 0) + 1
-        self.save()
+    def send(self, got):
+        new = got if isinstance(got, board.Board) else got[0]
+        times = [new.meta["stamp"]] + [j["updated"] for j in new.jobs.values()]
+        if new.meta.get("lease"):
+            times.append(new.meta["lease"]["at"])
+        board_ = self.load()
+        with open(self.path, "w") as fh:
+            json.dump(board.commit(board_, new, max(times)), fh)
 
     def load(self):
-        return board.load(self.export, self.versions_path)
+        """The board, its last stamp read as long ago: these tests place
+        marks out of the clock's order, which the board's own tests hold."""
+        got = board.load(self.path)
+        if got.meta is None:
+            return got
+        return got._replace(meta=dict(got.meta, stamp="2000-01-01T00:00:00Z"))
+
+    def force(self, jid, **fields):
+        """A job's fields set as a test needs them, out of the clock's order:
+        a mark the tests place before a later one already written."""
+        with open(self.path) as fh:
+            data = json.load(fh)
+        data["jobs"][jid].update(fields)
+        with open(self.path, "w") as fh:
+            json.dump(data, fh)
+
+    def claim(self, jid, at):
+        """A claim by the coordinator, under its lease."""
+        if not self.load().meta.get("lease"):
+            self.send(board.take_lease(self.load(), "coordinator", at))
+        self.send(board.claim(self.load(), jid, "coordinator", at))
 
 
 class Base(unittest.TestCase):
@@ -75,8 +89,8 @@ class Base(unittest.TestCase):
         self.reply = os.path.join(self.tmp, "coordinator", "replies", JOB)
         os.makedirs(os.path.dirname(self.reply))
         self.write_reply(REPLY)
-        self.store = Store(os.path.join(self.tmp, "speaker"))
-        self.store.send(board.init(self.store.load(), "doc1"))
+        self.store = Store(os.path.join(self.tmp, "state"))
+        self.store.send(board.init(self.store.load(), "doc1", self.ADDED))
         self.add()
         self.launches = [{"id": "h1", "kind": "principal:question-reader", "description": JOB,
                           "at": self.LAUNCHED, "agent_id": "a1", "started": self.STARTED,
@@ -99,7 +113,7 @@ class Base(unittest.TestCase):
         self.store.send(board.add(self.store.load(), [given], self.ADDED))
 
     def finish(self, jid=JOB, fingerprint=None):
-        self.store.send(board.claim(self.store.load(), jid, "coordinator", self.CLAIMED))
+        self.store.claim(jid, self.CLAIMED)
         with open(self.reply, "rb") as fh:
             got = sha(fh.read())
         self.store.send(board.done(self.store.load(), jid, "coordinator",
@@ -203,12 +217,7 @@ class RecordTest(Base):
 
     def test_a_job_done_by_another_claimant_is_refused(self):
         self.finish()
-        path = os.path.join(self.store.export, "jobs", JOB + ".json")
-        with open(path) as fh:
-            doc = json.load(fh)
-        doc["claimed_by"] = "s2"
-        with open(path, "w") as fh:
-            json.dump(doc, fh)
+        self.store.force(JOB, claimed_by="s2")
         with self.assertRaisesRegex(lead.Refused, "not done by the coordinator"):
             self.record()
 
@@ -281,13 +290,11 @@ class RecordTest(Base):
                  "started": "2030-01-02T03:01:01Z", "ended": "2030-01-02T03:09:00Z"}
         bare = {"id": "h1", "kind": "principal:question-reader", "description": JOB,
                 "at": "2030-01-02T03:01:00Z"}
-        self.store.send(board.claim(self.store.load(), dead, "coordinator",
-                                    "2030-01-02T03:00:05Z"))
+        self.store.claim(dead, "2030-01-02T03:00:05Z")
         self.finish()
         with self.assertRaisesRegex(lead.Refused, "closed by failing its job"):
             self.record(launches=[stale, bare])
-        self.store.send(board.fail(self.store.load(), dead, "coordinator", "refused",
-                                   "2030-01-02T03:00:20Z"))
+        self.store.force(dead, state="failed", reason="refused", updated="2030-01-02T03:00:20Z")
         got = self.record(launches=[stale, bare])
         self.assertEqual(got["helper"]["agent_id"], "a1")
         # a closed row that fits for two launches at once attests neither
@@ -303,22 +310,18 @@ class RecordTest(Base):
                  "started": "2030-01-02T03:01:01Z", "ended": "2030-01-02T03:09:00Z"}
         bare = {"id": "h1", "kind": "principal:question-reader", "description": JOB,
                 "at": "2030-01-02T03:01:00Z"}
-        self.store.send(board.claim(self.store.load(), dead, "coordinator",
-                                    "2030-01-02T03:00:05Z"))
+        self.store.claim(dead, "2030-01-02T03:00:05Z")
         self.finish()
         # failed after this launch was made: not closed when it was made
-        self.store.send(board.fail(self.store.load(), dead, "coordinator", "refused",
-                                   "2030-01-02T03:05:00Z"))
+        self.store.force(dead, state="failed", reason="refused", updated="2030-01-02T03:05:00Z")
         with self.assertRaisesRegex(lead.Refused, "beyond doubt"):
             self.record(launches=[stale, bare])
 
     def test_a_start_whose_return_names_another_helper_is_no_fallback(self):
         dead = "s1-b0-1-lead"
         self.add(jid=dead)
-        self.store.send(board.claim(self.store.load(), dead, "coordinator",
-                                    "2030-01-02T03:00:05Z"))
-        self.store.send(board.fail(self.store.load(), dead, "coordinator", "refused",
-                                   "2030-01-02T03:00:20Z"))
+        self.store.claim(dead, "2030-01-02T03:00:05Z")
+        self.store.force(dead, state="failed", reason="refused", updated="2030-01-02T03:00:20Z")
         self.finish()
         stale = {"id": "h0", "kind": "principal:question-reader", "description": dead,
                  "at": "2030-01-02T03:00:10Z", "agent_id": "a1", "returned_agent": "zz",
@@ -369,7 +372,7 @@ class RecordTest(Base):
 
     def test_a_board_that_does_not_verify_is_refused(self):
         self.finish()
-        os.unlink(self.store.versions_path)
+        self.store.force(JOB, colour="red")
         with self.assertRaisesRegex(lead.Refused, "not sound"):
             self.record()
 
@@ -377,6 +380,33 @@ class RecordTest(Base):
         got = lead.led(self.question, CLOCK)
         self.assertEqual(got, {"tool": "lead.py led", "sha256": self.qsha(),
                                "verdict": "leads", "found": CLOCK})
+
+
+class RolledBackTest(Base):
+    """A board rolled back, restored from a copy made before a reading, no
+    longer holds that reading's job: the records the line keeps still bar a
+    second reading of the text."""
+
+    def test_a_board_without_the_job_still_bars_a_second_reading(self):
+        self.finish()
+        lead.write(os.path.join(self.n, "lead.json"), self.record())
+        rolled_back = EMPTY
+        self.assertNotIn(JOB, rolled_back.jobs)
+        with self.assertRaisesRegex(lead.Refused, "read already"):
+            lead.job(self.question, "s1-b2-1-lead", "doc1", rolled_back)
+
+    def test_a_reading_set_aside_bars_it_with_the_job_gone_too(self):
+        self.write_reply("verdict: leads\nreason: It states the design.\nstatus: ok\n")
+        self.finish()
+        lead.write(os.path.join(self.n, "lead.json"), self.record())
+        with open(self.question, "rb") as fh:
+            text = fh.read()
+        lead.aside(os.path.dirname(self.n), "1")
+        os.makedirs(self.n)
+        with open(self.question, "wb") as fh:
+            fh.write(text)
+        with self.assertRaisesRegex(lead.Refused, "set aside"):
+            lead.job(self.question, "s1-b2-1-lead", "doc1", EMPTY)
 
 
 class CommandTest(Base):
@@ -404,15 +434,19 @@ class CommandTest(Base):
         with open(os.path.join(rows, "launches.json"), "w") as fh:
             json.dump(self.launches, fh)
         self.out = os.path.join(self.n, "lead.json")
+        # the board is found in the project's `$STATE`, as state.py records it
+        config = os.path.join(self.config, "principal", "state.json")
+        os.makedirs(os.path.dirname(config), exist_ok=True)
+        with open(config, "w") as fh:
+            json.dump({"projects": {os.path.realpath(self.project): self.store.dir},
+                       "sittings": {}}, fh)
 
     def run_tool(self, *argv):
         return subprocess.run([sys.executable, os.path.join(HERE, "lead.py")] + list(argv),
                               cwd=self.project, env=self.env, capture_output=True, text=True)
 
     def recorded(self):
-        return self.run_tool("record", "--question", self.question, "--board", self.store.export,
-                             "--versions", self.store.versions_path, "--job", JOB,
-                             "-o", self.out)
+        return self.run_tool("record", "--question", self.question, "--job", JOB, "-o", self.out)
 
     def test_record_writes_the_record_the_clean_turn_takes(self):
         self.finish()
@@ -440,9 +474,8 @@ class CommandTest(Base):
         with open(self.out, "rb") as fh:
             before = fh.read()
         for job in ("nope", JOB):
-            done = self.run_tool("record", "--question", self.question, "--board",
-                                 self.store.export, "--versions", self.store.versions_path,
-                                 "--job", job, "-o", self.out)
+            done = self.run_tool("record", "--question", self.question, "--job", job,
+                                 "-o", self.out)
             self.assertEqual(done.returncode, 1)
             self.assertIn("REFUSED:", done.stderr)
             with open(self.out, "rb") as fh:
@@ -672,7 +705,7 @@ class BoardReadingTest(Base):
         for _ in range(2):
             with self.assertRaisesRegex(lead.Refused, "on the board already"):
                 lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
-        self.store.send(board.claim(self.store.load(), JOB, "coordinator", self.CLAIMED))
+        self.store.claim(JOB, self.CLAIMED)
         self.store.send(board.fail(self.store.load(), JOB, "coordinator", "timeout", self.DONE))
         self.assertEqual(lead.job(self.question, "s1-b1-5-lead", "doc1",
                                   self.store.load())[0]["id"], "s1-b1-5-lead")
@@ -703,7 +736,7 @@ class BoardReadingTest(Base):
             self.record()
 
     def fail(self, jid=JOB):
-        self.store.send(board.claim(self.store.load(), jid, "coordinator", self.CLAIMED))
+        self.store.claim(jid, self.CLAIMED)
         self.store.send(board.fail(self.store.load(), jid, "coordinator", "timeout", self.DONE))
 
     def test_a_job_that_failed_after_its_reply_was_written_bars_by_that_reply(self):
@@ -720,7 +753,7 @@ class BoardReadingTest(Base):
     def test_a_job_of_another_kind_naming_the_text_does_not_bar(self):
         board_ = self.store.load()
         seal = dict(board_.jobs[JOB], id="s1-b1-9-seal", kind="seal")
-        got = board.Board(board_.meta, {"s1-b1-9-seal": seal}, board_.versions, [])
+        got = board.Board(board_.meta, {"s1-b1-9-seal": seal}, board_.rev, [])
         lead.job(self.question, "s1-b1-5-lead", "doc1", got)
 
     def test_clear_readings_of_other_texts_and_jobs_of_other_paths_are_no_drafts(self):
@@ -752,7 +785,7 @@ class BoardReadingTest(Base):
         with self.assertRaisesRegex(lead.Refused, "not sound"):
             lead.job(self.question, "s1-b1-5-lead", "doc1", None)
         with self.assertRaisesRegex(lead.Refused, "not sound"):
-            lead.job(self.question, "s1-b1-5-lead", "doc1", board.Board(None, {}, {}, ["x"]))
+            lead.job(self.question, "s1-b1-5-lead", "doc1", board.Board(None, {}, 0, ["x"]))
         self.fail()
         os.unlink(self.reply)
         with self.assertRaisesRegex(lead.Refused, "holds a job s1-b1-1-lead already"):

@@ -591,8 +591,8 @@ class ContinuityTest(Base):
         for args in (("--current", absent), ("--current", empty_file), ("--current", bad),
                      ("--current", empty_doc), ("--session-record", absent, "--session", "a"),
                      ("--state", absent), ("--state", empty_dir), ("--lines", absent),
-                     ("--lines", empty_dir), ("--board", absent, "--scratch", empty_dir),
-                     ("--board", empty_dir, "--scratch", absent), ("--board", empty_dir),
+                     ("--lines", empty_dir), ("--state", absent, "--scratch", empty_dir),
+                     ("--state", empty_dir, "--scratch", absent), ("--scratch", empty_dir),
                      ("--prs", bad)):
             found = self.faults(*args)
             self.assertTrue(found and all(f.startswith("FAULT:") for f in found), (args, found))
@@ -722,37 +722,58 @@ class ContinuityTest(Base):
         self.assertEqual(self.faults("--current", cur), [])
 
     def board(self):
+        """A sitting's scratch, and the `$STATE` whose board the test writes
+        job by job (`put_job`)."""
         scratch = os.path.join(self.tmp, "scratch")
-        board = os.path.join(scratch, "speaker", "board")
         os.makedirs(os.path.join(scratch, "questions"), exist_ok=True)
         state.mark(scratch, state.SITTING_KIND)
-        return scratch, board
+        self.kept()
+        return scratch, self.state
+
+    def put_job(self, home, doc):
+        path = os.path.join(home, "board.json")
+        data = {"schema": 2, "rev": 1, "meta": {}, "jobs": {}}
+        if os.path.exists(path):
+            with open(path) as fh:
+                data = json.load(fh)
+        data["jobs"][doc["id"]] = doc
+        self.write(path, data)
 
     def test_a_sealed_prediction_left_ungraded(self):
         scratch, board = self.board()
         reply = os.path.join(scratch, "coordinator", "replies", "s1-b1-1-seal")
-        self.write(os.path.join(board, "jobs", "s1-b1-1-seal.json"),
+        self.put_job(board,
                    {"id": "s1-b1-1-seal", "kind": "seal", "state": "done",
                     "inputs": {"question": os.path.join(scratch, "questions", "1.md")},
                     "result": {"reply": reply}, "updated": "2030-01-01T00:00:00Z"})
-        self.write(os.path.join(board, "jobs", "s1-b1-2-seal.json"),
+        self.put_job(board,
                    {"id": "s1-b1-2-seal", "kind": "seal", "state": "done",
                     "inputs": {"question": os.path.join(scratch, "questions", "2.md")},
                     "result": {"reply": reply + "-2"}, "updated": T})
-        self.write(os.path.join(board, "jobs", "s1-b1-2-grade.json"),
+        self.put_job(board,
                    {"id": "s1-b1-2-grade", "kind": "grade", "state": "queued",
                     "inputs": {"sealed": reply + "-2"}, "updated": T})
         sealed = self.write(os.path.join(scratch, "sealed", "review-3.md"), "x\n")
-        found = self.faults("--board", board, "--scratch", scratch)
+        found = self.faults("--state", board, "--scratch", scratch)
         self.assertEqual(found, [
             "FAULT: sealed: %s has no grade and no answer after 24 hours" % reply,
             "FAULT: sealed: %s has no grade and no answer after 24 hours" % sealed])
         # a seal made within the age is not yet a fault
-        self.assertEqual(self.faults("--board", board, "--scratch", scratch, "--seal-age",
+        self.assertEqual(self.faults("--state", board, "--scratch", scratch, "--seal-age",
                                      "1000000"), [])
         self.write(os.path.join(scratch, "answers", "1.md"), "restated\n")
         self.write(os.path.join(scratch, "answers", "review-3.md"), "restated\n")
-        self.assertEqual(self.faults("--board", board, "--scratch", scratch), [])
+        self.assertEqual(self.faults("--state", board, "--scratch", scratch), [])
+
+    def test_a_board_restored_and_not_reconciled(self):
+        from hypo import board as board_mod
+        scratch, home = self.board()
+        self.put_job(home, {"id": "s1-b1-1-fetch", "kind": "fetch", "state": "done"})
+        self.assertEqual(self.faults("--state", home, "--scratch", scratch), [])
+        board_mod.mark_restored(home, T, LATER)
+        found = self.faults("--state", home, "--scratch", scratch)
+        self.assertEqual(len(found), 1)
+        self.assertIn("board.py reconcile", found[0])
 
     def test_a_seal_is_matched_to_its_grade_only_by_a_grade_done(self):
         now = continuity.when(LATER)
@@ -803,14 +824,14 @@ class ContinuityTest(Base):
         seals = {}
         for jid in ("s9-b1-1-seal", "s9-b1-2-seal", "s9-b1-3-seal"):
             seals[jid] = self.write(os.path.join(replies, jid), "the sealed answer\n")
-            self.write(os.path.join(board, "jobs", jid + ".json"),
+            self.put_job(board,
                        {"id": jid, "kind": "seal", "state": "done",
                         "inputs": {"question": os.path.join(scratch, "questions", jid)},
                         "result": {"reply": seals[jid]}, "updated": T})
 
         def grade(jid, target, words, state_="done"):
             reply = self.write(os.path.join(replies, jid), words)
-            self.write(os.path.join(board, "jobs", jid + ".json"),
+            self.put_job(board,
                        {"id": jid, "kind": "grade", "state": state_,
                         "inputs": {"sealed": target}, "result": {"reply": reply},
                         "updated": T})
@@ -825,10 +846,8 @@ class ContinuityTest(Base):
 
     def test_graded_sealed_texts_and_those_left(self):
         scratch, board, sealed, seals, noted = self.sitting_with_seals()
-        jobs = []
-        for name in sorted(os.listdir(os.path.join(board, "jobs"))):
-            with open(os.path.join(board, "jobs", name)) as fh:
-                jobs.append(json.load(fh))
+        with open(os.path.join(board, "board.json")) as fh:
+            jobs = list(json.load(fh)["jobs"].values())
         done, left = continuity.graded(jobs, sealed.values(), noted, "s203001020304")
         self.assertEqual(sorted(done), sorted([sealed["review-1"], sealed["review-2"],
                                                seals["s9-b1-1-seal"], seals["s9-b1-2-seal"]]))
@@ -855,7 +874,7 @@ class ContinuityTest(Base):
                        "direction other · action: read more · whose: ai · price: none · "
                        "budget: none" % seal} for seal in noted]
         graph = self.write(os.path.join(self.tmp, "graph.json"), data)
-        done = self.tool("continuity.py", "prune", "--scratch", scratch, "--board", board,
+        done = self.tool("continuity.py", "prune", "--scratch", scratch, "--state", board,
                          "--graph", graph, "--sitting", "s203001020304")
         said = done.stdout.splitlines()
         self.assertEqual(sorted(l for l in said if l.startswith("removed: ")), sorted(
@@ -868,9 +887,9 @@ class ContinuityTest(Base):
                          ["review-3.md", "review-4.md", "review-5.md"])
         self.assertTrue(os.path.isfile(outside))
         self.assertFalse(os.path.exists(seals["s9-b1-1-seal"]))
-        self.tool("continuity.py", "prune", "--scratch", scratch, "--board", board,
+        self.tool("continuity.py", "prune", "--scratch", scratch, "--state", board,
                   "--graph", graph, "--sitting", "s1", code=1)
-        self.tool("continuity.py", "prune", "--scratch", scratch, "--board",
+        self.tool("continuity.py", "prune", "--scratch", scratch, "--state",
                   os.path.join(self.tmp, "no-board"), "--graph", graph,
                   "--sitting", "s203001020304", code=1)
 

@@ -3,10 +3,10 @@
 
     continuity.py check --state DIR --session-record FILE [--session ID]
                         --current FILE [--office-carried] --lines DIR
-                        --board DIR --scratch DIR [--repo DIR]... [--fetch]
+                        --scratch DIR [--repo DIR]... [--fetch]
                         [--prs FILE] [--seal-age HOURS] [--backup-age HOURS]
                         [--now T]
-    continuity.py prune --scratch DIR --board DIR --graph FILE --sitting ID
+    continuity.py prune --scratch DIR --state DIR --graph FILE --sitting ID
 
 `check` makes every check whose input is given, and prints one line per
 fault, `FAULT: …`; a check that could not be made prints `UNCHECKED: …`,
@@ -44,9 +44,10 @@ an argument that is wrong.
 - `--current` (the stored `ordo/current`): a resolved card whose `next`
   still carries a prompt; with `--office-carried`, said by the speaker
   where an office the action carried is unresolved, a note.
-- `--board` (`$SCRATCH/speaker/board`) with `--scratch` (`$SCRATCH`): a
-  sealed prediction with no grade job done and no answer after `--seal-age`
-  hours (24 by default).
+- `--scratch` (`$SCRATCH`) with `--state`, whose `board.json` is the board:
+  a sealed prediction with no grade job done and no answer after
+  `--seal-age` hours (24 by default); a board restored from a copy and not
+  yet reconciled (`tools/board.py reconcile`).
 - `--lines` (`$SCRATCH/speaker/lines`): an open or put line whose `pr` is a
   merged pull request.
 - `--repo`, once for each repository a line of the sitting built in: a
@@ -62,7 +63,8 @@ merged`, and `gh pr view` for a line's `pr` not among them), or from
 `headRefOid` and `isCrossRepository`, in place of `gh`, which is then not
 run. `--now` is an ISO 8601 time with its offset, the clock by default.
 
-`prune` removes each sealed text in `$SCRATCH` whose grade is recorded, the
+`prune` removes each sealed text in `$SCRATCH` whose grade is recorded on
+the board, `<--state>/board.json`, the
 speaker's own in `$SCRATCH/sealed/` and each clean reader's, a `seal` job's
 reply (`hypo.continuity.graded`): a failed one only once its divergence
 note stands in the notebook's graph, `--graph`, never on a note still
@@ -85,7 +87,7 @@ from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli, continuity, inhand, lines, predictions, state  # noqa: E402
+from hypo import board, brief, cli, continuity, inhand, lines, predictions, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -129,6 +131,18 @@ def _dir(path: str, what: str, recorded_as: str = "") -> None:
         raise Missing("%s: %s cannot be read: %s" % (what, path, exc))
     if not [n for n in names if n != state.MARKER]:
         raise Missing("%s: %s is empty" % (what, path))
+
+
+def _jobs(state_dir: str) -> list:
+    """The board's jobs, read from `<state_dir>/board.json` as they stand,
+    each an object (`board.py verify` holds the rest); Missing where no
+    board stands there or it cannot be read."""
+    path = os.path.join(state_dir, board.FILE)
+    data = _load(path, "board")
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    if not isinstance(jobs, dict):
+        raise Missing("board: %s holds no jobs object" % path)
+    return [jobs[j] for j in sorted(jobs) if isinstance(jobs[j], dict)]
 
 
 def _words(path: str) -> Optional[str]:
@@ -331,19 +345,18 @@ def _check(args, now) -> int:
             faults.extend(got)
             notes.extend(said)
         guarded("card", check_card, args.current)
-    if args.board or args.scratch:
+    if args.scratch:
         def check_sealed():
-            if not (args.board and args.scratch):
-                raise Missing("sealed predictions: --board and --scratch are named together")
+            if not args.state:
+                raise Missing("sealed predictions: --scratch is named with --state, which "
+                              "holds the board")
             _dir(args.scratch, "scratch", "scratch")
-            _dir(args.board, "board")
             notes.extend(continuity.restored(_words(os.path.join(args.scratch, "RESTORED")),
                                              None, "scratch", now, args.backup_age))
-            base = os.path.join(args.board, "jobs")
-            jobs = []
-            for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
-                if name.endswith(".json"):
-                    jobs.append(_load(os.path.join(base, name), "board job"))
+            jobs = _jobs(args.state)
+            mark = board.restored(args.state)
+            if mark is not None:
+                faults.append("board: %s" % board.restored_words(mark))
             files = {}
             sealed_dir = os.path.join(args.scratch, "sealed")
             for name in sorted(os.listdir(sealed_dir)) if os.path.isdir(sealed_dir) else []:
@@ -354,7 +367,7 @@ def _check(args, now) -> int:
             answers_dir = os.path.join(args.scratch, "answers")
             answers = os.listdir(answers_dir) if os.path.isdir(answers_dir) else []
             faults.extend(continuity.sealed(jobs, files, answers, now, args.seal_age))
-        guarded("sealed predictions", check_sealed, args.board, args.scratch)
+        guarded("sealed predictions", check_sealed, args.state, args.scratch)
     given = None
     if args.prs and down and beneath(args.prs):
         unchecked.append("pull requests: %s stands under the served root, whose mount is "
@@ -412,19 +425,10 @@ def _prune(args) -> int:
         return 1
     try:
         _dir(args.scratch, "scratch", "scratch")
-        _dir(args.board, "board")
+        jobs = _jobs(args.state)
     except Missing as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1
-    base = os.path.join(args.board, "jobs")
-    jobs = []
-    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
-        if name.endswith(".json"):
-            try:
-                jobs.append(_load(os.path.join(base, name), "board job"))
-            except Missing as exc:
-                print("REFUSED: %s" % exc, file=sys.stderr)
-                return 1
     sealed_dir = os.path.join(args.scratch, "sealed")
     files = [os.path.join(sealed_dir, n) for n in
              (sorted(os.listdir(sealed_dir)) if os.path.isdir(sealed_dir) else [])]
@@ -455,7 +459,6 @@ def main(argv=None) -> int:
     p.add_argument("--current")
     p.add_argument("--office-carried", action="store_true")
     p.add_argument("--lines")
-    p.add_argument("--board")
     p.add_argument("--scratch")
     p.add_argument("--repo", action="append")
     p.add_argument("--fetch", action="store_true")
@@ -465,7 +468,7 @@ def main(argv=None) -> int:
     p.add_argument("--now")
     p = sub.add_parser("prune")
     p.add_argument("--scratch", required=True)
-    p.add_argument("--board", required=True)
+    p.add_argument("--state", required=True)
     p.add_argument("--graph", required=True)
     p.add_argument("--sitting", required=True)
     args = ap.parse_args(argv)

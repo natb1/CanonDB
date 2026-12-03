@@ -200,6 +200,77 @@ def find(root: Optional[str], env) -> Optional[str]:
     return got if got and os.path.isdir(got) else None
 
 
+def where(root: Optional[str], env) -> str:
+    """The project's `$STATE`, as `tools/state.py where` prints it: Refused
+    where no project is found, where a served root is set and is down
+    (`guard`), where none is recorded, and where the one recorded is gone,
+    which is lost and is never made again here. Every tool that finds
+    `$STATE` for itself, `tools/board.py` among them, finds it by this."""
+    if not root:
+        raise Refused("no project here names a notebook")
+    guard(env)
+    found = recorded(root, env)
+    if found and not os.path.isdir(found):
+        raise Refused("the state directory %s is recorded and is gone: it is lost, and is not "
+                      "made again empty; restore it (tools/persist.py restore)" % found)
+    if not found:
+        raise Refused("no state directory is recorded for %s in %s; set one with "
+                      "tools/state.py set" % (root, config_path(env)))
+    return found
+
+
+#: the filesystems a lock taken with `flock` is not safe on, by the names
+#: Linux's mount table and macOS's `mount` give them
+NETWORK_FS = ("nfs", "nfs4", "cifs", "smb", "smb2", "smb3", "smbfs", "afpfs", "webdav",
+              "davfs", "fuse.sshfs", "sshfs", "9p", "ceph", "glusterfs", "fuse.glusterfs",
+              "lustre", "afs", "ncpfs", "fuse.rclone", "osxfuse", "macfuse")
+
+
+def _mount_rows() -> List[tuple]:
+    """Each mount as (its mount point, its filesystem's type): from
+    `/proc/self/mounts` where it stands, else from `mount`'s output."""
+    rows = []
+    try:
+        with open("/proc/self/mounts", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 3:
+                    rows.append((parts[1].replace("\\040", " "), parts[2]))
+        return rows
+    except OSError:
+        pass
+    import subprocess
+    try:
+        out = subprocess.run(["mount"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return rows
+    for line in out.splitlines():
+        m = re.match(r".* on (.+) \(([^,)]+)", line)
+        if m:
+            rows.append((m.group(1), m.group(2).strip()))
+    return rows
+
+
+def filesystem(path: str) -> Optional[str]:
+    """The type of the filesystem ``path`` stands on, by the deepest mount
+    point at or above it; None where it cannot be told."""
+    real = os.path.realpath(path)
+    best, kind = "", None
+    for point, fstype in _mount_rows():
+        if _inside(real, point) and len(point) >= len(best):
+            best, kind = point, fstype
+    return kind
+
+
+def on_network(path: str) -> Optional[str]:
+    """The filesystem's type where ``path`` stands on a network filesystem,
+    on which the board's lock is not safe; None otherwise, and where it
+    cannot be told."""
+    kind = filesystem(path)
+    return kind if kind and (kind.lower() in NETWORK_FS or kind.lower().startswith("nfs")
+                             or kind.lower().startswith("smb")) else None
+
+
 #: the tags of a POSIX access list's entries
 _ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_GROUP, _ACL_MASK, _ACL_OTHER = \
     0x01, 0x02, 0x04, 0x08, 0x10, 0x20
@@ -364,6 +435,14 @@ def serve(directory: str, mount: Optional[str], env, project: Optional[str] = No
         raise Refused("the served root %s would stand in the checkout %s" % (real, checkout))
     if os.path.islink(directory) or (os.path.lexists(real) and not os.path.isdir(real)):
         raise Refused("%s is not a directory" % real)
+    probe = real
+    while not os.path.exists(probe) and os.path.dirname(probe) != probe:
+        probe = os.path.dirname(probe)
+    network = on_network(probe)
+    if network:
+        raise Refused("the served root %s stands on a network filesystem (%s), on which the "
+                      "lock every write of the board and the work in hand takes is not safe"
+                      % (real, network))
     if not os.path.isdir(real):
         private(real)
     found = private_check(real)
@@ -799,8 +878,10 @@ def move_in(root: str, env) -> List[str]:
     the record names. Refused where no served root is set or it is down or
     not private, where a place there stands and is not a whole copy of what
     is to move, where a directory to move is lost or carries no marker of
-    its tool, and where the open sitting was recorded by a restore and is
-    not confirmed. Returns a line for each thing done."""
+    its tool, where the open sitting was recorded by a restore and is
+    not confirmed, and where the board in `$STATE` holds a job queued,
+    claimed or waiting or a coordinator's lease (`hypo.board.unfinished`).
+    Returns a line for each thing done."""
     got = guard(env)
     if not got:
         raise Refused("no served root is set (tools/state.py serve)")
@@ -863,6 +944,12 @@ def _move_locked(root: str, env, got: dict, jpath: str) -> List[str]:
             raise Refused("the scratch %s carries no marker of the sitting" % open_["scratch"])
         moves.append(("scratch", open_["scratch"], os.path.join(
             got["root"], SERVED_SITTINGS, open_["id"])))
+    if moves and home and os.path.isdir(home):
+        from . import board
+        why = board.unfinished(os.path.join(home, board.FILE))
+        if why:
+            raise Refused("%s: a job names paths under the $SCRATCH a move leaves; move at a "
+                          "batch point with none" % why)
     if not moves:
         _keep_journal(jpath, journal)
         return said or ["nothing to move: $STATE and the open sitting's $SCRATCH, where "

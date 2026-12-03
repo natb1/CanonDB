@@ -3,10 +3,10 @@
 Every open line still to be put to the user is one document of the page's
 database, in the collection ``lines``. A session exports the collection to a
 directory, one JSON file per document, with a versions file naming the
-version of each, as the board's store is exported; this module reads the two
-and nothing else. It never reaches the network and never writes the store:
-what it decides is a list of writes, each an ``update`` of the fields that
-change, pinned to the version read, for the session to send.
+version of each; this module reads the two and nothing else. It never
+reaches the network and never writes the store: what it decides is a list
+of writes, each an ``update`` of the fields that change, pinned to the
+version read, for the session to send.
 
 A write is ``{"op": "update", "collection": "lines", "doc_id": <id>, "data":
 {<field>: <value>}, "if_version": <version>}``. The store's ``update`` merges

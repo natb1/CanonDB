@@ -68,7 +68,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import atomic, brief, cli, inhand, persist, state  # noqa: E402
+from hypo import atomic, board, brief, cli, inhand, persist, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -143,6 +143,10 @@ def main(argv=None) -> int:
                 print("not yet reconciled: what the page's session record gained after that "
                       "copy is taken back with tools/inhand.py reconcile %s <the stored "
                       "ordo/session>, before the list is exported" % target)
+                if os.path.exists(os.path.join(target, board.RESTORED)):
+                    print("board not yet reconciled: a job done after that copy reads as not "
+                          "done; tools/board.py reconcile --by <the sitting's id> supersedes "
+                          "every job not done or failed, and add and claim refuse until then")
             return 0
         if served and state_served:
             said, skipped = persist.backup(config, home, at, project, open_,
