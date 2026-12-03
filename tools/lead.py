@@ -9,7 +9,9 @@
         it leads, by a reading sent for it whose job the board no longer
         holds and a restore made after it was sent lost (`lead-pending.json`
         beside the question, each entry with its time, which this mode
-        writes; one whose job never reached the board is dropped), or by a
+        writes; one whose job never reached the board is dropped; the time
+        of the restore is read from `$STATE/RESTORED`, which every
+        `persist.py restore state` writes and nothing removes), or by a
         `lead` job of it on the board (one done with a
         reply that says `does not lead` does not bar, nor one that failed
         before the coordinator wrote its reply; one that failed after bars
@@ -19,7 +21,11 @@
         set it aside first); and once three other texts of the question's
         number were read as leading or are not known clear, on the board or
         set aside: it is then put to the principal that the question could
-        not be drafted without leading.
+        not be drafted without leading. Refused, writing nothing, while
+        the board's restore mark stands: a reading is sent only once the
+        board is reconciled. Refused, writing nothing, where the
+        question's `lead-pending.json` cannot be read; it is put to the
+        principal.
 
     record --question FILE --job ID -o FILE [--session ID]
         The record of one `lead` job's reading of the question's file, which
@@ -91,7 +97,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import board, brief, cli, inhand, lead, state  # noqa: E402
+from hypo import board, brief, cli, inhand, lead, persist, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -123,8 +129,9 @@ def _launches(session) -> list:
 
 def _board(with_mark: bool = False):
     """The board, read from `$STATE/board.json`; with ``with_mark``, also
-    the time of a restore whose mark stands beside it, or None (a mark with
-    no time reads as a restore after every reading sent)."""
+    the time of the last restore of `$STATE`, read from its `RESTORED`
+    file, or None, refused while the board's restore mark stands (a file
+    that cannot be read reads as a restore after every reading sent)."""
     try:
         home = state.where(brief.project_root(os.getcwd(), os.environ), os.environ)
     except state.Refused as exc:
@@ -133,10 +140,23 @@ def _board(with_mark: bool = False):
     if not with_mark:
         return found
     mark = board.restored(home)
-    at = None
     if mark is not None:
-        at = mark.get("restored_at") if board.is_time(mark.get("restored_at")) \
-            else "9999-12-31T23:59:59Z"
+        raise lead.Refused("%s; a reading is sent only once it is reconciled"
+                           % board.restored_words(mark))
+    # the time of the last restore of `$STATE`, from the file persist.py
+    # restore writes into it and nothing removes: `<copy's time> <restore's time>`
+    at = None
+    try:
+        with open(os.path.join(home, persist.RESTORED), encoding="utf-8") as fh:
+            words = fh.read().split()
+        if len(words) >= 2 and board.is_time(words[1]):
+            at = words[1]
+        elif words:
+            at = "9999-12-31T23:59:59Z"
+    except FileNotFoundError:
+        pass
+    except OSError:
+        at = "9999-12-31T23:59:59Z"
     return found, at
 
 

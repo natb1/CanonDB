@@ -214,8 +214,10 @@ What no tool decides. Hold these by reading.
   hold its readings: a reading made by any other road leaves nothing to count. A reading whose
   job a restored board lost and whose record was never written is counted by the mark
   `tools/lead.py job` leaves beside the question, where the restore came at or after the mark
-  was written; a mark removed by hand, or a restore the board does not show (its mark taken off
-  by hand, its reconcile not recorded), leaves it uncounted. A reading is of the notebook as it
+  was written, as `$STATE/RESTORED`, which every `persist.py restore state` writes and nothing
+  removes, or the board's record of its reconcile shows; a mark removed by hand, or a restore
+  neither shows (`$STATE` brought back by any road but `persist.py restore`, a served root's own
+  backup among them), leaves it uncounted. A reading is of the notebook as it
   stood when it was made, and one carried over keeps its time and its job: nothing limits how
   old a reading may be against a notebook that has grown since. A refused
   record leaves the record that stood; a record that says the question leads is final for its

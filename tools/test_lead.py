@@ -545,12 +545,54 @@ class CommandTest(Base):
         got = lead.pending(q2)
         self.assertEqual([e["job"] for e in got], ["s1-b9-4-lead"])
         self.assertTrue(board.is_time(got[0]["at"]))
-        # a restore after the entry was written: the reading sent is lost, and bars
+        # while a restore's mark stands, nothing is sent and nothing written
         board.mark_restored(self.store.dir, None, "2099-01-01T00:00:00Z")
+        before = lead.pending(q2)
         done = self.run_tool("job", "--question", q2, "--id", "s1-b9-5-lead",
                              "--notebook", "doc1")
         self.assertEqual(done.returncode, 1)
+        self.assertIn("not reconciled", done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(lead.pending(q2), before)
+
+    def test_a_reading_lost_with_a_copy_that_held_no_board_still_bars(self):
+        """The copy held no board: reconcile takes off the mark and writes no
+        board, init begins an empty one, and the RESTORED file persist.py
+        wrote still tells the restore came after the reading was sent."""
+        n2 = os.path.join(self.tmp, "lines", "l1", "2")
+        os.makedirs(n2)
+        q2 = os.path.join(n2, "question.md")
+        with open(q2, "w") as fh:
+            fh.write("Sent and lost?\n")
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-1-lead",
+                             "--notebook", "doc1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # the restore: a copy with no board, its RESTORED file, the mark
+        os.remove(os.path.join(self.store.dir, board.FILE))
+        with open(os.path.join(self.store.dir, "RESTORED"), "w") as fh:
+            fh.write("2020-01-01T00:00:00Z 2099-01-01T00:00:00Z\n")
+        board.mark_restored(self.store.dir, "2020-01-01T00:00:00Z", "2099-01-01T00:00:00Z")
+        tool = os.path.join(HERE, "board.py")
+        for argv in (["reconcile", "--by", "s2"], ["init", "--notebook", "doc1"]):
+            got = subprocess.run([sys.executable, tool] + argv, cwd=self.project,
+                                 env=self.env, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-2-lead",
+                             "--notebook", "doc1")
+        self.assertEqual(done.returncode, 1)
         self.assertIn("which the board no longer holds", done.stderr)
+        self.assertEqual([e["job"] for e in lead.pending(q2)], ["s1-b9-1-lead"])
+
+    def test_an_unreadable_pending_file_refuses_and_is_kept(self):
+        with open(os.path.join(self.n, lead.PENDING), "w") as fh:
+            fh.write("{not json")
+        with self.assertRaisesRegex(lead.Refused, "cannot be read"):
+            lead.job(self.question, "s1-b2-1-lead", "doc1", EMPTY)
+        with self.assertRaisesRegex(lead.Refused, "put to the principal"):
+            lead.mark_pending(self.question, self.qsha(), "s1-b2-1-lead",
+                              "2030-01-02T03:00:00Z")
+        with open(os.path.join(self.n, lead.PENDING)) as fh:
+            self.assertEqual(fh.read(), "{not json")
 
     def test_led_writes_a_record_that_withholds(self):
         done = self.run_tool("led", "--question", self.question, "-o", self.out)

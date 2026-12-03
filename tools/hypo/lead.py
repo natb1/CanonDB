@@ -424,25 +424,33 @@ def carried(question: str, qsha: str) -> Optional[str]:
 
 def pending(question: str) -> List[dict]:
     """The readings sent for this question's texts, as ``lead.py job``
-    recorded them beside it, each ``{sha256, job, at}``; a file that cannot
-    be read is one entry that bars every text."""
+    recorded them beside it, each ``{sha256, job, at}``. Refused where the
+    file stands and cannot be read as a list: what it held cannot be told,
+    nothing is read and nothing written over it, and it is put to the
+    principal."""
     path = os.path.join(os.path.dirname(os.path.abspath(question)), PENDING)
     try:
         with open(path, encoding="utf-8") as fh:
             got = json.load(fh)
     except FileNotFoundError:
         return []
-    except (OSError, ValueError):
-        return [{"sha256": None, "job": None, "at": None}]
+    except (OSError, ValueError) as exc:
+        raise Refused("%s cannot be read (%s): the readings sent for this question cannot be "
+                      "told; it is put to the principal, and nothing is read until it is "
+                      "mended" % (path, exc))
     if not isinstance(got, list):
-        return [{"sha256": None, "job": None, "at": None}]
+        raise Refused("%s is not a list: the readings sent for this question cannot be told; "
+                      "it is put to the principal, and nothing is read until it is mended"
+                      % path)
     return [e for e in got if isinstance(e, dict)]
 
 
 def _restored(export: Optional[board.Board], restored_at: Optional[str]) -> Optional[str]:
-    """The latest time a restore of the board is known to have happened: the
-    restore's mark standing (``restored_at``) or the board's record of its
-    reconcile; None where none is known."""
+    """The latest time a restore of the board is known to have happened:
+    ``restored_at``, which the tool reads from the restore's mark and from
+    the `RESTORED` file every `persist.py restore state` writes into
+    `$STATE` and nothing removes, or the board's record of its reconcile;
+    None where none is known."""
     times = [restored_at]
     if export is not None and export.meta:
         times.append((export.meta.get("reconciled") or {}).get("at"))
