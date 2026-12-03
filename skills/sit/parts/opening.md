@@ -38,12 +38,31 @@ and `restore scratch` then bring each back by its recorded name; only where no r
 the speaker set the project's own, `tools/state.py set --default`, under the served root where
 one is set, and say so on the page. Where it
 refuses because the one recorded is gone, `$STATE` is lost: `tools/persist.py restore state` copies
-it back, and no entry is written before it has. A restored list is the copy's and is marked not
+it back, and no entry is written before it has. Where the principal says the served location was
+restored from its backup, or `$STATE` was brought back by any other road than `tools/persist.py
+restore`, the copy carries none of the marks a restore leaves, and nothing tells it: before any
+other write of state the speaker runs `tools/persist.py restored state`, with `--copy-at <the
+copy's time>` where the principal gives it, which copies nothing and writes the three marks with
+the clock's time as the restore's, and only at the principal's word; the list and the board are
+then reconciled as after a restore (`board.md`). A restored list is the copy's and is marked not
 yet reconciled: before anything else, the session record is read with a `get` as above and the
 list reconciled with it, `tools/inhand.py reconcile $STATE $SCRATCH/speaker/ordo/session.json`,
 entry by entry (what the record holds is in hand, what the copy held and the record does not was
 finished and stays finished, what was written after the restore is kept); until it is, the export
 refuses, and nothing writes over the record.
+
+**The smoke check.** `tools/lead.py record` ties a `lead` job's launch to its helper by the
+helper's id the Agent call's return names, which no test outside a live sitting shows the harness
+gives (**Attenuation**). At the opening and at every resume the speaker runs `tools/smoke.py
+status`. Where it says no passing record stands for the current key, the speaker reads the clock
+before it next starts a coordinator and, once that coordinator has come back having started at
+least one helper, whatever its jobs came to, runs `tools/smoke.py check --since <that time>` once.
+That is enough: one check whose window holds the coordinator's launch and at least one helper's,
+every row of it read. Where `status` then says no two helpers of one kind were read, the check is
+run once more the same way after the first coordinator that starts two of one kind. A failure, or
+a check that found no launch, is put on the page, in the action context, with every line it
+printed. It blocks nothing, but no `lead` job is drafted until the principal has looked at it;
+`tools/lead.py record` still refuses, job by job, a launch it cannot tie.
 
 **The timed jobs.** The sitting has two timed jobs, the bell check and the evening seal
 (`bells.md` says what each does). They are jobs of the harness's scheduler, made with a scheduler
