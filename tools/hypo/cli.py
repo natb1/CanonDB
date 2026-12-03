@@ -45,12 +45,20 @@ def mount_absent(argv=None, env=None, cwd=None) -> bool:
     is not mounted (`hypo.state.served_down`): said in one ``REFUSED:``
     line on stderr, and nothing read or written. A path is each word of
     ``argv`` (``sys.argv[1:]`` by default), the value of an ``--opt=value``
-    among them, read from ``cwd``, and ``cwd`` itself, so that nothing of
-    `$STATE` or `$SCRATCH` lands on the disk beneath an absent mount. Where
-    no served root is set, or the state config cannot be read, False."""
+    among them and of a short option with its value attached (``-oPATH``),
+    read from ``cwd``, and ``cwd`` itself, so that nothing of `$STATE` or
+    `$SCRATCH` lands on the disk beneath an absent mount. Where the state
+    config stands and cannot be read, a served root it may name cannot be
+    told, and the tool stops the same way. Where no served root is set,
+    False."""
     from . import state
     env = os.environ if env is None else env
-    got = state.served_or_none(env)
+    try:
+        got = state.served(env)
+    except state.Refused as exc:
+        print("REFUSED: %s; a served root it may name cannot be told, so nothing is read or "
+              "written" % exc, file=sys.stderr)
+        return True
     why = state.served_down(got)
     if not why:
         return False
@@ -60,10 +68,12 @@ def mount_absent(argv=None, env=None, cwd=None) -> bool:
     for word in words:
         if not isinstance(word, str):
             continue
-        if word.startswith("-"):
+        if word.startswith("--"):
             if "=" not in word:
                 continue
             word = word.split("=", 1)[1]
+        elif word.startswith("-") and len(word) > 1:
+            word = word.split("=", 1)[1] if "=" in word else word[2:]
         if word:
             paths.append(os.path.join(here, word))
     for path in paths:

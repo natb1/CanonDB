@@ -53,20 +53,28 @@
                             config home; PATH, where given, is a mount
                             point at or above DIR, mounted now
     state.py unserve        take the served root off the config; refused
-                            while the open sitting's scratch is under it
+                            while the open sitting's scratch is under it,
+                            or a $STATE is recorded under a root that is
+                            down (serve to another root likewise)
     state.py move           move this project's recorded $STATE, and the
                             open sitting's $SCRATCH, into the served root,
                             all or nothing: copied to a temporary sibling,
                             read against the original, renamed into place,
-                            the record changed, then the old removed;
-                            refused where the place there stands
+                            the record changed, then the old removed,
+                            under one lock; a move cut off is finished by
+                            running it again; refused where the place
+                            there stands and is not a whole copy
 
 The record is kept in `<config home>/principal/state.json`, outside every
 repository, keyed by the project's notebook (`hypo.state.project_key`), so
 that every checkout of one project finds it. A recorded directory that is
-gone is never made again here. Where a served root is set with a required
-mount that is not mounted, every mode but `unserve` refuses, reading and
-writing nothing. Exit 1 on a refusal, one `REFUSED:` line.
+gone is never made again here. Where a served root is set and is down,
+its required mount not mounted or the root not standing, every mode but
+`serve` and `unserve` refuses, reading and writing nothing; `serve` and
+`unserve` run, and each refuses to leave a root that is down while a
+`$STATE` is recorded under it, and any root while an open sitting's
+scratch is under it. Where the state config stands and cannot be read,
+every mode refuses before making anything. Exit 1 on a refusal, one `REFUSED:` line.
 """
 
 from __future__ import annotations

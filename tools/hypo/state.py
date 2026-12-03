@@ -289,8 +289,10 @@ def served_down(got: Optional[dict]) -> Optional[str]:
 
 def guard(env) -> Optional[dict]:
     """The served root where one is set and can be read and written, None
-    where none is set; Refused where it is down (`served_down`)."""
-    got = served_or_none(env)
+    where none is set; Refused where it is down (`served_down`), and where
+    the state config stands and cannot be read, since a served root it may
+    name cannot then be told: nothing is made before that refusal."""
+    got = served(env)
     why = served_down(got)
     if why:
         raise Refused(why)
@@ -371,6 +373,11 @@ def serve(directory: str, mount: Optional[str], env, project: Optional[str] = No
     entry = {"root": real, "require_mount": mount}
 
     def change(data):
+        old = data.get("served_root")
+        if old is not None and os.path.realpath(old) != real:
+            why = _held_under(data, old)
+            if why:
+                raise Refused(why)
         data["served_root"] = real
         if mount is None:
             data.pop("require_mount", None)
@@ -380,20 +387,36 @@ def serve(directory: str, mount: Optional[str], env, project: Optional[str] = No
     return entry
 
 
+def _held_under(data: dict, root: str) -> Optional[str]:
+    """Why the served root ``root`` cannot be taken off the config, or
+    replaced in it, now: a sitting recorded open with its scratch under it,
+    which the gates would then no longer recognise; or, while it is down, a
+    `$STATE` recorded under it, which would then read as lost and be
+    restored beneath the absent mount. None where it can."""
+    got = {"root": root, "require_mount": data.get("require_mount")}
+    for held in data["sittings"].values():
+        if isinstance(held, dict) and in_served(held.get("scratch"), got):
+            return ("the sitting %s is recorded open with its scratch under the served root "
+                    "%s; close it first" % (held.get("id"), root))
+    why = served_down(got)
+    if why:
+        for home in data["projects"].values():
+            if in_served(home, got):
+                return ("the state directory %s is recorded under the served root, and %s; "
+                        "mount it first" % (home, why))
+    return None
+
+
 def unserve(env) -> str:
-    """Take the served root off the config; refused while a sitting
-    recorded open keeps its scratch under it, which the gates would then no
-    longer recognise. The state directories recorded under it stay where
-    they are."""
+    """Take the served root off the config; refused where `_held_under`
+    says. The state directories recorded under it stay where they are."""
     def change(data):
         root = data.get("served_root")
         if root is None:
             raise Refused("no served root is set")
-        got = {"root": root}
-        for key, held in data["sittings"].items():
-            if isinstance(held, dict) and under_served(held.get("scratch"), got):
-                raise Refused("the sitting %s is recorded open with its scratch under the "
-                              "served root %s; close it first" % (held.get("id"), root))
+        why = _held_under(data, root)
+        if why:
+            raise Refused(why)
         data.pop("served_root", None)
         data.pop("require_mount", None)
         return root
@@ -481,6 +504,12 @@ def _scratch_ok(scratch: str, root: str, env) -> None:
     if _inside(scratch, root):
         raise Refused("the scratch %s is inside the project" % scratch)
     if under_served(scratch, served_or_none(env)):
+        probe = os.path.realpath(scratch)
+        while not os.path.exists(probe) and os.path.dirname(probe) != probe:
+            probe = os.path.dirname(probe)
+        checkout = brief.in_checkout(probe)
+        if checkout:
+            raise Refused("the scratch %s would stand in the checkout %s" % (scratch, checkout))
         return
     parts = os.path.relpath(os.path.realpath(scratch), jobs_root(env)).split(os.sep)
     if parts[0] in ("..", ".") or len(parts) < 3 or parts[1] != "tmp":
@@ -646,16 +675,54 @@ def _differs(src: str, copy: str) -> Optional[str]:
     return None
 
 
+def journal_path(root: str, env) -> str:
+    """Where a move of the project's state into the served root records
+    what it moves until it is done: beside the state config."""
+    return os.path.join(os.path.dirname(config_path(env)), "move-%s.json" % project_name(root))
+
+
+def _read_journal(path: str) -> List[dict]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        raise Refused("the record of a move, %s, cannot be read: %s" % (path, exc))
+    if not isinstance(got, list) or not all(
+            isinstance(e, dict) and e.get("what") in ("state", "scratch")
+            and all(isinstance(e.get(k), str) and os.path.isabs(e[k])
+                    for k in ("src", "target")) for e in got):
+        raise Refused("the record of a move, %s, is not a list of moves" % path)
+    return got
+
+
+def _names(root: str, env, what: str) -> Optional[str]:
+    """What the config now records for the project: its `$STATE`, or the
+    open sitting's scratch."""
+    if what == "state":
+        return recorded(root, env)
+    held = sitting(root, env)
+    return held.get("scratch") if held else None
+
+
 def move_in(root: str, env) -> List[str]:
     """Move the project's recorded `$STATE`, and its open sitting's
-    `$SCRATCH`, into the served root, all or nothing: each is copied to a
-    temporary sibling of its place there, the copy read against it, the
-    copy renamed into place, the record changed to name it, and only then
-    the old removed. Refused where no served root is set or it is down or
-    not private, where a place there already stands, where a directory to
-    move is lost or carries no marker of its tool, and where the open
-    sitting was recorded by a restore and is not confirmed. Returns a line
-    for each thing done."""
+    `$SCRATCH`, into the served root, all or nothing, under one lock held
+    for the whole move: each is copied to a temporary sibling of its place
+    there, the copy read against it, the copy renamed into place, the
+    record changed to name it, and only then the old removed. What it moves
+    is written first to a record of the move beside the state config
+    (`journal_path`), taken off once the old is removed. A move cut off at
+    any point is finished by running it again: a temporary left is removed
+    and made again; a place that stands as a whole copy of what is to move
+    is taken as placed; an old directory that the record no longer names,
+    the move's record naming it, is removed. Never removed is a directory
+    the record names. Refused where no served root is set or it is down or
+    not private, where a place there stands and is not a whole copy of what
+    is to move, where a directory to move is lost or carries no marker of
+    its tool, and where the open sitting was recorded by a restore and is
+    not confirmed. Returns a line for each thing done."""
     got = guard(env)
     if not got:
         raise Refused("no served root is set (tools/state.py serve)")
@@ -663,6 +730,22 @@ def move_in(root: str, env) -> List[str]:
     if found:
         raise Refused("the served root %s is not private to this account: %s"
                       % (got["root"], "; ".join(found)))
+    private(os.path.dirname(config_path(env)))
+    jpath = journal_path(root, env)
+    with atomic.locked(jpath):
+        return _move_locked(root, env, got, jpath)
+
+
+def _move_locked(root: str, env, got: dict, jpath: str) -> List[str]:
+    said = []
+    # a move cut off after its record changed: its old directories go now
+    journal = _read_journal(jpath)
+    for e in journal:
+        if _names(root, env, e["what"]) == e["target"] and os.path.lexists(e["src"]) \
+                and not in_served(e["src"], got):
+            shutil.rmtree(e["src"])
+            said.append("%s: removed %s, left by a move cut off after its record changed"
+                        % (e["what"], e["src"]))
     moves = []
     home = recorded(root, env)
     if home and not in_served(home, got):
@@ -686,14 +769,29 @@ def move_in(root: str, env) -> List[str]:
         moves.append(("scratch", open_["scratch"], os.path.join(
             got["root"], SERVED_SITTINGS, open_["id"])))
     if not moves:
-        return ["nothing to move: $STATE and the open sitting's $SCRATCH, where recorded, "
-                "stand under the served root %s" % got["root"]]
-    for _, _, target in moves:
-        if os.path.lexists(target):
-            raise Refused("%s stands: a move never writes over what stands" % target)
+        if os.path.lexists(jpath):
+            os.remove(jpath)
+        return said or ["nothing to move: $STATE and the open sitting's $SCRATCH, where "
+                        "recorded, stand under the served root %s" % got["root"]]
+    whole = set()
+    for _, src, target in moves:
+        if not os.path.lexists(target):
+            continue
+        if os.path.isdir(target) and not os.path.islink(target) \
+                and _differs(src, target) is None:
+            whole.add(target)
+            continue
+        raise Refused("%s stands and is not a whole copy of %s: a move never writes over what "
+                      "stands. Where a move was cut off and %s changed since, read both; once "
+                      "nothing in %s is needed, it is moved aside by hand and the move run "
+                      "again" % (target, src, src, target))
+    atomic.write_json(jpath, [{"what": w, "src": a, "target": b} for w, a, b in moves])
     copies, placed = [], []
+    key = project_key(root)
     try:
         for _, src, target in moves:
+            if target in whole:
+                continue
             _private_parent(target)
             tmp = os.path.join(os.path.dirname(target),
                                ".%s.moving" % os.path.basename(target))
@@ -708,10 +806,13 @@ def move_in(root: str, env) -> List[str]:
             why = _differs(src, tmp)
             if why:
                 raise Refused("the copy of %s is not whole (%s): nothing is moved" % (src, why))
-        for (_, _, target), tmp in zip(moves, copies):
+        for _, _, target in moves:
+            if target in whole:
+                continue
+            tmp = os.path.join(os.path.dirname(target),
+                               ".%s.moving" % os.path.basename(target))
             os.rename(tmp, target)
             placed.append(target)
-        key = project_key(root)
 
         def change(data):
             for what, src, target in moves:
@@ -728,15 +829,22 @@ def move_in(root: str, env) -> List[str]:
                     held["scratch"] = target
         _change(env, change)
     except BaseException:
-        for path in copies + placed:
+        for path in copies:
             shutil.rmtree(path, ignore_errors=True)
+        for what, _, target in moves:
+            # never what the record now names
+            if target in placed and _names(root, env, what) != target:
+                shutil.rmtree(target, ignore_errors=True)
         raise
-    said = []
+    left = False
     for what, src, target in moves:
         said.append("%s: moved %s to %s" % (what, src, target))
         try:
             shutil.rmtree(src)
         except OSError as exc:
-            said.append("%s: the old %s could not be removed (%s); remove it by hand" %
-                        (what, src, exc))
+            left = True
+            said.append("%s: the old %s could not be removed (%s); the next move removes it"
+                        % (what, src, exc))
+    if not left:
+        os.remove(jpath)
     return said

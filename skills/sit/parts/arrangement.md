@@ -16,9 +16,10 @@ store, and it is named by `board` in the same file; the page the round is put on
 `${CLAUDE_PLUGIN_ROOT}/tools/`. `$SCRATCH` is the sitting's scratch directory, outside the
 checkout, and it outlives the session that made it, so that a session resuming the sitting finds
 it again: the questions, the sealed texts, the rows files and the board's exports are kept there
-and nowhere else, save the copy the backup makes of it where it makes one (**Continuity**), which is kept for
-recovery, read by no helper, and never a store that a prediction or anything else of the sitting
-is read from. Each question is a file of its
+and nowhere else, save the copy the backup makes of it where it makes one (**Continuity**), and,
+where `$SCRATCH` is served from the served root, the copies the served root's own backup keeps of
+it, each kept for recovery, read by no helper, and never a store that a prediction or anything
+else of the sitting is read from. Each question is a file of its
 own in `$SCRATCH/questions/`, the one directory the clean reader's read gate opens to it; the
 principal's answers are in `$SCRATCH/answers/`, what the speaker seals of its own in
 `$SCRATCH/sealed/`, the rows files in `$SCRATCH/rows/`, and nothing else is ever put in
@@ -89,7 +90,14 @@ sitting's `$SCRATCH`, recorded before a served root was set are moved into it on
 move`, at a batch point with no job of the board queued, claimed or waiting, since a job names
 paths under the old `$SCRATCH`: it copies each to a temporary sibling of its place there, reads
 the copy against the original, renames it into place, changes the record, and only then removes
-the old, and it refuses where a place there already stands. While the served root's required
+the old, all under one lock. A move cut off at any point is finished by running it again: a
+place there that stands as a whole copy is taken as placed, and an old directory the record no
+longer names is removed. Where it refuses because a place there stands and is not a whole copy
+of what it moves, the speaker writes nothing to either, says both paths on the page and puts it
+to the principal, who reads them and moves one aside by hand before the move is run again. After
+a move, the speaker reads `tools/state.py where` and `tools/state.py scratch` again and uses only
+the paths they print: the old ones are gone, and a write there would make the old directory
+again outside `$SCRATCH`. While the served root's required
 mount is not mounted, `tools/state.py`, `tools/persist.py` and every other tool given a path under
 the served root refuse, reading and writing nothing, so that nothing lands on the disk beneath
 it, and `tools/continuity.py check` faults the mount and reads nothing there. It holds the work in hand, `$STATE/inhand.json`, with the record of the
@@ -97,5 +105,6 @@ sitting's timed jobs (**The brief and the neighbourhood**, `bells.md`), and `$ST
 the time of the last backup. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` is not among the
 private places of ground rule 9, though the backup's destination is. `$SCRATCH` holds the rest:
 the questions, the sealed texts, the answers as restated, the rows files, the lines' directories
-and the board's exports stay there and nowhere else but the backup's copy, where one is made, as above. The speaker writes `$STATE` by the
+and the board's exports stay there and nowhere else but the backup's copy, where one is made, and
+the copies the served root's own backup keeps, where `$SCRATCH` is served, as above. The speaker writes `$STATE` by the
 tools alone, never with the Write tool.

@@ -30,7 +30,9 @@ an argument that is wrong.
   serve`): its required mount absent, the root not standing or no longer
   private, or `--state`, `--scratch`, the project's recorded `$STATE` or
   its open sitting's `$SCRATCH` not under it, each a fault; a note that the
-  state is served and not copied; and `LAST-BACKUP` is not looked for.
+  state is served and not copied, where both stand under it; a root that
+  stands in a checkout; and `LAST-BACKUP` is not looked for where `--state`
+  stands under the root.
   While the mount is absent, nothing under the served root is read: each
   check whose input stands there is `UNCHECKED`.
 - `--session-record` with `--session` (the session's id, by default
@@ -240,7 +242,11 @@ def _served(args, faults, notes, made):
             not_private = state.private_check(got["root"])
         except OSError as exc:
             not_private = ["it cannot be read: %s" % exc]
-    got_faults, got_notes = continuity.served(got["root"], down, not_private, placed)
+    checkout = None
+    if not down:
+        checkout = brief.in_checkout(os.path.realpath(got["root"]))
+    got_faults, got_notes = continuity.served(got["root"], down, not_private, placed,
+                                              checkout)
     faults.extend(got_faults)
     notes.extend(got_notes)
     made.append("served root")
@@ -307,9 +313,11 @@ def _check(args, now) -> int:
                 stamp = None
             notes.extend(continuity.restored(_words(os.path.join(args.state, "RESTORED")),
                                              kept, "state", now, args.backup_age))
-            if not served:
+            if not state_served:
                 faults.extend(continuity.backup(stamp, now, args.backup_age))
-        guarded("work in hand" if served else "work in hand and backup", check_state,
+        state_served = bool(served) and state.under_served(
+            os.path.abspath(args.state), served, state.SERVED_STATE)
+        guarded("work in hand" if state_served else "work in hand and backup", check_state,
                 args.state)
     if args.session_record and record is not None:
         got, said = continuity.timed_jobs(record, args.session, now)

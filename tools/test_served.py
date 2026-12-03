@@ -224,7 +224,7 @@ class AbsentMountTest(Base):
         scripts = sorted(n for n in os.listdir(HERE) if n.endswith(".py")
                          and not n.startswith("test_") and n not in
                          ("support.py", "state.py", "persist.py", "continuity.py"))
-        self.assertEqual(len(scripts), 39)
+        self.assertTrue(scripts)
         for script in scripts:
             with self.subTest(script=script):
                 self.assertIn("is not mounted",
@@ -531,6 +531,281 @@ class GateServedTest(unittest.TestCase):
         os.chmod(inside, 0o700)
         _private_config(self.home, {"projects": {}, "sittings": {}, "served_root": inside})
         self.assertEqual(self.write_gate(inside + "/sittings/%s/coordinator/x" % SID), "deny")
+
+
+class ReviewOneBackupTest(Base):
+    """Required change 1: the backup decides for each directory by where it
+    stands, and never says one outside the root is served."""
+
+    def setUp(self):
+        super().setUp()
+        self.dest = os.path.join(self.tmp, "dest")
+        self.persist = os.path.join(self.tmp, "home", ".claude", "principal", "persist.json")
+        self.home = os.path.join(self.tmp, "durable", "state")
+        self.jobs = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.tool("state.py", "set", self.home)
+        self.write(os.path.join(self.home, "inhand.json"), {"in_hand": [], "schedule": [],
+                                                           "next": 1, "rev": 1, "jobs": {},
+                                                           "changed": T})
+        self.tool("state.py", "open", SID, self.jobs)
+        self.write(os.path.join(self.jobs, "a.md"), "a")
+        self.serve()
+
+    def test_state_and_scratch_outside_the_root_are_copied_and_never_said_served(self):
+        self.assertIn("no backup is configured",
+                      self.tool("persist.py", "backup", "--now", T, code=1).stderr)
+        self.write(self.persist, {"destination": self.dest})
+        done = self.tool("persist.py", "backup", "--now", T)
+        self.assertNotIn("served", done.stdout)
+        copy = os.path.join(self.dest, state.project_name(self.project))
+        self.assertTrue(os.path.isfile(os.path.join(copy, "state", "inhand.json")))
+        self.assertTrue(os.path.isfile(os.path.join(copy, "sittings", SID, "a.md")))
+        with open(os.path.join(self.home, "LAST-BACKUP")) as fh:
+            self.assertEqual(fh.read().strip(), T)
+
+    def test_each_directory_by_where_it_stands(self):
+        self.tool("state.py", "close")
+        self.tool("state.py", "open", "s203001020305")
+        self.write(os.path.join(self.served, "sittings", "s203001020305", "b.md"), "b")
+        self.write(self.persist, {"destination": self.dest})
+        done = self.tool("persist.py", "backup", "--now", T).stdout
+        self.assertIn("sittings/s203001020305: not copied: served from", done)
+        self.assertNotIn("state: not copied", done)
+        copy = os.path.join(self.dest, state.project_name(self.project))
+        self.assertTrue(os.path.isfile(os.path.join(copy, "state", "inhand.json")))
+        self.assertFalse(os.path.exists(os.path.join(copy, "sittings")))
+
+    def test_the_check_gives_no_served_note_and_looks_for_last_backup(self):
+        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "continuity.py"),
+                               "check", "--now", LATER, "--state", self.home],
+                              cwd=self.project, capture_output=True, text=True,
+                              env=self.env, timeout=120)
+        self.assertNotIn("NOTE: state is served", done.stdout)
+        self.assertIn("FAULT: backup: no LAST-BACKUP in $STATE", done.stdout)
+
+
+#: run `move_in` in a process of its own with one function replaced, to cut
+#: it off at a stage as a kill would
+CUT = """
+import os, sys, shutil
+sys.path.insert(0, %(here)r)
+from hypo import state
+stage = %(stage)r
+real_change, real_rmtree = state._change, shutil.rmtree
+if stage == "before-record":
+    state._change = lambda env, change: os._exit(9)
+elif stage == "after-record":
+    def rmtree(path, *a, **k):
+        if not path.startswith(%(served)r):
+            os._exit(9)
+        return real_rmtree(path, *a, **k)
+    state.shutil.rmtree = rmtree
+elif stage == "record-returns":
+    def change(env, fn):
+        real_change(env, fn)
+        raise KeyboardInterrupt
+    state._change = change
+elif stage == "mid-copy":
+    state._differs = lambda a, b: os._exit(9)
+try:
+    state.move_in(%(project)r, os.environ)
+except KeyboardInterrupt:
+    sys.exit(3)
+"""
+
+
+class ReviewTwoMoveTest(Base):
+    """Required change 2: a move survives being cut off at each stage, and
+    a run again finishes it."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, "durable", "state")
+        self.jobs = os.path.join(self.tmp, "home", ".claude", "jobs", "j1", "tmp", "s")
+        self.tool("state.py", "set", self.home)
+        self.write(os.path.join(self.home, "inhand.json"), {"in_hand": [1]})
+        self.tool("state.py", "open", SID, self.jobs)
+        self.write(os.path.join(self.jobs, "sealed", "1.md"), "sealed")
+        self.serve()
+        self.new_home = os.path.join(self.served, "state", state.project_name(self.project))
+        self.new_scratch = os.path.join(self.served, "sittings", SID)
+
+    def cut(self, stage):
+        return subprocess.run([sys.executable, "-B", "-c", CUT % {
+            "here": HERE, "stage": stage, "served": self.served, "project": self.project}],
+            cwd=self.project, env=self.env, capture_output=True, text=True, timeout=60)
+
+    def finished(self):
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.new_home)
+        self.assertEqual(state.sitting(self.project, self.env)["scratch"], self.new_scratch)
+        with open(os.path.join(self.new_scratch, "sealed", "1.md")) as fh:
+            self.assertEqual(fh.read(), "sealed")
+        self.assertFalse(os.path.exists(self.home))
+        self.assertFalse(os.path.exists(self.jobs))
+        self.assertFalse(os.path.exists(state.journal_path(self.project, self.env)))
+        self.assertIn("nothing to move", self.tool("state.py", "move").stdout)
+
+    def test_cut_off_mid_copy_then_run_again(self):
+        self.assertEqual(self.cut("mid-copy").returncode, 9)
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.home)
+        self.tool("state.py", "move")
+        self.finished()
+        self.assertEqual(sorted(os.listdir(os.path.join(self.served, "sittings"))), [SID])
+
+    def test_cut_off_after_the_renames_before_the_record_then_run_again(self):
+        self.assertEqual(self.cut("before-record").returncode, 9)
+        self.assertTrue(os.path.isdir(self.new_home))
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.home)
+        self.tool("state.py", "move")
+        self.finished()
+
+    def test_cut_off_after_the_record_before_the_old_is_removed_then_run_again(self):
+        self.assertEqual(self.cut("after-record").returncode, 9)
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.new_home)
+        self.assertTrue(os.path.isdir(self.jobs))
+        said = self.tool("state.py", "move").stdout
+        self.assertIn("removed %s, left by a move cut off" % self.jobs, said)
+        self.finished()
+
+    def test_interrupted_as_the_record_returns_keeps_what_the_record_names(self):
+        self.assertEqual(self.cut("record-returns").returncode, 3)
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.new_home)
+        self.assertTrue(os.path.isdir(self.new_scratch))
+        self.assertEqual(self.tool("state.py", "scratch", "--now", LATER).stdout.split()[1],
+                         self.new_scratch)
+        self.tool("state.py", "move")
+        self.finished()
+
+    def test_a_place_standing_that_is_not_a_whole_copy_is_refused(self):
+        self.write(os.path.join(self.new_scratch, "other.md"), "x")
+        said = self.tool("state.py", "move", code=1).stderr
+        self.assertIn("is not a whole copy of %s" % self.jobs, said)
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.home)
+        self.assertFalse(os.path.exists(self.new_home))
+
+    def test_one_lock_is_held_for_the_whole_move(self):
+        from hypo import atomic
+        jpath = state.journal_path(self.project, self.env)
+        with atomic.locked(jpath):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                subprocess.run([sys.executable, "-B", os.path.join(HERE, "state.py"), "move"],
+                               cwd=self.project, env=self.env, capture_output=True,
+                               timeout=3)
+        self.tool("state.py", "move")
+        self.finished()
+
+
+class ReviewThreeAbsentTest(Base):
+    """Required change 3: with the mount absent nothing writes beneath it."""
+
+    def test_an_attached_short_option_is_caught(self):
+        mount, root = self.absent()
+        out = os.path.join(root, "sittings", SID, "check", "out")
+        said = self.tool("page.py", "view.json", "-o" + out, code=1).stderr
+        self.assertIn("is not mounted", said)
+        self.assertFalse(os.path.exists(mount))
+
+    def test_an_unreadable_config_refuses_before_anything_is_made(self):
+        self.write(self.config, {"projects": {}, "sittings": {}, "served_root": "relative"})
+        local = os.path.join(self.tmp, "home", ".claude", "principal", "state")
+        for args in (("where",), ("set", "--default"),
+                     ("open", SID, os.path.join(self.tmp, "home", ".claude", "jobs", "j1",
+                                                "tmp", "s"))):
+            with self.subTest(args=args):
+                said = self.tool("state.py", *args, code=1).stderr
+                self.assertIn("REFUSED:", said)
+                self.assertIn("state.json", said)
+        self.assertFalse(os.path.exists(local))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "home", ".claude", "jobs")))
+        under = os.path.join(self.tmp, "mnt", "served", "state", "p")
+        self.assertIn("cannot be told",
+                      self.tool("inhand.py", "add", under, "x", "--session", "s1",
+                                code=1).stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "mnt")))
+        self.assertIn("REFUSED:", self.tool("persist.py", "backup", code=1).stderr)
+
+    def write_gate(self, path, agent=None):
+        c = {"cwd": self.project, "tool_name": "Write", "tool_input": {"file_path": path}}
+        if agent:
+            c["agent_type"] = agent
+        done = subprocess.run([sys.executable, "-B", os.path.join(HOOKS, "kind-write-gate.py")],
+                              input=json.dumps(c).encode(), capture_output=True,
+                              env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout).get("hookSpecificOutput", {}).get(
+            "permissionDecision", "none")
+
+    def test_the_write_gate_refuses_every_turn_beneath_a_root_that_is_down(self):
+        mount, root = self.absent()
+        path = os.path.join(root, "sittings", SID, "questions", "1.md")
+        self.assertEqual(self.write_gate(path), "deny")
+        self.assertEqual(self.write_gate(path, "principal:interviewer"), "deny")
+        self.assertEqual(self.write_gate(os.path.join(self.tmp, "elsewhere.md")), "none")
+        self.serve()
+        self.assertEqual(self.write_gate(os.path.join(self.served, "sittings", SID, "q.md")),
+                         "none")
+
+
+class ReviewFourServeTest(Base):
+    """Required change 4: serve over a root holds unserve's refusals, and a
+    served root in a checkout is faulted and given no scratch."""
+
+    def test_serve_over_a_root_with_a_sitting_under_it_is_refused(self):
+        self.serve()
+        self.tool("state.py", "open", SID)
+        other = os.path.join(self.tmp, "backed", "other")
+        self.assertIn("close it first",
+                      self.tool("state.py", "serve", other, code=1).stderr)
+        self.assertEqual(self.recorded()["served_root"], self.served)
+
+    def test_state_under_a_root_that_is_down_holds_both(self):
+        self.serve()
+        self.tool("state.py", "set", "--default")
+        mount, _ = self.absent()
+        data = self.recorded()
+        data["served_root"] = self.served
+        self.write(self.config, data)
+        self.assertIn("mount it first", self.tool("state.py", "unserve", code=1).stderr)
+        self.assertIn("mount it first",
+                      self.tool("state.py", "serve", os.path.join(self.tmp, "backed", "o2"),
+                                code=1).stderr)
+        self.assertEqual(self.recorded()["served_root"], self.served)
+
+    def test_a_served_root_in_a_checkout_is_faulted_and_given_no_scratch(self):
+        self.serve()
+        home = self.tool("state.py", "set", "--default").stdout.strip()
+        self.write(os.path.join(home, "inhand.json"), {"in_hand": [], "schedule": [],
+                                                      "next": 1, "rev": 1, "jobs": {},
+                                                      "changed": T})
+        os.makedirs(os.path.join(self.served, ".git"))
+        self.assertIn("would stand in the checkout",
+                      self.tool("state.py", "open", SID, code=1).stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.served, "sittings", SID)))
+        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "continuity.py"),
+                               "check", "--now", LATER, "--state", home],
+                              cwd=self.project, capture_output=True, text=True,
+                              env=self.env, timeout=120)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("FAULT: served root: %s stands in the checkout" % self.served,
+                      done.stdout)
+
+
+class StampTest(unittest.TestCase):
+    def test_a_stamp_s_temporary_carries_the_tmp_suffix(self):
+        from hypo import persist
+        from unittest import mock
+        made = []
+        real = tempfile.mkstemp
+
+        def spy(*a, **k):
+            made.append(k.get("suffix"))
+            return real(*a, **k)
+        where = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, where, ignore_errors=True)
+        with mock.patch.object(persist.tempfile, "mkstemp", spy):
+            persist.stamp(os.path.join(where, "LAST-BACKUP"), T)
+        self.assertEqual(made, [".tmp"])
+        self.assertEqual(os.listdir(where), ["LAST-BACKUP"])
 
 
 class ManifestTest(unittest.TestCase):

@@ -6,7 +6,8 @@ stand on, and every other kind writes no file.
 A PreToolUse hook on Write and Edit, and on MultiEdit and NotebookEdit,
 which write a file as Edit does, installed by the plugin and so fired on
 every such call of every turn in a project that has the plugin. It decides
-only for this plugin's kinds; every other turn gets no opinion, the main
+only for this plugin's kinds, save a write beneath a served root that is
+down (below); every other turn gets no opinion, the main
 thread (which carries no `agent_type`) among them, and the harness's
 ordinary permissions apply. A write that is admitted gets no opinion either,
 never an allow: the harness's permissions still apply to it.
@@ -35,6 +36,12 @@ never an allow: the harness's permissions still apply to it.
 Which turn is a kind: `kinds.py`, which every gate of this plugin shares.
 The path is `file_path`, or `notebook_path` for NotebookEdit; a call that
 names neither, or names something that is not a path, is refused to a kind.
+
+Every turn, a kind or not, the main thread among them, is refused a write
+at or under the served root the state config records while that root is
+down, its required mount not mounted or the root not standing
+(`kinds.py`), so that nothing lands on the disk beneath an absent mount;
+the gate refuses there and is otherwise silent, and never approves.
 
 A refusal is one plain sentence saying what the kind may write. A guarded
 turn fails closed: a call the gate cannot make sense of is refused.
@@ -89,6 +96,8 @@ SAYS = {
              "plugin's root or ~/.claude, and only by an absolute path",
 }
 NOTHING = "this kind writes no file; its work is done with the tools it was given"
+DOWN = ("the served root's required mount is not mounted, or the root does not stand: nothing "
+        "is written beneath it; the principal is told")
 
 
 def kind_of(agent, plugin: str, cwd, env, own: str = AGENTS) -> str:
@@ -143,10 +152,18 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
     env = os.environ if env is None else env
     plugin = KINDS.plugin_name() if plugin is None else plugin
     cwd = call.get("cwd")
+    tool = call.get("tool_name")
+    if tool in WRITERS and isinstance(call.get("tool_input"), dict):
+        target = call["tool_input"].get("notebook_path" if tool == "NotebookEdit"
+                                        else "file_path")
+        if isinstance(target, str) and isinstance(cwd, str) and not os.path.isabs(target):
+            target = os.path.join(cwd, target)
+        beneath = getattr(KINDS, "beneath_down_root", None)
+        if beneath is not None and beneath(target, env):
+            return _answer("deny", DOWN)
     kind = kind_of(call.get("agent_type"), plugin, cwd, env, own)
     if not kind:
         return {}
-    tool = call.get("tool_name")
     if isinstance(tool, str) and tool not in WRITERS:
         return {}
     if kind not in SAYS:

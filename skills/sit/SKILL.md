@@ -96,7 +96,7 @@ the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
 sealed texts, rows files and the board's exports are kept in `$SCRATCH` and nowhere else but the
-backup's copy, where one is made (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
+backup's copy, where one is made, or the served root's own backup, where `$SCRATCH` is served (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
 each party keeps its own export, versions file and batch under `$SCRATCH/<party>/`. The shell
 never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
 never through the shell, and what a tool prints is sent to its file, never retyped. No helper is
@@ -213,7 +213,7 @@ the one before; at the end of every round that changed it, its export is sent to
 **Continuity** (`opening.md`, `bells.md`, `batch-point.md`). Nothing a sitting needs rests on one
 session's context: a new session resumes from the card, the open lines, the session record and the
 work in hand, in that order, and says how old the sitting is. Where a location of the principal's that is itself backed up is set as the served root (`tools/state.py serve`), `$STATE` and `$SCRATCH` are served from it and nothing copies them, and where its required mount is absent the speaker stops writing state, says so on the page and puts it to the principal;
-where none is set, `tools/persist.py backup` copies them at each batch point, as it copies other sources where one is set, a lost one restored and never made
+where none is set, or while either stands outside it, `tools/persist.py backup` copies them at each batch point, as it copies other sources, a lost one restored and never made
 again. Every line `tools/continuity.py check` prints goes on the page.
 
 **The page and the board** (`page.md`, `bells.md`, `board.md`). The page changes only by data

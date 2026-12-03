@@ -396,6 +396,49 @@ def served_sittings(env) -> str:
         return ""
 
 
+def served_down_root(env) -> str:
+    """The served root the state config records where it is down now, its
+    required mount not mounted or the root not standing; '' where none is
+    recorded, it is up, or the config cannot be read. Read for a refusal
+    alone, so it asks nothing of the file's owner or modes: a root named
+    here is only ever refused, never admitted."""
+    base = env.get("CLAUDE_CONFIG_DIR")
+    if not isinstance(base, str) or not base:
+        home = env.get("HOME")
+        if not isinstance(home, str) or not home:
+            home = os.path.expanduser("~")
+        base = os.path.join(home, ".claude")
+    try:
+        with open(os.path.join(base, STATE_CONFIG), "rb") as fh:
+            raw = fh.read(STATE_CONFIG_MAX + 1)
+        data = json.loads(raw.decode("utf-8")) if len(raw) <= STATE_CONFIG_MAX else None
+        if not isinstance(data, dict):
+            return ""
+        root, mount = data.get("served_root"), data.get("require_mount")
+        if not isinstance(root, str) or not os.path.isabs(root):
+            return ""
+        if isinstance(mount, str) and os.path.isabs(mount) and not os.path.ismount(mount):
+            return os.path.normpath(root)
+        if os.path.islink(root) or not os.path.isdir(root):
+            return os.path.normpath(root)
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        return ""
+    return ""
+
+
+def beneath_down_root(path, env) -> bool:
+    """Whether an absolute path stands at or under a served root that is
+    down (`served_down_root`), read as written and with its links resolved."""
+    root = served_down_root(env)
+    if not root or not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
+        return False
+    for where, top in ((os.path.normpath(path), root),
+                       (_real(path), _real(root))):
+        if within(where, top):
+            return True
+    return False
+
+
 def below_scratch(where: str, env) -> list | None:
     """The components of a resolved path below the scratch root it stands
     under, `/tmp/claude-*/…/scratchpad`, `~/.claude/jobs/<id>/tmp` or a

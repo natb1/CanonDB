@@ -188,21 +188,29 @@ def backup(stamp: Optional[str], now: datetime.datetime, hours: float) -> List[s
 
 
 def served(root: str, down: Optional[str], not_private: List[str],
-           placed: List[Tuple[str, str, bool]]) -> Tuple[List[str], List[str]]:
+           placed: List[Tuple[str, str, bool]], checkout: Optional[str] = None
+           ) -> Tuple[List[str], List[str]]:
     """The faults, and the standing notes, of a served root ``root``:
     ``down``, why it cannot be read or written now (`hypo.state.served_down`);
     ``not_private``, why it is not private to the account; ``placed``, each
     of `$STATE` and the open `$SCRATCH` as (what, its path, whether it
-    stands under the served root)."""
+    stands under the served root); ``checkout``, the checkout it stands in,
+    if any. The note that the state is served is given only where each
+    placed stands under it."""
     out = []
     if down:
         out.append("served root: %s; the principal is told and no state is written" % down)
+    if checkout:
+        out.append("served root: %s stands in the checkout %s, where nothing private may "
+                   "stand" % (root, checkout))
     for why in not_private:
         out.append("served root: %s is no longer private to this account: %s" % (root, why))
     for what, path, inside in placed:
         if not inside:
             out.append("served root: %s %s is not under the served root %s; move it "
                        "(state.py move)" % (what, path, root))
+    if any(not inside for _, _, inside in placed):
+        return out, []
     return out, ["state is served from %s, which is itself backed up, and not copied: no "
                  "LAST-BACKUP is looked for" % root]
 

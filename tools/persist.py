@@ -49,9 +49,12 @@ the restore.
 
 Where the state config names a served root (`tools/state.py serve`),
 `$STATE` and the open sitting's `$SCRATCH` are served from that root, which
-is itself backed up, and `backup` copies neither and says so: it mirrors
-only the other sources where a config names a destination, writing the
-time to the copy's `LAST-BACKUP` alone, and with no config at all it copies
+is itself backed up, and `backup` decides for each by where it stands:
+one under the root is not copied and is said to be served, one outside it
+is copied as where no root is set (with no config, the run refuses as it
+does then); the other sources are mirrored where a config names a
+destination, and `$STATE/LAST-BACKUP` is written only where `$STATE` was
+copied. Where both stand under the root and no config stands, it copies
 nothing, prints that the state is served, and exits 0. Every mode refuses,
 reading and writing nothing, while the served root's required mount is
 not mounted. Exit 1 on a refusal, one `REFUSED:` line.
@@ -108,10 +111,16 @@ def main(argv=None) -> int:
             return 0
         open_ = state.sitting(root, os.environ)
         path = args.config or persist.config_path(os.environ)
-        if args.mode == "backup" and served and not os.path.exists(path):
-            print("nothing copied: $STATE and the open sitting's $SCRATCH are served from %s, "
-                  "which is itself backed up, and no other source is configured"
-                  % served["root"])
+        home = getattr(args, "state", None) or state.recorded(root, os.environ)
+        state_served = bool(served and home and state.under_served(
+            os.path.abspath(home), served, state.SERVED_STATE))
+        scratch_served = bool(served and open_ and state.under_served(
+            open_["scratch"], served, state.SERVED_SITTINGS))
+        if args.mode == "backup" and served and state_served \
+                and (scratch_served or not open_) and not os.path.exists(path):
+            print("nothing copied: $STATE%s served from %s, which is itself backed up, and no "
+                  "other source is configured" % (" and the open sitting's $SCRATCH are"
+                                                    if open_ else " is", served["root"]))
             return 0
         config = persist.load(path)
         if args.mode == "restore":
@@ -135,11 +144,11 @@ def main(argv=None) -> int:
                       "copy is taken back with tools/inhand.py reconcile %s <the stored "
                       "ordo/session>, before the list is exported" % target)
             return 0
-        home = args.state or state.recorded(root, os.environ)
-        if served:
+        if served and state_served:
             said, skipped = persist.backup(config, home, at, project, open_,
                                            {"key": state.project_key(root)},
-                                           served=served["root"])
+                                           served=served["root"], state_served=True,
+                                           scratch_served=scratch_served)
             for line in said + skipped:
                 print(line)
             if skipped:
@@ -153,7 +162,9 @@ def main(argv=None) -> int:
         if not os.path.isabs(home):
             raise persist.Refused("the state directory is named by an absolute path")
         said, skipped = persist.backup(config, home, at, project, open_,
-                                       {"key": state.project_key(root)})
+                                       {"key": state.project_key(root)},
+                                       served=served["root"] if served else None,
+                                       scratch_served=scratch_served)
         for line in said:
             print(line)
         for line in skipped:
