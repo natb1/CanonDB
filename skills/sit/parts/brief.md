@@ -96,21 +96,32 @@ mechanically, so that neither a compaction nor the end of a session loses any of
 project's and not one session's: kept in `$STATE` (**The arrangement**), each entry carrying the
 id of the session that added it, so that a new session sees the entries of the one before and
 takes each up again or off. Every helper the speaker starts, the directly briefed
-ones of the open way included, is a job on the board or recorded by the hooks as it launches, its
-kind, description and time, marked when it starts and when it ends, with no act of the speaker's;
-every other act begun and not yet done is an entry the speaker adds:
+ones of the open way included, is recorded by the hooks as it launches, its kind, description and
+time, marked when it starts and when it ends, with no act of the speaker's; every piece of work a
+kind carries is a job on the board. Neither is kept by hand: the speaker adds no entry of a job
+awaited for work that is a job on the board, since the view below shows it. Every other act begun
+and not yet done, an act that is no job, is an entry the speaker adds:
 
 `tools/inhand.py add $STATE "<what is in hand>" --at <time>`
 
 and taken off with `tools/inhand.py done $STATE <entry id>` when it reports or is done, by
-whichever session that is; `tools/inhand.py list $STATE` prints it. The sitting's own schedule,
+whichever session that is. `tools/inhand.py list $STATE` prints the combined view, in this order:
+the entries; the schedule and the timed jobs; the board's jobs not done, queued, claimed, waiting,
+and failed with attempts left, each by its id, kind, state, age and claimant; a standing lease, who
+took it, for whom and its age, never its token; a standing restore mark; and this session's
+launches not ended, with those another session started and did not see end. Three stores stay
+three, each with its own writer: the list `tools/inhand.py` writes, the board `tools/board.py`
+writes, and the hooks' launches, which the hooks alone write. The view reads them, the board
+without its lock, and writes none of them; a store it cannot read it says in one line, and prints
+the rest. The sitting's own schedule,
 its bell ticks and what it set to come back to, is kept the same way, `tools/inhand.py add $STATE
 "<a time to come back>" --schedule --at <time>`, and so is the record of its timed jobs, `tools/inhand.py job $STATE <bell-check or evening-seal>`
 (`bells.md`). Every change is made under the list's lock and stamps the list's time of change. The list is kept in the page's store as `ordo/session`, the session record, and
 its `ordo/session.schedule` among it: at the end of every round that changed the work in hand,
 `tools/inhand.py export $STATE --at <time> --out $SCRATCH/speaker/session`, with `--if-version`
 once the document exists, writes the document, `{at, rev, changed, in_hand, schedule, jobs, holder, scheduler,
-comments_read}`, and the batch
+comments_read}`, the list's alone and the same as before the view: no job of the board and no
+launch goes into it, and the batch
 that names it, `$SCRATCH/speaker/session/batch.json`, which the speaker sends with `ArtifactData`
 as written. A new session reads `ordo/session` with a `get`, `out_dir` set to `$SCRATCH/speaker`,
 at the opening (`opening.md`), and where the list did not change after the record was written and
@@ -119,6 +130,8 @@ holds less than it, takes it back with
 the list is the newer. A list kept before
 in a session's scratch, `<that scratch>/speaker/inhand.json`, is taken into `$STATE` once with
 `tools/inhand.py import $STATE <that list>`; the hook that prints the work in hand records such a
-list, of any session, where it still stands. Before a compaction a hook prints the list's path, the list and the
-helpers not yet ended, each with its age, into what the compaction reads, and after it and at
-every session's start another prints them back from the files.
+list, of any session, where it still stands. Before a compaction a hook prints the list's path and the
+combined view, each row with its age, into what the compaction reads, and after it and at every
+session's start another prints it back from the files. Where it runs past what a hook may print,
+rows of the board and of the launches are left out, the oldest first, and never an entry of the
+list.

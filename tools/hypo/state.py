@@ -59,7 +59,7 @@ import shutil
 import uuid
 from typing import Dict, List, Optional
 
-from . import atomic, brief
+from . import atomic, brief, regular
 
 CONFIG = "state.json"
 #: the file in `$STATE` a successful backup writes its time to
@@ -115,11 +115,13 @@ def default_dir(root: str, env) -> str:
 
 
 def _read(path: str) -> Dict[str, object]:
+    """The state config, read as a store is (`hypo.regular`): only where it
+    is a regular file, never blocking on what stands in its place."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except FileNotFoundError:
-        return {"projects": {}, "sittings": {}}
+        text = regular.read_text(path)
+        if text is None:
+            return {"projects": {}, "sittings": {}}
+        data = json.loads(text)
     except (OSError, ValueError) as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))
     if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict) \
@@ -798,6 +800,12 @@ def journal_path(root: str, env) -> str:
     """Where a move of the project's state into the served root records
     what it moves until it is done: beside the state config."""
     return os.path.join(os.path.dirname(config_path(env)), "move-%s.json" % project_name(root))
+
+
+def read_journal(path: str) -> List[dict]:
+    """The record of a move at ``path``: [] where none stands; Refused where
+    it stands and cannot be read as a list of moves."""
+    return _read_journal(path)
 
 
 def _read_journal(path: str) -> List[dict]:

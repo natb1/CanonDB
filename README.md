@@ -103,13 +103,16 @@ a commit, an annotated tag, a merge with a message of its own, a note or a `gh` 
 that writes to the notebook's conventions, refusing on a finding with the entry broken and its lineage, and never a read. `tools/inhand.py` keeps the
 project's work in hand in its durable state directory (`tools/state.py`), each entry with the
 session that added it, `hooks/inhand-log.py` records each helper's launch,
-start and end by the session's id, and `hooks/inhand-precompact.py` puts both into a compaction's
-input, which the session's start prints back. `tools/continuity.py check` checks, by exact
+start and end by the session's id, and `hooks/inhand-precompact.py` puts both, with the board's
+jobs not done, into a compaction's input, one view of three stores that writes none of them,
+which the session's start and `tools/inhand.py list` print back; `tools/smoke.py` checks on demand,
+in a live sitting, that the hooks' record of an Agent call's return names the helper it ran. `tools/continuity.py check` checks, by exact
 things only, that a sitting's session could end now and the next resume from durable state alone,
 and `tools/persist.py backup` mirrors the state directory, the open sitting's scratch and the
 sources a config outside the repository names into the project's own directory of the destination
 it names, never mirroring a source missing or empty, and `restore` copies one back only into a
-directory that is missing. Where the account has a location that is itself backed up,
+directory that is missing; `restored state` marks a state directory brought back by another road,
+copying nothing. Where the account has a location that is itself backed up,
 `tools/state.py serve` records it as the served root: the state directory and a sitting's scratch
 are then served from it and the backup copies neither, every tool refuses while its required
 mount is absent, the gates recognise its `sittings/` as a scratch root, and `tools/state.py move`

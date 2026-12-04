@@ -205,16 +205,16 @@ reviews.
 
 **The brief and the work in hand** (`brief.md`). The brief is the aid and not the notebook:
 before a seal, a row or a note the tabs are still read where they stand. Every act begun and not
-yet done, save a helper the hooks record as it launches, is an entry the speaker adds to the work
-in hand with `tools/inhand.py`, and takes off when it reports or is done. The work in hand is the
+yet done that is no job on the board, save a helper the hooks record as it launches, is an entry the speaker adds to the work
+in hand with `tools/inhand.py`, and takes off when it reports or is done; no entry is added of a job awaited, since `tools/inhand.py list $STATE` and the hooks print one view of the entries, the board's jobs not done, a standing lease and restore mark, and the launches, writing none of them. The work in hand is the
 project's, kept in `$STATE` with each entry's session, so that a new session sees the entries of
-the one before; at the end of every round that changed it, its export is sent to `ordo/session`.
+the one before; at the end of every round that changed it, its export, the list's alone, is sent to `ordo/session`.
 
 **Continuity** (`opening.md`, `bells.md`, `batch-point.md`). Nothing a sitting needs rests on one
 session's context: a new session resumes from the card, the open lines, the session record and the
-work in hand, in that order, and says how old the sitting is. Where a location of the principal's that is itself backed up is set as the served root (`tools/state.py serve`), `$STATE` and `$SCRATCH` are served from it and nothing copies them, and where its required mount is absent the speaker stops writing state, says so on the page and puts it to the principal;
-where none is set, or while either stands outside it, `tools/persist.py backup` copies them at each batch point, as it copies other sources, a lost one restored and never made
-again. Every line `tools/continuity.py check` prints goes on the page.
+work in hand, in that order, and says how old the sitting is. Where a location of the principal's that is itself backed up is set as the served root (`tools/state.py serve`), `$STATE` and `$SCRATCH` are served from it and nothing copies them, and where its required mount is absent the speaker stops writing state, says so on the page and puts it to the principal; where none is set, or while either stands outside it, `tools/persist.py backup` copies them at each batch point, as it copies other sources, a lost one restored and never made again.
+Where the principal says the served location was restored from its backup, or `$STATE` or `$SCRATCH` was brought back by any other road than `tools/persist.py restore`, `tools/persist.py restored state` (and `restored scratch`) is run at that word, before any other write of state. Every line `tools/continuity.py check` prints goes on the page.
+The smoke check (`opening.md`): `tools/smoke.py status` is read at the opening and at every resume; where no pass stands for its key, `tools/smoke.py check --since <the clock read before the next coordinator>` is run once that coordinator has come back having started a helper, and again after the first that starts two of one kind where none such was read; a failure goes on the page, blocks nothing, and bars drafting a `lead` job until the principal has looked at it and `tools/smoke.py seen --by <this sitting>` records that, at the principal's word.
 
 **The page and the board** (`page.md`, `bells.md`, `board.md`). The page changes only by data
 writes with `ArtifactData`, never by republishing; a refusal is read and the document read

@@ -2530,7 +2530,15 @@ class BriefLinesTest(unittest.TestCase):
                       "The order today: conventions;",
                       "then the glossary entries in full; then the tradition on the line; then "
                       "by share",
-                      "outside every repository", "is a job on the board or recorded by the hooks as it launches",
+                      "outside every repository", "is recorded by the hooks as it launches",
+                      "every piece of work a kind carries is a job on the board",
+                      "the speaker adds no entry of a job awaited for work that is a job on the "
+                      "board", "an act that is no job, is an entry the speaker adds",
+                      "Three stores stay three, each with its own writer",
+                      "and writes none of them; a store it cannot read it says in one line",
+                      "the list's alone and the same as before the view: no job of the board "
+                      "and no launch goes into it",
+                      "the oldest first, and never an entry of the list",
                       "a helper of no kind, or of a kind the list does not name, nothing",
                       "is an open line for the principal",
                       "never a later sentence without the one before it",
@@ -2539,6 +2547,25 @@ class BriefLinesTest(unittest.TestCase):
                       "no hook approves a launch", "A read is never checked.", "`ordo/session.schedule`",
                       "goes to the notebook's statement of conventions first"):
             self.assertIn(words, section)
+
+
+class HeadStandsAloneTest(unittest.TestCase):
+    """The head carries, in short form, what a session must do after a
+    compaction with no part read: the smoke check and a restore by another
+    road."""
+
+    def test_the_smoke_check_and_a_hand_restore_in_short_form(self):
+        core = flat(SKILL)
+        head = core[:core.index("## The parts")]
+        for words in ("`tools/smoke.py status` is read at the opening and at every resume",
+                      "`tools/smoke.py check --since",
+                      "bars drafting a `lead` job until the principal has looked at it",
+                      "`tools/smoke.py seen --by <this sitting>`",
+                      "by any other road than `tools/persist.py restore`, "
+                      "`tools/persist.py restored state`",
+                      "where none is set, or while either stands outside it, "
+                      "`tools/persist.py backup` copies them"):
+            self.assertIn(words, head)
 
 
 class SensitiveRuleTest(unittest.TestCase):

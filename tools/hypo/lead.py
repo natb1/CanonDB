@@ -101,6 +101,10 @@ VERDICTS = (LEADS, CLEAR)
 REASON = 300
 #: the claimant every helper's job is done by
 COORDINATOR = "coordinator"
+#: the road that tied a launch to the helper it ran, as the record names it:
+#: the helper's id the Agent call's own return named, or, where it named
+#: none, the start the launch's row (or a closed row) was given
+TIED_BY_RETURN, TIED_BY_START = "agent-return", "row-start"
 #: the record's name in a question's directory
 LEAD = "lead.json"
 #: the readings sent for a question's texts, beside it: each text's SHA-256
@@ -200,7 +204,9 @@ def launch(rows: List[dict], kind: str, job: dict,
     failed through the board's gate). That start is taken only where it is
     the one such start that fits and no launch of the kind that is not
     closed stood open beside it, so that two launches made together cannot
-    cross."""
+    cross. The run it returns names, as ``tied_by``, which of the two
+    roads tied it: ``agent-return`` or ``row-start``, so that every record
+    kept says whether the hooks' return named the helper."""
     created = _when(job.get("created"), "the job's creation")
     done = _when(job.get("updated"), "the job's mark of done")
     mine = []
@@ -229,7 +235,8 @@ def launch(rows: List[dict], kind: str, job: dict,
             for x in _agent_rows(rows, agent):
                 if fits(x, at):
                     return {"kind": kind, "agent_id": agent, "launched": r["at"],
-                            "started": x["started"], "ended": x["ended"]}
+                            "started": x["started"], "ended": x["ended"],
+                            "tied_by": TIED_BY_RETURN}
             continue
         candidates = [x for x in rows if isinstance(x, dict) and x.get("kind") == kind
                       and x.get("agent_id") and not x.get("returned_agent")
@@ -256,7 +263,7 @@ def launch(rows: List[dict], kind: str, job: dict,
                 beside.append(o)
         if not beside:
             return {"kind": kind, "agent_id": x["agent_id"], "launched": r["at"],
-                    "started": x["started"], "ended": x["ended"]}
+                    "started": x["started"], "ended": x["ended"], "tied_by": TIED_BY_START}
     raise Refused("the hooks recorded the launch of %s for the job %s and not, beyond doubt, "
                   "a helper it ran that started and ended before the job was marked done: "
                   "a new lead job is added for the question; a launch that never started is "
@@ -621,9 +628,10 @@ def aside(line_dir: str, n: str) -> Dict[str, object]:
 
 
 def record(question: str, export: Optional[board.Board], job_id: str, launches: List[dict],
-           plugin: str, clock: str) -> Dict[str, object]:
+           plugin: str, clock: str, restored_at: Optional[str] = None) -> Dict[str, object]:
     """The record of one reading of ``question``, checked against the
-    board and the hooks' launches; Refused where any check fails."""
+    board and the hooks' launches; Refused where any check fails.
+    ``restored_at`` is the last known restore of `$STATE`, as for ``job``."""
     _sound(export)
     job = export.jobs.get(job_id)
     if job is None:
@@ -654,7 +662,7 @@ def record(question: str, export: Optional[board.Board], job_id: str, launches: 
         raise Refused("the reply is not UTF-8")
     verdict, _reason = reply(text)
     helper = launch(launches, "%s:%s" % (plugin, HELPER), job, export)
-    may_read(question, qsha, export, but=job_id)
+    may_read(question, qsha, export, but=job_id, restored_at=restored_at)
     if _when(clock, "the clock") < _when(job.get("updated"), "the job's mark of done"):
         raise Refused("the clock reads earlier than the job's mark of done")
     return {"tool": RECORD_TOOL, "sha256": qsha, "verdict": verdict, "read": clock,

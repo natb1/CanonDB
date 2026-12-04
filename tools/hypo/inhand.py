@@ -2,8 +2,9 @@
 nor the end of a session loses any of it.
 
 A small file, `inhand.json` in the project's durable state directory
-(`$STATE`, `hypo.state`), holds two lists: the work in hand (each helper
-started and not yet reported, each job awaited, each act begun) and the
+(`$STATE`, `hypo.state`), holds two lists: the work in hand (each act begun
+that is no job on the board; a job awaited is the board's, and the helpers
+started are the hooks', and `hypo.combined` prints all three) and the
 sitting's own schedule (its bell ticks and whatever else it set to come back
 to). Each entry has an id, `w<n>` in hand or `s<n>` on the schedule, its
 words on one line, the time it was added and the id of the session that
@@ -74,6 +75,12 @@ def load(directory: str) -> Dict[str, object]:
         return empty()
     except (OSError, ValueError) as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))
+    return checked(data, path)
+
+
+def checked(data, path: str) -> Dict[str, object]:
+    """A list as read from ``path``, its counts filled in; Refused where it
+    is not a list of work in hand."""
     if not isinstance(data, dict) or not all(isinstance(data.get(k), list) for k in KINDS):
         raise Refused("%s is not a list of work in hand" % path)
     if not isinstance(data.get("next"), int):
@@ -388,17 +395,38 @@ def trim(rows: list) -> list:
     return rows[-KEPT:]
 
 
-def launched(brief_dir: str, session, kind, description, at: str) -> bool:
+def _stamp(row: dict, session, hook: Optional[str], new: bool = False) -> None:
+    """Stamp a row the hook writes with the session of the hook's input and
+    the SHA-256 of the hook's own file. A new row takes both; a row touched
+    later keeps its stamp where the hash is the same, and reads `mixed`
+    where another hook's code wrote it, or `unstamped`, on every later
+    touch, where it was first written with no stamp. Additive: nothing that reads a row before reads
+    these."""
+    if new:
+        if isinstance(session, str) and session:
+            row["session"] = session
+        if hook:
+            row["hook"] = hook
+        return
+    if hook and row.get("hook") not in (hook, "unstamped"):
+        row["hook"] = "mixed" if row.get("hook") else "unstamped"
+
+
+def launched(brief_dir: str, session, kind, description, at: str,
+             hook: Optional[str] = None) -> bool:
     """A launch of the Agent tool, recorded before it runs."""
     def change(rows):
         n = 1 + max((int(r["id"][1:]) for r in rows
                      if isinstance(r.get("id"), str) and r["id"][1:].isdigit()), default=0)
-        rows.append({"id": "h%d" % n, "kind": _kind(kind),
-                     "description": " ".join(str(description or "").split())[:200], "at": at})
+        row = {"id": "h%d" % n, "kind": _kind(kind),
+               "description": " ".join(str(description or "").split())[:200], "at": at}
+        _stamp(row, session, hook, new=True)
+        rows.append(row)
     return _edit(brief_dir, session, change)
 
 
-def started(brief_dir: str, session, kind, agent_id, at: str) -> bool:
+def started(brief_dir: str, session, kind, agent_id, at: str,
+            hook: Optional[str] = None) -> bool:
     """A helper started. A start for an id already recorded, a resume or a
     teammate's next message, updates that row and takes no other; else the
     oldest launch of its kind not yet started is given the id, and a start
@@ -413,26 +441,56 @@ def started(brief_dir: str, session, kind, agent_id, at: str) -> bool:
         for r in rows:
             if r.get("kind") == _kind(kind) and not r.get("agent_id") and not r.get("ended"):
                 r["agent_id"], r["started"] = agent_id, at
+                _stamp(r, session, hook)
                 return
         n = 1 + max((int(r["id"][1:]) for r in rows
                      if isinstance(r.get("id"), str) and r["id"][1:].isdigit()), default=0)
-        rows.append({"id": "h%d" % n, "kind": _kind(kind), "description": "", "at": at,
-                     "agent_id": agent_id, "started": at})
+        row = {"id": "h%d" % n, "kind": _kind(kind), "description": "", "at": at,
+               "agent_id": agent_id, "started": at}
+        _stamp(row, session, hook, new=True)
+        rows.append(row)
     return _edit(brief_dir, session, change)
 
 
-#: the helper's id as the Agent tool's result gives it, where it is text
-_AGENT_ID = re.compile(r"\bagent_?[Ii]d\b\W{0,3}\s*([A-Za-z0-9_-]{4,128})")
+#: the helper's id as the Agent tool's result gives it, where it is text: the
+#: word after `agentId` or `agent_id`, ended where an id ends, never part of
+#: a longer word, an address (`x@y`) or a dotted or slashed name
+_AGENT_ID = re.compile(r"\bagent_?[Ii]d\b\W{0,3}\s*([A-Za-z0-9_-]{4,128})(?![A-Za-z0-9_@-]|[.:/][A-Za-z0-9])")
+#: what an id may be: the characters of one, and a length
+_PLAUSIBLE = re.compile(r"[A-Za-z0-9_-]{4,128}")
+#: what reads as a date or a time and so as no id
+_TIME_LIKE = re.compile(r"\d{4}-\d{2}(-\d{2})?([T_ -]|$)|\d{8}T\d")
+#: words a result may give where an id would stand, and which are none
+NOT_AN_ID = ("none", "null", "nil", "undefined", "unknown", "missing", "empty", "false",
+             "true", "n-a", "na")
 
 
-def agent_of(response) -> Optional[str]:
+def plausible(agent_id) -> bool:
+    """Whether ``agent_id`` reads as a helper's id: four to 128 of the
+    characters an id uses, at least one a digit, not a date or a time, and
+    not a word such as `none` that a result may give where no id stands."""
+    return isinstance(agent_id, str) and bool(_PLAUSIBLE.fullmatch(agent_id)) \
+        and any(c.isdigit() for c in agent_id) and agent_id.lower() not in NOT_AN_ID \
+        and not _TIME_LIKE.match(agent_id)
+
+
+def agent_of(response, _depth: int = 0) -> Optional[str]:
     """The helper's id the Agent tool's result names: a field ``agentId``
-    (or ``agent_id``) of the result, or a line of its text giving it; None
-    where it names none."""
+    (or ``agent_id``) of the result, or else the last line of its text
+    giving one; a result that is a JSON string is read as what it holds.
+    None where it names none, or names what is no id (``plausible``)."""
+    if isinstance(response, str) and _depth < 2:
+        try:
+            parsed = json.loads(response)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            return agent_of(parsed, _depth + 1)
     if isinstance(response, dict):
         for key in ("agentId", "agent_id"):
             if isinstance(response.get(key), str) and response[key].strip():
-                return response[key].strip()
+                got = response[key].strip()
+                return got if plausible(got) else None
         texts = [response.get(k) for k in ("content", "result", "text")]
     elif isinstance(response, list):
         texts = response
@@ -446,11 +504,15 @@ def agent_of(response) -> Optional[str]:
             flat.extend(x.get("text", "") if isinstance(x, dict) else str(x) for x in t)
         elif isinstance(t, dict) and isinstance(t.get("text"), str):
             flat.append(t["text"])
-    found = _AGENT_ID.search("\n".join(flat))
-    return found.group(1) if found else None
+    found = None
+    for match in _AGENT_ID.finditer("\n".join(x for x in flat if isinstance(x, str))):
+        if plausible(match.group(1)):
+            found = match.group(1)
+    return found
 
 
-def returned(brief_dir: str, session, kind, description, agent_id, at: str) -> bool:
+def returned(brief_dir: str, session, kind, description, agent_id, at: str,
+             hook: Optional[str] = None) -> bool:
     """The Agent tool's call came back: the newest launch of its kind and
     description not yet returned is marked so, with the helper's id the
     result names, which ties the launch to the helper it ran by the call
@@ -463,16 +525,18 @@ def returned(brief_dir: str, session, kind, description, agent_id, at: str) -> b
                 r["returned"] = at
                 if agent_id:
                     r["returned_agent"] = agent_id
+                _stamp(r, session, hook)
                 return
     return _edit(brief_dir, session, change)
 
 
-def stopped(brief_dir: str, session, agent_id, at: str) -> bool:
+def stopped(brief_dir: str, session, agent_id, at: str, hook: Optional[str] = None) -> bool:
     """A helper ended: its launch is marked ended, and no longer in hand."""
     def change(rows):
         for r in rows:
             if agent_id and r.get("agent_id") == agent_id and not r.get("ended"):
                 r["ended"] = at
+                _stamp(r, session, hook)
     return _edit(brief_dir, session, change)
 
 

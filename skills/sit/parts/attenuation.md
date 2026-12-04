@@ -207,8 +207,30 @@ What no tool decides. Hold these by reading.
   start the launch's row was given, or one a launch that never started took in its place, is
   taken only where it is the one that fits and no other launch of the kind stood open beside it;
   a launch that never started is closed once its job is marked failed through the board's gate.
-  That the hooks' `tool_response` is the Agent result that names the helper's id is untested in
-  a live sitting; where it is not, and a launch stands open beside the reader's, no record is
+  That the hooks' `tool_response` is the Agent result that names the helper's id is tested in a
+  live sitting only by `tools/smoke.py check`, on demand (`opening.md`): a pass shows that, for
+  the harness's version and the code its key is made of (`hooks/inhand-log.py`,
+  `hooks/briefing.py`, `hooks/hooks.json`, `tools/hypo/inhand.py` and `tools/hypo/atomic.py`,
+  read under `$CLAUDE_PLUGIN_ROOT` where it is set, else beside the tool, which may not be the
+  copy the hooks run), each return it read named a helper whose start the hooks recorded, its
+  own row's or, where starts crossed, another row's of its kind, each start once; and the result
+  stands for that key alone, and only where the harness's version was read and the check read
+  every launch of its session in its window. It does not show that every return will, nor
+  anything of a launch outside its window, nor what a helper read or handed back; a return that
+  names a word such as `none`, a date or an address is read as naming nothing. The check takes
+  only rows the hook stamped with its own file's SHA-256, the key's, and with the session of its
+  input, the caller's; it reads a refused launch as the hooks record one, a launch with no
+  return whose start, if any, another launch's return named. `$CLAUDE_CODE_SESSION_ID` and
+  `$CLAUDE_PLUGIN_ROOT` are the caller's environment, and nothing checks them: a session that
+  sets them otherwise reads another's rows or hashes another copy. That the principal has looked
+  at a failure is the speaker's record of the principal's word, `smoke.py seen`, and nothing
+  checks it; until it is recorded, a later pass stands only over a window that begins at or
+  before the failed one. The hooks keep at most 50 rows of launches that ended, the oldest
+  dropped first, so a failing row can be trimmed away, after which a check over the same window
+  reads only later rows and passes. Every record `tools/lead.py record` writes
+  names, as `tied_by`, the road that tied its launch to the helper, `agent-return` or
+  `row-start`, so that the readings themselves carry the evidence. Where the return names no
+  helper, and a launch stands open beside the reader's, no record is
   written, the question is not put, and a new `lead` job is added under a new id once the open
   launch's job is failed. One text is read once only as far as the board and the line's records
   hold its readings: a reading made by any other road leaves nothing to count. A reading whose
@@ -217,7 +239,10 @@ What no tool decides. Hold these by reading.
   was written, as `$STATE/RESTORED`, which every `persist.py restore state` writes and nothing
   removes, or the board's record of its reconcile shows; a mark removed by hand, or a restore
   neither shows (`$STATE` brought back by any road but `persist.py restore`, a served root's own
-  backup among them), leaves it uncounted. A reading is of the notebook as it
+  backup among them, where `persist.py restored state` was not run at the principal's word),
+  leaves it uncounted. A `RESTORED` that stands and does not read `<the copy's time> <the
+  restore's time>`, an empty file among them, makes `lead.py job` and `lead.py record` refuse and
+  is put to the principal; it is never read as no restore, nor as a restore after every reading. A reading is of the notebook as it
   stood when it was made, and one carried over keeps its time and its job: nothing limits how
   old a reading may be against a notebook that has grown since. A refused
   record leaves the record that stood; a record that says the question leads is final for its
@@ -367,7 +392,14 @@ What no tool decides. Hold these by reading.
   tool and its start and end by the session's id; a launch refused never starts and stays listed
   as not started, and two launches of one kind are matched to their starts oldest first. The
   entries the speaker adds itself, and that one is taken off only when its work is done, are
-  read.
+  read; so is that an act which is no job, and only such an act, is an entry. The view that
+  prints the three stores together reads the board without its lock, so it may be a write
+  behind, and it decides nothing: a store it cannot read is one line in it, and what a hook
+  prints of it is cut, the oldest rows of the board and the launches first, to what a hook may
+  print; at most 200 rows of a kind are read into it, `tools/inhand.py list` included, with a
+  line for the rest. Every word it takes from a file but the speaker's own entries is collapsed to one line
+  and cut short, and a time printed only where it is one; the entries are printed whole, their
+  line breaks collapsed, so what the speaker wrote in them is what a compaction reads.
 - **Continuity is held in part by reading.** `tools/continuity.py check` sees only what it is
   handed, as it stood when it was read, and only exact things: a list's content and times, a pull
   request's state and head, a commit count, a file's time, a recorded time. What it does not
@@ -405,6 +437,19 @@ What no tool decides. Hold these by reading.
   destination on a new home is held by reading. `persist.py` refuses a destination not owned by the account, open to the group or others
   by its mode, or granting access by an access list it can read; one it cannot read, a share's
   own rules or a remote store's, is the config's and the reader's.
+- **A restore by another road is known by the principal's word alone.** `tools/persist.py
+  restore state` writes `$STATE/RESTORED`, the list's mark and the board's; a `$STATE` brought
+  back by any other road, a served location's own backup among them, carries none of them, and
+  `tools/continuity.py check` cannot detect it: the list and the board then read as current, and
+  a job done after the copy reads as never done. `tools/persist.py restored state` writes the
+  three marks, copying nothing, and is run only at the principal's word that such a restore was
+  made, before any other write of state; `restored scratch` writes the one mark of a restore of
+  `$SCRATCH`. The check warns, and does not fail, where the coordinator's `replies/` or
+  `results/` in the open `$SCRATCH` hold a file for a job the board does not hold, written after
+  the last restore `RESTORED` records, or with none recorded: a sign, since the board drops a job
+  only by a restore or a board made anew, and none where `$SCRATCH` came back from the same copy.
+  A second hand restore after an earlier one reconciled is marked only with `--again`, at the
+  principal's word; nothing tells a second restore from a mark run twice.
 - **A served root is backed up by the principal's word.** Where a served root is set, `$STATE`
   and `$SCRATCH` are served from it and nothing copies them; that the root really is backed up,
   and how often, is the principal's word and the config's, and no tool can see it. So are the
@@ -423,4 +468,7 @@ What no tool decides. Hold these by reading.
   closed to them by its mode (an access list is read by `serve` and the check, not by the gates),
   and the write gate refuses every turn a write beneath a served root that is down; that no one
   but the speaker writes that file is held by reading. A move cut off is finished by running it
-  again; what it refuses after one is put to the principal.
+  again; what it refuses after one is put to the principal, and `tools/continuity.py check`
+  reports a move's record still standing, and each old directory it names, until it is.
+  `tools/state.py leave` is run only at the principal's word that the mount will not return; no
+  tool checks that word, and what it takes off the record is lost to the sitting.

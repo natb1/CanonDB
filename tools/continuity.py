@@ -14,7 +14,8 @@ and a standing state that is no fault `NOTE: …`. An input named and missing,
 empty or unreadable is a fault, never a pass; a named directory that is
 recorded and gone is a fault whose remedy is `persist.py restore`. Where no
 fault and nothing unchecked is printed it prints `ok`, with the checks made,
-after any notes. Exit 0 on `ok`, 1 on a fault or anything unchecked, 2 on
+after any notes and warnings. A `WARNING: …` line is a sign the check cannot
+settle, and no fault. Exit 0 on `ok`, 1 on a fault or anything unchecked, 2 on
 an argument that is wrong.
 
 - `--state` (`$STATE`) with `--session-record` (the stored `ordo/session`,
@@ -47,7 +48,19 @@ an argument that is wrong.
 - `--scratch` (`$SCRATCH`) with `--state`, whose `board.json` is the board:
   a sealed prediction with no grade job done and no answer after
   `--seal-age` hours (24 by default); a board restored from a copy and not
-  yet reconciled (`tools/board.py reconcile`).
+  yet reconciled (`tools/board.py reconcile`); and a warning where the
+  coordinator's `replies/` or `results/` in `$SCRATCH` hold a file for a job
+  the board does not hold, written after the last restore `$STATE/RESTORED`
+  records (or with none recorded): `$STATE` may have been brought back by
+  another
+  road than `persist.py restore`, which writes none of the marks a restore
+  leaves (`persist.py restored state` writes them at the principal's word).
+  A restore by another road leaves no such file where `$SCRATCH` came back
+  from the same copy, and nothing here can see it then.
+- always, where the cwd is in a project: a record of a move into the served
+  root (`tools/state.py move`) that still stands, each old directory it
+  names that still stands, or the record alone, a fault until the move is
+  run again; a record that cannot be read, a fault put to the principal.
 - `--lines` (`$SCRATCH/speaker/lines`): an open or put line whose `pr` is a
   merged pull request.
 - `--repo`, once for each repository a line of the sitting built in: a
@@ -83,11 +96,11 @@ import json
 import os
 import subprocess
 import sys
-from typing import Optional
+from typing import List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import board, brief, cli, continuity, inhand, lines, predictions, state  # noqa: E402
+from hypo import board, brief, cli, continuity, inhand, lines, persist, predictions, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -267,9 +280,91 @@ def _served(args, faults, notes, made):
     return got, bool(down)
 
 
+def _moved(faults) -> None:
+    """A move of the state into the served root whose record still stands:
+    each old directory it names that still stands, or the record alone."""
+    root = brief.project_root(os.getcwd(), os.environ)
+    if not root:
+        return
+    jpath = state.journal_path(root, os.environ)
+    try:
+        journal = state.read_journal(jpath)
+    except state.Refused as exc:
+        faults.append("move: %s; it is put to the principal" % exc)
+        return
+    if not os.path.lexists(jpath):
+        return
+    standing = [e for e in journal if os.path.lexists(e["src"])]
+    for e in standing:
+        faults.append("move: the record of a move, %s, stands, and the old %s %s, moved to "
+                      "%s, still stands: run tools/state.py move again, which removes it only "
+                      "where it is a whole copy of what was placed; what it refuses is put to "
+                      "the principal" % (jpath, "$STATE" if e["what"] == "state" else "$SCRATCH",
+                                         e["src"], e["target"]))
+    if not standing:
+        faults.append("move: the record of a move, %s, stands and names no old directory "
+                      "still standing: run tools/state.py move again, which takes it off" % jpath)
+
+
+def _lost_replies(state_dir: str, scratch: str) -> List[str]:
+    """A sign, never a proof, that `$STATE` was brought back by another road
+    than `persist.py restore` after an earlier restore: a reply or result
+    the coordinator wrote in the open `$SCRATCH` for a job the board does
+    not hold, written after the last restore `$STATE/RESTORED` records.
+    Jobs are never taken off a board but by a restore, and the coordinator
+    writes a job's reply only once it claimed it, so such a file says the
+    board lost the job; a board made anew by `state.py leave` and `set` says
+    the same. Where no restore is recorded, every such file is named. The board is
+    read again after the files are listed, and a job is named only where
+    neither read holds it, so that a job added in between is never named."""
+    try:
+        got = persist.read_restored(state_dir)
+    except persist.Refused:
+        got = None
+    since = board.parse_time(got[1]).timestamp() if got else None
+
+    def held():
+        found = board.load(os.path.join(state_dir, board.FILE))
+        if found.problems or found.meta is None:
+            return None
+        return set(found.jobs)
+    before = held()
+    if before is None:
+        return []
+    out = []
+    for part, suffix in (("replies", ""), ("results", ".json")):
+        where = os.path.join(scratch, "coordinator", part)
+        try:
+            names = sorted(os.listdir(where))
+        except OSError:
+            continue
+        for name in names:
+            jid = name[:-len(suffix)] if suffix and name.endswith(suffix) else name
+            if not board.JOB_ID.fullmatch(jid) or jid in before:
+                continue
+            path = os.path.join(where, name)
+            try:
+                written = os.lstat(path).st_mtime
+            except OSError:
+                continue
+            if since is None or written > since:
+                out.append((jid, path))
+    after = held() if out else None
+    out = [path for jid, path in out if after is not None and jid not in after]
+    if not out:
+        return []
+    return ["board: the open $SCRATCH holds what the coordinator wrote for job(s) the board "
+            "does not hold, written after the last restore $STATE records (%s): %s. $STATE may "
+            "have been brought back by another road than persist.py restore; where the "
+            "principal says it was, tools/persist.py restored state is run before any other "
+            "write of state" % (got[1] if got else "none recorded", ", ".join(out[:5]) + (" and %d more" % (len(out) - 5)
+                                                              if len(out) > 5 else ""))]
+
+
 def _check(args, now) -> int:
-    faults, notes, unchecked, made = [], [], [], []
+    faults, notes, unchecked, made, warnings = [], [], [], [], []
     served, down = _served(args, faults, notes, made)
+    _moved(faults)
 
     def beneath(*paths):
         """A path named that stands under the served root while it is down."""
@@ -364,6 +459,7 @@ def _check(args, now) -> int:
                 if os.path.isfile(path) and not os.path.islink(path):
                     files[path] = datetime.datetime.fromtimestamp(os.path.getmtime(path),
                                                                   datetime.timezone.utc)
+            warnings.extend(_lost_replies(args.state, args.scratch))
             answers_dir = os.path.join(args.scratch, "answers")
             answers = os.listdir(answers_dir) if os.path.isdir(answers_dir) else []
             faults.extend(continuity.sealed(jobs, files, answers, now, args.seal_age))
@@ -404,6 +500,8 @@ def _check(args, now) -> int:
         print("UNCHECKED: %s" % what)
     for note in notes:
         print("NOTE: %s" % note)
+    for warning in warnings:
+        print("WARNING: %s" % warning)
     if faults or unchecked:
         return 1
     print("ok: %s" % (", ".join(made) if made else "nothing was given to check"))

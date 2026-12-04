@@ -160,8 +160,11 @@ or its question, and a question or an answer holding `<<<` or `>>>`, which no te
    after it was sent, as `$STATE/RESTORED` or the board's record of its reconcile shows; one
    whose job never reached the board read nothing, and is dropped at the next `job`. While the
    board carries a restore's mark, `lead.py job` refuses and writes nothing, no jobs file and no
-   mark, until the board is reconciled; where `lead-pending.json` cannot be read, it refuses
-   and writes nothing, and the speaker puts the file to the principal. The coordinator hands the path and the
+   mark, until the board is reconciled; where `lead-pending.json` cannot be read, or
+   `$STATE/RESTORED` stands and does not read `<the copy's time> <the restore's time>`, it
+   refuses and writes nothing, and the speaker puts the file to the principal. While a failed
+   `tools/smoke.py check` stands for the current key and `tools/smoke.py status` does not say
+   the principal has seen it (`smoke.py seen`, `opening.md`), no `lead` job is drafted. The coordinator hands the path and the
    notebook's address to a `question-reader`, which holds that file and the notebook and
    nothing else and judges by meaning whether the question hands over an answer, a design or a
    position of the user's record, so that the reply would echo that record instead of being the
