@@ -2,11 +2,12 @@
 """views.py (<transcript.jsonl> | --helper ID) <out dir> [--names FILE | --doc FILE | --list-only] — the whole-tab reads in a helper's transcript, one file each.
 
 ``views.py ids <list file> <tab>...`` prints, one a line in the order
-given, the node id of the body of each tab named, by its name or its tab
-id, from a tab list this saved: the lines a ``fetch`` job's ``tabs`` file
-holds, so that the fetcher reads each tab by its node and needs no tab
-list it can see. A tab the list does not hold, or a name it gives to two
-tabs, is an error by that name, nothing is printed, and the run exits 1.
+given, the node id of the body of each tab named, by its name (under NFC
+and case folding), its tab id or its body's node id, from a tab list this
+saved: the lines a ``fetch`` job's ``tabs`` file holds, so that the
+fetcher reads each tab by its node and needs no tab list it can see. An
+entry the list does not hold, or that matches two tabs, is an error by
+that entry, nothing is printed, and the run exits 1.
 
 The transcript is a path, or, with ``--helper``, the helper's id the
 harness names in the Agent call's result: the file
@@ -44,8 +45,10 @@ it, and no tab list is written: the out dir then holds the tabs and nothing
 else, so ``page.py <out dir>/*.json`` takes every file in it. A read of a
 node by a tab's id the list holds is a read of that tab's body, named and
 judged as one (a refused read of it before the body was read whole is
-passed over, as any refused read before a whole one is); an id the list
-does not hold is judged by itself. The three are
+passed over, as any refused read before a whole one is), and a view it
+returns whose ``<doc>`` tag names another node is refused; an id that is
+also a body in the list is read as that body, and an id the list does
+not hold is judged by itself. The three are
 not given together. Prints one line: how many were saved, and their names.
 
 A node whose last piece is not complete, or whose pieces do not join, is

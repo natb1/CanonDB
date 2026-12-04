@@ -728,10 +728,27 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(done.stdout, "1 saved: wording\n")
             self.assertEqual(os.listdir(os.path.join(tmp, "out")), ["wording.json"])
 
-    def test_a_view_read_by_the_tab_s_id_is_named_for_the_tab(self):
+    def test_a_view_by_a_tab_s_id_whose_tag_names_another_node_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = self.run_doc(tmp, answered("c1", "t2", view("<doc node='n2'/>")))
-            self.assertEqual((done.returncode, done.stdout), (0, "1 saved: canon\n"))
+            done = self.run_doc(tmp, answered("c1", "t2", view("<doc node='n1'/>")))
+            self.assertEqual((done.returncode, done.stdout), (1, "0 saved\n"))
+            self.assertIn("ERROR n2: a read by the tab id t2 holds a view of 'n1'", done.stderr)
+
+    def test_an_id_that_is_a_tab_and_a_body_is_read_as_the_body(self):
+        """Where one id is a tab's id and another tab's body, a read of it
+        is of that body, never remapped to the first tab's."""
+        crossed = {"value": {"tabs": {"t1": {"name": "wording"}, "n1": {"name": "canon"}}},
+                   "files": [{"id": "t1", "content": {"id": "n1"}},
+                             {"id": "n1", "content": {"id": "n2"}}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = os.path.join(tmp, "doc.json")
+            with open(doc, "w", encoding="utf-8") as fh:
+                json.dump(crossed, fh)
+            done = run("views.py", self.transcript(tmp, answered("c1", "n1",
+                                                                 view("<doc node='n1'/>"))),
+                       os.path.join(tmp, "out"), "--doc", doc)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+            self.assertEqual(done.stdout, "1 saved: wording\n")
 
     def test_a_tab_named_by_its_id_and_not_read_whole_is_an_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -768,8 +785,8 @@ class CommandTest(unittest.TestCase):
             doc = os.path.join(tmp, "doc.json")
             with open(doc, "w", encoding="utf-8") as fh:
                 json.dump(self.TAB_LIST, fh)
-            done = run("views.py", "ids", doc, "canon", "t1")
-            self.assertEqual((done.returncode, done.stdout), (0, "n2\nn1\n"))
+            done = run("views.py", "ids", doc, "canon", "t1", "n2", "WORDING")
+            self.assertEqual((done.returncode, done.stdout), (0, "n2\nn1\nn2\nn1\n"))
 
     def test_ids_refuses_a_tab_the_list_does_not_hold(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -781,7 +798,7 @@ class CommandTest(unittest.TestCase):
             self.assertIn("ERROR elsewhere: the tab list holds no tab", done.stderr)
 
     def test_ids_refuses_a_name_given_to_two_tabs(self):
-        twice = {"value": {"tabs": {"t1": {"name": "same"}, "t2": {"name": "same"}}},
+        twice = {"value": {"tabs": {"t1": {"name": "same"}, "t2": {"name": "Same"}}},
                  "files": [{"id": "t1", "content": {"id": "n1"}},
                            {"id": "t2", "content": {"id": "n2"}}]}
         with tempfile.TemporaryDirectory() as tmp:
@@ -790,7 +807,19 @@ class CommandTest(unittest.TestCase):
                 json.dump(twice, fh)
             done = run("views.py", "ids", doc, "same")
             self.assertEqual(done.returncode, 1)
-            self.assertIn("ERROR same: the tab list gives this name to 2 tabs", done.stderr)
+            self.assertIn("ERROR same: the tab list matches it to 2 tabs", done.stderr)
+
+    def test_ids_refuses_an_entry_whose_name_and_id_name_two_tabs(self):
+        crossed = {"value": {"tabs": {"t1": {"name": "t2"}, "t2": {"name": "canon"}}},
+                   "files": [{"id": "t1", "content": {"id": "n1"}},
+                             {"id": "t2", "content": {"id": "n2"}}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = os.path.join(tmp, "doc.json")
+            with open(doc, "w", encoding="utf-8") as fh:
+                json.dump(crossed, fh)
+            done = run("views.py", "ids", doc, "t2")
+            self.assertEqual((done.returncode, done.stdout), (1, ""))
+            self.assertIn("ERROR t2: the tab list matches it to 2 tabs: n1, n2", done.stderr)
 
     def test_list_only_and_doc_together_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -563,6 +563,7 @@ def lift(lines: Iterable[str], side_root: Optional[str] = None,
     by its body, and a read of it refused before the body was read whole
     is passed over as any refused read before a whole one is."""
     same = same or {}
+    bodies = set(same.values())
     saved: Dict[Key, dict] = {}
     errors: Dict[Key, str] = {}
     chains: Dict[Key, List[Tuple[Optional[str], dict]]] = {}
@@ -573,12 +574,19 @@ def lift(lines: Iterable[str], side_root: Optional[str] = None,
         if read.object not in ("project", "node") or (
                 read.object == "node" and read.kind != "view"):
             continue
-        if read.object == "node" and read.id in same:
+        by_tab = None
+        if read.object == "node" and read.id in same and read.id not in bodies:
+            # an id that is a body in the list is read as that body, never remapped
+            by_tab = read.id
             read = read._replace(id=same[read.id])
         key = (read.object, read.id)
         attempted.add(key)
         if found is not None and filed:
             error = from_file(read, found)
+        elif found is not None and by_tab is not None and "xml" in data_of(found) \
+                and tag_of(found).get("node") != read.id:
+            error = ("a read by the tab id %s holds a view of %r, not of the tab's body"
+                     % (by_tab, tag_of(found).get("node")))
         if found is not None and not error and read.object == "project" \
                 and list_incomplete(found):
             error = "the tab list says it is not complete"
@@ -685,22 +693,25 @@ def doc_bodies(saved: dict) -> Dict[str, str]:
 
 def body_ids(saved: dict, wanted: Iterable[str]) -> Tuple[List[str], List[str]]:
     """The node that is the body of each tab named in ``wanted``, by its
-    name as ``doc_names`` gives it or by its tab id, in the order given;
-    and an error for each name the list does not hold, or holds twice."""
-    by_name: Dict[str, List[str]] = {}
-    for body, name in doc_names(saved).items():
-        by_name.setdefault(name, []).append(body)
-    bodies = doc_bodies(saved)
+    name as ``doc_names`` gives it (compared as ``same_name`` compares
+    names), by its tab id, or by the body's own node id, in the order
+    given; and an error for each entry the list does not hold, or that
+    matches more than one tab, by any of the three."""
+    tabs = doc_bodies(saved)
+    named = doc_names(saved)
     found: List[str] = []
     errors: List[str] = []
     for want in wanted:
-        if want in bodies:
-            found.append(bodies[want])
-        elif len(by_name.get(want, [])) == 1:
-            found.append(by_name[want][0])
-        elif by_name.get(want):
-            errors.append("%s: the tab list gives this name to %d tabs"
-                          % (want, len(by_name[want])))
+        match = {body for body, name in named.items() if same_name(name) == same_name(want)}
+        if want in tabs:
+            match.add(tabs[want])
+        if want in named:
+            match.add(want)
+        if len(match) == 1:
+            found.append(match.pop())
+        elif match:
+            errors.append("%s: the tab list matches it to %d tabs: %s"
+                          % (want, len(match), ", ".join(sorted(match))))
         else:
             errors.append("%s: the tab list holds no tab of this name or id" % want)
     return found, errors
