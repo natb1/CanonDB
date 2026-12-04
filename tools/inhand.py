@@ -37,8 +37,9 @@ which is lost and restored (`tools/persist.py restore state`), never made
 again empty. Each writing mode also records the list's path in the brief's
 directory (`brief.py where`) under the session's id; where there is no
 project to brief, or no session's id, it says so and the list is kept all
-the same. `list` prints the combined view (`hypo/combined.py`), whole and
-writing nothing: the entries with their ages and sessions, the timed jobs
+the same. `list` prints the combined view (`hypo/combined.py`) with no limit of
+length, at most 200 rows of a kind with a line for the rest, writing
+nothing: the entries with their ages and sessions, the timed jobs
 and who holds them; the board's jobs not done in DIR's `board.json`, read
 without its lock, its standing lease (never the token) and its restore
 mark, and the list's; and the helpers the hooks recorded as started and not

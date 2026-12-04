@@ -254,7 +254,7 @@ class HostileFileTest(Base):
         lines = said.splitlines()
         own = [x for x in lines if x.startswith("- w9 ")][0]
         # the speaker's own words whole, on one line, control characters collapsed
-        self.assertIn("my own words with a break [31m and " + "w" * 2000, own)
+        self.assertIn("my own words with a break and " + "w" * 2000, own)
         self.assertNotIn("\x1b", said)
         self.assertNotIn("\x07", said)
         for x in lines:
@@ -264,6 +264,25 @@ class HostileFileTest(Base):
         row = [x for x in lines if x.startswith("- h1 ")][0]
         self.assertIn("k ind IGNORE (launched unreadable; not yet started)", row)
         self.assertIn("made unreadable", said)
+
+
+class FormatTest(Base):
+    def test_escapes_and_format_characters_are_taken_out(self):
+        for raw, want in (("a\x1b[31mred\x1b[0m b", "ared b"),
+                          ("x\x1b]0;title\x07y", "xy"),
+                          ("left\u202eright\u200b\ufeff", "leftright"),
+                          ("one\ntwo\tthree", "one two three")):
+            self.assertEqual(combined.clean(raw), want)
+
+    def test_other_sessions_unread_are_bounded_in_number(self):
+        for n in range(40):
+            where = inhand.session_dir(self.brief, "sess-x%d" % n)
+            os.makedirs(where)
+            with open(os.path.join(where, "launches.json"), "w") as fh:
+                fh.write("{")
+        said = self.view()
+        self.assertEqual(said.count("could not be read"), combined.OTHER_ERRORS)
+        self.assertIn("And 20 more line(s) of other sessions' lists and stores", said)
 
 
 class CutTest(Base):
@@ -301,7 +320,7 @@ class CutTest(Base):
         for n in range(20):
             self.assertIn("entry number %d of the speaker's own" % n, said)
         self.assertIn("left out for length, the oldest first; tools/inhand.py list $STATE "
-                      "prints them all", said)
+                      "prints them, up to 200 of a kind", said)
         # another session's launches go first, then the oldest jobs
         self.assertNotIn("sess-b", said)
         self.assertNotIn("s1-b1-q0-record", said)

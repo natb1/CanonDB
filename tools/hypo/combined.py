@@ -54,6 +54,7 @@ import json
 import os
 import re
 import stat
+import unicodedata
 from typing import List, Optional, Tuple
 
 from . import board, inhand, regular
@@ -76,12 +77,28 @@ FIELD, LINE = 300, 1000
 #: the most rows of one kind the view reads in
 PER_TIER = 200
 _COLLAPSE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+#: a whole ANSI escape sequence: CSI, OSC (ended by BEL or ST) and the
+#: two-character escapes
+_ANSI = re.compile(r"(\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(\x1b\]|\x9d)[^\x07\x1b\x9c]*"
+                   r"(\x07|\x1b\\|\x9c)?|\x1b[@-Z\\-_]")
+#: the most lines the view gives other sessions' lists and stores that could not
+#: be read or stand apart
+OTHER_ERRORS = 20
+
+
+def _visible(text: str) -> str:
+    """``text`` with every ANSI escape sequence and every character of
+    Unicode category Cf (bidirectional marks, zero-width characters, the
+    byte-order mark) taken out."""
+    text = _ANSI.sub("", text)
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
 
 def clean(value, cap: Optional[int] = FIELD) -> str:
-    """``value`` as one line: whitespace and control characters collapsed to
-    one space, and, with ``cap``, cut to that many characters."""
-    text = _COLLAPSE.sub(" ", value if isinstance(value, str) else str(value)).strip()
+    """``value`` as one line: escape sequences and format characters taken
+    out, whitespace and control characters collapsed to one space, and, with
+    ``cap``, cut to that many characters."""
+    text = _COLLAPSE.sub(" ", _visible(value if isinstance(value, str) else str(value))).strip()
     if cap is not None and len(text) > cap:
         text = text[:cap - 1] + "…"
     return text
@@ -308,6 +325,7 @@ def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
     project's, and the helpers each recorded as started and not ended."""
     out: List[Line] = []
     rows: List[Line] = []
+    errors: List[Line] = []
     for other in [session] + inhand.other_sessions(brief_dir, session):
         try:
             path = inhand.pointer(brief_dir, other)
@@ -315,18 +333,18 @@ def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
             if kept and os.path.isfile(kept) and not (
                     home and os.path.realpath(kept)
                     == os.path.realpath(inhand.path_of(home))):
-                out.append(Line("A list session %s kept apart from the project's stands at %s."
-                                % (clean(other), clean(kept))))
+                errors.append(Line("A list session %s kept apart from the project's stands "
+                                   "at %s." % (clean(other), clean(kept))))
         except Exception as exc:  # noqa: BLE001
-            out.append(Line("Where session %s kept its list could not be read: %s."
-                            % (clean(other), _why(exc))))
+            errors.append(Line("Where session %s kept its list could not be read: %s."
+                               % (clean(other), _why(exc))))
         if other == session:
             continue
         try:
             left = [e for e in read_launches(brief_dir, other) if not e.get("ended")]
         except Exception as exc:  # noqa: BLE001
-            out.append(Line("The hooks' record of session %s's helpers could not be read: %s."
-                            % (clean(other), _why(exc))))
+            errors.append(Line("The hooks' record of session %s's helpers could not be read: "
+                               "%s." % (clean(other), _why(exc))))
             continue
         if left:
             times = [e.get("at") for e in left if board.is_time(e.get("at"))]
@@ -336,7 +354,12 @@ def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
                                                         for e in left[:20]),
                                 " and %d more" % (len(left) - 20) if len(left) > 20 else ""),
                              OTHERS, max(times) if times else ""))
-    return out + _bounded(rows, "session(s)' launches")
+    if len(errors) > OTHER_ERRORS:
+        errors = errors[:OTHER_ERRORS] + [Line("And %d more line(s) of other sessions' lists "
+                                               "and stores, some not read; tools/inhand.py "
+                                               "list prints them." % (len(errors)
+                                                                      - OTHER_ERRORS))]
+    return out + errors + _bounded(rows, "session(s)' launches")
 
 
 def cut(lines: List[Line], limit: Optional[int], whole: str) -> str:
@@ -351,7 +374,7 @@ def cut(lines: List[Line], limit: Optional[int], whole: str) -> str:
     order = sorted((i for i, x in enumerate(lines) if x[1] is not None),
                    key=lambda i: (lines[i][1], lines[i][2], i))
     note = lambda n: "(%d row(s) of the board and the launches left out for length, the " \
-                     "oldest first; %s prints them all)" % (n, whole)
+                     "oldest first; %s prints them, up to %d of a kind)" % (n, whole, PER_TIER)
     gone = set()
     for i in order:
         if size + len(note(len(gone))) + 1 <= limit:

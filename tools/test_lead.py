@@ -712,7 +712,10 @@ class RestoredFileTest(CommandTest):
         for name in ("RESTORED", inhand.UNRECONCILED, "LAST-BACKUP"):
             self.assertFalse(os.path.exists(os.path.join(d, name)))
         # a run again, later, completes the rest with the standing mark's times
-        written = persist.mark_restored_elsewhere(d, None, "2021-01-01T00:00:00Z")
+        with self.assertRaisesRegex(persist.Refused, "disagrees with the board's restore mark"):
+            persist.mark_restored_elsewhere(d, "2019-01-01T00:00:00Z", "2021-01-01T00:00:00Z")
+        written, at, copy = persist.mark_restored_elsewhere(d, None, "2021-01-01T00:00:00Z")
+        self.assertEqual((at, copy), ("2020-06-01T00:00:00Z", "2020-01-01T00:00:00Z"))
         self.assertEqual(sorted(os.path.basename(w) for w in written),
                          ["LAST-BACKUP", "RESTORED", inhand.UNRECONCILED])
         with open(os.path.join(d, "RESTORED")) as fh:
@@ -720,8 +723,44 @@ class RestoredFileTest(CommandTest):
         with open(os.path.join(d, "LAST-BACKUP")) as fh:
             self.assertEqual(fh.read().strip(), "2020-01-01T00:00:00Z")
         self.assertEqual(inhand.unreconciled(d)["restored_at"], "2020-06-01T00:00:00Z")
-        with self.assertRaisesRegex(persist.Refused, "all three marks"):
+        with self.assertRaisesRegex(persist.Refused, "the run finished"):
             persist.mark_restored_elsewhere(d, None, "2021-01-01T00:00:00Z")
+
+    def test_no_mark_between_the_two_reconciles(self):
+        from hypo import persist
+        # (d) marked, the list reconciled by hand, an entry added: refused, as finished
+        done = self.persist("restored", "state")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        os.remove(os.path.join(self.store.dir, inhand.UNRECONCILED))
+        data = inhand.load(self.store.dir)
+        inhand.add(data, "an act begun after the restore", "2030-01-01T00:00:00Z")
+        inhand.save(self.store.dir, data)
+        done = self.persist("restored", "state")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("the run finished", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.store.dir, inhand.UNRECONCILED)))
+        # (c) the board reconciled: RESTORED stands, no mark; a new restore only with --again
+        got = self.board_tool("reconcile", "--by", "s2")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        done = self.persist("restored", "state")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--again", done.stderr)
+        self.assertIsNone(board.restored(self.store.dir))
+        done = self.persist("restored", "state", "--again")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNotNone(board.restored(self.store.dir))
+        # the list's mark without the board's: refused
+        got = self.board_tool("reconcile", "--by", "s2")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        with self.assertRaisesRegex(persist.Refused, "without the board's"):
+            persist.mark_restored_elsewhere(self.store.dir, None, "2099-01-01T00:00:00Z", True)
+
+    def test_a_completing_run_prints_the_times_it_wrote(self):
+        board.mark_restored(self.store.dir, "2020-01-01T00:00:00Z", "2020-06-01T00:00:00Z")
+        done = self.persist("restored", "state")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("marked restored at 2020-06-01T00:00:00Z from a copy of "
+                      "2020-01-01T00:00:00Z", done.stdout)
 
     def test_restored_scratch_writes_the_mark_a_restore_of_it_leaves(self):
         scratch = os.path.join(self.tmp, "scratch-s1")

@@ -785,9 +785,9 @@ class ContinuityTest(Base):
         reply = self.write(os.path.join(scratch, "coordinator", "replies", "s1-b2-3-fetch"),
                            "status: ok\n")
         self.write(os.path.join(scratch, "coordinator", "replies", "notes"), "x\n")
-        # no restore recorded: nothing is said
+        # no restore recorded: said, none recorded
         done = self.run_check("--state", home, "--scratch", scratch)
-        self.assertNotIn("WARNING:", done.stdout)
+        self.assertIn("(none recorded)", done.stdout)
         self.write(os.path.join(home, "RESTORED"), "- 2000-01-01T00:00:00Z\n")
         done = self.run_check("--state", home, "--scratch", scratch)
         warned = [l for l in done.stdout.splitlines() if l.startswith("WARNING:")]

@@ -51,8 +51,8 @@ an argument that is wrong.
   yet reconciled (`tools/board.py reconcile`); and a warning where the
   coordinator's `replies/` or `results/` in `$SCRATCH` hold a file for a job
   the board does not hold, written after the last restore `$STATE/RESTORED`
-  records (none where no restore is recorded): `$STATE` may have been
-  brought back by another
+  records (or with none recorded): `$STATE` may have been brought back by
+  another
   road than `persist.py restore`, which writes none of the marks a restore
   leaves (`persist.py restored state` writes them at the principal's word).
   A restore by another road leaves no such file where `$SCRATCH` came back
@@ -314,16 +314,14 @@ def _lost_replies(state_dir: str, scratch: str) -> List[str]:
     Jobs are never taken off a board but by a restore, and the coordinator
     writes a job's reply only once it claimed it, so such a file says the
     board lost the job; a board made anew by `state.py leave` and `set` says
-    the same. Where no restore is recorded, nothing is said. The board is
+    the same. Where no restore is recorded, every such file is named. The board is
     read again after the files are listed, and a job is named only where
     neither read holds it, so that a job added in between is never named."""
     try:
         got = persist.read_restored(state_dir)
     except persist.Refused:
         got = None
-    if got is None:
-        return []
-    since = board.parse_time(got[1]).timestamp()
+    since = board.parse_time(got[1]).timestamp() if got else None
 
     def held():
         found = board.load(os.path.join(state_dir, board.FILE))
@@ -349,7 +347,7 @@ def _lost_replies(state_dir: str, scratch: str) -> List[str]:
                 written = os.lstat(path).st_mtime
             except OSError:
                 continue
-            if written > since:
+            if since is None or written > since:
                 out.append((jid, path))
     after = held() if out else None
     out = [path for jid, path in out if after is not None and jid not in after]
@@ -359,7 +357,7 @@ def _lost_replies(state_dir: str, scratch: str) -> List[str]:
             "does not hold, written after the last restore $STATE records (%s): %s. $STATE may "
             "have been brought back by another road than persist.py restore; where the "
             "principal says it was, tools/persist.py restored state is run before any other "
-            "write of state" % (got[1], ", ".join(out[:5]) + (" and %d more" % (len(out) - 5)
+            "write of state" % (got[1] if got else "none recorded", ", ".join(out[:5]) + (" and %d more" % (len(out) - 5)
                                                               if len(out) > 5 else ""))]
 
 

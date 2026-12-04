@@ -217,9 +217,15 @@ What no tool decides. Hold these by reading.
   stands for that key alone, and only where the harness's version was read and the check read
   every launch of its session in its window. It does not show that every return will, nor
   anything of a launch outside its window, nor what a helper read or handed back; a return that
-  names a word such as `none`, a date or an address is read as naming nothing. That the principal
-  has looked at a failure is the speaker's record of the principal's word, `smoke.py seen`, and
-  nothing checks it. Every record `tools/lead.py record` writes
+  names a word such as `none`, a date or an address is read as naming nothing. The check takes
+  only rows the hook stamped with its own file's SHA-256, the key's, and with the session of its
+  input, the caller's; it reads a refused launch as the hooks record one, a launch with no
+  return whose start, if any, another launch's return named. `$CLAUDE_CODE_SESSION_ID` and
+  `$CLAUDE_PLUGIN_ROOT` are the caller's environment, and nothing checks them: a session that
+  sets them otherwise reads another's rows or hashes another copy. That the principal has looked
+  at a failure is the speaker's record of the principal's word, `smoke.py seen`, and nothing
+  checks it; until it is recorded, a later pass stands only over a window that begins at or
+  before the failed one. Every record `tools/lead.py record` writes
   names, as `tied_by`, the road that tied its launch to the helper, `agent-return` or
   `row-start`, so that the readings themselves carry the evidence. Where the return names no
   helper, and a launch stands open beside the reader's, no record is
@@ -388,7 +394,8 @@ What no tool decides. Hold these by reading.
   prints the three stores together reads the board without its lock, so it may be a write
   behind, and it decides nothing: a store it cannot read is one line in it, and what a hook
   prints of it is cut, the oldest rows of the board and the launches first, to what a hook may
-  print. Every word it takes from a file but the speaker's own entries is collapsed to one line
+  print; at most 200 rows of a kind are read into it, `tools/inhand.py list` included, with a
+  line for the rest. Every word it takes from a file but the speaker's own entries is collapsed to one line
   and cut short, and a time printed only where it is one; the entries are printed whole, their
   line breaks collapsed, so what the speaker wrote in them is what a compaction reads.
 - **Continuity is held in part by reading.** `tools/continuity.py check` sees only what it is
@@ -437,9 +444,10 @@ What no tool decides. Hold these by reading.
   made, before any other write of state; `restored scratch` writes the one mark of a restore of
   `$SCRATCH`. The check warns, and does not fail, where the coordinator's `replies/` or
   `results/` in the open `$SCRATCH` hold a file for a job the board does not hold, written after
-  the last restore `RESTORED` records: a sign, since the board drops a job only by a restore or a
-  board made anew, and none where `$SCRATCH` came back from the same copy, nor where no restore
-  was ever recorded.
+  the last restore `RESTORED` records, or with none recorded: a sign, since the board drops a job
+  only by a restore or a board made anew, and none where `$SCRATCH` came back from the same copy.
+  A second hand restore after an earlier one reconciled is marked only with `--again`, at the
+  principal's word; nothing tells a second restore from a mark run twice.
 - **A served root is backed up by the principal's word.** Where a served root is set, `$STATE`
   and `$SCRATCH` are served from it and nothing copies them; that the root really is backed up,
   and how often, is the principal's word and the config's, and no tool can see it. So are the

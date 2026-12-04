@@ -40,7 +40,14 @@ where the harness's version could not be read (no `claude`, a failure or a
 time out): the check still runs and prints its verdict, and `status` says
 the version could not be read. A pass that left out a launch of the
 session in its window, by `--until` or by naming jobs, is kept as partial
-and does not stand. `$STATE` is found as `tools/board.py` finds it; where
+and does not stand. Only rows the hook stamped with the SHA-256 of the
+`hooks/inhand-log.py` the key names, and with the caller's session, are
+taken; a launch of the session before the window, of a kind read, standing
+unstarted and not back, fails the check. Where a failed check stands for
+the key, not marked seen, a later pass stands only where its window begins
+at or before the failed one's. `$CLAUDE_CODE_SESSION_ID` and
+`$CLAUDE_PLUGIN_ROOT` are the caller's environment, and nothing checks
+them. `$STATE` is found as `tools/board.py` finds it; where
 it cannot be, the tool prints `REFUSED:` and exits 1, keeping nothing.
 Times are ISO 8601 UTC, ending in Z. What a pass shows, and what it does
 not, is in `hypo/smoke.py`.
@@ -134,10 +141,12 @@ def main(argv=None) -> int:
                     "them: a check over two of one kind is still owed"))
                 return 0
             if got and got.get("result") == "ok":
+                why = ("it is partial, it left out %d launch(es) of its window; run check "
+                       "--since over the whole window" % (got.get("left_out") or 0)
+                       if got.get("partial") else "it began after an unseen failure, or was "
+                       "made with the harness's version unread")
                 print("smoke: no passing record stands for the current key (%s): the pass "
-                      "kept (%s) is partial, it left out %d launch(es) of its window; run "
-                      "check --since over the whole window" % (said_key, _said(got),
-                                                               got.get("left_out") or 0))
+                      "kept (%s) does not stand: %s" % (said_key, _said(got), why))
                 return 1
             if got:
                 seen = got.get("seen") if isinstance(got.get("seen"), dict) else None
@@ -161,23 +170,34 @@ def main(argv=None) -> int:
             raise smoke.Refused("check takes --since (and --until) or --job, one of the two")
         if args.until and not args.since:
             raise smoke.Refused("--until goes with --since")
-        rows, failed, left_out = smoke.chosen(_rows(mine), args.since, args.until,
-                                              tuple(args.job))
-        ok, lines, pair = smoke.check(rows, failed)
+        every = _rows(mine)
+        rows, failed, left_out = smoke.chosen(every, args.since, args.until, tuple(args.job))
+        failed += smoke.stale(rows, every)
+        rows, other = smoke.stamped(rows, made["hooks/inhand-log.py"], mine)
+        ok, lines, pair = smoke.check(rows, failed + other)
+        begin = args.since or min((r["at"] for r in rows), default=None)
         print("key: %s" % said_key)
         for line in lines:
             print(line)
+        standing = bool(ok and known and not left_out)
         if not known:
             print("the harness's version could not be read: the result is kept as not standing")
         if ok and left_out:
             print("partial: %d launch(es) of the session in the window were left out; the "
                   "pass is kept as not standing" % left_out)
+        before = smoke.standing(home, digest)
+        if ok and before and before.get("result") == "failed" and not before.get("seen") \
+                and before.get("from") and (not begin or begin > before["from"]):
+            standing = False
+            print("a failed check from %s stands for this key, not yet seen: a pass stands "
+                  "only over a window that begins at or before it, or once the failure is "
+                  "marked seen (smoke.py seen); kept as not standing" % before["from"])
         smoke.keep(home, digest, {
-            "result": "ok" if ok else "failed", "standing": bool(ok and known and not left_out),
+            "result": "ok" if ok else "failed", "standing": standing,
             "harness_known": known, "partial": bool(left_out), "left_out": left_out,
             "since": args.since, "until": args.until, "jobs": list(args.job), "session": mine,
-            "at": inhand.now(), "launches": len(rows), "two_of_one_kind": pair, "key": made,
-            "root": root})
+            "from": begin, "at": inhand.now(), "launches": len(rows), "two_of_one_kind": pair,
+            "key": made, "root": root})
         print("smoke: %s" % ("ok" if ok else "failed"))
         return 0 if ok else 1
     except (smoke.Refused, OSError) as exc:

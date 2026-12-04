@@ -472,17 +472,25 @@ def restore(config: dict, project: str, name: str, target: str, now: str
     return counts, at
 
 
-def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str) -> List[str]:
+def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,
+                            again: bool = False) -> Tuple[List[str], str, Optional[str]]:
     """Leave in ``directory``, a `$STATE` brought back by another road than
     ``restore`` (a served location's own backup among them), the marks a
     restore of `$STATE` leaves, ``now`` the restore's time, copying nothing:
     the board's mark first, then the list's mark not yet reconciled, then
     RESTORED, and, with ``copy_at``, LAST-BACKUP the copy's time, as a
     restore stamps it; so that one cut off midway leaves the board's bar
-    standing. Where a run was cut off, the board's mark standing, a run
-    again completes what is missing with that mark's times. Refused where
-    all three stand for one restore, and where a time given is not an ISO
-    8601 UTC time ending in Z. Returns the paths written."""
+    standing. Returns the paths written and the restore's and the copy's
+    times written.
+
+    Only a run cut off is completed: the board's mark alone, or with the
+    list's, and RESTORED absent or older than it; the marks missing are
+    written with the board's mark's times, and a ``copy_at`` that disagrees
+    with it is refused. Refused where the list's mark stands without the
+    board's (the board reconciled, the list not), where the board's mark
+    stands with RESTORED at its time (a run finished), and where RESTORED
+    stands with no mark at all, an earlier restore reconciled, unless
+    ``again``, the principal's word that this is a second restore."""
     if not board.is_time(now):
         raise Refused("the restore's time %r is not an ISO 8601 UTC time ending in Z" % (now,))
     if copy_at is not None and not board.is_time(copy_at):
@@ -491,40 +499,51 @@ def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str) ->
         raise Refused("the copy's time %s is later than the restore's, %s" % (copy_at, now))
     if not os.path.isdir(directory) or os.path.islink(directory):
         raise Refused("%s is not a directory" % directory)
-    standing = board.restored(directory)
-    if standing is not None:
-        # a run cut off, or a restore not yet reconciled: its times stand
-        if not board.is_time(standing.get("restored_at")):
+    mark = board.restored(directory)
+    listed = os.path.lexists(os.path.join(directory, inhand.UNRECONCILED))
+    try:
+        words = read_restored(directory)
+    except Refused:
+        words = None
+        if os.path.lexists(os.path.join(directory, RESTORED)):
+            raise
+    if mark is None and listed:
+        raise Refused("the list's restore mark stands in %s without the board's: the board was "
+                      "reconciled and the list not; reconcile the list (tools/inhand.py "
+                      "reconcile), and mark a new restore only at the principal's word"
+                      % directory)
+    if mark is not None:
+        if not board.is_time(mark.get("restored_at")):
             raise Refused("the board's restore mark in %s cannot be read: it is put to the "
                           "principal" % directory)
-        now, copy_at = standing["restored_at"], standing.get("copy_at")
-        if copy_at is not None and not board.is_time(copy_at):
-            copy_at = None
-    try:
-        restored_words = read_restored(directory)
-    except Refused:
-        restored_words = None
-    path = os.path.join(directory, RESTORED)
-    whole = standing is not None \
-        and os.path.lexists(os.path.join(directory, inhand.UNRECONCILED)) \
-        and restored_words is not None and restored_words[1] == now
-    if whole:
-        raise Refused("all three marks of a restore at %s stand in %s: reconcile first "
-                      "(tools/inhand.py reconcile, tools/board.py reconcile)" % (now, directory))
+        at = mark["restored_at"]
+        given = mark.get("copy_at") if board.is_time(mark.get("copy_at")) else None
+        if copy_at is not None and copy_at != given:
+            raise Refused("--copy-at %s disagrees with the board's restore mark, a copy of %s: "
+                          "a run cut off is completed with the mark's times" % (copy_at, given))
+        if words is not None and board.parse_time(words[1]) >= board.parse_time(at):
+            raise Refused("the marks of a restore at %s stand in %s and RESTORED records it: "
+                          "the run finished; reconcile first (tools/inhand.py reconcile, "
+                          "tools/board.py reconcile)" % (at, directory))
+        now, copy_at = at, given
+    elif words is not None and not again:
+        raise Refused("RESTORED in %s records a restore at %s, reconciled since: a second "
+                      "restore is marked only at the principal's word that it was one "
+                      "(--again)" % (directory, words[1]))
     written = []
-    if standing is None:
+    if mark is None:
         board.mark_restored(directory, copy_at, now)
         written.append(os.path.join(directory, board.RESTORED))
-    if not os.path.lexists(os.path.join(directory, inhand.UNRECONCILED)):
+    if not listed:
         inhand.mark_unreconciled(directory, copy_at, now)
         written.append(os.path.join(directory, inhand.UNRECONCILED))
-    if restored_words is None or restored_words[1] != now:
-        stamp(path, "%s %s" % (copy_at or "-", now))
-        written.append(path)
+    path = os.path.join(directory, RESTORED)
+    stamp(path, "%s %s" % (copy_at or "-", now))
+    written.append(path)
     if copy_at:
         stamp(os.path.join(directory, LAST_BACKUP), copy_at)
         written.append(os.path.join(directory, LAST_BACKUP))
-    return written
+    return written, now, copy_at
 
 
 def mark_scratch_restored(directory: str, copy_at: Optional[str], now: str) -> str:

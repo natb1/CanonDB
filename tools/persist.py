@@ -4,7 +4,7 @@
     persist.py backup [--config FILE] [--state DIR] [--now T]
     persist.py restore config --destination DIR
     persist.py restore state|scratch [--config FILE] [--now T]
-    persist.py restored state|scratch [--copy-at T]
+    persist.py restored state|scratch [--copy-at T] [--again]
 
 The config, `<config home>/principal/persist.json` unless `--config` names
 another, is `{"destination": …, "sources": […], "require_mount": …}`
@@ -65,9 +65,14 @@ with `--copy-at`, `LAST-BACKUP` the copy's time, as a restore stamps it.
 `tools/inhand.py reconcile`, `tools/board.py reconcile` and `tools/lead.py`
 then read it as after `restore state`. `--copy-at` is the time of the
 copy, where the principal knows it, an ISO 8601 UTC time ending in Z no
-later than the clock. Where a run was cut off, a run again completes the
-marks missing with the times of the board's mark that stands; it is
-refused where all three stand for one restore: reconcile first.
+later than the clock. Only a run cut off is completed by a run again (the
+board's mark alone, or with the list's, and `RESTORED` absent or older),
+with the standing mark's times, which it prints; a `--copy-at` that
+disagrees with them is refused. Refused where the list's mark stands
+without the board's (reconcile the list), where the board's mark stands
+with `RESTORED` at its time (the run finished), and where `RESTORED` stands
+with no mark, an earlier restore reconciled, unless `--again` says, at the
+principal's word, that this is a second restore.
 `restored scratch [--copy-at T]` writes into the open sitting's `$SCRATCH`
 the one mark `restore scratch` leaves, `RESTORED`, copying nothing, so
 that `tools/continuity.py check` notes the restore.
@@ -113,6 +118,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("restored")
     p.add_argument("what", choices=("state", "scratch"))
     p.add_argument("--copy-at")
+    p.add_argument("--again", action="store_true")
     args = ap.parse_args(argv)
     try:
         if getattr(args, "now", None) is not None and not board.is_time(args.now):
@@ -134,10 +140,12 @@ def main(argv=None) -> int:
             return 0
         if args.mode == "restored":
             home = state.where(root, os.environ)
-            for path in persist.mark_restored_elsewhere(home, args.copy_at, at):
+            paths, at_written, copy_written = persist.mark_restored_elsewhere(
+                home, args.copy_at, at, args.again)
+            for path in paths:
                 print("written: %s" % path)
             print("marked restored at %s from a copy of %s, nothing copied" % (
-                at, args.copy_at or "an unknown time"))
+                at_written, copy_written or "an unknown time"))
             print("not yet reconciled: tools/inhand.py reconcile %s <the stored ordo/session>, "
                   "before the list is exported" % home)
             print("board not yet reconciled: tools/board.py reconcile --by <the sitting's id> "

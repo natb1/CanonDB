@@ -395,17 +395,34 @@ def trim(rows: list) -> list:
     return rows[-KEPT:]
 
 
-def launched(brief_dir: str, session, kind, description, at: str) -> bool:
+def _stamp(row: dict, session, hook: Optional[str]) -> None:
+    """Stamp a row with the session whose hook input wrote it and the
+    SHA-256 of the hook's own file; a row written by two hooks' code reads
+    `mixed`. Additive: nothing that reads a row before reads these."""
+    if isinstance(session, str) and session and "session" not in row:
+        row["session"] = session
+    if hook:
+        if "hook" not in row:
+            row["hook"] = hook
+        elif row["hook"] != hook:
+            row["hook"] = "mixed"
+
+
+def launched(brief_dir: str, session, kind, description, at: str,
+             hook: Optional[str] = None) -> bool:
     """A launch of the Agent tool, recorded before it runs."""
     def change(rows):
         n = 1 + max((int(r["id"][1:]) for r in rows
                      if isinstance(r.get("id"), str) and r["id"][1:].isdigit()), default=0)
-        rows.append({"id": "h%d" % n, "kind": _kind(kind),
-                     "description": " ".join(str(description or "").split())[:200], "at": at})
+        row = {"id": "h%d" % n, "kind": _kind(kind),
+               "description": " ".join(str(description or "").split())[:200], "at": at}
+        _stamp(row, session, hook)
+        rows.append(row)
     return _edit(brief_dir, session, change)
 
 
-def started(brief_dir: str, session, kind, agent_id, at: str) -> bool:
+def started(brief_dir: str, session, kind, agent_id, at: str,
+            hook: Optional[str] = None) -> bool:
     """A helper started. A start for an id already recorded, a resume or a
     teammate's next message, updates that row and takes no other; else the
     oldest launch of its kind not yet started is given the id, and a start
@@ -420,11 +437,14 @@ def started(brief_dir: str, session, kind, agent_id, at: str) -> bool:
         for r in rows:
             if r.get("kind") == _kind(kind) and not r.get("agent_id") and not r.get("ended"):
                 r["agent_id"], r["started"] = agent_id, at
+                _stamp(r, session, hook)
                 return
         n = 1 + max((int(r["id"][1:]) for r in rows
                      if isinstance(r.get("id"), str) and r["id"][1:].isdigit()), default=0)
-        rows.append({"id": "h%d" % n, "kind": _kind(kind), "description": "", "at": at,
-                     "agent_id": agent_id, "started": at})
+        row = {"id": "h%d" % n, "kind": _kind(kind), "description": "", "at": at,
+               "agent_id": agent_id, "started": at}
+        _stamp(row, session, hook)
+        rows.append(row)
     return _edit(brief_dir, session, change)
 
 
@@ -487,7 +507,8 @@ def agent_of(response, _depth: int = 0) -> Optional[str]:
     return found
 
 
-def returned(brief_dir: str, session, kind, description, agent_id, at: str) -> bool:
+def returned(brief_dir: str, session, kind, description, agent_id, at: str,
+             hook: Optional[str] = None) -> bool:
     """The Agent tool's call came back: the newest launch of its kind and
     description not yet returned is marked so, with the helper's id the
     result names, which ties the launch to the helper it ran by the call
@@ -500,16 +521,18 @@ def returned(brief_dir: str, session, kind, description, agent_id, at: str) -> b
                 r["returned"] = at
                 if agent_id:
                     r["returned_agent"] = agent_id
+                _stamp(r, session, hook)
                 return
     return _edit(brief_dir, session, change)
 
 
-def stopped(brief_dir: str, session, agent_id, at: str) -> bool:
+def stopped(brief_dir: str, session, agent_id, at: str, hook: Optional[str] = None) -> bool:
     """A helper ended: its launch is marked ended, and no longer in hand."""
     def change(rows):
         for r in rows:
             if agent_id and r.get("agent_id") == agent_id and not r.get("ended"):
                 r["ended"] = at
+                _stamp(r, session, hook)
     return _edit(brief_dir, session, change)
 
 

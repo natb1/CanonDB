@@ -16,15 +16,22 @@ passes only where every launch it reads came back, and:
   start is given to the oldest launch of a kind not yet started, so a
   refused launch, or two of a kind started out of order, cross the starts;
   ``lead.launch`` reads them the same way), each start matched once;
-- or it named no id and ran no helper of its own: its start, where it was
-  given one, was named by another row's return, and every start of its kind
-  read here was named by some return (`no helper of its own`). A return
-  that dropped its helper's id leaves that helper's start unnamed, and fails.
+- or it ran no helper of its own: it holds a start another row's return
+  named, or it was never started, never came back, and a later launch of
+  its kind was started. That is what the hooks record of a refused launch:
+  PreToolUse records it, no PostToolUse comes, and the next start of its
+  kind is given to it as the oldest launch not yet started, so the launch
+  that ran returns the id of the start its row lacks.
 
-A row of the coordinator's alone is not enough: at least one other helper's
-launch must be read. A window with no launch in it fails. A launch not yet
-back fails, said as not yet back. A row that cannot be read fails, said as
-unreadable.
+A row that came back naming no id, and holds no start another's return
+named, fails. At least one helper's launch other than the coordinator's
+must be tied, `found` or `crossed`. A window with no launch fails. A launch
+not yet back fails, said as not yet back; one whose helper ended and whose
+return was never recorded fails, said so. A row that cannot be read fails.
+A launch of the session made before the window, of a kind read, standing
+unstarted and not back, fails the check: a start may have gone to it. Only
+rows stamped by the hook's code the key names, for the caller's session,
+are taken; any other fails.
 
 Its result is kept in `$STATE/smoke.json` under a key: the harness's version
 (`claude --version`) and the SHA-256 of the files whose code makes or loads
@@ -190,9 +197,53 @@ def _coordinator(row) -> bool:
     return row["kind"].split(":")[-1] == "coordinator"
 
 
+def stale(rows: List[dict], all_rows: List[dict]) -> List[str]:
+    """A line for each launch of the session made before the earliest row
+    read, of a kind read, that stands unstarted, unended and not back: a
+    start of that kind may have gone to it, so the rows read cannot be
+    matched to their starts with certainty."""
+    if not rows:
+        return []
+    begin = min(_when(r["at"]) for r in rows)
+    kinds = {r["kind"] for r in rows}
+    out = []
+    for r in all_rows:
+        if readable(r) is not None or r["kind"] not in kinds or _when(r["at"]) >= begin:
+            continue
+        if not r.get("agent_id") and not r.get("ended") and not r.get("returned"):
+            out.append("%s %s, launched %s before the window, stands unstarted and not back: "
+                       "a start of its kind may have gone to it; failed, run the check with a "
+                       "window that holds it" % (clean(r["id"]), clean(r["kind"]), r["at"]))
+    return out
+
+
+def stamped(rows: List[dict], hook: Optional[str], session: Optional[str]
+            ) -> Tuple[List[dict], List[str]]:
+    """The rows written by the hook's code the key names, for the caller's
+    session, and a failing line for each other."""
+    out, failed = [], []
+    for r in rows:
+        if hook is not None and r.get("hook") != hook:
+            failed.append("%s: failed, written by other hook code than the key's (stamp %s)"
+                          % (clean(r["id"]), clean(r.get("hook") or "none")[:12]))
+        elif session is not None and r.get("session") != session:
+            failed.append("%s: failed, recorded for session %s, not the caller's"
+                          % (clean(r["id"]), clean(r.get("session") or "none")))
+        else:
+            out.append(r)
+    return out, failed
+
+
 def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
     """Whether the rows pass, a line for each, and whether they hold two
-    helpers of one kind (the coordinator's aside)."""
+    helpers of one kind (the coordinator's aside). A row passes where its
+    return named its own start (`found`) or another row's of its kind
+    (`crossed`), each start named once; or where it ran no helper of its
+    own: its start was named by another row's return, or it was never
+    started and a later launch of its kind was (a refused launch: the hooks
+    record no return for it, and the start it would have had goes to the
+    oldest launch of its kind not yet started). At least one row not the
+    coordinator's must be `found` or `crossed`."""
     lines = list(failed)
     if not rows:
         lines.append("no launch was read: nothing is shown")
@@ -216,7 +267,6 @@ def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
         if other is not None and (r["kind"], back) not in used:
             used[(r["kind"], back)] = r["id"]
             road[n] = "crossed, the start given to %s" % clean(other["id"])
-    unnamed = {k for k in starts if k not in used}
     running = False
     for n, r in enumerate(rows):
         start, back = r.get("agent_id"), r.get("returned_agent")
@@ -224,19 +274,27 @@ def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
                                            clean(r.get("description") or "-"), r["at"])
         found = "start gave %s, return named %s" % (clean(start or "none"),
                                                     clean(back or "none"))
+        named = start and used.get((r["kind"], start)) not in (None, r["id"])
+        later = any(o.get("agent_id") and o["kind"] == r["kind"]
+                    and _when(o["at"]) > _when(r["at"]) for o in rows)
         if n in road:
             lines.append("%s: %s: %s" % (head, found, road[n]))
+        elif named and not back:
+            road[n] = "none"
+            lines.append("%s: %s: no helper of its own ran (its start was named by %s's "
+                         "return)" % (head, found, clean(used[(r["kind"], start)])))
+        elif not r.get("returned") and not start and not back and later:
+            road[n] = "none"
+            lines.append("%s: %s: no helper of its own ran (never started, and a later launch "
+                         "of its kind was: a refused launch)" % (head, found))
+        elif not r.get("returned") and not back and r.get("ended"):
+            lines.append("%s: %s: failed, its helper ran and ended and no return of it was "
+                         "recorded" % (head, found))
         elif not r.get("returned") and not back:
             running = True
             lines.append("%s: %s: failed, not yet back" % (head, found))
         elif not back:
-            if (not start or (r["kind"], start) in used) \
-                    and not any(k[0] == r["kind"] for k in unnamed):
-                road[n] = "none"
-                lines.append("%s: %s: no helper of its own ran (its launch was refused, or "
-                             "its start was named by another row's return)" % (head, found))
-            else:
-                lines.append("%s: %s: failed, the return named no id" % (head, found))
+            lines.append("%s: %s: failed, the return named no id" % (head, found))
         elif not inhand.plausible(back):
             lines.append("%s: %s: failed, %r is no id" % (head, found, clean(back)))
         elif (r["kind"], back) not in starts:
@@ -249,13 +307,15 @@ def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
     if running:
         lines.append("a launch is not yet back: run the check again once it is")
     helpers = [r for r in rows if not _coordinator(r)]
-    if not helpers:
+    tied = [n for n, r in enumerate(rows) if not _coordinator(r)
+            and road.get(n, "none") != "none"]
+    if not tied:
         ok = False
-        lines.append("no launch but the coordinator's own was read: at least one helper's is "
-                     "needed")
+        lines.append("no helper but the coordinator was tied to its start by its return: at "
+                     "least one is needed")
     kinds: Dict[str, int] = {}
-    for r in helpers:
-        kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+    for n in tied:
+        kinds[rows[n]["kind"]] = kinds.get(rows[n]["kind"], 0) + 1
     return ok, lines, any(v >= 2 for v in kinds.values())
 
 

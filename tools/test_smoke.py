@@ -3,6 +3,7 @@ return names the helper its row's start named; its record kept by the key
 of the harness's version and the hooks' code; and the hooks' reading of a
 return that names no id."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -39,6 +40,9 @@ GOOD = [row(1, "principal:coordinator", T0, "c0ffee01", "c0ffee01", description=
 
 
 HELPER = GOOD[1]
+#: the hook's code the key names, as it stamps each row it writes
+with open(os.path.join(os.path.dirname(HERE), "hooks", "inhand-log.py"), "rb") as _fh:
+    HOOK = hashlib.sha256(_fh.read()).hexdigest()
 
 
 def judged(*rows):
@@ -80,28 +84,73 @@ class VerdictTest(unittest.TestCase):
         self.assertTrue(got, lines)
         self.assertTrue(all("crossed" in x for x in lines), lines)
         self.assertTrue(pair)
-        # a refused launch took the next start: its own return names no id
-        refused = row(1, "principal:grader", T0, "c3c3c3c3")
-        ran = row(2, "principal:grader", T1, None, "c3c3c3c3")
-        got, lines, _ = judged(refused, ran)
-        self.assertTrue(got, lines)
-        self.assertIn("no helper of its own ran", lines[0])
-        self.assertIn("crossed, the start given to h1", lines[1])
         # one start is never matched twice
         got, lines, _ = judged(row(1, "principal:grader", T0, "c3c3c3c3", "c3c3c3c3"),
                                row(2, "principal:grader", T1, None, "c3c3c3c3"))
         self.assertFalse(got)
         self.assertIn("named by another return", lines[1])
-        # a return that dropped its helper's id leaves a start unnamed, and fails
-        got, lines, _ = judged(row(1, "principal:grader", T0, "c3c3c3c3"),
-                               row(2, "principal:grader", T1, "d4d4d4d4", "d4d4d4d4"))
+
+    def test_a_refused_launch_as_the_hooks_record_it(self):
+        """PreToolUse records the refused launch and no PostToolUse comes; the
+        next launch's start is given to it, the oldest not yet started, and
+        its SubagentStop ends it; the launch that ran returns that id."""
+        refused = row(1, "principal:grader", T0, "c3c3c3c3", returned=False)
+        refused["ended"] = T2
+        ran = row(2, "principal:grader", T1, None, "c3c3c3c3")
+        got, lines, _ = judged(refused, ran)
+        self.assertTrue(got, lines)
+        self.assertIn("no helper of its own ran (its start was named by h2's return)", lines[0])
+        self.assertIn("crossed, the start given to h1", lines[1])
+        # refused with no later start of its kind yet: never started, a later one was
+        never = row(1, "principal:checker", T0, returned=False)
+        got, lines, _ = judged(never, row(2, "principal:checker", T1, "d4d4d4d4", "d4d4d4d4"))
+        self.assertTrue(got, lines)
+        self.assertIn("never started, and a later launch of its kind was", lines[0])
+        # a helper that ran and ended with no return recorded fails, not as running
+        ended = row(1, "principal:checker", T0, "e5e5e5e5", returned=False)
+        ended["ended"] = T1
+        got, lines, _ = judged(ended, HELPER)
         self.assertFalse(got)
-        self.assertIn("the return named no id", lines[0])
+        self.assertIn("ran and ended and no return of it was recorded", lines[0])
+        self.assertNotIn("not yet back", "\n".join(lines))
+
+    def test_rows_that_name_no_id_never_pass(self):
+        # repro 1: every row came back, none started, none named an id
+        rows = [row(1, "principal:coordinator", T0), row(2, "principal:fetcher", T1),
+                row(3, "principal:fetcher", T2)]
+        got, lines, _ = judged(*rows)
+        self.assertFalse(got, lines)
+        self.assertIn("the return named no id", lines[1])
+        # repro 2: two launches before the window took the starts; the window's
+        # rows have none and dropped their ids
+        before = [row(0, "principal:coordinator", "2030-01-02T02:00:00Z", "c0c0c0c0",
+                      returned=False),
+                  row(9, "principal:fetcher", "2030-01-02T02:00:01Z", "f0f0f0f0",
+                      returned=False)]
+        got, lines, _ = judged(*rows[:2])
+        self.assertFalse(got)
+        # a launch before the window, unstarted and not back, fails the check
+        early = row(8, "principal:fetcher", "2030-01-02T02:00:02Z", returned=False)
+        said = smoke.stale([HELPER], before + [early, HELPER])
+        self.assertEqual(len(said), 1)
+        self.assertIn("h8 principal:fetcher", said[0])
+        self.assertIn("a start of its kind may have gone to it", said[0])
+        self.assertEqual(smoke.stale([HELPER], before + [HELPER]), [])
+
+    def test_only_stamped_rows_of_the_caller_are_taken(self):
+        mine = dict(HELPER, hook="h" * 64, session=SESSION)
+        rows, failed = smoke.stamped([mine, dict(mine, hook="x" * 64),
+                                      dict(mine, session="sess-b"), dict(HELPER)],
+                                     "h" * 64, SESSION)
+        self.assertEqual(rows, [mine])
+        self.assertEqual(len(failed), 3)
+        self.assertIn("other hook code than the key's", failed[0])
+        self.assertIn("not the caller's", failed[1])
 
     def test_the_coordinator_s_own_row_alone_is_not_enough(self):
         got, lines, _ = judged(GOOD[0])
         self.assertFalse(got)
-        self.assertIn("no launch but the coordinator's own", lines[-1])
+        self.assertIn("no helper but the coordinator was tied", lines[-1])
         self.assertTrue(judged(GOOD[0], HELPER)[0])
 
     def test_an_unreadable_row_fails_and_crashes_nothing(self):
@@ -214,7 +263,9 @@ class CommandTest(unittest.TestCase):
             fh.write("#!/bin/sh\necho '%s'\n" % words)
         os.chmod(path, stat.S_IRWXU)
 
-    def rows(self, rows):
+    def rows(self, rows, stamp=True):
+        if stamp:
+            rows = [dict({"hook": HOOK, "session": SESSION}, **r) for r in rows]
         where = inhand.session_dir(self.brief, SESSION)
         os.makedirs(where, exist_ok=True)
         with open(os.path.join(where, "launches.json"), "w") as fh:
@@ -288,6 +339,50 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("failed and seen by s1 at", done.stdout)
         self.assertEqual(self.run_tool("seen", "--by", "a sentence").returncode, 1)
+
+    def test_the_hook_stamps_each_row_with_its_hash_and_session(self):
+        def hook(**call):
+            call.update(session_id=SESSION, cwd=self.h.project)
+            done = subprocess.run([sys.executable, "-B", os.path.join(
+                os.path.dirname(HERE), "hooks", "inhand-log.py")],
+                input=json.dumps(call).encode(), env=self.h.env, capture_output=True,
+                timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.rows([], stamp=False)
+        hook(hook_event_name="PreToolUse", tool_name="Agent",
+             tool_input={"subagent_type": "principal:fetcher", "description": "s1-b1-r9-fetch"})
+        hook(hook_event_name="SubagentStart", agent_type="principal:fetcher", agent_id="a9b8c7d6")
+        hook(hook_event_name="PostToolUse", tool_name="Agent",
+             tool_input={"subagent_type": "principal:fetcher", "description": "s1-b1-r9-fetch"},
+             tool_response={"agentId": "a9b8c7d6"})
+        with open(os.path.join(inhand.session_dir(self.brief, SESSION), "launches.json")) as fh:
+            [got] = json.load(fh)
+        self.assertEqual((got["hook"], got["session"], got["returned_agent"]),
+                         (HOOK, SESSION, "a9b8c7d6"))
+
+    def test_unstamped_rows_fail(self):
+        self.rows(GOOD, stamp=False)
+        done = self.run_tool("check", "--since", T0)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("written by other hook code than the key's", done.stdout)
+
+    def test_a_pass_after_an_unseen_failure_needs_its_window(self):
+        bad = row(4, "principal:grader", T2, "e5e5e5e5", "none")
+        self.rows(GOOD + [bad])
+        self.assertEqual(self.run_tool("check", "--since", T0).returncode, 1)
+        # the failing row is skipped by a later window: the pass does not stand
+        self.rows(GOOD + [bad, row(5, "principal:grader", T3, "f6f6f6f6", "f6f6f6f6")])
+        done = self.run_tool("check", "--since", T3)
+        self.assertIn("a failed check from %s stands for this key, not yet seen" % T0,
+                      done.stdout)
+        self.assertEqual(self.run_tool("status").returncode, 1)
+        # marked seen, a later pass stands
+        self.rows(GOOD + [bad])
+        self.assertEqual(self.run_tool("check", "--since", T0).returncode, 1)
+        self.assertEqual(self.run_tool("seen", "--by", "s1").returncode, 0)
+        self.rows(GOOD + [bad, row(5, "principal:grader", T3, "f6f6f6f6", "f6f6f6f6")])
+        self.assertEqual(self.run_tool("check", "--since", T3).returncode, 0)
+        self.assertEqual(self.run_tool("status").returncode, 0)
 
     def test_a_partial_pass_does_not_stand(self):
         for args in (("--since", T0, "--until", T1), ("--job", "s1-b1-r1-seal",

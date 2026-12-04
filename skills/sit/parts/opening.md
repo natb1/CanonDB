@@ -46,6 +46,9 @@ copy's time>` where the principal gives it, which copies nothing and writes the 
 the clock's time as the restore's, and only at the principal's word, and, where the open
 `$SCRATCH` was brought back the same way, `tools/persist.py restored scratch`, which writes the
 one mark `restore scratch` leaves; a run cut off is run again, and completes the marks missing.
+Where an earlier restore was reconciled and its `RESTORED` stands, `restored state` refuses
+unless `--again` is given, which says, at the principal's word only, that this is a second
+restore and not the first marked twice.
 The list and the board are then reconciled as after a restore (`board.md`). A restored list is the copy's and is marked not
 yet reconciled: before anything else, the session record is read with a `get` as above and the
 list reconciled with it, `tools/inhand.py reconcile $STATE $SCRATCH/speaker/ordo/session.json`,
@@ -60,7 +63,8 @@ status`. Where it says no passing record stands for the current key, the speaker
 before it next starts a coordinator and, once that coordinator has come back having started at
 least one helper, whatever its jobs came to, runs `tools/smoke.py check --since <that time>` once,
 over this session's own launches and with no `--until`: a pass over part of a window, or one made
-where the harness's version could not be read, is kept and does not stand. That is enough: one
+where the harness's version could not be read, is kept and does not stand, and while a failure
+stands unseen a later pass stands only over a window that begins at or before the failed one. That is enough: one
 check whose window holds the coordinator's launch and at least one helper's, every row of it read.
 Where `status` then says no two helpers of one kind were read, the check is run once more the same
 way after the first coordinator that starts two of one kind. A failure, or a check that found no
