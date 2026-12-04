@@ -8,7 +8,11 @@ started are the hooks', and `hypo.combined` prints all three) and the
 sitting's own schedule (its bell ticks and whatever else it set to come back
 to). Each entry has an id, `w<n>` in hand or `s<n>` on the schedule, its
 words on one line, the time it was added and the id of the session that
-added it. Done is taken off, by any session. The list is the project's and
+added it. One entry in hand may be the hand-over (`handover`, marked
+`"handover": true`): the project's single note from a session to the next
+of what is not finished, the order of what comes next and what not to do,
+written whole and replacing any hand-over standing, and printed first.
+Done is taken off, by any session. The list is the project's and
 not one session's: a new session sees the entries of the one before. The
 file also holds `rev`, a count raised by every change, `changed`, the time of
 the last; `jobs`, the sitting's timed jobs by name, each with the time
@@ -133,6 +137,46 @@ def add(data, words: str, at: str, schedule: bool = False, session=None) -> str:
         entry["session"] = session
     data[kind].append(entry)
     return eid
+
+
+#: the mark of the hand-over entry, the one entry in hand that is a
+#: session's note to the next
+HANDOVER = "handover"
+#: what of an entry is kept, the hand-over's mark among it
+FIELDS = ("id", "text", "at", "session", HANDOVER)
+
+
+def is_handover(entry) -> bool:
+    return isinstance(entry, dict) and entry.get(HANDOVER) is True
+
+
+def handover(data, words: str, at: str, session=None) -> tuple:
+    """Write the project's hand-over: a new entry in hand, marked so and put
+    first, replacing every hand-over standing. Returns its id and the ids it
+    replaced."""
+    text = _one_line(words)
+    gone = [e.get("id") for e in data["in_hand"] if is_handover(e)]
+    data["in_hand"] = [e for e in data["in_hand"] if not is_handover(e)]
+    eid = add(data, text, at, False, session)
+    entry = data["in_hand"].pop()
+    entry[HANDOVER] = True
+    data["in_hand"].insert(0, entry)
+    return eid, gone
+
+
+def single_handover(data) -> None:
+    """At most one hand-over, first in hand: where more than one stands, as a
+    reconcile of a restored list with its record may leave them, the one
+    written last keeps the mark and the others are ordinary entries; none
+    is lost."""
+    marked = [e for e in data["in_hand"] if is_handover(e)]
+    if not marked:
+        return
+    keep = max(enumerate(marked), key=lambda x: (str(x[1].get("at") or ""), x[0]))[1]
+    for e in marked:
+        if e is not keep:
+            e.pop(HANDOVER, None)
+    data["in_hand"] = [keep] + [e for e in data["in_hand"] if e is not keep]
 
 
 #: the names of the sitting's timed jobs
@@ -269,9 +313,14 @@ def listing(data, where: str = "", session: str = "", launches=None,
               ", kept at " + where if where else "")]
     if data and data.get("rev"):
         out.append("Change %s, at %s." % (data.get("rev"), data.get("changed") or "-"))
+    first = [e for e in (data or empty())["in_hand"] if is_handover(e)]
+    for entry in first:
+        out.append("Hand-over %s, from session %s, written %s (%s ago): %s" % (
+            entry.get("id"), entry.get("session") or "-", entry.get("at"),
+            age(entry.get("at"), clock), entry.get("text")))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
         out.append("%s:" % title)
-        rows = (data or empty())[kind]
+        rows = [e for e in (data or empty())[kind] if not is_handover(e)]
         if not rows:
             out.append("- (none)")
         for entry in rows:
@@ -541,7 +590,7 @@ def stopped(brief_dir: str, session, agent_id, at: str, hook: Optional[str] = No
 
 
 def _entry(e: dict) -> dict:
-    return {k: e[k] for k in ("id", "text", "at", "session") if e.get(k)}
+    return {k: e[k] for k in FIELDS if e.get(k)}
 
 
 #: what of the list beside its entries the session record carries
@@ -550,10 +599,10 @@ CARRIED = ("holder", "scheduler", "comments_read")
 
 def content(doc) -> dict:
     """What a list and its session record must agree on: the entries, by
-    id, words and session; the timed jobs; who holds them; and when the
-    comments were last read."""
+    id, words, session and the hand-over's mark; the timed jobs; who holds
+    them; and when the comments were last read."""
     doc = doc if isinstance(doc, dict) else {}
-    out = {kind: sorted((e.get("id"), e.get("text"), e.get("session"))
+    out = {kind: sorted((e.get("id"), e.get("text"), e.get("session"), is_handover(e))
                         for e in doc.get(kind) or [] if isinstance(e, dict))
            for kind in KINDS}
     out["jobs"] = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
@@ -646,6 +695,8 @@ def reconcile(data, stored_doc: dict, mark: dict, at: str, session=None) -> List
             who = item.get("session") if isinstance(item, dict) else None
             if who or session:
                 entry["session"] = who or session
+            if kind == "in_hand" and is_handover(item):
+                entry[HANDOVER] = True
             eid = item.get("id") if isinstance(item, dict) else None
             if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid[0] == KINDS[kind] \
                     and eid not in used:
@@ -670,8 +721,8 @@ def reconcile(data, stored_doc: dict, mark: dict, at: str, session=None) -> List
                 e["id"] = "%s%d" % (KINDS[kind], data["next"])
                 data["next"] += 1
                 used.add(e["id"])
-        data[kind] = [{k: e[k] for k in ("id", "text", "at", "session") if k in e}
-                      for e in out[kind]]
+        data[kind] = [{k: e[k] for k in FIELDS if k in e} for e in out[kind]]
+    single_handover(data)
     if not data["jobs"] and not data.get("holder"):
         jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
         data["jobs"] = {n: m for n, m in jobs.items() if n in JOBS and isinstance(m, dict)}
@@ -714,6 +765,8 @@ def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
                      "at": item.get("at") if isinstance(item, dict) and item.get("at") else at}
             if who or session:
                 entry["session"] = who or session
+            if kind == "in_hand" and is_handover(item):
+                entry[HANDOVER] = True
             if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid not in used \
                     and eid[0] == KINDS[kind]:
                 entry["id"] = eid
@@ -738,8 +791,8 @@ def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
         used.add(entry["id"])
         fresh[kind].append(entry)
     for kind in KINDS:
-        data[kind] = [{k: e[k] for k in ("id", "text", "at", "session") if k in e}
-                      for e in fresh[kind]]
+        data[kind] = [{k: e[k] for k in FIELDS if k in e} for e in fresh[kind]]
+    single_handover(data)
     jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
     data["jobs"] = {n: m for n, m in jobs.items() if n in JOBS and isinstance(m, dict)}
     for key in CARRIED:

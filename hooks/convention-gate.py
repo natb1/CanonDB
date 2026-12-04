@@ -278,7 +278,7 @@ def decide(call, env=None, b=None) -> dict:
     elif tool == STORE and given.get("action") not in WRITING:
         return {}
     b = _briefing() if b is None else b
-    root, directory = b.where(cwd, env)
+    root, directory = b.reading(cwd, env)
     if not root:
         return {}
     graph = b.graph(directory) if directory else None

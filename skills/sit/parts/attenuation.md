@@ -436,6 +436,16 @@ What no tool decides. Hold these by reading.
   line for the rest. Every word it takes from a file but the speaker's own entries is collapsed to one line
   and cut short, and a time printed only where it is one; the entries are printed whole, their
   line breaks collapsed, so what the speaker wrote in them is what a compaction reads.
+- **The opening's progress and the hand-over are held by reading.** `tools/progress.py` refuses
+  a step it does not know and records what it is told: whether a step marked done was done, and
+  done whole, is the speaker's word, save `brief` and `predictions`, which `tools/brief.py
+  install` and `tools/predictions.py stamp` mark themselves over the open sitting's graph.
+  `tools/inhand.py handover` keeps one hand-over in the list; that it says what is not finished,
+  what comes next and what not to do, that it is rewritten when that changes, and that no ordinary
+  entry is added in its stead, is read. `tools/reload.py check` reads the commit running from the
+  place of the copy it runs from, and the history from a repository at hand; that this copy is
+  the one the session loaded rests on its being run by `${CLAUDE_PLUGIN_ROOT}`, and a repository
+  not fetched since the merge cannot tell, so the action stands.
 - **Continuity is held in part by reading.** `tools/continuity.py check` sees only what it is
   handed, as it stood when it was read, and only exact things: a list's content and times, a pull
   request's state and head, a commit count, a file's time, a recorded time. What it does not

@@ -1,0 +1,277 @@
+"""The opening's progress kept as data: `progress.py`, run as a process in a
+project with a sitting open, the marks `brief.py install` and
+`predictions.py stamp` make themselves, and the hooks that print it with
+the work in hand."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from hypo import progress
+from support import fixture
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, ".."))
+HOOKS = os.path.join(ROOT, "hooks")
+T = "2030-01-02T03:04:05Z"
+OLD = "2020-01-02T03:04:05Z"
+SID = "s203001020304"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project = os.path.join(self.tmp, "project")
+        os.makedirs(os.path.join(self.project, ".principal"))
+        with open(os.path.join(self.project, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "x", "conventions": "wording"}, fh)
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT",
+                                 "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID")}
+        self.env["HOME"] = os.path.join(self.tmp, "home")
+        self.state = os.path.join(self.tmp, "durable", "state")
+        self.scratch = os.path.join(self.env["HOME"], ".claude", "jobs", "j1", "tmp", "s")
+
+    def tool(self, name, *args, code=0, cwd=None, env=None):
+        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, name)] + list(args),
+                              cwd=cwd or self.project, capture_output=True, text=True,
+                              env=env or self.env, timeout=60)
+        self.assertEqual(done.returncode, code, (done.stdout, done.stderr))
+        return done
+
+    def hook(self, name, call, *args):
+        call = dict(call)
+        call.setdefault("cwd", self.project)
+        done = subprocess.run([sys.executable, "-B", os.path.join(HOOKS, name)] + list(args),
+                              input=json.dumps(call).encode(), capture_output=True,
+                              env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.decode()
+
+    def open_sitting(self):
+        self.tool("state.py", "set", self.state)
+        self.tool("state.py", "open", SID, self.scratch)
+
+    def record(self):
+        with open(os.path.join(self.scratch, "speaker", "progress.json")) as fh:
+            return json.load(fh)
+
+
+class ModuleTest(unittest.TestCase):
+    def test_the_steps_are_fixed_and_each_of_a_kind(self):
+        self.assertEqual(len(progress.NAMES), len(set(progress.NAMES)))
+        for name, kind, words in progress.STEPS:
+            self.assertIn(kind, (progress.SITTING, progress.SESSION), name)
+            self.assertTrue(words, name)
+        self.assertEqual(progress.NAMES[0], "agents")
+        self.assertEqual(progress.NAMES[-1], "report")
+        self.assertLess(progress.NAMES.index("tabs"), progress.NAMES.index("graph"))
+        self.assertLess(progress.NAMES.index("graph"), progress.NAMES.index("brief"))
+
+    def test_a_step_of_the_session_counts_only_for_the_session_that_marked_it(self):
+        data = progress.empty(SID)
+        progress.mark(data, "agents", "done", T, "sess-a")
+        progress.mark(data, "tab-list", "done", T, "sess-a")
+        self.assertTrue(progress.done_now(data, "agents", "sess-a"))
+        self.assertFalse(progress.done_now(data, "agents", "sess-b"))
+        self.assertTrue(progress.done_now(data, "tab-list", "sess-b"))
+        self.assertEqual(progress.next_step(data, "sess-a"), "card")
+        self.assertEqual(progress.next_step(data, "sess-b"), "agents")
+        said = "\n".join(progress.status(data, "sess-b", clock=T))
+        self.assertIn("- agents (each session): done %s (0m ago) by session sess-a; not yet "
+                      "done by this session" % T, said)
+        self.assertIn("- tab-list (once): done %s (0m ago) by session sess-a" % T, said)
+        self.assertIn("- graph (once): not done", said)
+        self.assertTrue(said.endswith("Next: agents."))
+        self.assertIn("not an instruction", said)
+
+    def test_a_blocked_step_is_next_and_says_why(self):
+        data = progress.empty(SID)
+        for name in progress.NAMES:
+            progress.mark(data, name, "done", T, "s")
+        self.assertIsNone(progress.next_step(data, "s"))
+        self.assertIn("Next: none; every step is done.", progress.status(data, "s"))
+        progress.mark(data, "tabs", "blocked", T, "s", "two tabs not fetched",
+                      ["conventions", "tradition"])
+        self.assertEqual(progress.next_step(data, "s"), "tabs")
+        said = "\n".join(progress.status(data, "s", clock=T))
+        self.assertIn("- tabs (once): blocked %s (0m ago) by session s: two tabs not fetched; "
+                      "detail: conventions, tradition" % T, said)
+        self.assertEqual(data["rev"], len(progress.NAMES) + 1)
+
+    def test_what_is_refused(self):
+        data = progress.empty(SID)
+        for args in (("nowhere", "done", T, "s"), ("tabs", "half", T, "s"),
+                     ("agents", "done", T, None), ("tabs", "blocked", T, "s", " "),
+                     ("tabs", "done", T, "s", "a reason"),
+                     ("tabs", "blocked", T, "s", "x" * (progress.WORDS + 1))):
+            with self.subTest(args=args), self.assertRaises(progress.Refused):
+                progress.mark(data, *args)
+        with self.assertRaises(progress.Refused):
+            progress.mark(data, "tabs", "done", T, "s", None, [" "])
+        self.assertEqual(data["steps"], {})
+        # a step of the sitting needs no session
+        progress.mark(data, "graph", "done", T, None)
+        self.assertTrue(progress.done_now(data, "graph", None))
+
+
+class CliTest(Base):
+    def test_no_sitting_open_is_refused(self):
+        self.assertIn("no sitting is recorded open",
+                      self.tool("progress.py", "status", code=1).stderr)
+        self.tool("state.py", "set", self.state)
+        self.tool("progress.py", "done", "graph", code=1)
+        outside = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(outside)
+        self.assertIn("no project", self.tool("progress.py", "status", code=1,
+                                              cwd=outside).stderr)
+        # the steps are listed anywhere
+        listed = self.tool("progress.py", "steps", cwd=outside).stdout.splitlines()
+        self.assertEqual([x.split(" ", 1)[0] for x in listed], list(progress.NAMES))
+
+    def test_done_blocked_and_status(self):
+        self.open_sitting()
+        said = self.tool("progress.py", "status", "--session", "sess-a").stdout
+        self.assertIn("The opening of sitting %s, kept at %s" % (
+            SID, os.path.join(self.scratch, "speaker", "progress.json")), said)
+        self.assertTrue(said.endswith("Next: agents.\n"), said)
+        self.assertFalse(os.path.exists(os.path.join(self.scratch, "speaker",
+                                                     "progress.json")))
+        self.assertEqual(self.tool("progress.py", "done", "agents", "--at", T, "--session",
+                                   "sess-a").stdout, "agents: done at %s\n" % T)
+        self.tool("progress.py", "blocked", "tabs", "--reason", "a tab not fetched",
+                  "--detail", "conventions", "--session", "sess-a")
+        self.tool("progress.py", "done", "card", code=1)  # no session's id
+        self.assertIn("no step of the opening is named 'graf'",
+                      self.tool("progress.py", "done", "graf", "--session", "sess-a",
+                                code=1).stderr)
+        self.tool("progress.py", "blocked", "tabs", "--session", "sess-a", code=2)
+        kept = self.record()
+        self.assertEqual(kept["sitting"], SID)
+        self.assertEqual(kept["steps"]["tabs"], {
+            "state": "blocked", "at": kept["steps"]["tabs"]["at"], "session": "sess-a",
+            "reason": "a tab not fetched", "detail": ["conventions"]})
+        self.assertEqual(kept["rev"], 2)
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="sess-a")
+        said = self.tool("progress.py", "status", env=env).stdout
+        self.assertTrue(said.endswith("Next: card.\n"), said)
+        said = self.tool("progress.py", "status", "--session", "sess-b").stdout
+        self.assertTrue(said.endswith("Next: agents.\n"), said)
+        self.assertIn("not yet done by this session", said)
+
+    def test_a_record_of_another_sitting_is_set_aside(self):
+        self.open_sitting()
+        os.makedirs(os.path.join(self.scratch, "speaker"))
+        with open(os.path.join(self.scratch, "speaker", "progress.json"), "w") as fh:
+            json.dump({"sitting": "s202001020304", "rev": 3,
+                       "steps": {"graph": {"state": "done", "at": OLD}}}, fh)
+        said = self.tool("progress.py", "status").stdout
+        self.assertIn("A record of sitting s202001020304 stands there and is set aside", said)
+        self.assertIn("- graph (once): not done", said)
+        self.tool("progress.py", "done", "shares")
+        self.assertEqual(set(self.record()["steps"]), {"shares"})
+        with open(os.path.join(self.scratch, "speaker", "progress.json"), "w") as fh:
+            fh.write("[]")
+        self.assertIn("is not a record", self.tool("progress.py", "status", code=1).stderr)
+
+    def test_a_restored_unconfirmed_sitting_or_a_scratch_gone_is_refused(self):
+        self.open_sitting()
+        config = os.path.join(self.env["HOME"], ".claude", "principal", "state.json")
+        with open(config) as fh:
+            data = json.load(fh)
+        held = data["sittings"]["notebook:x#"]
+        data["sittings"]["notebook:x#"] = dict(held, restored=T)
+        with open(config, "w") as fh:
+            json.dump(data, fh)
+        self.assertIn("not confirmed", self.tool("progress.py", "status", code=1).stderr)
+        data["sittings"]["notebook:x#"] = held
+        with open(config, "w") as fh:
+            json.dump(data, fh)
+        shutil.rmtree(self.scratch)
+        self.assertIn("is gone", self.tool("progress.py", "done", "graph", code=1).stderr)
+
+    def test_concurrent_marks_lose_nothing(self):
+        self.open_sitting()
+        names = [n for n, kind, _ in progress.STEPS if kind == progress.SITTING]
+        procs = [subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "progress.py"),
+                                   "done", name, "--at", T], cwd=self.project, env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                 for name in names]
+        for p in procs:
+            self.assertEqual(p.wait(timeout=120), 0, p.stderr.read())
+            p.stdout.close()
+            p.stderr.close()
+        kept = self.record()
+        self.assertEqual(sorted(kept["steps"]), sorted(names))
+        self.assertEqual(kept["rev"], len(names))
+        self.assertEqual([n for n in os.listdir(os.path.join(self.scratch, "speaker"))
+                          if n.endswith(".tmp")], [])
+
+
+class OwnMarksTest(Base):
+    def test_install_and_stamp_over_the_sitting_s_graph_mark_their_steps(self):
+        self.open_sitting()
+        graph = os.path.join(self.scratch, "graph.json")
+        shutil.copyfile(fixture("brief"), graph)
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="sess-a")
+        done = self.tool("brief.py", "install", graph, "--line", "rotation", "--at", T, env=env)
+        self.assertIn("the opening's step brief is marked done", done.stderr)
+        done = self.tool("predictions.py", "stamp", graph, "--at", T, env=env)
+        self.assertIn("predictions-read:", done.stdout)
+        self.assertNotIn("marked", done.stdout)
+        self.assertIn("the opening's step predictions is marked done", done.stderr)
+        steps = self.record()["steps"]
+        self.assertEqual((steps["brief"]["state"], steps["predictions"]["session"]),
+                         ("done", "sess-a"))
+
+    def test_another_graph_or_no_sitting_marks_nothing(self):
+        other = os.path.join(self.tmp, "elsewhere", "graph.json")
+        os.makedirs(os.path.dirname(other))
+        shutil.copyfile(fixture("brief"), other)
+        done = self.tool("brief.py", "install", other, "--line", "rotation", "--at", T)
+        self.assertNotIn("the opening's step", done.stderr)
+        self.open_sitting()
+        done = self.tool("predictions.py", "stamp", other, "--at", T)
+        self.assertEqual(done.stderr, "")
+        self.assertFalse(os.path.exists(os.path.join(self.scratch, "speaker",
+                                                     "progress.json")))
+        # a step of the session with no session's id is said and not marked
+        graph = os.path.join(self.scratch, "graph.json")
+        shutil.copyfile(fixture("brief"), graph)
+        done = self.tool("predictions.py", "stamp", graph, "--at", T)
+        self.assertIn("is not marked: no session's id is known", done.stderr)
+
+
+class HookTest(Base):
+    def test_the_work_in_hand_carries_the_opening_s_progress_where_a_sitting_is_open(self):
+        call = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "sess-b"}
+        self.tool("state.py", "set", self.state)
+        self.assertNotIn("The opening of sitting", self.hook("brief-session.py", call,
+                                                             "inhand"))
+        self.tool("state.py", "open", SID, self.scratch)
+        self.tool("inhand.py", "add", self.state, "a fetch", "--at", T, "--session", "sess-a")
+        self.tool("progress.py", "done", "agents", "--session", "sess-a")
+        self.tool("progress.py", "done", "tab-list", "--session", "sess-a")
+        said = self.hook("brief-session.py", call, "inhand")
+        self.assertIn("The opening of sitting %s" % SID, said)
+        self.assertIn("- tab-list (once): done ", said)
+        self.assertIn("Next: agents.", said)
+        self.assertLess(said.index("a fetch"), said.index("The opening of sitting"))
+        said = self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
+                                                  "trigger": "auto", "session_id": "sess-a"})
+        self.assertIn("Next: card.", said)
+        # a record that cannot be read is one line, and the rest is printed
+        with open(os.path.join(self.scratch, "speaker", "progress.json"), "w") as fh:
+            fh.write("{")
+        said = self.hook("brief-session.py", call, "inhand")
+        self.assertIn("The opening's progress of sitting %s could not be read" % SID, said)
+        self.assertIn("a fetch", said)
+
+
+if __name__ == "__main__":
+    unittest.main()

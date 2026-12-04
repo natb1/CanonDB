@@ -1015,6 +1015,47 @@
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3230",
       "rounds": 1
+    },
+    {
+      "question": "context",
+      "application": "a sitting resumed from durable state alone: the opening's progress as data, a reload that checks itself, one hand-over entry, the brief keyed by the project",
+      "files": [
+        "README.md",
+        "hooks/brief-session.py",
+        "hooks/brief-subagent.py",
+        "hooks/briefing.py",
+        "hooks/convention-gate.py",
+        "hooks/inhand-precompact.py",
+        "skills/sit/SKILL.md",
+        "skills/sit/parts/attenuation.md",
+        "skills/sit/parts/batch-point.md",
+        "skills/sit/parts/brief.md",
+        "skills/sit/parts/opening.md",
+        "skills/sit/parts/page.md",
+        "skills/sit/parts/round.md",
+        "tools/brief.py",
+        "tools/card.py",
+        "tools/hypo/brief.py",
+        "tools/hypo/card.py",
+        "tools/hypo/combined.py",
+        "tools/hypo/inhand.py",
+        "tools/inhand.py",
+        "tools/predictions.py",
+        "tools/test_brief_hooks.py",
+        "tools/test_card.py",
+        "tools/test_cli.py",
+        "tools/test_continuity.py",
+        "tools/test_sit_skill.py",
+        "tools/hypo/progress.py",
+        "tools/hypo/reload.py",
+        "tools/progress.py",
+        "tools/reload.py",
+        "tools/test_progress.py",
+        "tools/test_reload.py",
+        ".principal/bootstrap.json"
+      ],
+      "pull_request": "https://github.com/natb1/CanonDB/pull/PENDING",
+      "rounds": 1
     }
   ]
 }

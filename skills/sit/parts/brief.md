@@ -40,9 +40,12 @@ glossary is an open line for the principal, and this order stands until it is se
 beside each output names by id everything left out or cut.
 
 **Where it lives.** `tools/brief.py where` prints it: under the principal's Claude configuration,
-`principal/brief/<the checkout's path>` there, outside every repository, so that no commit takes a
-sentence of the notebook into a public checkout, and one directory to a checkout, so that two
-sessions in two checkouts do not share one. At the opening, once the whole-notebook graph is made
+`principal/brief/<the project's name>` there, the name `tools/state.py` gives the project by the
+notebook it names, outside every repository, so that no commit takes a sentence of the notebook
+into a public checkout, and one directory to a project, as its `$STATE` is, so that a session in
+any checkout or worktree of the project finds the brief another installed. Where that directory
+holds no brief yet, the hooks read the one installed before under `principal/brief/<the checkout's
+path>`, so that nothing installed there is lost; every install writes the project's. At the opening, once the whole-notebook graph is made
 (procedure 1), and again whenever the line in hand changes or a batch point's check moves the
 notebook:
 
@@ -105,7 +108,18 @@ and not yet done, an act that is no job, is an entry the speaker adds:
 `tools/inhand.py add $STATE "<what is in hand>" --at <time>`
 
 and taken off with `tools/inhand.py done $STATE <entry id>` when it reports or is done, by
-whichever session that is. `tools/inhand.py list $STATE` prints the combined view, in this order:
+whichever session that is. One entry in hand is the hand-over, the project's one note from a
+session to whichever resumes the sitting next:
+
+`tools/inhand.py handover $STATE "<what is not finished; what comes next, in order; what not to do>" --at <time>`
+
+which takes off the hand-over standing in the same locked write and marks the new one, so that
+`list`, the export and the hooks show it first and as the hand-over. The speaker keeps exactly one:
+it is rewritten whole at each batch point and whenever what it says has changed before a turn
+ends, and never added beside an older one, by `add` or otherwise. It holds what is not finished,
+the order of what comes next and what not to do, and nothing the opening's progress
+(`tools/progress.py`, `opening.md`) or the board already says. An entry written before the mark,
+with none, is an ordinary entry, taken up or off as any other. `tools/inhand.py list $STATE` prints the combined view, in this order:
 the entries; the schedule and the timed jobs; the board's jobs not done, queued, claimed, waiting,
 and failed with attempts left, each by its id, kind, state, age and claimant; a standing lease, who
 took it, for whom and its age, never its token; a standing restore mark; and this session's
@@ -131,7 +145,8 @@ the list is the newer. A list kept before
 in a session's scratch, `<that scratch>/speaker/inhand.json`, is taken into `$STATE` once with
 `tools/inhand.py import $STATE <that list>`; the hook that prints the work in hand records such a
 list, of any session, where it still stands. Before a compaction a hook prints the list's path and the
-combined view, each row with its age, into what the compaction reads, and after it and at every
+combined view, each row with its age, and, where a sitting is open, the opening's progress as
+`tools/progress.py status` prints it, into what the compaction reads, and after it and at every
 session's start another prints it back from the files. Where it runs past what a hook may print,
 rows of the board and of the launches are left out, the oldest first, and never an entry of the
 list.

@@ -211,7 +211,8 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
    The first two conditions are mechanism, the speaker's and not the principal's words. Where
    the merge changes the plugin or a skill, the speaker puts the reload of the plugin to the
    principal as a `work` action on the page, naming what to run, since a session reads a skill
-   as it was loaded. A build briefed is tied to the line it is for: the pull request's address is
+   as it was loaded, and naming the merge's commit in its `next.reload` (`page.md`), so that a
+   session resuming checks the reload itself and clears the action on a yes (`opening.md`). A build briefed is tied to the line it is for: the pull request's address is
    written as that line's `pr` (**The open lines**) in the round the helper reports it opened.
    When a build's pull request is merged, the speaker, in the same round and before the next
    action is put, removes the worktree the build was made in (`git worktree remove`), deletes the

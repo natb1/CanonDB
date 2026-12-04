@@ -192,6 +192,22 @@ class CheckTest(unittest.TestCase):
                                                          "bell": "0800"}, "updated": T}), [])
         self.assertEqual(card.check({"office_deferred": DELETE, "updated": T}), [])
 
+    def test_a_reload_names_a_commit_on_a_work_action(self):
+        work = {"kind": "work", "prompt": "Reload the plugin, and say when it is done.",
+                "reload": "0123abc"}
+        self.assertEqual(card.check({"next": work, "updated": T}), [])
+        self.assertEqual(card.check({"next": dict(work, reload="0" * 40), "updated": T}), [])
+        for bad in ("0123ab", "0" * 41, "0123ABC", "main", 7):
+            self.refused({"next": dict(work, reload=bad), "updated": T},
+                         "next.reload is not a commit's id")
+        self.refused({"next": dict(work, kind="review"), "updated": T},
+                     "next.reload is given on a 'review'")
+        self.assertEqual(card.check({"next": dict(work, reload=DELETE), "updated": T}), [])
+        # writing the action clear takes the reload off with the rest
+        cleared, findings = card.clear({"next": dict(work, put_at=T, resolved_at=T)}, T)
+        self.assertEqual(findings, [])
+        self.assertEqual(cleared["next"]["reload"], DELETE)
+
     def test_background_out_of_shape_is_refused(self):
         self.refused({"background": "a string", "updated": T}, "background is not a list")
         self.assertEqual(card.check({"background": ["A helper."], "updated": T}), [])

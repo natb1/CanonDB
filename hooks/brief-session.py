@@ -22,7 +22,9 @@ the schedule and the timed jobs; the board's jobs not done, read from
 and a standing restore mark; and the helpers the hooks recorded as started
 by this session, by the session's id the harness gives it, and not yet
 ended, each with its age, and those another session started and did not
-see end. It reads these stores and writes none of them; one it cannot read
+see end; and, where a sitting is open, which steps of its opening are done
+and the next (`tools/progress.py status`), after the list's entries. It
+reads these stores and writes none of them; one it cannot read
 is said in one line and the rest printed, and where the whole runs past
 what it prints, rows of the board and of the launches are left out, the
 oldest first, never an entry of the list. Where no state directory is
@@ -143,15 +145,18 @@ def inhand_words(b, directory: str, session, root=None) -> str:
         return "The work in hand is not read: %s.\n" % down
     recorded = state.recorded(root, os.environ) if root else None
     home = state.find(root, os.environ) if root else None
+    opening = tuple(opening_words(root, session))
     if recorded and not home:
         return ("The state directory recorded for this project, %s, is gone.\n" % recorded
+                + "".join(x + "\n" for x in opening)
                 + combined.cut(combined.others_view(directory, session, None), inhand.SHOWN,
                                "tools/inhand.py list $STATE"))
     if home:
         where = inhand.path_of(home)
         return combined.view(where, session, directory, home, where, project=True,
                              others=True, home=home,
-                             absent="No work in hand is kept in %s yet." % home)
+                             absent="No work in hand is kept in %s yet." % home,
+                             extra=opening)
     path = inhand.pointer(directory, session)
     if not path:
         return ("No session's id was given and no state directory is recorded for this "
@@ -170,8 +175,28 @@ def inhand_words(b, directory: str, session, root=None) -> str:
     elif not kept and not said:
         extra.append("The session has kept no list of its own.")
     extra.append("No state directory is recorded for this project.")
+    extra.extend(opening)
     return combined.view(kept if standing else None, session, directory,
                          where=kept if standing else "", extra=tuple(extra))
+
+
+def opening_words(root, session) -> list:
+    """Where a sitting is open, its opening's progress as `tools/progress.py
+    status` prints it (`hypo.progress`), a record and never an instruction;
+    nothing where none is open, and one line where it cannot be read."""
+    from hypo import progress
+    if not root:
+        return []
+    try:
+        got = progress.open_sitting(root, os.environ)
+    except progress.Refused:
+        return []
+    try:
+        data, other = progress.load(got["scratch"], got["id"])
+        return progress.status(data, session, progress.path_of(got["scratch"]), other)
+    except Exception as exc:  # noqa: BLE001 - a store not read is said, never raised
+        return ["The opening's progress of sitting %s could not be read: %s."
+                % (got.get("id"), exc)]
 
 
 def speaking(b, call) -> bool:
@@ -210,6 +235,9 @@ def main(argv) -> int:
             return 0
         if which == "inhand":
             sys.stdout.write(inhand_words(b, directory, call.get("session_id"), root))
+            return 0
+        _, directory = b.reading(call.get("cwd") or os.getcwd(), os.environ)
+        if not directory:
             return 0
         n = int(which)
         parts = split(whole(b, directory), PART - 120)

@@ -68,7 +68,7 @@ def decide(call, which: int, env=None, b=None, session=None) -> dict:
     if not isinstance(call, dict):
         return {}
     cwd = call.get("cwd")
-    root, directory = b.where(cwd, env)
+    root, directory = b.reading(cwd, env)
     if not root or not directory:
         return {}
     side = b.side_for(call.get("agent_type"), cwd, env, main=False)

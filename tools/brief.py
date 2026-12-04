@@ -54,7 +54,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli  # noqa: E402
+from hypo import brief, cli, progress  # noqa: E402
 from hypo import lines as hlines  # noqa: E402
 
 cli.quiet_pipe()
@@ -216,6 +216,9 @@ def _run(args) -> int:
     for name in os.listdir(where):
         if os.path.isfile(os.path.join(where, name)):
             os.chmod(os.path.join(where, name), 0o600)
+    said = progress.mark_if_opening("brief", path, os.getcwd(), os.environ)
+    if said:
+        print(said, file=sys.stderr)
     print(where)
     return 0
 

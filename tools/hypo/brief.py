@@ -854,12 +854,9 @@ def in_checkout(path: str) -> Optional[str]:
         here = up
 
 
-def brief_dir(root: str, env) -> str:
-    """`<config home>/principal/brief/<the project's path, every character but
-    a letter or digit made ->`: under the user's Claude configuration, beside
-    nothing of any repository. Refused where it would stand in a checkout or
-    in the project itself."""
-    where = os.path.join(config_home(env), "principal", "brief", slug(root))
+def _placed(where: str, root: str) -> str:
+    """``where``, refused where it would stand in a checkout or in the
+    project itself."""
     real_root = os.path.realpath(root)
     if where == real_root or where.startswith(real_root.rstrip(os.sep) + os.sep):
         raise Refused(["the brief's directory %s is inside the project" % where])
@@ -868,6 +865,48 @@ def brief_dir(root: str, env) -> str:
         raise Refused(["the brief's directory %s would stand in the checkout %s"
                        % (where, checkout)])
     return where
+
+
+def brief_dir(root: str, env) -> str:
+    """`<config home>/principal/brief/<the project's name>`, the name
+    `hypo.state.project_name` gives the project, by the notebook its
+    `.principal/notebook.json` names (else its root's real path): under the
+    user's Claude configuration, beside nothing of any repository, and one
+    for every checkout and worktree of the project, as its `$STATE` is.
+    Every write goes here. Refused where it would stand in a checkout or in
+    the project itself."""
+    from . import state  # state reads this module's places; imported here, not above
+    return _placed(os.path.join(config_home(env), "principal", "brief",
+                                state.project_name(root)), root)
+
+
+def checkout_dir(root: str, env) -> str:
+    """Where the brief stood before it was keyed by the project: named after
+    the checkout's path (`slug`), one to a checkout. Read only, where
+    `brief_dir` holds no brief (`read_dir`)."""
+    return _placed(os.path.join(config_home(env), "principal", "brief", slug(root)), root)
+
+
+def installed(directory: Optional[str]) -> bool:
+    """Whether a brief is installed in ``directory``: its graph's copy or its
+    standing brief stands there."""
+    return bool(directory) and any(os.path.isfile(os.path.join(directory, FILES[name]))
+                                   for name in ("graph", "standing"))
+
+
+def read_dir(root: str, env) -> str:
+    """The directory the brief is read from: `brief_dir` where a brief is
+    installed there; else the checkout's old place, `checkout_dir`, where one
+    is installed there, so that nothing installed before is lost; else
+    `brief_dir`."""
+    where = brief_dir(root, env)
+    if installed(where):
+        return where
+    try:
+        old = checkout_dir(root, env)
+    except Refused:
+        return where
+    return old if installed(old) else where
 
 
 #: the files of the brief's directory
