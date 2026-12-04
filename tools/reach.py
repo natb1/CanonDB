@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""reach.py add|take|list|prune — the readings of words out of reach, kept in $STATE.
+"""reach.py add|unread|take|list|prune — the readings of words out of reach, kept in $STATE.
 
     reach.py add --graph GRAPH --key KEY --verdict ordinary|term --by WHO --reason R
                  [--at T] [--file F]
@@ -7,13 +7,19 @@
         printed on a `reach` finding of GRAPH, and must be one of its
         findings. A reading of the same use made before is replaced, and
         said.
+    reach.py unread GRAPH -o FILE [--file F]
+        Write the file a reader is handed: a JSON list of the uses of GRAPH
+        no reading covers, each with its key, question, word, `where` (the
+        part), the block's hash and text, and each tab fixing the word's
+        sense with its definition's text. Nothing is written by hand.
     reach.py take READINGS --graph GRAPH --by WHO [--at T] [--file F]
-        Record every reading of a file a reader wrote, a JSON list of
-        {question, word, where, verdict, reason}, `where` the part the use
-        stands in as the finding names it: each is resolved to its finding's
-        key, with its hash, from GRAPH. All or nothing: where any item names
-        no finding or more than one, or carries no verdict or reason,
-        nothing is recorded and each is said.
+        Record every reading of a file a reader wrote, the handed list with
+        `verdict` and `reason` added to each item: each is resolved to one
+        finding of GRAPH by its `key`, else by its `hash` with `question` and
+        `word`, else by `question`, `word` and `where` where those name one.
+        All or nothing: where any item names no finding or more than one,
+        or carries no verdict (exactly `ordinary` or `term`) or reason,
+        nothing is recorded and every such item is said.
     reach.py list [--graph GRAPH] [--file F]
         Each reading, one line: its verdict, who read it and when, the use,
         and with GRAPH whether the use stands, is gone or is on a tab the
@@ -34,6 +40,7 @@ refusal, one `REFUSED:` line each.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
@@ -81,6 +88,10 @@ def main(argv=None) -> int:
     p.add_argument("--by", required=True)
     p.add_argument("--at")
     p.add_argument("--file")
+    p = sub.add_parser("unread")
+    p.add_argument("graph")
+    p.add_argument("-o", "--out", required=True)
+    p.add_argument("--file")
     p = sub.add_parser("list")
     p.add_argument("--graph")
     p.add_argument("--file")
@@ -117,6 +128,13 @@ def main(argv=None) -> int:
                 print(line)
             return 0
         rows = readings.load(path)
+        if args.mode == "unread":
+            found = readings.unread_uses(_graph(args.graph), rows)
+            with open(args.out, "w", encoding="utf-8") as fh:
+                json.dump(readings.handed(found), fh, indent=1, ensure_ascii=False)
+                fh.write("\n")
+            print("%d use(s) not yet read -> %s" % (len(found), args.out))
+            return 0
         if args.mode == "list":
             graph = _graph(args.graph) if args.graph else None
             state = readings.standing(graph, rows) if graph is not None else {}

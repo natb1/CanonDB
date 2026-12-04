@@ -67,8 +67,10 @@ class PartialReadTest(Scratch):
         self.drop("canon")
         run("read.py", self.manifest, self.tabs, "-o", self.out, cwd=self.dir)
         done = run("check.py", self.out, "--no-readings")
-        self.assertEqual(done.returncode, 0, done.stdout)
-        self.assertIn("partial: 1 tab(s) the document lists were not read: canon", done.stdout)
+        # no ERROR, and the notebook not read whole: its own exit
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("partial: the notebook was not read whole; 1 tab(s) the document lists "
+                      "were not read: canon", done.stdout)
         self.assertIn("WAIT  term-target", done.stdout)
         self.assertIn("waits on 'canon', whose tab was not read", done.stdout)
         self.assertNotIn("ERROR", done.stdout)
@@ -155,13 +157,37 @@ class UnansweredRootTest(unittest.TestCase):
             root["theses"][0]["terms"] = []
         return mutate
 
-    def test_in_thread_it_is_owed(self):
-        found = spec.run(rewrite("valid", self.unanswered("in thread")))
+    def test_in_thread_its_end_is_owed(self):
+        def mutate(d):
+            root = q(d, "ti-esti")
+            root["state"] = "in thread"
+            root["hinge"]["end"] = ""
+            root["hinge"]["method"] = ""
+        found = spec.run(rewrite("valid", mutate))
         self.assertFalse(spec.errors(found), [f.line() for f in spec.errors(found)])
-        self.assertTrue(by(found, "end-stated", spec.OWED))
-        owed = by(found, "one-root", spec.OWED)
-        self.assertTrue(owed)
-        self.assertTrue(all("holds no answer of record yet" in f.message for f in owed))
+        owed = by(found, "end-stated", spec.OWED)
+        self.assertEqual(len(owed), 1)
+        self.assertIn("holds no answer of record yet", owed[0].message)
+
+    def test_what_stands_beneath_it_unraised_is_owed_and_the_roots_count_is_not(self):
+        found = spec.run(rewrite("valid", self.unanswered("in thread")))
+        owed = [f for f in by(found, "one-root", spec.OWED)]
+        self.assertEqual(sorted(f.question for f in owed), ["canon", "party"])
+        counts = [f for f in by(found, "one-root") if f.question is None]
+        self.assertEqual([f.severity for f in counts], [spec.ERROR])
+
+    def test_two_roots_owe_nothing_whether_answered_or_not(self):
+        """A second root-kind question with no answer excuses nothing."""
+        def mutate(d):
+            self.unanswered("in thread")(d)
+            extra = json.loads(json.dumps(q(d, "attenuation")))
+            extra.update(id="second-root", tab="tab-77", body="body-77", kind="root",
+                         state="in thread", theses=[], definitions=[])
+            d["questions"].append(extra)
+        found = spec.run(rewrite("valid", mutate))
+        self.assertFalse(by(found, "one-root", spec.OWED), [f.line() for f in found])
+        self.assertFalse(by(found, "end-stated", spec.OWED))
+        self.assertTrue(by(found, "end-stated", spec.ERROR))
 
     def test_landed_it_is_an_error_as_before(self):
         found = spec.run(rewrite("valid", self.unanswered("landed")))
@@ -300,7 +326,9 @@ class ReadingTest(Scratch):
         done = run("check.py", self.graph, "--json", "--no-readings")
         f = json.loads(done.stdout)["findings"][0]
         self.assertEqual(f["hash"], spec.block_hash(f["block"]))
-        self.assertEqual(f["key"], spec.reading_key("canon", "grade", f["part"], f["hash"]))
+        self.assertEqual(f["key"], spec.reading_key("canon", "grade", f["part"], f["hash"],
+                                                    f["senses"]))
+        self.assertEqual([x["tab"] for x in f["senses"]], ["attenuation"])
 
     def test_read_as_ordinary_it_is_counted_and_not_thrown(self):
         done = run("reach.py", "add", "--graph", self.graph, "--key", self.key(),
@@ -405,7 +433,7 @@ class SinceTest(Scratch):
         worse = run("check.py", after, "--since", saved, "--no-readings")
         self.assertEqual(worse.returncode, 1)
         self.assertIn("term-target", worse.stdout)
-        self.assertNotIn("reach ", worse.stdout)
+        self.assertIn("stood ERROR reach", worse.stdout)
         mended = run("check.py", fixture("valid"), "--since", saved, "--no-readings")
         self.assertEqual(mended.returncode, 0)
         self.assertIn("1 gone", mended.stdout)
@@ -444,6 +472,176 @@ class PartialGraphToolsTest(Scratch):
                    cwd=self.dir)
         self.assertEqual(done.returncode, 1)
         self.assertIn("read for canon alone", done.stderr)
+
+
+def mutated(where, name, mutate, source="invalid-reach"):
+    with open(fixture(source), encoding="utf-8") as fh:
+        data = json.load(fh)
+    mutate(data)
+    return write(where, name, data)
+
+
+class ReviewTest(Scratch):
+    """The faults a review of the first build found, each held."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = os.path.join(self.dir, "readings.json")
+
+    def test_a_second_use_alike_to_one_that_stood_is_new(self):
+        """B1: a note added that uses the same word as one that stood gives
+        a message alike to it; by its key it is new, and fails."""
+        def one(d):
+            q(d, "canon")["notes"] = [{"section": "thesis", "body": "A grade is said."}]
+
+        def two(d):
+            one(d)
+            q(d, "canon")["notes"].append({"section": "thesis", "body": "A grade again."})
+        before = run("check.py", mutated(self.dir, "one.json", one, "valid"), "--json",
+                     "--no-readings")
+        saved = os.path.join(self.dir, "before.json")
+        with open(saved, "w", encoding="utf-8") as fh:
+            fh.write(before.stdout)
+        after = mutated(self.dir, "after.json", two, "valid")
+        messages = [f.message for f in spec.run(model.load(after), only=["reach"])]
+        self.assertEqual(len(set(messages)), 1)  # alike in words, two uses
+        done = run("check.py", after, "--since", saved, "--no-readings")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("1 new (1 errors), 1 stood before (1 errors)", done.stdout)
+
+    def test_findings_of_other_checks_are_counted(self):
+        """B1: two findings alike where one stood: one of them is new."""
+        def one(d):
+            q(d, "canon")["theses"][0]["terms"][0]["to"] = "nowhere"
+        saved = os.path.join(self.dir, "before.json")
+        with open(saved, "w", encoding="utf-8") as fh:
+            fh.write(run("check.py", mutated(self.dir, "one.json", one, "valid"),
+                         "--json", "--no-readings").stdout)
+
+        def two(d):
+            one(d)
+            terms = q(d, "canon")["theses"][0]["terms"]
+            terms.append(dict(terms[0], anchors=list(terms[0]["anchors"])))
+        done = run("check.py", mutated(self.dir, "two.json", two, "valid"), "--since", saved,
+                   "--no-readings", "--only", "term-target")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("1 new (1 errors), 1 stood before (1 errors)", done.stdout)
+
+    def test_a_reading_falls_when_the_definition_it_was_read_against_changes(self):
+        """L1: the defining side is in the key."""
+        graph = fixture("invalid-reach")
+        key = readings.uses(model.load(graph))[0].detail["key"]
+        run("reach.py", "add", "--graph", graph, "--key", key, "--verdict", "ordinary",
+            "--by", "a reader", "--reason", "Plain.", "--file", self.file)
+        self.assertEqual(run("check.py", graph, "--readings", self.file).returncode, 0)
+
+        def rewritten(d):
+            q(d, "attenuation")["definitions"][0]["body"] = "Another sense altogether."
+        self.assertEqual(run("check.py", mutated(self.dir, "a.json", rewritten),
+                             "--readings", self.file).returncode, 1)
+
+        def second(d):
+            q(d, "party")["definitions"] = [{"word": "grade", "body": "A second sense."}]
+        done = run("check.py", mutated(self.dir, "b.json", second), "--readings", self.file,
+                   "--only", "reach")
+        self.assertIn("has not been read", done.stdout)
+
+    def test_an_answer_with_a_second_use_beside_a_title_s_words_is_kept(self):
+        """L2: the answer holds the term's title, and the word once more."""
+        def mutate(d):
+            thesis = q(d, "canon")["theses"][0]
+            thesis["terms"][0]["title"] = "The grade held down"
+            thesis["text"] += " The grade held down is one thing; its grade later another."
+        found = [f for f in spec.run(mutated_graph(mutate), only=["reach"])
+                 if f.question == "canon" and f.detail["word"] == "grade"]
+        parts = sorted(f.detail["part"] for f in found if not f.detail["part"].startswith("≡"))
+        self.assertEqual(len(parts), 2, parts)
+        self.assertIn("an answer", parts)
+
+    def test_a_note_read_as_the_term_still_waits_and_says_so(self):
+        """L5: a term reading on a use in a pending note waits, said; an
+        ordinary one is read."""
+        def mutate(d):
+            q(d, "canon")["notes"] = [
+                {"section": "thesis", "body": "pending: the grade is to be said here"}]
+        graph = mutated(self.dir, "p.json", mutate, "valid")
+        f = readings.uses(model.load(graph))[0]
+        found = spec.run(model.load(graph), only=["reach"], readings={
+            f.detail["key"]: {"key": f.detail["key"], "verdict": "term", "by": "a reader",
+                              "at": "2030-01-02T03:04:05Z", "reason": "Defined."}})
+        self.assertEqual(found[0].severity, spec.WAIT)
+        self.assertIn("read as the defined sense by a reader", found[0].message)
+        self.assertIn("falls due when the note is applied", found[0].message)
+        found = spec.run(model.load(graph), only=["reach"], readings={
+            f.detail["key"]: {"key": f.detail["key"], "verdict": "ordinary"}})
+        self.assertEqual(found[0].severity, spec.READ)
+
+    def test_a_word_that_only_begins_with_pending_is_no_pending_note(self):
+        """L6."""
+        def mutate(d):
+            q(d, "canon")["notes"] = [
+                {"section": "thesis", "body": "Pendingness aside, the grade is lower."},
+                {"section": "thesis", "body": "pending: the grade is to be said."},
+                {"section": "thesis", "body": "Pending the merge, a grade waits."}]
+        graph = mutated_graph(mutate)
+        severities = [f.severity for f in spec.run(graph, only=["reach"])
+                      if f.question == "canon" and f.detail["part"] == "a note"]
+        self.assertEqual(sorted(severities), [spec.ERROR, spec.WAIT, spec.WAIT])
+        self.assertEqual(len(spec.run(graph, only=["dictation-pending"])), 2)
+
+    def test_a_scoped_read_missing_tabs_exits_zero(self):
+        """L7: only a read without a scope is short."""
+        def mutate(d):
+            d["scope"] = ["canon"]
+            d["unread"] = [{"name": "elsewhere"}]
+        done = run("check.py", mutated(self.dir, "s.json", mutate, "valid"), "--no-readings")
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_take_resolves_by_key_then_by_hash_and_says_every_failure(self):
+        """L4: two uses sharing question, word and part are told apart by
+        key or by hash; a reply names every item it could not resolve."""
+        def mutate(d):
+            q(d, "canon")["notes"] = [
+                {"section": "thesis", "body": "A grade is said here."},
+                {"section": "thesis", "body": "And a grade again, otherwise."}]
+        graph = mutated(self.dir, "two.json", mutate)
+        handed = os.path.join(self.dir, "handed.json")
+        done = run("reach.py", "unread", graph, "-o", handed, "--file", self.file)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(handed, encoding="utf-8") as fh:
+            items = json.load(fh)
+        self.assertEqual(len(items), 3)
+        self.assertTrue(all(i["definitions"][0]["tab"] == "attenuation" for i in items))
+        self.assertTrue(all(i["block"] for i in items))
+        reply = [dict(i, verdict="ordinary", reason="Plain.") for i in items]
+        reply[1] = {"question": "canon", "word": "grade", "hash": items[1]["hash"],
+                    "verdict": "ordinary", "reason": "Plain."}
+        bad = reply + [{"question": "canon", "word": "grade", "where": "a note",
+                        "verdict": "ordinary", "reason": "Plain."},
+                       dict(reply[0], verdict="Ordinary")]
+        source = write(self.dir, "bad.json", bad)
+        done = run("reach.py", "take", source, "--graph", graph, "--by", "a reader",
+                   "--file", self.file)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("item 4", done.stderr)
+        self.assertIn("neither of the two verdicts, ordinary and term", done.stderr)
+        source = write(self.dir, "good.json", reply)
+        done = run("reach.py", "take", source, "--graph", graph, "--by", "a reader",
+                   "--file", self.file)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(readings.load(self.file)), 3)
+
+    def test_a_readings_file_of_no_objects_is_refused_cleanly(self):
+        """L8."""
+        write(self.dir, "readings.json", {"readings": ["not a reading"]})
+        done = run("reach.py", "list", "--file", self.file)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("REFUSED", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+
+def mutated_graph(mutate, source="invalid-reach"):
+    return rewrite(source, mutate)
 
 
 if __name__ == "__main__":

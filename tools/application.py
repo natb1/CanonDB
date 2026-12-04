@@ -20,7 +20,8 @@ tab with no Applications section the insert opens it, and refuses an
 
 ``mend`` makes one line again of an application whose line was broken
 across blocks — a first paragraph holding the description alone, lists
-under it, and a last paragraph holding the rest, from the answer's mark on —
+under it, and a last paragraph holding the rest, from the answer's mark on,
+any notes after it staying where they are —
 which ``replace`` and ``delete`` refuse as no application line. READ is the
 tab's view; the first paragraph is replaced by the whole line the renderer
 builds from the parts found, the lists stay under it, and the ending is

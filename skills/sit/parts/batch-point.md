@@ -57,8 +57,10 @@ their ancestors, as the chain's own `fetch` does, and the speaker runs `tools/pa
 $SCRATCH/speaker/check-before/<record job id>.json`. Once the chain's `check` is done or failed,
 the speaker compares, over the graph the checker wrote: `tools/check.py $SCRATCH/check/<check job
 id>/graph.json --since $SCRATCH/speaker/check-before/<record job id>.json >
-$SCRATCH/speaker/check-since/<record job id>.txt`, which prints only the findings new since the
-write and exits 1 on a new `ERROR`. A record chain whose check ends with an error that was not
+$SCRATCH/speaker/check-since/<record job id>.txt`, which prints the findings new since the write
+and each error that stood before on a line of its own, `stood`, and exits 1 on a new `ERROR`. Over
+the checker's graph, read for a scope, it exits 0 otherwise; the check exits 3 only over a graph
+read without a scope that lacks tabs the document lists, the notebook not read whole. A record chain whose check ends with an error that was not
 there before the write is not left standing: the speaker puts the mend, or the undoing of the
 write, to the principal as the next action in the same round, its rows shown as any rows, and
 the recorder writes it. A
@@ -80,13 +82,16 @@ sense (`term`) or the plain word or another sense (`ordinary`), in one sentence 
 kind of the sitting carries this reading: the reviewer's work is a record read against its rows,
 and its definition takes no other input. So the speaker reads them in the open way: it briefs a
 helper of the full tier directly for the reading, as work the kinds do not carry, handing it the
-findings, `$SCRATCH/speaker/reach/<n>.json` (the `reach` findings of the check's JSON with no
-reading), and the notebook's address, and the helper writes its verdicts to a file, a JSON list of
-`{question, word, where, verdict, reason}`; run the confined way, where the speaker starts no
+findings, `$SCRATCH/speaker/reach/<n>.json`, which `tools/reach.py unread <the graph> -o
+$SCRATCH/speaker/reach/<n>.json` writes (each use with no reading: its key, question, word, part,
+block and the definitions fixing the word, and nothing written by hand), and the notebook's
+address, and the helper writes back the same list with `verdict` and `reason` added to each item;
+run the confined way, where the speaker starts no
 helper but the coordinator, it reads them itself and writes the same file. The speaker records
 them with `tools/reach.py take <that file> --graph <the graph> --by <who read them>`, which binds
-each to its use by the hash of the block it stands in and refuses the whole file where any item
-names no one finding; a changed block is read again. A use read as `ordinary` is then counted and
+each to its use by its key, the block it stands in and the definitions it was read against, and
+refuses the whole file where any item names no one finding, saying each; a changed block, or a
+definition of the word added or rewritten, is read again. A use read as `ordinary` is then counted and
 not thrown; one read as `term` stays an `ERROR` until it is mended, and the mend, an edge, the
 definition moved, or an import that names the party, is a row put to the principal. Readings whose
 use no longer stands are taken off only by `tools/reach.py prune --graph <the opening's graph>`,

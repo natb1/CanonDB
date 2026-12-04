@@ -22,7 +22,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import project, text
 from .model import (ANSWERERS, CANON, CITATION_HEADINGS, CLAIM, GLYPHS, TRADITION, Graph, KINDS,
@@ -367,27 +367,26 @@ def one_root(graph: Graph) -> Yield:
                 yield None, said
         else:
             said = "%d roots%s, expected one: %s" % (len(roots), where, ", ".join(roots))
+            # never owed: two roots are a fault whether or not one is answered
             explained = [r for r in roots if on_unread.get(r) and not graph.partial]
-            owed = [r for r in roots if r not in explained and unanswered.get(name)
-                    and r not in unanswered[name] and not graph.partial]
-            if len(roots) - len(explained) - len(owed) <= 1 and (explained or owed):
-                if explained:
-                    yield waiting(None, said, [u for r in explained for u in on_unread[r]])
-                else:
-                    yield None, said + _owed(unanswered[name]), OWED
+            if explained and len(roots) - len(explained) <= 1:
+                yield waiting(None, said, [u for r in explained for u in on_unread[r]])
             else:
                 yield None, said
 
 
 def unanswered_roots(graph: Graph) -> Dict[str, List[str]]:
-    """project -> its roots that hold no answer of record yet: a root
-    question in thread, or one with no answer at all. What such a root does
-    not yet state, and what stands beneath it unraised, is work owed."""
-    out: Dict[str, List[str]] = {}
+    """project -> its one root, where the project holds exactly one question
+    of kind root and that root holds no answer of record yet: in thread, or
+    with no answer at all. What it does not yet state, and what stands
+    beneath it unraised, is work owed. A project with two roots owes
+    nothing: that is a fault, answered or not."""
+    roots: Dict[str, List] = {}
     for q in graph.questions:
-        if q.kind == "root" and not q.tradition and (q.state == STATES[1] or not q.theses):
-            out.setdefault(q.project, []).append(q.id)
-    return out
+        if q.kind == "root" and not q.tradition:
+            roots.setdefault(q.project, []).append(q)
+    return {p: [qs[0].id] for p, qs in roots.items()
+            if len(qs) == 1 and (qs[0].state == STATES[1] or not qs[0].theses)}
 
 
 def _owed(roots: Iterable[str]) -> str:
@@ -777,10 +776,15 @@ def _targets(graph: Graph, qid: str) -> Set[str]:
             for term in by_id[x].terms()}
 
 
+#: a note's opening word, as the notebook writes a pending one: ``pending:``,
+#: or the word standing alone; never a longer word that begins with it
+PENDING = re.compile(r"pending\b", re.I)
+
+
 def _pending(note) -> bool:
     """A note opening with the word *pending*: a clause written to a later
     run, discharged when that run applies it (``dictation-pending``)."""
-    return note.body.strip().lower().startswith("pending")
+    return bool(PENDING.match(note.body.strip()))
 
 
 
@@ -859,8 +863,9 @@ def end_stated(graph: Graph) -> Yield:
                 said = ("the root states no %s: what the asking is for, and how "
                         "that is read and pursued, are stated where everything "
                         "below inherits them" % " and no ".join(missing))
-                if q.state == STATES[1] or not q.theses:
-                    # put and not yet answered: the end is stated with the answer
+                if q.id in unanswered_roots(graph).get(q.project, []):
+                    # the project's one root, put and not yet answered: the
+                    # end is stated with the answer
                     yield q.id, said + _owed([q.id]), OWED
                 else:
                     yield q.id, said
@@ -1154,6 +1159,7 @@ def reach(graph: Graph) -> Yield:
     parties = set(graph.tradition_ids())
     by_id = graph.by_id()
     on_unread = graph.raised_on_unread()
+    defining: Dict[str, List[dict]] = {}
     # the projects that read each party: those of the questions citing it,
     # over the party's own lineage, with a borrowed sense counted as a citation
     cited_in = {q.id: {by_id[x].project for x in above[q.id]
@@ -1200,8 +1206,10 @@ def reach(graph: Graph) -> Yield:
                     % (use.what, use.form, _times(use.times), " and ".join(fixed),
                        q.id, remedy))
             digest = block_hash(use.block)
+            fixing = defining.setdefault(use.word, _defining(graph, use.word, fixed))
             detail = {"word": use.form, "part": use.what, "hash": digest,
-                      "block": use.block, "key": reading_key(q.id, use.form, use.what, digest)}
+                      "block": use.block, "senses": fixing,
+                      "key": reading_key(q.id, use.form, use.what, digest, fixing)}
             if use.pending:
                 found = _on_pending(q.id, said, "it is read when the note is applied")
                 yield found[0], found[1], WAIT, dict(detail, waits_on=["pending note"])
@@ -1240,8 +1248,10 @@ def _once(uses: List[Use]) -> List[Use]:
     kept: List[Use] = []
     for use in sorted(uses, key=rank):
         mine = _norm(text.plain(use.block))
-        if any(k.form == use.form and (mine in _norm(text.plain(k.block))
-                                       or _norm(text.plain(k.block)) in mine)
+        # the same use only where the dropped block holds no more uses of the
+        # word than the kept one accounts for: one with more holds another
+        if any(k.form == use.form and use.times <= k.times
+               and (mine in _norm(text.plain(k.block)) or _norm(text.plain(k.block)) in mine)
                for k in kept):
             continue
         kept.append(use)
@@ -1268,11 +1278,30 @@ def block_hash(block: str) -> str:
     return hashlib.sha256(block.strip().encode("utf-8")).hexdigest()[:12]
 
 
-def reading_key(question: str, word: str, part: str, digest: str) -> str:
+def _defining(graph: Graph, word: str, owners: Iterable[str]) -> List[dict]:
+    """The defining side of a word, as a reading of a use is bound to it:
+    each tab that fixes its sense, with the text of the entries there that
+    define it and the hash of that text. A second definition, or one
+    rewritten, changes it, and the use is read again."""
+    by_id = graph.by_id()
+    out = []
+    for owner in sorted(owners):
+        q = by_id.get(owner)
+        texts = [d.body for d in (q.definitions if q is not None else [])
+                 if text.fold(d.word) == word and not d.imported]
+        joined = "\n\n".join(texts)
+        out.append({"tab": owner, "text": joined, "hash": block_hash(joined)})
+    return out
+
+
+def reading_key(question: str, word: str, part: str, digest: str,
+                fixing: Sequence[dict] = ()) -> str:
     """The key a reading of one ``reach`` use is recorded under: the using
-    question, the word as matched, the part it stands in and the block's
-    hash, as one short digest."""
-    made = json.dumps([question, word, part, digest], ensure_ascii=False)
+    question, the word as matched, the part it stands in, the block's hash,
+    and each tab fixing the word's sense with the hash of its definition,
+    as one short digest."""
+    made = json.dumps([question, word, part, digest,
+                       [[f["tab"], f["hash"]] for f in fixing]], ensure_ascii=False)
     return hashlib.sha256(made.encode("utf-8")).hexdigest()[:16]
 
 
@@ -2060,7 +2089,10 @@ def apply_readings(findings: List[Finding],
     is the defined sense, and stays an ERROR that says who read it, when and
     why, until it is mended. One with no reading stays as it was found, and
     an ERROR says it has not been read. A use that waits (a pending note, a
-    tab not read) waits whatever its reading."""
+    tab not read) and is read as ordinary is READ like any other, since a
+    plain word is plain in a pending note too; one read as the term still
+    waits, and says it was read so and falls due when what it waits on is
+    applied or read."""
     readings = readings or {}
     out: List[Finding] = []
     for f in findings:
@@ -2074,9 +2106,14 @@ def apply_readings(findings: List[Finding],
             f.detail = dict(f.detail, reading=got)
         elif got and got.get("verdict") == TERM:
             f.detail = dict(f.detail, reading=got)
+            said = ("read as the defined sense by %s at %s: %s"
+                    % (got.get("by", "?"), got.get("at", "?"), got.get("reason", "")))
             if f.severity == ERROR:
-                f.message += ("; read as the defined sense by %s at %s: %s"
-                              % (got.get("by", "?"), got.get("at", "?"), got.get("reason", "")))
+                f.message += "; " + said
+            elif f.severity == WAIT:
+                due = ("when the note is applied" if f.detail.get("waits_on") == ["pending note"]
+                       else "when what it waits on is read")
+                f.message += "; %s; it falls due %s" % (said, due)
         elif f.severity == ERROR:
             f.message += "; this use has not been read"
         out.append(f)

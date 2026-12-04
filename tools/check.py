@@ -30,8 +30,15 @@ take a use read as the plain word off the findings, counted in the summary,
 and keep one read as the defined sense an ERROR that says who read it.
 
 `--since FILE` compares with an earlier `--json` output, saved before a
-write: it prints only the findings new since, and what of the earlier is
-gone, and exits 1 only on a new ERROR.
+write: it prints the findings new since, each ERROR that stood before on a
+line of its own, and what of the earlier is gone, and exits 1 only on a new
+ERROR. A `reach` finding is compared by its key, which holds the block it
+stands in; every other by its check, question and message, counted, so a
+second finding alike to one that stood is new.
+
+Exit: 1 where an ERROR stands (with `--since`, a new one); else 3 where the
+graph, read without a scope, lacks tabs the document lists, so that the
+notebook was not read whole; else 0. A scoped read exits 0 as before.
 """
 
 from __future__ import annotations
@@ -119,7 +126,16 @@ def main(argv=None) -> int:
         return _since(findings, earlier, args.as_json, args.graph, graph)
     _report(findings, args.as_json, args.graph, len(graph.questions), graph.scope,
             graph, whence)
-    return 1 if spec.errors(findings) else 0
+    return 1 if spec.errors(findings) else _short(graph)
+
+
+#: the exit where no ERROR stands and the notebook was not read whole
+SHORT = 3
+
+
+def _short(graph) -> int:
+    """3 where a graph read without a scope lacks tabs the document lists."""
+    return SHORT if graph.unread and not graph.scope else 0
 
 
 def readings_path() -> str:
@@ -152,17 +168,40 @@ def load_readings(path=None):
 
 
 def _same(f: dict) -> tuple:
+    """What a finding is compared by: a `reach` finding by its key, which
+    holds the block it stands in; every other by check, question and
+    message."""
+    if f.get("check") == "reach" and f.get("key"):
+        return ("reach", f.get("key"))
     return (f.get("check"), f.get("question"), f.get("message"))
+
+
+def _match(ours: list, theirs: list):
+    """``ours`` parted into those matched in ``theirs`` and those not,
+    counted: two alike are matched only by two alike."""
+    left: dict = {}
+    for f in theirs:
+        left[f] = left.get(f, 0) + 1
+    hit, miss = [], []
+    for i, f in enumerate(ours):
+        if left.get(f, 0):
+            left[f] -= 1
+            hit.append(i)
+        else:
+            miss.append(i)
+    return hit, miss
 
 
 def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
     shown = [f for f in findings if f.severity != spec.READ]
-    before = {_same(f) for f in earlier.get("findings", [])}
-    now = {_same(f.as_dict()) for f in shown}
-    new = [f for f in shown if _same(f.as_dict()) not in before]
-    stood = [f for f in shown if _same(f.as_dict()) in before]
+    before = [_same(f) for f in earlier.get("findings", [])]
+    now = [_same(f.as_dict()) for f in shown]
+    hit, miss = _match(now, before)
+    stood = [shown[i] for i in hit]
+    new = [shown[i] for i in miss]
     stood_errors = [f for f in stood if f.severity == spec.ERROR]
-    gone = [f for f in earlier.get("findings", []) if _same(f) not in now]
+    _, lost = _match(before, now)
+    gone = [earlier["findings"][i] for i in lost]
     new_errors = [f for f in new if f.severity == spec.ERROR]
     if as_json:
         print(json.dumps({
@@ -171,7 +210,7 @@ def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
             "new": [f.as_dict() for f in new],
             "new_errors": len(new_errors),
             "stood": len(stood),
-            "stood_errors": len(stood_errors),
+            "stood_errors": [f.as_dict() for f in stood_errors],
             "gone": gone,
         }, indent=2, ensure_ascii=False))
     else:
@@ -179,20 +218,24 @@ def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
             print(_partial(graph))
         for finding in new:
             print(finding.line())
+        for finding in stood_errors:
+            print("stood " + finding.line())
         for f in gone:
             print("gone  %-21s %-14s %s" % (f.get("check"), f.get("question") or "-",
                                             f.get("message")))
         print("%s since the earlier check: %d new (%d errors), %d stood before (%d errors), "
               "%d gone" % (os.path.basename(path), len(new), len(new_errors), len(stood),
                            len(stood_errors), len(gone)))
-    return 1 if new_errors else 0
+    return 1 if new_errors else _short(graph)
 
 
 def _partial(graph) -> str:
     names = [u.name for u in graph.unread]
-    how = "scoped, and " if graph.scope else ""
-    return "partial: %s%d tab(s) the document lists were not read: %s" % (
-        how, len(names), ", ".join(names))
+    if graph.scope:
+        return "partial: scoped, and %d tab(s) the document lists were not read: %s" % (
+            len(names), ", ".join(names))
+    return ("partial: the notebook was not read whole; %d tab(s) the document lists were "
+            "not read: %s" % (len(names), ", ".join(names)))
 
 
 def _report(findings, as_json: bool, path: str, questions: int,

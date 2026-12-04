@@ -53,14 +53,16 @@ def load(path: str) -> List[dict]:
             rows = json.load(fh)["readings"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise Refused("%s cannot be read as readings (%s)" % (path, exc))
-    if not isinstance(rows, list):
-        raise Refused("%s holds no list of readings" % path)
+    if not isinstance(rows, list) or not all(
+            isinstance(row, dict) and isinstance(row.get("key"), str) for row in rows):
+        raise Refused("%s holds no list of readings, each an object with its key" % path)
     return rows
 
 
 def _check(verdict: str, by: str, reason: str, at: str) -> None:
     if verdict not in spec.VERDICTS:
-        raise Refused("verdict %r is not one of %s" % (verdict, ", ".join(spec.VERDICTS)))
+        raise Refused("verdict %r is neither of the two verdicts, %s (matched exactly)"
+                      % (verdict, " and ".join(spec.VERDICTS)))
     if not by.strip() or "\n" in by:
         raise Refused("say who read it, on one line")
     words = reason.strip()
@@ -88,9 +90,11 @@ def by_key(graph: Graph, key: str) -> spec.Finding:
 
 def resolve(graph: Graph, wanted: Sequence[dict]
             ) -> Tuple[List[Tuple[spec.Finding, dict]], List[str]]:
-    """The findings a reader's file names, each by ``question``, ``word``
-    and ``where`` (the part), resolved to exactly one use of the graph at
-    hand, each with its item; and what could not be, one line each."""
+    """The findings a reader's file names, each resolved to exactly one use
+    of the graph at hand, with its item: by its ``key`` where it carries
+    one; else by the block's ``hash`` with ``question`` and ``word``; else by
+    ``question``, ``word`` and ``where`` (the part) where those name one.
+    What could not be resolved is said, every item of it, one line each."""
     found = uses(graph)
     out: List[Tuple[spec.Finding, dict]] = []
     problems: List[str] = []
@@ -98,16 +102,38 @@ def resolve(graph: Graph, wanted: Sequence[dict]
         if not isinstance(row, dict):
             problems.append("item %d is not an object" % (i + 1))
             continue
-        q, word, where = (str(row.get(k) or "") for k in ("question", "word", "where"))
-        match = [f for f in found if f.question == q
-                 and f.detail["word"].lower() == word.lower()
-                 and (not where or f.detail["part"] == where)]
+        q, word, where, key, digest = (str(row.get(k) or "") for k in
+                                       ("question", "word", "where", "key", "hash"))
+        if key:
+            match = [f for f in found if f.detail["key"] == key]
+            how = "the key %s" % key
+        elif digest:
+            match = [f for f in found if f.detail["hash"] == digest and f.question == q
+                     and f.detail["word"].lower() == word.lower()]
+            how = "the hash %s with %s, %r" % (digest, q, word)
+        else:
+            match = [f for f in found if f.question == q
+                     and f.detail["word"].lower() == word.lower()
+                     and (not where or f.detail["part"] == where)]
+            how = "%s, %r, %r" % (q, word, where)
         if len(match) != 1:
-            problems.append("item %d (%s, %r, %r) names %d reach findings, and must name one"
-                            % (i + 1, q, word, where, len(match)))
+            problems.append("item %d (%s) names %d reach findings, and must name one"
+                            % (i + 1, how, len(match)))
             continue
         out.append((match[0], row))
     return out, problems
+
+
+def handed(findings: Sequence[spec.Finding]) -> List[dict]:
+    """The file a reader is handed: for each use not yet read, its key, the
+    question, the word, the part, the block's text and hash, and each tab
+    fixing the word's sense with the text of its definition. The reader's
+    reply is the same list with ``verdict`` and ``reason`` added."""
+    return [{"key": f.detail["key"], "question": f.question, "word": f.detail["word"],
+             "where": f.detail["part"], "hash": f.detail["hash"], "block": f.detail["block"],
+             "definitions": [{"tab": d["tab"], "text": d["text"]}
+                             for d in f.detail.get("senses", [])]}
+            for f in findings]
 
 
 def add(path: str, rows: Sequence[dict]) -> List[str]:

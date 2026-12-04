@@ -314,6 +314,21 @@ class MendTest(unittest.TestCase):
         with self.assertRaises(appline.Refused):
             appline.mend_ops(broken_view(end_h="00000000"), "abc.0")
 
+    def test_a_note_after_the_ending_stays_and_does_not_defeat_the_mend(self):
+        note = ("<blockquote id='.20' h='0000cccc'><paragraph id='.21' h='%s'><text id='.22'>"
+                "pending: a later run says more</text></paragraph></blockquote>"
+                % h("pending: a later run says more"))
+        shape = broken_view().replace("<paragraph id='.10'", note + "<paragraph id='.10'")
+        ops, whole = appline.mend_ops(shape, "abc.0")
+        self.assertEqual([o["target"]["ids"][0] for o in ops], ["abc.2", "abc.8"])
+
+    def test_a_block_that_is_no_note_after_the_ending_is_refused(self):
+        stray = "<paragraph id='.20' h='%s'><text id='.21'>a stray</text></paragraph>" % h(
+            "a stray")
+        shape = broken_view().replace("<paragraph id='.10'", stray + "<paragraph id='.10'")
+        with self.assertRaises(appline.Refused):
+            appline.mend_ops(shape, "abc.0")
+
     def test_the_tool_prints_the_ops(self):
         done = run("application.py", "mend", "-", "--heading", "abc.0", stdin=broken_view())
         self.assertEqual(done.returncode, 0, done.stderr)

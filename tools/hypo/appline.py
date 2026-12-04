@@ -335,7 +335,7 @@ def mend_ops(source, heading: str) -> Tuple[List[dict], str]:
     """An application whose line was broken across blocks, made one line
     again: the first block under the heading holds the description alone,
     lists may follow, and a last paragraph holds the rest of the line, from
-    the answer's mark on. The first block is replaced by the whole line, as
+    the answer's mark on; notes may follow it, and stay. The first block is replaced by the whole line, as
     the renderer writes it from the parts found; the lists stay under it;
     the leftover ending is deleted. Each write guarded by its block's hash
     and the read's rev. Refused where the parts found do not make exactly
@@ -352,6 +352,10 @@ def mend_ops(source, heading: str) -> Tuple[List[dict], str]:
         if node.get("heading"):
             break
         under.append((bid, node))
+    # notes standing after the line's ending, before the next heading, stay
+    # where they are: a note is the page's own block and no part of the line
+    while under and under[-1][1].tag == "blockquote":
+        under.pop()
     if not under or under[0][1].tag != "paragraph":
         raise Refused("no paragraph stands under the heading %s" % heading)
     first_id, first = under[0]
@@ -367,7 +371,8 @@ def mend_ops(source, heading: str) -> Tuple[List[dict], str]:
                       "line's ending" % (len(endings), heading))
     end_id, end = endings[0]
     if under[-1][0] != end_id:
-        raise Refused("the ending of the line is not the last block under %s" % heading)
+        raise Refused("a block that is no note follows the ending of the line under %s"
+                      % heading)
     between = under[1:-1]
     if any(node.tag != "list" for _, node in between):
         raise Refused("a block that is no list stands between the description and the "

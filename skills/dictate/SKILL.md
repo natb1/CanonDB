@@ -201,8 +201,10 @@ an ERROR (`scope-closed`), not a gap read over.
 
 The notebook is kept at no errors. Before the write, run the same check over the tabs it will
 touch as they stand and keep it, `tools/check.py <graph> --json > $SCRATCH/check-before.json`;
-after it, `tools/check.py $SCRATCH/graph.json --since $SCRATCH/check-before.json` prints only
-what is new and exits 1 on a new ERROR. A write whose check ends with an error that was not there
+after it, `tools/check.py $SCRATCH/graph.json --since $SCRATCH/check-before.json` prints what
+is new and each ERROR that stood before, and exits 1 on a new ERROR. The check exits 3 where no
+ERROR stands but the graph, read without a scope, lacks tabs the document lists: the notebook was
+not read whole, and a check meant to be whole is read again. A write whose check ends with an error that was not there
 before is not left standing: mend it or undo it in the same run, and put whichever to the
 principal where it is not the run's to decide; no run ends with the check showing an ERROR that
 is not named as the next thing owed. Errors that stood before are not passed over: the run's

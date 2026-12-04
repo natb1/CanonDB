@@ -47,11 +47,12 @@ What no tool decides. Hold these by reading.
   tab the read did not take, which `tools/read.py` records by name, waits on it; a root in thread
   or with no answer owes its end and what stands beneath it; a definition used by a question that
   reaches it is anchored there; a word standing only in a pending note waits on the note; and
-  `--since` holds which errors a write made. What a tab not read would have shown is not seen: a
+  `--since` holds which errors a write made; a graph read without a scope that lacks tabs exits 3,
+  not 0. What a tab not read would have shown is not seen: a
   term to it may lead nowhere once it is read, and a graph read without it passes what waits on
   it. Whether a `reach` use is the defined term or the plain word is the reader's reading, and
-  no tool reads it: `tools/reach.py` binds each verdict to the hash of the block's text, so a
-  changed block is read again, and refuses a reader's file that names no one use, but a verdict
+  no tool reads it: `tools/reach.py` binds each verdict to the hash of the block's text and to
+  the definitions it was read against, so a changed block or definition is read again, and refuses a reader's file that names no one use, but a verdict
   recorded by hand with the right key passes. That a new error is mended or undone in the same
   round, and that errors standing are listed each time until mended, is held by reading; so is
   that the speaker reads the unread uses at each batch point and at the opening, since no kind

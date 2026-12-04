@@ -49,8 +49,9 @@ class ReadScopeTest(unittest.TestCase):
         self.keep("ti-esti", "canon")
         run("read.py", self.manifest, self.tabs, "-o", self.out)
         done = run("check.py", self.out, "--no-readings")
-        self.assertEqual(done.returncode, 0, done.stdout)
-        self.assertIn("partial: 3 tab(s) the document lists were not read", done.stdout)
+        # no ERROR, but not read whole: the exit says so, as a checker reads it
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("partial: the notebook was not read whole; 3 tab(s)", done.stdout)
         self.assertIn("WAIT", done.stdout)
 
     def test_a_raiser_not_read_is_refused(self):
