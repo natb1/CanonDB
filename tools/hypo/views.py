@@ -552,9 +552,18 @@ def join(first: dict, second: dict) -> dict:
     return out
 
 
-def lift(lines: Iterable[str], side_root: Optional[str] = None) -> Lifted:
+def lift(lines: Iterable[str], side_root: Optional[str] = None,
+         same: Optional[Dict[str, str]] = None) -> Lifted:
     """Every tab and tab list the transcript read, by its key; a side file
-    read only under ``side_root``, the session's tool-results directory."""
+    read only under ``side_root``, the session's tool-results directory.
+
+    ``same`` maps a tab's id to the node that is its body (``doc_bodies``):
+    a read of a node by an id it holds is a read of that body, keyed and
+    judged as one, so a tab named by its id is held exactly as one named
+    by its body, and a read of it refused before the body was read whole
+    is passed over as any refused read before a whole one is."""
+    same = same or {}
+    bodies = set(same.values())
     saved: Dict[Key, dict] = {}
     errors: Dict[Key, str] = {}
     chains: Dict[Key, List[Tuple[Optional[str], dict]]] = {}
@@ -565,10 +574,19 @@ def lift(lines: Iterable[str], side_root: Optional[str] = None) -> Lifted:
         if read.object not in ("project", "node") or (
                 read.object == "node" and read.kind != "view"):
             continue
+        by_tab = None
+        if read.object == "node" and read.id in same and read.id not in bodies:
+            # an id that is a body in the list is read as that body, never remapped
+            by_tab = read.id
+            read = read._replace(id=same[read.id])
         key = (read.object, read.id)
         attempted.add(key)
         if found is not None and filed:
             error = from_file(read, found)
+        elif found is not None and by_tab is not None and "xml" in data_of(found) \
+                and tag_of(found).get("node") != read.id:
+            error = ("a read by the tab id %s holds a view of %r, not of the tab's body"
+                     % (by_tab, tag_of(found).get("node")))
         if found is not None and not error and read.object == "project" \
                 and list_incomplete(found):
             error = "the tab list says it is not complete"
@@ -656,6 +674,47 @@ def doc_names(saved: dict) -> Dict[str, str]:
             meta = tabs.get(tab)
             out[body] = str(meta.get("name", tab)) if isinstance(meta, dict) else tab
     return out
+
+
+def doc_bodies(saved: dict) -> Dict[str, str]:
+    """tab id -> the node that is its body, from a saved read of the tab
+    list in the shape ``doc_names`` takes."""
+    out: Dict[str, str] = {}
+    for entry in saved.get("files", []) or []:
+        if not isinstance(entry, dict):
+            continue
+        tab = str(entry.get("id", ""))
+        content = entry.get("content")
+        body = str(content.get("id", "")) if isinstance(content, dict) else ""
+        if tab and body:
+            out[tab] = body
+    return out
+
+
+def body_ids(saved: dict, wanted: Iterable[str]) -> Tuple[List[str], List[str]]:
+    """The node that is the body of each tab named in ``wanted``, by its
+    name as ``doc_names`` gives it (compared as ``same_name`` compares
+    names), by its tab id, or by the body's own node id, in the order
+    given; and an error for each entry the list does not hold, or that
+    matches more than one tab, by any of the three."""
+    tabs = doc_bodies(saved)
+    named = doc_names(saved)
+    found: List[str] = []
+    errors: List[str] = []
+    for want in wanted:
+        match = {body for body, name in named.items() if same_name(name) == same_name(want)}
+        if want in tabs:
+            match.add(tabs[want])
+        if want in named:
+            match.add(want)
+        if len(match) == 1:
+            found.append(match.pop())
+        elif match:
+            errors.append("%s: the tab list matches it to %d tabs: %s"
+                          % (want, len(match), ", ".join(sorted(match))))
+        else:
+            errors.append("%s: the tab list holds no tab of this name or id" % want)
+    return found, errors
 
 
 def names(path: str) -> Dict[str, str]:

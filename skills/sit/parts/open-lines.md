@@ -62,7 +62,7 @@ read, and each stamping `touched_at` from the clock. Its fields, an invented exa
 - `pressure`, where set: a number kept from an earlier order, which weighs nothing now.
 - What the tool writes: `flags`, by kind, each `{at, …}`, the kinds `ground-moved`,
   `parent-withdrawn` and `touched`, each cleared alone; `gone` on an anchor read as withdrawn;
-  `closed_by`, `{sentence, answer}`, and `reopenable`; `proposed`, `"drop"` where the weekly
+  `closed_by`, `{sentence, answer}` or `{evidence}`, and `reopenable`; `proposed`, `"drop"` where the weekly
   chunk proposes it; `reviewed_at`, `review_weight`, `review_since` and `review_method`, when
   it was last shown, where its count began and by which weight, a count begun by an earlier
   weight begun again at the next showing, never proposed for a drop by that change alone;
@@ -86,7 +86,13 @@ read, and each stamping `touched_at` from the clock. Its fields, an invented exa
 A line is closed only by the principal's answer to it; by the principal's own later sentence
 settling it in terms, the line then closed with that sentence quoted in `closed_by` and listed
 in the action context, so that the principal can reopen it; or by the principal dropping it.
-Never because a reader predicts the answer, the speaker or a clean reader among them. The
+Never because a reader predicts the answer, the speaker or a clean reader among them. An open
+line of work a fact settles, not a word of the principal's (a reload `tools/reload.py`
+confirmed, a build merged, a fault mended), is closed on that fact stated in words,
+`tools/lines.py close $SCRATCH/speaker/lines <work line> --evidence "<the fact>" --versions
+$SCRATCH/speaker/lines-versions.json --at <time>`, kept as `closed_by: {evidence}` and, like a
+close by a sentence, listed in the action context so that the principal can reopen it; a
+question, a review or a line put to the principal is never closed on evidence. The
 collection is the principal's private data, like `ordo/rule`: it is never written into this
 repository, a line doc's words, the board or anything published. No tool reads, orders or
 sweeps it but `tools/lines.py`, which reads an export of it and prints the writes it needs, and

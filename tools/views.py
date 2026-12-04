@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """views.py (<transcript.jsonl> | --helper ID) <out dir> [--names FILE | --doc FILE | --list-only] — the whole-tab reads in a helper's transcript, one file each.
 
+``views.py ids <list file> <tab>...`` prints, one a line in the order
+given, the node id of the body of each tab named, by its name (under NFC
+and case folding), its tab id or its body's node id, from a tab list this
+saved: the lines a ``fetch`` job's ``tabs`` file holds, so that the
+fetcher reads each tab by its node and needs no tab list it can see. An
+entry the list does not hold, or that matches two tabs, is an error by
+that entry, nothing is printed, and the run exits 1.
+
 The transcript is a path, or, with ``--helper``, the helper's id the
 harness names in the Agent call's result: the file
 ``agent-<id>.jsonl`` under this session's ``subagents`` directory of the
@@ -34,7 +42,13 @@ node's file is ``<name>.json`` instead, which is what ``page.py`` takes.
 With ``--doc``, a tab list this saved (the shape ``read.py`` takes), the
 name is that of the tab the node is the body of, read as ``read.py`` reads
 it, and no tab list is written: the out dir then holds the tabs and nothing
-else, so ``page.py <out dir>/*.json`` takes every file in it. The three are
+else, so ``page.py <out dir>/*.json`` takes every file in it. A read of a
+node by a tab's id the list holds is a read of that tab's body, named and
+judged as one (a refused read of it before the body was read whole is
+passed over, as any refused read before a whole one is), and a view it
+returns whose ``<doc>`` tag names another node is refused; an id that is
+also a body in the list is read as that body, and an id the list does
+not hold is judged by itself. The three are
 not given together. Prints one line: how many were saved, and their names.
 
 A node whose last piece is not complete, or whose pieces do not join, is
@@ -62,9 +76,33 @@ from hypo import cli, views  # noqa: E402
 cli.quiet_pipe()
 
 
+def ids(argv) -> int:
+    ap = argparse.ArgumentParser(prog="views.py ids",
+                                 description="the body node id of each tab named")
+    ap.add_argument("doc", help="a tab list this saved (the shape read.py takes)")
+    ap.add_argument("tabs", nargs="+", help="a tab's name or its tab id")
+    args = ap.parse_args(argv)
+    try:
+        with open(args.doc, encoding="utf-8") as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print("ERROR doc: %s" % exc, file=sys.stderr)
+        return 1
+    found, errors = views.body_ids(saved if isinstance(saved, dict) else {}, args.tabs)
+    for error in errors:
+        print("ERROR %s" % error, file=sys.stderr)
+    if errors:
+        return 1
+    print("\n".join(found))
+    return 0
+
+
 def main(argv=None) -> int:
     if cli.mount_absent(argv):
         return 1
+    given = list(sys.argv[1:] if argv is None else argv)
+    if given[:1] == ["ids"]:
+        return ids(given[1:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("transcript", nargs="?",
                     help="a helper's transcript, one JSON message a line")
@@ -91,7 +129,7 @@ def main(argv=None) -> int:
         except ValueError as exc:
             print("ERROR helper: %s; nothing was written" % exc, file=sys.stderr)
             return 1
-    called = {}
+    called, same = {}, {}
     try:
         if args.names:
             called = views.names(args.names)
@@ -99,6 +137,7 @@ def main(argv=None) -> int:
             with open(args.doc, encoding="utf-8") as fh:
                 saved = json.load(fh)
             called = views.doc_names(saved if isinstance(saved, dict) else {})
+            same = views.doc_bodies(saved if isinstance(saved, dict) else {})
             if not called:
                 print("ERROR doc: %s names no tab's body" % args.doc, file=sys.stderr)
                 return 1
@@ -107,7 +146,7 @@ def main(argv=None) -> int:
         return 1
     try:
         with open(args.transcript, encoding="utf-8") as fh:
-            lifted = views.lift(fh, views.tool_results_of(args.transcript))
+            lifted = views.lift(fh, views.tool_results_of(args.transcript), same)
     except (OSError, ValueError) as exc:
         print("ERROR transcript: %s" % exc, file=sys.stderr)
         return 1

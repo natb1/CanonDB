@@ -15,11 +15,15 @@ an object into the one stored and replaces anything else, so a write to
 stored null, which every reader here takes for absent. Every write stamps
 ``touched_at`` with the time handed in; nothing here reads a clock.
 
-**What closes a line.** Only the user's word: there is no close without a
-sentence of the user's quoted, no drop and no merge without the user's word,
-and nothing here closes a line because a reader predicts its answer. A
-closed line keeps ``closed_by: {sentence, answer}`` and ``reopenable: true``,
-so that the user can reopen it. A line that leaves the live states carries
+**What closes a line.** The user's word, or evidence: there is no close
+without a sentence of the user's quoted or the fact that settles the line
+stated in words (a reload confirmed, a build merged, a fault mended), no
+drop and no merge without the user's word, and nothing here closes a line
+because a reader predicts its answer. Only an open line of work closes on
+evidence; a question or a review, and a line put to the user, close by the
+user's sentence. A closed line keeps ``closed_by:
+{sentence, answer}``, or ``closed_by: {evidence}``, and ``reopenable:
+true``, so that the user can reopen it. A line that leaves the live states carries
 no rank; a reopened one waits unranked, last, until the next order.
 
 **The order.** Every live line is in one list, anchored or not, and its
@@ -328,11 +332,16 @@ def shape(rec: dict) -> List[str]:
         bad("reopenable", "is not true or false")
     closed_by = rec.get("closed_by")
     if closed_by is not None and not (isinstance(closed_by, dict)
-                                      and _str(closed_by.get("sentence"))):
-        bad("closed_by", "quotes no sentence of the user's")
+                                      and (_str(closed_by.get("sentence"))
+                                           or _str(closed_by.get("evidence")))):
+        bad("closed_by", "quotes no sentence of the user's and states no evidence")
+    elif isinstance(closed_by, dict) and _str(closed_by.get("evidence")) \
+            and rec.get("kind") != "work":
+        bad("closed_by", "states evidence on a line that is not work: a %s closes only by "
+                         "the user's sentence" % rec.get("kind"))
     state = rec.get("state")
     if state == CLOSED and closed_by is None and not _str(rec.get("answered_by")):
-        bad("state", "is closed with neither the user's sentence nor an answer")
+        bad("state", "is closed with neither the user's sentence, evidence nor an answer")
     if state in LIVE and closed_by is not None:
         bad("state", "is %s and the line still carries closed_by" % state)
     if state == MERGED and not _str(rec.get("answered_by")):
@@ -689,23 +698,45 @@ def _rank_key(rec: dict) -> int:
 
 
 def close(lines: Lines, lid: str, sentence: Optional[str], answer: Optional[str],
-          at: str) -> List[dict]:
-    """The write closing a line by the user's sentence. Refused without the
-    sentence quoted: no line is closed on a prediction."""
+          at: str, evidence: Optional[str] = None) -> List[dict]:
+    """The write closing a line by the user's sentence, given in an answer,
+    or, for an open line of work, by evidence, the fact that settles it
+    stated in words. Refused without one of the two, or with both, and
+    evidence on a line that is not work or that is put: no line is closed
+    on a prediction."""
     sound(lines)
     reasons = []
-    if not _str(sentence):
-        reasons.append("a line is closed only by the user's sentence, quoted: give --sentence")
-    if not _str(answer):
-        reasons.append("name the answer the sentence was given in: give --by-answer")
+    if sentence is not None and evidence is not None:
+        reasons.append("a line is closed by the user's sentence or by evidence, not both")
+    elif evidence is not None:
+        if not _str(evidence):
+            reasons.append("the evidence that closes a line is stated in words: "
+                           "give --evidence TEXT")
+        if answer is not None:
+            reasons.append("--by-answer names the answer a sentence was given in; "
+                           "a close by evidence takes none")
+    else:
+        if not _str(sentence):
+            reasons.append("a line is closed only by the user's sentence, quoted, or by "
+                           "evidence: give --sentence or --evidence")
+        if not _str(answer):
+            reasons.append("name the answer the sentence was given in: give --by-answer")
     _time(at)
     rec = lines.get(lid)
     if not live(rec):
         reasons.append("%s is %s, not open" % (lid, rec.get("state")))
+    elif evidence is not None:
+        if rec.get("kind") != "work":
+            reasons.append("%s is a %s line: only a line of work closes on evidence; "
+                           "any other closes by the user's sentence" % (lid, rec.get("kind")))
+        if rec.get("state") == PUT:
+            reasons.append("%s is put to the user: it closes by the user's sentence, "
+                           "not on evidence" % lid)
     if reasons:
         raise Refused(reasons)
-    return [write(lines, lid, at, state=CLOSED,
-                  closed_by={"sentence": sentence, "answer": answer},
+    closed_by = ({"evidence": evidence} if evidence is not None
+                 else {"sentence": sentence, "answer": answer})
+    return [write(lines, lid, at, state=CLOSED, closed_by=closed_by,
                   answered_by=answer, reopenable=True, proposed=None, rank=None)]
 
 

@@ -19,6 +19,8 @@ the two:
                                                 taking the fingerprints now
     sweep <dir> --answered ID                   the lines an answer may bear on, children first
     close <dir> ID --sentence TEXT --by-answer ID --at T   close by the user's sentence, quoted
+    close <dir> ID --evidence TEXT --at T       close an open line of work by evidence, the
+                                                fact stated in words
     reopen <dir> ID --at T                      reverse a close
     touch-flag <dir> ID --answer ID --at T      flag a line an answer only touches
     order <dir> [--shares FILE | --graph FILE] [--queue-out FILE] --at T
@@ -52,8 +54,9 @@ which writes what is still owed. ``check`` prints each fault as ``ERROR``
 and exits 1; a rank held twice and a parent that is no line are faults
 ``order`` and ``orphans`` mend and run over; an anchor that names no block
 is a ``WARN`` and refuses nothing. A refusal is one ``REFUSED:`` line per reason on standard error and
-exits 1; there is no path that closes, merges or drops a line without the
-user's words. ``--shares`` takes ``tools/shares.py``'s listing, or a JSON
+exits 1. No line is merged or dropped without the user's words, and no
+line is closed without them, except an open line of work, which ``close
+--evidence`` closes on the fact that settles it, stated in words. ``--shares`` takes ``tools/shares.py``'s listing, or a JSON
 object of ``tab`` or ``tab/block`` to a share; ``--graph`` computes the
 shares from a graph of every tab, and each project's root's share with
 them; with neither, no share is known, every line weighs a share of one and
@@ -133,8 +136,12 @@ def _parser() -> argparse.ArgumentParser:
     p = mode("sweep")
     p.add_argument("--answered", required=True, metavar="ID")
     p = mode("close", line=True)
-    p.add_argument("--sentence", metavar="TEXT", help="the user's sentence, quoted")
-    p.add_argument("--by-answer", metavar="ID", help="the answer it was said in")
+    by = p.add_mutually_exclusive_group()
+    by.add_argument("--sentence", metavar="TEXT", help="the user's sentence, quoted")
+    by.add_argument("--evidence", metavar="TEXT",
+                    help="the fact that settles the line, in words: a reload confirmed, "
+                         "a build merged, a fault mended")
+    p.add_argument("--by-answer", metavar="ID", help="the answer the sentence was said in")
     mode("reopen", line=True)
     p = mode("touch-flag", line=True)
     p.add_argument("--answer", required=True, metavar="ID")
@@ -219,7 +226,8 @@ def _run(found: lines.Lines, args):
     if m == "unflag":
         return lines.unflag(found, args.id, args.kind, args.at, _ground(args))
     if m == "close":
-        return lines.close(found, args.id, args.sentence, args.by_answer, args.at)
+        return lines.close(found, args.id, args.sentence, args.by_answer, args.at,
+                           args.evidence)
     if m == "reopen":
         return lines.reopen(found, args.id, args.at)
     if m == "touch-flag":

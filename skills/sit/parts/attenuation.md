@@ -346,9 +346,10 @@ What no tool decides. Hold these by reading.
   no draw is placed (**The line in the AI's graph**, rule 9).
 - **The open lines are held by reading.** `tools/lines.py` checks an export of the collection,
   flags the lines whose ground moved, sweeps, orders, and refuses a close without a sentence
-  quoted and a merge or a drop without a word given; it cannot tell that the words are the
-  user's, nor that the sentence settles the line, nor whether a swept line is settled,
-  touched or neither, and those are read. That every open line is a document of `lines` and
+  quoted, or, for an open line of work only, the evidence stated, and a merge or a drop without
+  a word given; it cannot tell that the words are the user's, nor that the sentence settles the
+  line, nor that the evidence stated is a fact or that it settles the line, nor whether a swept
+  line is settled, touched or neither, and those are read. That every open line is a document of `lines` and
   waits nowhere else, that the export is whole, that `ordo/current.queue` is set to the order's
   queue, and that the speaker trusts the store over its memory are read too; the page does not
   read the collection.

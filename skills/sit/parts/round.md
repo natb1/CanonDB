@@ -91,7 +91,7 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
    it to the next question on the line. What this opened: each further line the answer opened,
    as a document of `lines` and in *Opened*, with what raised it and what would bring it back
    (ground rule 8, **The open lines**). Then the sweep, a close only by the user's
-   sentence, the order and the queue redrawn, as **The tool** gives them, at each answer.
+   sentence (or, for a work line, by the evidence stated), the order and the queue redrawn, as **The tool** gives them, at each answer.
 5. **The principal may always override the action ranked first**: by a lasting change of a
    share, by a further observation to be weighed, or by a transient feeling. An override is an
    observation of a gap, never a verdict: it is recorded as **Observations** says, a lasting change of a
