@@ -1054,7 +1054,7 @@
         "tools/test_reload.py",
         ".principal/bootstrap.json"
       ],
-      "pull_request": "https://github.com/natb1/CanonDB/pull/PENDING",
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3231",
       "rounds": 1
     }
   ]
