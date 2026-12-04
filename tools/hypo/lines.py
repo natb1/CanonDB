@@ -19,7 +19,9 @@ stored null, which every reader here takes for absent. Every write stamps
 without a sentence of the user's quoted or the fact that settles the line
 stated in words (a reload confirmed, a build merged, a fault mended), no
 drop and no merge without the user's word, and nothing here closes a line
-because a reader predicts its answer. A closed line keeps ``closed_by:
+because a reader predicts its answer. Only an open line of work closes on
+evidence; a question or a review, and a line put to the user, close by the
+user's sentence. A closed line keeps ``closed_by:
 {sentence, answer}``, or ``closed_by: {evidence}``, and ``reopenable:
 true``, so that the user can reopen it. A line that leaves the live states carries
 no rank; a reopened one waits unranked, last, until the next order.
@@ -333,6 +335,10 @@ def shape(rec: dict) -> List[str]:
                                       and (_str(closed_by.get("sentence"))
                                            or _str(closed_by.get("evidence")))):
         bad("closed_by", "quotes no sentence of the user's and states no evidence")
+    elif isinstance(closed_by, dict) and _str(closed_by.get("evidence")) \
+            and rec.get("kind") != "work":
+        bad("closed_by", "states evidence on a line that is not work: a %s closes only by "
+                         "the user's sentence" % rec.get("kind"))
     state = rec.get("state")
     if state == CLOSED and closed_by is None and not _str(rec.get("answered_by")):
         bad("state", "is closed with neither the user's sentence, evidence nor an answer")
@@ -694,9 +700,10 @@ def _rank_key(rec: dict) -> int:
 def close(lines: Lines, lid: str, sentence: Optional[str], answer: Optional[str],
           at: str, evidence: Optional[str] = None) -> List[dict]:
     """The write closing a line by the user's sentence, given in an answer,
-    or by evidence, the fact that settles it stated in words. Refused
-    without one of the two, or with both: no line is closed on a
-    prediction."""
+    or, for an open line of work, by evidence, the fact that settles it
+    stated in words. Refused without one of the two, or with both, and
+    evidence on a line that is not work or that is put: no line is closed
+    on a prediction."""
     sound(lines)
     reasons = []
     if sentence is not None and evidence is not None:
@@ -718,6 +725,13 @@ def close(lines: Lines, lid: str, sentence: Optional[str], answer: Optional[str]
     rec = lines.get(lid)
     if not live(rec):
         reasons.append("%s is %s, not open" % (lid, rec.get("state")))
+    elif evidence is not None:
+        if rec.get("kind") != "work":
+            reasons.append("%s is a %s line: only a line of work closes on evidence; "
+                           "any other closes by the user's sentence" % (lid, rec.get("kind")))
+        if rec.get("state") == PUT:
+            reasons.append("%s is put to the user: it closes by the user's sentence, "
+                           "not on evidence" % lid)
     if reasons:
         raise Refused(reasons)
     closed_by = ({"evidence": evidence} if evidence is not None

@@ -19,7 +19,8 @@ the two:
                                                 taking the fingerprints now
     sweep <dir> --answered ID                   the lines an answer may bear on, children first
     close <dir> ID --sentence TEXT --by-answer ID --at T   close by the user's sentence, quoted
-    close <dir> ID --evidence TEXT --at T       close by evidence, the fact stated in words
+    close <dir> ID --evidence TEXT --at T       close an open line of work by evidence, the
+                                                fact stated in words
     reopen <dir> ID --at T                      reverse a close
     touch-flag <dir> ID --answer ID --at T      flag a line an answer only touches
     order <dir> [--shares FILE | --graph FILE] [--queue-out FILE] --at T
@@ -53,8 +54,9 @@ which writes what is still owed. ``check`` prints each fault as ``ERROR``
 and exits 1; a rank held twice and a parent that is no line are faults
 ``order`` and ``orphans`` mend and run over; an anchor that names no block
 is a ``WARN`` and refuses nothing. A refusal is one ``REFUSED:`` line per reason on standard error and
-exits 1; there is no path that closes, merges or drops a line without the
-user's words, but a close by evidence stated. ``--shares`` takes ``tools/shares.py``'s listing, or a JSON
+exits 1. No line is merged or dropped without the user's words, and no
+line is closed without them, except an open line of work, which ``close
+--evidence`` closes on the fact that settles it, stated in words. ``--shares`` takes ``tools/shares.py``'s listing, or a JSON
 object of ``tab`` or ``tab/block`` to a share; ``--graph`` computes the
 shares from a graph of every tab, and each project's root's share with
 them; with neither, no share is known, every line weighs a share of one and
