@@ -745,6 +745,9 @@ class RestoredFileTest(CommandTest):
         done = self.persist("restored", "state")
         self.assertEqual(done.returncode, 1)
         self.assertIn("--again", done.stderr)
+        self.assertIn("is already marked in", done.stderr)
+        self.assertIn("and was reconciled since: compare that time", done.stderr)
+        self.assertIn("with no copy time recorded", done.stderr)
         self.assertIsNone(board.restored(self.store.dir))
         done = self.persist("restored", "state", "--again")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -759,8 +762,20 @@ class RestoredFileTest(CommandTest):
         board.mark_restored(self.store.dir, "2020-01-01T00:00:00Z", "2020-06-01T00:00:00Z")
         done = self.persist("restored", "state")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("marked restored at 2020-06-01T00:00:00Z from a copy of "
+        self.assertIn("marked restored at 2020-06-01T00:00:00Z, from a copy of "
                       "2020-01-01T00:00:00Z", done.stdout)
+        # with no copy time, the words say so, never None
+        os.remove(os.path.join(self.store.dir, inhand.UNRECONCILED))
+        os.remove(os.path.join(self.store.dir, "RESTORED"))
+        os.remove(os.path.join(self.store.dir, board.RESTORED))
+        board.mark_restored(self.store.dir, None, "2020-07-01T00:00:00Z")
+        done = self.persist("restored", "state", "--copy-at", "2020-01-01T00:00:00Z")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("which records no copy time", done.stderr)
+        self.assertNotIn("None", done.stderr)
+        done = self.persist("restored", "state")
+        self.assertIn("marked restored at 2020-07-01T00:00:00Z, no copy time recorded",
+                      done.stdout)
 
     def test_restored_scratch_writes_the_mark_a_restore_of_it_leaves(self):
         scratch = os.path.join(self.tmp, "scratch-s1")

@@ -137,6 +137,24 @@ class VerdictTest(unittest.TestCase):
         self.assertIn("a start of its kind may have gone to it", said[0])
         self.assertEqual(smoke.stale([HELPER], before + [HELPER]), [])
 
+    def test_a_launch_before_the_window_given_a_start_inside_it_fails(self):
+        T1b = "2030-01-02T03:01:30Z"
+        h1 = row(1, "principal:fetcher", "2030-01-02T02:59:00Z", "aaaa1111", returned=False)
+        h1.update(started=T1, ended=T2)
+        h2 = row(2, "principal:coordinator", T0, "c0ffee02", "c0ffee02",
+                 description="s1-b1-r1-seal")
+        h3 = row(3, "principal:fetcher", T1, "bbbb2222")
+        h3["started"] = T1b
+        h4 = row(4, "principal:fetcher", T3, None, "bbbb2222")
+        every = [h1, h2, h3, h4]
+        rows, failed, _ = smoke.chosen(every, T0)
+        said = smoke.stale(rows, every, T0)
+        self.assertEqual(len(said), 1)
+        self.assertIn("h1 principal:fetcher", said[0])
+        self.assertIn("inside the window", said[0])
+        self.assertIn("run the check with a window that holds it", said[0])
+        self.assertFalse(smoke.check(rows, failed + said)[0])
+
     def test_only_stamped_rows_of_the_caller_are_taken(self):
         mine = dict(HELPER, hook="h" * 64, session=SESSION)
         rows, failed = smoke.stamped([mine, dict(mine, hook="x" * 64),
@@ -360,6 +378,20 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((got["hook"], got["session"], got["returned_agent"]),
                          (HOOK, SESSION, "a9b8c7d6"))
 
+    def test_a_row_first_written_unstamped_never_takes_the_hash(self):
+        from hypo import inhand as ih
+        where = self.brief
+        self.rows([dict(row(1, "principal:fetcher", T0), returned=None)], stamp=False)
+        ih.started(where, SESSION, "principal:fetcher", "a9b8c7d6", T1, HOOK)
+        with open(os.path.join(ih.session_dir(where, SESSION), "launches.json")) as fh:
+            [got] = json.load(fh)
+        self.assertEqual(got["hook"], "unstamped")
+        self.assertNotIn("session", got)
+        ih.returned(where, SESSION, "principal:fetcher", got["description"], "a9b8c7d6", T2,
+                    "x" * 64)
+        with open(os.path.join(ih.session_dir(where, SESSION), "launches.json")) as fh:
+            self.assertEqual(json.load(fh)[0]["hook"], "mixed")
+
     def test_unstamped_rows_fail(self):
         self.rows(GOOD, stamp=False)
         done = self.run_tool("check", "--since", T0)
@@ -381,6 +413,29 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.run_tool("check", "--since", T0).returncode, 1)
         self.assertEqual(self.run_tool("seen", "--by", "s1").returncode, 0)
         self.rows(GOOD + [bad, row(5, "principal:grader", T3, "f6f6f6f6", "f6f6f6f6")])
+        self.assertEqual(self.run_tool("check", "--since", T3).returncode, 0)
+        self.assertEqual(self.run_tool("status").returncode, 0)
+
+    def test_an_unseen_failure_is_kept_by_a_later_failure_and_a_later_pass(self):
+        bad = row(4, "principal:grader", T2, "e5e5e5e5", "none")
+        later = row(5, "principal:grader", T3, "f6f6f6f6", "f6f6f6f6")
+        self.rows(GOOD + [bad, later])
+        self.assertEqual(self.run_tool("check", "--since", T0, "--until", T2).returncode, 1)
+        # a check over a window with no launch fails, and keeps the earlier failure
+        self.assertEqual(self.run_tool("check", "--since", "2030-01-02T03:20:00Z", "--until",
+                                       "2030-01-02T03:25:00Z").returncode, 1)
+        done = self.run_tool("check", "--since", T3)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("a failed check from %s stands for this key, not yet seen" % T0,
+                      done.stdout)
+        # a pass that does not stand keeps it too
+        done = self.run_tool("check", "--since", T3)
+        self.assertIn("a failed check from %s stands" % T0, done.stdout)
+        done = self.run_tool("status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("a failure from %s stands unseen" % T0, done.stdout)
+        # seen clears it
+        self.assertEqual(self.run_tool("seen", "--by", "s1").returncode, 0)
         self.assertEqual(self.run_tool("check", "--since", T3).returncode, 0)
         self.assertEqual(self.run_tool("status").returncode, 0)
 

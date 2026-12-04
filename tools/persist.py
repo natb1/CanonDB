@@ -135,8 +135,9 @@ def main(argv=None) -> int:
                 raise persist.Refused("no sitting is recorded open for this project")
             path = persist.mark_scratch_restored(open_["scratch"], args.copy_at, at)
             print("written: %s" % path)
-            print("marked restored at %s from a copy of %s, nothing copied" % (
-                at, args.copy_at or "an unknown time"))
+            print("marked restored at %s, %s, nothing copied" % (
+                at, "from a copy of %s" % args.copy_at if args.copy_at
+                else "no copy time recorded"))
             return 0
         if args.mode == "restored":
             home = state.where(root, os.environ)
@@ -144,8 +145,9 @@ def main(argv=None) -> int:
                 home, args.copy_at, at, args.again)
             for path in paths:
                 print("written: %s" % path)
-            print("marked restored at %s from a copy of %s, nothing copied" % (
-                at_written, copy_written or "an unknown time"))
+            print("marked restored at %s, %s, nothing copied" % (
+                at_written, "from a copy of %s" % copy_written if copy_written
+                else "no copy time recorded"))
             print("not yet reconciled: tools/inhand.py reconcile %s <the stored ordo/session>, "
                   "before the list is exported" % home)
             print("board not yet reconciled: tools/board.py reconcile --by <the sitting's id> "

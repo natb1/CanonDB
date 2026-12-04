@@ -395,17 +395,21 @@ def trim(rows: list) -> list:
     return rows[-KEPT:]
 
 
-def _stamp(row: dict, session, hook: Optional[str]) -> None:
-    """Stamp a row with the session whose hook input wrote it and the
-    SHA-256 of the hook's own file; a row written by two hooks' code reads
-    `mixed`. Additive: nothing that reads a row before reads these."""
-    if isinstance(session, str) and session and "session" not in row:
-        row["session"] = session
-    if hook:
-        if "hook" not in row:
+def _stamp(row: dict, session, hook: Optional[str], new: bool = False) -> None:
+    """Stamp a row the hook writes with the session of the hook's input and
+    the SHA-256 of the hook's own file. A new row takes both; a row touched
+    later keeps its stamp where the hash is the same, and reads `mixed`
+    where another hook's code wrote it, or `unstamped` where it was first
+    written with no stamp. Additive: nothing that reads a row before reads
+    these."""
+    if new:
+        if isinstance(session, str) and session:
+            row["session"] = session
+        if hook:
             row["hook"] = hook
-        elif row["hook"] != hook:
-            row["hook"] = "mixed"
+        return
+    if hook and row.get("hook") != hook:
+        row["hook"] = "mixed" if row.get("hook") else "unstamped"
 
 
 def launched(brief_dir: str, session, kind, description, at: str,
@@ -416,7 +420,7 @@ def launched(brief_dir: str, session, kind, description, at: str,
                      if isinstance(r.get("id"), str) and r["id"][1:].isdigit()), default=0)
         row = {"id": "h%d" % n, "kind": _kind(kind),
                "description": " ".join(str(description or "").split())[:200], "at": at}
-        _stamp(row, session, hook)
+        _stamp(row, session, hook, new=True)
         rows.append(row)
     return _edit(brief_dir, session, change)
 
@@ -443,7 +447,7 @@ def started(brief_dir: str, session, kind, agent_id, at: str,
                      if isinstance(r.get("id"), str) and r["id"][1:].isdigit()), default=0)
         row = {"id": "h%d" % n, "kind": _kind(kind), "description": "", "at": at,
                "agent_id": agent_id, "started": at}
-        _stamp(row, session, hook)
+        _stamp(row, session, hook, new=True)
         rows.append(row)
     return _edit(brief_dir, session, change)
 

@@ -197,23 +197,31 @@ def _coordinator(row) -> bool:
     return row["kind"].split(":")[-1] == "coordinator"
 
 
-def stale(rows: List[dict], all_rows: List[dict]) -> List[str]:
-    """A line for each launch of the session made before the earliest row
-    read, of a kind read, that stands unstarted, unended and not back: a
-    start of that kind may have gone to it, so the rows read cannot be
-    matched to their starts with certainty."""
+def stale(rows: List[dict], all_rows: List[dict], since: Optional[str] = None) -> List[str]:
+    """A line for each launch of the session made before the window (from
+    ``since``, else the earliest row read), of a kind read, not back, that
+    stands unstarted and unended, or was given its start inside the window:
+    a start of that kind may have gone to it, or did, so the rows read
+    cannot be matched to their starts with certainty."""
     if not rows:
         return []
-    begin = min(_when(r["at"]) for r in rows)
+    begin = _when(since) if since else min(_when(r["at"]) for r in rows)
     kinds = {r["kind"] for r in rows}
     out = []
     for r in all_rows:
-        if readable(r) is not None or r["kind"] not in kinds or _when(r["at"]) >= begin:
+        if readable(r) is not None or r["kind"] not in kinds or _when(r["at"]) >= begin \
+                or r.get("returned"):
             continue
-        if not r.get("agent_id") and not r.get("ended") and not r.get("returned"):
-            out.append("%s %s, launched %s before the window, stands unstarted and not back: "
-                       "a start of its kind may have gone to it; failed, run the check with a "
-                       "window that holds it" % (clean(r["id"]), clean(r["kind"]), r["at"]))
+        given = _when(r.get("started")) if r.get("agent_id") else None
+        if not r.get("agent_id") and not r.get("ended"):
+            why = "stands unstarted and not back: a start of its kind may have gone to it"
+        elif given is not None and given >= begin:
+            why = ("was given its start at %s, inside the window, and is not back: the start "
+                   "of a launch read went to it" % r["started"])
+        else:
+            continue
+        out.append("%s %s, launched %s before the window, %s; failed, run the check with a "
+                   "window that holds it" % (clean(r["id"]), clean(r["kind"]), r["at"], why))
     return out
 
 
@@ -341,18 +349,32 @@ def keep(state_dir: str, digest: str, record: dict) -> str:
     return path
 
 
+def unseen_from(record: Optional[dict]) -> Optional[str]:
+    """The window's beginning of the earliest failure for a key not yet
+    marked seen, which the record carries; None where none stands."""
+    if not isinstance(record, dict) or record.get("seen"):
+        return None
+    if record.get("unseen_from"):
+        return record["unseen_from"]
+    if record.get("result") == "failed":
+        return record.get("from") or record.get("at")
+    return None
+
+
 def mark_seen(state_dir: str, digest: str, by: str, at: str) -> dict:
-    """Mark the failed result for ``digest`` as seen by the principal,
-    through the sitting ``by``, at ``at``."""
+    """Mark the failure standing unseen for ``digest`` as seen by the
+    principal, through the sitting ``by``, at ``at``."""
     if not board.is_address(by):
         raise Refused("--by %r is not a sitting's id" % (by,))
     path = os.path.join(state_dir, FILE)
     with atomic.locked(path):
         got = load(state_dir)
         record = got["records"].get(digest)
-        if not isinstance(record, dict) or record.get("result") != "failed":
-            raise Refused("no failed check stands for the current key: nothing to mark seen")
+        if unseen_from(record) is None:
+            raise Refused("no failed check stands unseen for the current key: nothing to mark "
+                          "seen")
         record["seen"] = {"by": by, "at": at}
+        record.pop("unseen_from", None)
         atomic.write_json(path, got)
     return record
 

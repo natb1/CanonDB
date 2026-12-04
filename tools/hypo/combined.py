@@ -79,17 +79,22 @@ PER_TIER = 200
 _COLLAPSE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 #: a whole ANSI escape sequence: CSI, OSC (ended by BEL or ST) and the
 #: two-character escapes
+#: two-character escapes; an OSC is taken out whole only with its
+#: terminator, and an unterminated one loses its introducer alone
 _ANSI = re.compile(r"(\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(\x1b\]|\x9d)[^\x07\x1b\x9c]*"
-                   r"(\x07|\x1b\\|\x9c)?|\x1b[@-Z\\-_]")
-#: the most lines the view gives other sessions' lists and stores that could not
-#: be read or stand apart
+                   r"(\x07|\x1b\\|\x9c)|\x1b[@-Z\\-_]")
+#: the most lines the view gives, each, to other sessions' lists kept apart
+#: and to other sessions' stores it could not read, where its length is bounded
 OTHER_ERRORS = 20
 
 
 def _visible(text: str) -> str:
     """``text`` with every ANSI escape sequence and every character of
-    Unicode category Cf (bidirectional marks, zero-width characters, the
-    byte-order mark) taken out."""
+    Unicode category Cf taken out. What a display then loses: the
+    bidirectional marks and overrides, the zero-width space and joiners
+    (U+200B to U+200D, so a joined emoji or a word of a script that needs
+    the joiner prints in its parts), the soft hyphen (U+00AD) and the
+    byte-order mark; the letters themselves stay."""
     text = _ANSI.sub("", text)
     return "".join(c for c in text if unicodedata.category(c) != "Cf")
 
@@ -320,10 +325,13 @@ def launch_view(brief_dir: str, session, clock: Optional[str]) -> List[Line]:
                             key=lambda x: (x[1] is not None, x[2]))
 
 
-def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
+def others_view(brief_dir: str, session, home: Optional[str],
+                cap: Optional[int] = OTHER_ERRORS) -> List[Line]:
     """What other sessions left: each list one kept apart from the
-    project's, and the helpers each recorded as started and not ended."""
-    out: List[Line] = []
+    project's, first, then each other session's store that could not be
+    read, each kind of line at most ``cap`` (None: all) with a line for the
+    rest; and the helpers each recorded as started and not ended."""
+    apart: List[Line] = []
     rows: List[Line] = []
     errors: List[Line] = []
     for other in [session] + inhand.other_sessions(brief_dir, session):
@@ -333,8 +341,8 @@ def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
             if kept and os.path.isfile(kept) and not (
                     home and os.path.realpath(kept)
                     == os.path.realpath(inhand.path_of(home))):
-                errors.append(Line("A list session %s kept apart from the project's stands "
-                                   "at %s." % (clean(other), clean(kept))))
+                apart.append(Line("A list session %s kept apart from the project's stands "
+                                  "at %s." % (clean(other), clean(kept))))
         except Exception as exc:  # noqa: BLE001
             errors.append(Line("Where session %s kept its list could not be read: %s."
                                % (clean(other), _why(exc))))
@@ -354,12 +362,15 @@ def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
                                                         for e in left[:20]),
                                 " and %d more" % (len(left) - 20) if len(left) > 20 else ""),
                              OTHERS, max(times) if times else ""))
-    if len(errors) > OTHER_ERRORS:
-        errors = errors[:OTHER_ERRORS] + [Line("And %d more line(s) of other sessions' lists "
-                                               "and stores, some not read; tools/inhand.py "
-                                               "list prints them." % (len(errors)
-                                                                      - OTHER_ERRORS))]
-    return out + errors + _bounded(rows, "session(s)' launches")
+
+    def capped(lines, what):
+        if cap is None or len(lines) <= cap:
+            return lines
+        return lines[:cap] + [Line("And %d more %s; tools/inhand.py list $STATE prints them "
+                                   "all." % (len(lines) - cap, what))]
+    return capped(apart, "list(s) other sessions kept apart") \
+        + capped(errors, "store(s) of other sessions that could not be read") \
+        + _bounded(rows, "session(s)' launches")
 
 
 def cut(lines: List[Line], limit: Optional[int], whole: str) -> str:
@@ -411,7 +422,8 @@ def view(list_path: Optional[str], session, brief_dir: Optional[str] = None,
         try:
             lines += launch_view(brief_dir, session, clock)
             if others:
-                lines += others_view(brief_dir, session, home)
+                lines += others_view(brief_dir, session, home,
+                                     OTHER_ERRORS if limit is not None else None)
         except Exception as exc:  # noqa: BLE001
             lines.append(Line("The hooks' record of the helpers could not be read: %s."
                               % _why(exc)))

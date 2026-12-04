@@ -143,8 +143,9 @@ def main(argv=None) -> int:
             if got and got.get("result") == "ok":
                 why = ("it is partial, it left out %d launch(es) of its window; run check "
                        "--since over the whole window" % (got.get("left_out") or 0)
-                       if got.get("partial") else "it began after an unseen failure, or was "
-                       "made with the harness's version unread")
+                       if got.get("partial") else "a failure from %s stands unseen, and the "
+                       "pass began after it" % got["unseen_from"] if got.get("unseen_from")
+                       else "it was made with the harness's version unread")
                 print("smoke: no passing record stands for the current key (%s): the pass "
                       "kept (%s) does not stand: %s" % (said_key, _said(got), why))
                 return 1
@@ -172,7 +173,7 @@ def main(argv=None) -> int:
             raise smoke.Refused("--until goes with --since")
         every = _rows(mine)
         rows, failed, left_out = smoke.chosen(every, args.since, args.until, tuple(args.job))
-        failed += smoke.stale(rows, every)
+        failed += smoke.stale(rows, every, args.since)
         rows, other = smoke.stamped(rows, made["hooks/inhand-log.py"], mine)
         ok, lines, pair = smoke.check(rows, failed + other)
         begin = args.since or min((r["at"] for r in rows), default=None)
@@ -185,19 +186,26 @@ def main(argv=None) -> int:
         if ok and left_out:
             print("partial: %d launch(es) of the session in the window were left out; the "
                   "pass is kept as not standing" % left_out)
-        before = smoke.standing(home, digest)
-        if ok and before and before.get("result") == "failed" and not before.get("seen") \
-                and before.get("from") and (not begin or begin > before["from"]):
+        carried = smoke.unseen_from(smoke.standing(home, digest))
+        now = inhand.now()
+        if ok and carried and (not begin or begin > carried):
             standing = False
             print("a failed check from %s stands for this key, not yet seen: a pass stands "
                   "only over a window that begins at or before it, or once the failure is "
-                  "marked seen (smoke.py seen); kept as not standing" % before["from"])
+                  "marked seen (smoke.py seen); kept as not standing" % carried)
+        if not ok:
+            # a failure keeps the earliest failure not yet seen
+            unseen = min(t for t in (carried, begin or now) if t)
+        elif carried and not standing and (not begin or begin > carried):
+            unseen = carried
+        else:
+            unseen = None
         smoke.keep(home, digest, {
             "result": "ok" if ok else "failed", "standing": standing,
             "harness_known": known, "partial": bool(left_out), "left_out": left_out,
             "since": args.since, "until": args.until, "jobs": list(args.job), "session": mine,
-            "from": begin, "at": inhand.now(), "launches": len(rows), "two_of_one_kind": pair,
-            "key": made, "root": root})
+            "from": begin, "unseen_from": unseen, "at": now, "launches": len(rows),
+            "two_of_one_kind": pair, "key": made, "root": root})
         print("smoke: %s" % ("ok" if ok else "failed"))
         return 0 if ok else 1
     except (smoke.Refused, OSError) as exc:

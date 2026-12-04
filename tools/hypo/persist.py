@@ -519,17 +519,21 @@ def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,
         at = mark["restored_at"]
         given = mark.get("copy_at") if board.is_time(mark.get("copy_at")) else None
         if copy_at is not None and copy_at != given:
-            raise Refused("--copy-at %s disagrees with the board's restore mark, a copy of %s: "
-                          "a run cut off is completed with the mark's times" % (copy_at, given))
+            raise Refused("--copy-at %s disagrees with the board's restore mark, which records "
+                          "%s: a run cut off is completed with the mark's times"
+                          % (copy_at, "a copy of %s" % given if given else "no copy time"))
         if words is not None and board.parse_time(words[1]) >= board.parse_time(at):
             raise Refused("the marks of a restore at %s stand in %s and RESTORED records it: "
                           "the run finished; reconcile first (tools/inhand.py reconcile, "
                           "tools/board.py reconcile)" % (at, directory))
         now, copy_at = at, given
     elif words is not None and not again:
-        raise Refused("RESTORED in %s records a restore at %s, reconciled since: a second "
-                      "restore is marked only at the principal's word that it was one "
-                      "(--again)" % (directory, words[1]))
+        raise Refused("a restore at %s%s is already marked in %s and was reconciled since: "
+                      "compare that time with the restore the principal names; only where it "
+                      "is another, later restore, at the principal's word, run this again with "
+                      "--again" % (words[1], ", from a copy of %s" % words[0]
+                                   if words[0] != "-" else ", with no copy time recorded",
+                                   os.path.join(directory, RESTORED)))
     written = []
     if mark is None:
         board.mark_restored(directory, copy_at, now)

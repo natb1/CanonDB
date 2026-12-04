@@ -271,7 +271,10 @@ class FormatTest(Base):
         for raw, want in (("a\x1b[31mred\x1b[0m b", "ared b"),
                           ("x\x1b]0;title\x07y", "xy"),
                           ("left\u202eright\u200b\ufeff", "leftright"),
-                          ("one\ntwo\tthree", "one two three")):
+                          ("one\ntwo\tthree", "one two three"),
+                          ("keep\x1b]0;an unterminated title and the rest", "keep0;an "
+                           "unterminated title and the rest"),
+                          ("a\x9dnot eaten", "a not eaten")):
             self.assertEqual(combined.clean(raw), want)
 
     def test_other_sessions_unread_are_bounded_in_number(self):
@@ -280,9 +283,26 @@ class FormatTest(Base):
             os.makedirs(where)
             with open(os.path.join(where, "launches.json"), "w") as fh:
                 fh.write("{")
-        said = self.view()
-        self.assertEqual(said.count("could not be read"), combined.OTHER_ERRORS)
-        self.assertIn("And 20 more line(s) of other sessions' lists and stores", said)
+        apart = os.path.join(self.h.tmp, "apart.json")
+        with open(apart, "w") as fh:
+            fh.write("{}")
+        for n in range(25):
+            pointer = inhand.pointer(self.brief, "sess-y%d" % n)
+            os.makedirs(os.path.dirname(pointer))
+            with open(pointer, "w") as fh:
+                fh.write(apart + "\n")
+        said = self.view(limit=inhand.SHOWN * 10)
+        self.assertEqual(said.count("helpers could not be read"), combined.OTHER_ERRORS)
+        self.assertEqual(said.count("kept apart from the project's stands"),
+                         combined.OTHER_ERRORS)
+        self.assertIn("And 20 more store(s) of other sessions that could not be read", said)
+        self.assertIn("And 5 more list(s) other sessions kept apart", said)
+        # lists kept apart come first, never behind the unreadable stores
+        self.assertLess(said.index("kept apart from"), said.index("could not be read"))
+        # inhand.py list, with no limit, prints them all
+        whole = self.tool("list", self.state)
+        self.assertEqual(whole.count("helpers could not be read"), 40)
+        self.assertEqual(whole.count("kept apart from the project's stands"), 25)
 
 
 class CutTest(Base):
