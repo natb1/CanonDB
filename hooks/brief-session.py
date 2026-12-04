@@ -33,9 +33,9 @@ recorded for the project, it prints the list this session kept before in
 its own scratch, where one is recorded, and no board, and says that none is
 set; where a list any session kept stands apart from the project's, it
 records where.
-At a start, resume or clear, and never a compaction, it also records when
-the session started and from which plugin root (`record_start`), the one
-file it writes, for `tools/reload.py check`.
+At a start or a resume, never a clear or a compaction, it also records when
+the session started, from which plugin root and, for a checkout, its HEAD
+then (`record_start`), the one file it writes, for `tools/reload.py check`.
 Where the state is served from a root whose required mount is absent, it
 reads nothing and says so.
 It prints a record and never an instruction.
@@ -204,15 +204,18 @@ def opening_words(root, session) -> str:
                 % (combined.clean(got.get("id")), combined.clean(exc)))
 
 
-#: the sources at which a session loads its plugin afresh
-LOADS = ("startup", "resume", "clear")
+#: the sources at which a session loads its plugin afresh: a new process,
+#: started or resumed; a clear and a compaction are the same process, and
+#: are not counted
+LOADS = ("startup", "resume")
 
 
 def record_start(b, directory: str, call) -> bool:
-    """At a start, resume or clear (never a compaction), record when this
-    session started and from which plugin root, `sessions/<id>/started.json`
-    in the brief's directory, which `tools/reload.py check` reads to tell
-    whether a checkout's HEAD is what the session loaded. Never raises."""
+    """At a start or a resume (never a clear or a compaction), record when
+    this session started, from which plugin root, and, where that root is a
+    checkout, the commit of its HEAD then, `sessions/<id>/started.json` in
+    the brief's directory, which `tools/reload.py check` reads as the commit
+    the session loaded. Never raises."""
     try:
         from hypo import atomic, inhand, reload
         if call.get("source") not in LOADS:
@@ -221,9 +224,12 @@ def record_start(b, directory: str, call) -> bool:
         if not where:
             return False
         inhand._private(where)
-        atomic.write_json(os.path.join(where, reload.STARTED),
-                          {"at": inhand.now(), "source": call["source"],
-                           "root": os.path.realpath(b.ROOT)})
+        root = os.path.realpath(b.ROOT)
+        made = {"at": inhand.now(), "source": call["source"], "root": root}
+        head = reload.head_of(root)
+        if head:
+            made["head"] = head
+        atomic.write_json(os.path.join(where, reload.STARTED), made)
         return True
     except Exception:  # noqa: BLE001 - a record not made is no reason to fail a start
         return False

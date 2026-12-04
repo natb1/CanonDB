@@ -12,11 +12,12 @@ runs from, never from anyone's word:
   cache, `cache/<marketplace>/<plugin>/<twelve hex>`, the directory's name is
   the first twelve characters of the commit it was installed from, and it is
   the copy loaded: what is there never changes under the session. Where the
-  root is the top of a git checkout, its `HEAD` is read (changes not
-  committed are not); but a checkout moves under a session that loaded it
-  earlier, so its `HEAD` answers for this session only where the session
-  started from that root after the action was put (``started``, which the
-  session-start hook records, against ``put_at``). Where neither holds,
+  root is the top of a git checkout, its live `HEAD` is never what the
+  session runs: a checkout moves under a session that loaded it. What
+  answers is the commit the session-start hook recorded as that root's
+  `HEAD` when this session started (``started``: a startup or a resume, the
+  two that load the plugin afresh), and only where the session started from
+  that root after the action was put (``put_at``). Where neither holds,
   what runs cannot be told.
 - **at or after** is a question of history, asked of git in this order:
   (a) the copy running is the commit named, by the commit's first twelve
@@ -27,10 +28,13 @@ runs from, never from anyone's word:
   clone beside the cache, the checkout the shell stands in; a shallow one is
   passed over, since its ancestry is cut; (c) where neither settles it, a
   temporary bare clone of the marketplace clone's own remote, without
-  blobs or trees (`--filter=tree:0`), made under a time limit into a
-  temporary directory removed after, the marketplace clone and the cache
-  never touched; (d) a refusal saying what was tried. A clone that fails,
-  the network among it, is a refusal and never a `no`.
+  blobs or trees (`--filter=tree:0`, the URL after `--`), made under a time
+  limit of ``CLONE_TIMEOUT`` seconds into a temporary directory removed
+  after, its git started in a process group of its own and killed whole,
+  the directory removed, where the limit passes or the tool is ended by
+  SIGTERM or SIGINT; the marketplace clone and the cache never touched;
+  (d) a refusal saying what was tried. A clone that fails, the network
+  among it, is a refusal and never a `no`.
 
 Every call of git runs with the variables that would point it at another
 repository (``REDIRECTING``) taken out of its environment, and with no
@@ -44,6 +48,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from typing import List, Optional, Tuple
@@ -53,7 +58,7 @@ FULL = re.compile(r"^[0-9a-f]{40}$")
 #: the name the harness's cache gives an installed copy: a commit's twelve
 CACHED = re.compile(r"^[0-9a-f]{12}$")
 #: how long one call of git may take, and the temporary clone
-TIMEOUT, CLONE_TIMEOUT = 30, 180
+TIMEOUT, CLONE_TIMEOUT = 30, 60
 #: the variables that point git at another repository than the one asked
 REDIRECTING = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -186,17 +191,61 @@ def remote_of(clone: Optional[str]) -> Optional[str]:
     return out if code == 0 and out else None
 
 
+def _kill(proc) -> None:
+    """End a child started in a process group of its own, the group whole."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.SubprocessError:
+        pass
+
+
+def _clone(url: str, bare: str, where: str) -> int:
+    """Run the temporary clone, its git in a group of its own, under the time
+    limit; on SIGTERM or SIGINT the group is killed and ``where`` removed
+    before the tool ends. Returns git's exit code, or 124 past the limit."""
+    proc = subprocess.Popen(["git", "clone", "--quiet", "--bare", "--no-tags",
+                             "--filter=tree:0", "--", url, bare],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=git_env(), start_new_session=True)
+
+    def stop(signum, _frame):
+        _kill(proc)
+        shutil.rmtree(where, ignore_errors=True)
+        raise SystemExit(128 + signum)
+
+    before = {}
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            before[sig] = signal.signal(sig, stop)
+        except ValueError:  # not the main thread: the limit still holds
+            pass
+    try:
+        return proc.wait(timeout=CLONE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        return 124
+    finally:
+        for sig, old in before.items():
+            signal.signal(sig, old)
+        if proc.poll() is None:
+            _kill(proc)
+
+
 def _fetched(url: str, have: str, commit: str, said: List[str]) -> Optional[bool]:
     """A temporary bare clone of ``url`` without blobs or trees, asked and
     removed; None where it cannot be made or cannot settle."""
     where = tempfile.mkdtemp(prefix="principal-reload-")
     try:
         bare = os.path.join(where, "clone.git")
-        code, _ = _git(None, "clone", "--quiet", "--bare", "--no-tags", "--filter=tree:0",
-                       url, bare, timeout=CLONE_TIMEOUT)
+        code = _clone(url, bare, where)
         if code != 0:
-            said.append("A temporary clone of %s could not be made (no network, or the "
-                        "remote refused)." % url)
+            said.append("A temporary clone of %s could not be made (%s)." % (
+                url, "past the limit of %d seconds" % CLONE_TIMEOUT if code == 124
+                else "no network, or the remote refused"))
             return None
         said.append("A temporary clone of %s was made and removed after." % url)
         return _ask(bare, have, commit, said)
@@ -228,9 +277,19 @@ def started(brief_dir: Optional[str], session: Optional[str]) -> Optional[dict]:
     return got if isinstance(got, dict) else None
 
 
-def _loaded_after(root: str, put_at: Optional[str], start: Optional[dict]) -> str:
-    """For a checkout: refused unless this session started from ``root``
-    after ``put_at``; else the words saying so."""
+def head_of(root: str) -> Optional[str]:
+    """The whole commit id of the checkout's HEAD at ``root``, where ``root``
+    is the top of a checkout; else None. The session-start hook records it."""
+    if toplevel(root) != os.path.realpath(root):
+        return None
+    code, out = _git(root, "rev-parse", "--verify", "HEAD^{commit}")
+    return out if code == 0 and FULL.match(out) else None
+
+
+def _loaded(root: str, put_at: Optional[str], start: Optional[dict]) -> Tuple[str, str]:
+    """For a checkout: the commit this session loaded, as the session-start
+    hook recorded it, and the words saying so; refused unless the session
+    started from ``root`` after ``put_at`` and its commit was recorded."""
     put = _when(put_at)
     if put is None:
         raise Refused("the copy running is a checkout, whose HEAD moves under a session that "
@@ -243,8 +302,13 @@ def _loaded_after(root: str, put_at: Optional[str], start: Optional[dict]) -> st
     if at <= put:
         raise Refused("this session loaded its plugin at %s, before the action was put at %s: "
                       "the checkout's HEAD is not what the session runs" % (start["at"], put_at))
-    return "This session started from %s at %s, after the action was put at %s." % (
-        root, start["at"], put_at)
+    head = start.get("head")
+    if not (isinstance(head, str) and FULL.match(head)):
+        raise Refused("the start of this session recorded no commit of %s, so what it loaded "
+                      "cannot be told" % root)
+    return head, ("This session started from %s at %s, after the action was put at %s, and "
+                  "loaded %s, the HEAD recorded then; the live HEAD is not read."
+                  % (root, start["at"], put_at, head))
 
 
 def check(commit: str, root: Optional[str] = None, repo: Optional[str] = None,
@@ -260,10 +324,12 @@ def check(commit: str, root: Optional[str] = None, repo: Optional[str] = None,
     if repo and toplevel(repo) is None:
         raise Refused("%s is not a git checkout" % repo)
     have, how, checkout = running(root)
-    said = ["The copy running is %s, read from %s." % (have, how)]
     if checkout:
-        said.append(_loaded_after(root, put_at, start))
+        have, words = _loaded(root, put_at, start)
+        said = ["The copy running is %s, read from the start of this session from the "
+                "checkout %s." % (have, root), words]
     else:
+        said = ["The copy running is %s, read from %s." % (have, how)]
         said.append("The cache's directory is the copy the session loaded, so when the session "
                     "started is not asked.")
     if commit.startswith(have):

@@ -401,6 +401,16 @@ class InhandStateTest(Base):
         inhand.single_handover(data)
         self.assertEqual(data["in_hand"][1]["text"], inhand.SUPERSEDED + "earlier")
 
+    def test_an_undated_hand_over_seeded_loses_to_a_dated_one(self):
+        record = self.record(at="2999-01-01T00:00:00Z", schedule=[], in_hand=[
+            {"id": "w1", "text": "undated", "handover": True},
+            {"id": "w2", "text": "dated", "at": OLD, "handover": True}])
+        self.tool("inhand.py", "seed", self.state, record, "--at", LATER, "--session", "s")
+        kept = self.kept()["in_hand"]
+        self.assertEqual([(e["id"], e.get("handover"), e["text"]) for e in kept],
+                         [("w2", True, "dated"),
+                          ("w1", None, "Superseded hand-over, not current: undated")])
+
     def test_concurrent_hand_overs_leave_one(self):
         procs = [subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "inhand.py"),
                                    "handover", self.state, "hand-over %d" % i, "--at", T,

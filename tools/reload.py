@@ -11,15 +11,16 @@ the card's `next.reload` names, read with the action's `put_at` from FILE,
 and then what it found. The commit running is read from the name of the
 plugin cache's directory where the root sits in the cache's layout,
 `cache/<marketplace>/<plugin>/<twelve hex>`, which is the copy the session
-loaded; else from the checkout's `HEAD` where the root is a git checkout,
-which answers only where this session, by `--session` (default
-`$CLAUDE_CODE_SESSION_ID`), is recorded by the session-start hook as having
-started from that root after the action was put (`--put-at`, or the
-card's). Where the two commits differ, it asks, in order: a repository at
+loaded; else, where the root is a git checkout, from the `HEAD` the
+session-start hook recorded when this session, by `--session` (default
+`$CLAUDE_CODE_SESSION_ID`), started or resumed from that root, never the
+live `HEAD`, and only where that start was after the action was put
+(`--put-at`, or the card's). Where the two commits differ, it asks, in order: a repository at
 hand with whole history (`--repo`, the root, the marketplace's clone, the
 checkout the shell stands in), a shallow one passed over; then, unless
 `--no-fetch`, a temporary bare clone of the marketplace clone's remote
-without blobs or trees, removed after. Exit 0 on yes, 1 on no. Where it
+without blobs or trees, under a limit of 60 seconds, removed after, its
+git killed whole where the tool is ended. Exit 0 on yes, 1 on no. Where it
 cannot tell, it prints `REFUSED:`, what was tried and why, and exits 2: a
 clone that fails is a refusal, never a no. It writes nothing but the
 temporary clone, and changes neither the marketplace's clone nor the cache.

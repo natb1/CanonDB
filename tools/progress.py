@@ -31,12 +31,18 @@ most 200 characters. `status` names the steps done on one line, spells
 each one not done or blocked, and names the first step not done, a blocked
 one among them, as the next; where nothing was ever marked it says no
 record stands. `adopt`, for a sitting opened before the record was kept,
-marks done each step of the sitting not yet marked whose evidence it
-finds itself, its detail naming the evidence: the graph file
-`$SCRATCH/graph.json` (`graph`), paged tabs in `$SCRATCH/tabs` (`paged`), a
-done fetch of this sitting on the board whose list file and views stand
-(`tab-list`, `tabs`), this sitting's probe done (`line-doc`), and the brief
-installed from this sitting's graph (`brief`); it marks nothing else.
+marks each step of the sitting not yet marked whose evidence it finds
+itself, its detail naming the evidence: the graph file
+`$SCRATCH/graph.json` reading as a graph (`graph`), a non-empty paged tab in
+`$SCRATCH/tabs` (`paged`), a done fetch of the opening's own batch, `open`,
+of this sitting whose list file stands (`tab-list`) and which has a view of
+every tab its `tabs` file names (`tabs`; blocked, with a count and the
+names missing, where some have none), this sitting's probe done
+(`line-doc`), the brief installed from this sitting's graph (`brief`), and
+the card exported to `$SCRATCH/speaker/ordo` holding an action, or the
+session record exported there (`report`); it marks nothing else. It
+refuses where the scratch was carried from another sitting (`state.py open
+--adopt`) or a record of another sitting stands in it.
 `aside` renames a record that cannot be read to
 `progress.json.unreadable-<time>` beside it, never deleting it, so that a
 new record can start; it refuses a record that reads. `tools/brief.py install` and
@@ -102,7 +108,7 @@ def main(argv=None) -> int:
             except brief.Refused:
                 where = None
             marked = progress.adopt(got["scratch"], got["id"], args.at or progress.now(),
-                                    args.session, home, where)
+                                    args.session, home, where, got.get("adopted"))
             print("marked from evidence: %s" % (" ".join(marked) if marked else "none"))
             return 0
         if args.mode == "status":

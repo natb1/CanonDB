@@ -697,6 +697,10 @@ def open_sitting(root: str, sid: str, scratch: Optional[str], env,
     private(scratch)
     mark(scratch, SITTING_KIND)
     entry = {"id": sid, "scratch": scratch}
+    if adopt:
+        # what the scratch was carried from, so that what stands in it is known
+        # to be another sitting's (`hypo.progress.adopt` refuses it)
+        entry["adopted"] = os.path.realpath(adopt)
 
     def change(data):
         data["sittings"][project_key(root)] = entry

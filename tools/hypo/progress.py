@@ -91,6 +91,8 @@ WORDS, DETAILS = 300, 8
 DETAIL = 200
 #: the most the status gives a hook to print, after the work in hand
 SHOWN = 1500
+#: how a mark made from evidence opens its detail
+EVIDENCE = "evidence: "
 
 
 class Refused(ValueError):
@@ -264,10 +266,6 @@ def status(data, session: Optional[str], where: str = "", other: Optional[str] =
     return out
 
 
-#: how a mark made from evidence opens its detail
-EVIDENCE = "evidence: "
-
-
 def bounded(lines: List[str], limit: int = SHOWN) -> str:
     """The status as text within ``limit`` characters, for a hook: the head,
     the next and the done line kept, the steps spelled cut from the end with
@@ -285,20 +283,101 @@ def bounded(lines: List[str], limit: int = SHOWN) -> str:
     return kept + tail
 
 
+#: the batch the board names the opening's own jobs by, as its probe's
+#: `<sitting>-open-linedoc-probe` is
+OPENING = "open"
+
+
+def _nonempty(path: str) -> bool:
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _graph_reads(path: str) -> bool:
+    """Whether ``path`` reads as the graph the tools read (`model.load`, as
+    `tools/brief.py` and `tools/predictions.py` load it)."""
+    from . import model
+    try:
+        model.load(path)
+    except Exception:  # noqa: BLE001 - a graph that does not read is no evidence
+        return False
+    return True
+
+
+def _names(path) -> Optional[List[str]]:
+    """The tab names of a fetch's `tabs` file, one a line; None where it
+    cannot be read."""
+    try:
+        text = regular.read_text(path) if isinstance(path, str) else None
+    except (OSError, ValueError):
+        return None
+    if text is None:
+        return None
+    names = [x.strip() for x in text.splitlines() if x.strip()]
+    return names or None
+
+
+def _shown(names: List[str]) -> List[str]:
+    """Names as words of detail: a count first, then as many names as the
+    caps take."""
+    out = ["%d missing" % len(names)]
+    for n in names[:DETAILS - 1]:
+        out.append(n[:DETAIL])
+    return out
+
+
+def _read_session(scratch: str) -> Optional[str]:
+    """The evidence that the opening's report was made, from what the
+    speaker exported to `$SCRATCH/speaker/ordo`: a card holding an action,
+    or a session record; None where neither stands."""
+    for name, check in (("current.json", "next"), ("session.json", "at")):
+        path = os.path.join(scratch, "speaker", "ordo", name)
+        try:
+            text = regular.read_text(path)
+            got = json.loads(text) if text else None
+        except (OSError, ValueError):
+            continue
+        if isinstance(got, dict) and isinstance(got.get("data"), dict) and check not in got:
+            got = got["data"]
+        if not isinstance(got, dict):
+            continue
+        if check == "next" and isinstance(got.get("next"), dict) \
+                and str(got["next"].get("prompt") or "").strip():
+            return "the card exported to %s holds an action" % path
+        if check == "at" and got.get("at"):
+            return "the session record exported to %s stands" % path
+    return None
+
+
 def evidence(scratch: str, sitting: str, home: Optional[str], brief_dir: Optional[str]
-             ) -> Dict[str, str]:
-    """The steps of the sitting whose evidence stands, each with the
-    evidence in words: the graph file; the paged tabs; a done fetch of this
-    sitting on the board whose list file stands (the tab list) and whose
-    views stand (the tabs); this sitting's probe done (the line doc); the
-    brief installed over this graph. Reads, never writes."""
-    out: Dict[str, str] = {}
+             ) -> Dict[str, Tuple[str, List[str]]]:
+    """The steps of the sitting whose evidence stands, each as (done or
+    blocked, words of detail), read and never written:
+
+    - `graph`: `$SCRATCH/graph.json` reads as the tools read a graph;
+    - `paged`: a non-empty paged tab in `$SCRATCH/tabs`;
+    - `tab-list`, `tabs`: a done `fetch` of the opening's own batch of this
+      sitting (`<sitting>-open-…`), its list file standing and not empty;
+      `tabs` done where every name of its `tabs` file has a view standing,
+      not empty, and blocked with the names missing where some have none;
+    - `line-doc`: this sitting's probe done with its line doc;
+    - `brief`: the brief installed from this sitting's graph;
+    - `report`: the card exported to `$SCRATCH/speaker/ordo` holding an
+      action, or the session record exported there."""
+    out: Dict[str, Tuple[str, List[str]]] = {}
+
+    def done(step, words):
+        out[step] = ("done", [(EVIDENCE + words)[:DETAIL]])
+
     graph = os.path.join(scratch, "graph.json")
-    if os.path.isfile(graph):
-        out["graph"] = "the graph file %s" % graph
+    if _nonempty(graph) and _graph_reads(graph):
+        done("graph", "the graph file %s, which reads" % graph)
     tabs = os.path.join(scratch, "tabs")
-    if os.path.isdir(tabs) and any(n.endswith(".md") for n in os.listdir(tabs)):
-        out["paged"] = "the paged tabs in %s" % tabs
+    if os.path.isdir(tabs) and any(n.endswith(".md") and _nonempty(os.path.join(tabs, n))
+                                   for n in os.listdir(tabs)):
+        done("paged", "the paged tabs in %s" % tabs)
     jobs = {}
     if home:
         try:
@@ -311,43 +390,66 @@ def evidence(scratch: str, sitting: str, home: Optional[str], brief_dir: Optiona
     for jid in sorted(jobs):
         job = jobs[jid]
         if not isinstance(job, dict) or job.get("state") != "done" \
-                or job.get("sitting") != sitting:
+                or job.get("sitting") != sitting or job.get("batch") != OPENING:
             continue
         result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        inputs = job.get("inputs") if isinstance(job.get("inputs"), dict) else {}
         if job.get("kind") == "fetch":
             listed, views = result.get("list"), result.get("views")
-            if "tab-list" not in out and isinstance(listed, str) and os.path.isfile(listed):
-                out["tab-list"] = "the fetch %s done, its list %s" % (jid, listed)
-            if "tabs" not in out and isinstance(views, str) and os.path.isdir(views) \
-                    and os.listdir(views):
-                out["tabs"] = "the fetch %s done, its views %s" % (jid, views)
+            if "tab-list" not in out and isinstance(listed, str) and _nonempty(listed):
+                done("tab-list", "the fetch %s done, its list %s" % (jid, listed))
+            names = _names(inputs.get("tabs"))
+            if "tabs" not in out and names and isinstance(views, str) and os.path.isdir(views):
+                missing = [n for n in names
+                           if not _nonempty(os.path.join(views, n + ".json"))]
+                if missing:
+                    out["tabs"] = ("blocked", _shown(missing))
+                else:
+                    done("tabs", "the fetch %s done, a view of each of its %d tabs in %s"
+                         % (jid, len(names), views))
         if job.get("kind") == "probe" and result.get("line_doc"):
-            out.setdefault("line-doc", "the probe %s done" % jid)
+            out.setdefault("line-doc", ("done", [(EVIDENCE + "the probe %s done" % jid)
+                                                 [:DETAIL]]))
     if brief_dir and "graph" in out:
         try:
             with open(os.path.join(brief_dir, brief.FILES["source"]), encoding="utf-8") as fh:
                 made = json.load(fh)
             if isinstance(made, dict) and made.get("graph") == os.path.realpath(graph):
-                out["brief"] = "the brief in %s, made from %s" % (brief_dir, graph)
+                done("brief", "the brief in %s, made from %s" % (brief_dir, graph))
         except (OSError, ValueError):
             pass
-    return {k: v[:DETAIL - len(EVIDENCE)] for k, v in out.items()}
+    report = _read_session(scratch)
+    if report:
+        done("report", report)
+    return out
 
 
 def adopt(scratch: str, sitting: str, at: str, session: Optional[str], home: Optional[str],
-          brief_dir: Optional[str]) -> List[str]:
-    """Mark done, under the record's lock, each step of the sitting not yet
-    marked whose evidence stands, its detail naming the evidence. Returns
-    the steps marked."""
-    found = evidence(scratch, sitting, home, brief_dir)
+          brief_dir: Optional[str], adopted: Optional[str] = None) -> List[str]:
+    """Mark, under the record's lock, each step of the sitting not yet
+    marked whose evidence stands: done, its detail naming the evidence, or
+    `tabs` blocked with the names missing. Refused where the scratch was
+    carried from another sitting (``adopted``), or a record of another
+    sitting stands in it, since what stands there may be that sitting's.
+    Returns the steps marked, each with its state."""
+    if adopted:
+        raise Refused("the scratch was carried from %s when the sitting was opened, so what "
+                      "stands in it may be another sitting's; nothing is adopted" % adopted)
     marked: List[str] = []
     state.private(os.path.dirname(path_of(scratch)))
     with atomic.locked(path_of(scratch)):
-        data, _ = load(scratch, sitting)
+        data, other = load(scratch, sitting)
+        if other:
+            raise Refused("a record of sitting %s stands in this scratch, so what stands in it "
+                          "may be that sitting's; nothing is adopted" % other)
+        found = evidence(scratch, sitting, home, brief_dir)
         for name in NAMES:
             if name in found and name not in data["steps"]:
-                mark(data, name, "done", at, session, None, [EVIDENCE + found[name]])
-                marked.append(name)
+                how, words = found[name]
+                mark(data, name, how, at, session,
+                     "a tab of the opening's fetch has no view" if how == "blocked" else None,
+                     words)
+                marked.append(name if how == "done" else "%s (blocked)" % name)
         if marked:
             atomic.write_json(path_of(scratch), data)
     return marked

@@ -236,6 +236,29 @@ class SequenceTest(Base):
 
 
 class AdoptAsideTest(Base):
+    def fetched(self, names, views_of, batch="open", sitting=SID, state="done"):
+        """A fetch on the board, its tabs file naming ``names`` and its views
+        directory holding a view of each of ``views_of``."""
+        jid = "%s-%s-1-fetch" % (sitting, batch)
+        views = os.path.join(self.scratch, "coordinator", "views", jid)
+        os.makedirs(views, exist_ok=True)
+        for n in views_of:
+            with open(os.path.join(views, n + ".json"), "w") as fh:
+                fh.write("{}")
+        listed = os.path.join(self.scratch, "coordinator", "lists", jid, "doc-a.json")
+        os.makedirs(os.path.dirname(listed), exist_ok=True)
+        with open(listed, "w") as fh:
+            fh.write("{}")
+        tabs = os.path.join(self.scratch, "tabs-%s.txt" % jid)
+        with open(tabs, "w") as fh:
+            fh.write("".join(n + "\n" for n in names))
+        return jid, {"state": state, "kind": "fetch", "sitting": sitting, "batch": batch,
+                     "inputs": {"tabs": tabs}, "result": {"views": views, "list": listed}}
+
+    def board(self, *jobs):
+        with open(os.path.join(self.state, "board.json"), "w") as fh:
+            json.dump({"jobs": dict(jobs)}, fh)
+
     def test_adopt_marks_only_what_its_evidence_shows(self):
         self.open_sitting()
         self.assertIn("marked from evidence: none", self.tool("progress.py", "adopt").stdout)
@@ -244,39 +267,79 @@ class AdoptAsideTest(Base):
         os.makedirs(os.path.join(self.scratch, "tabs"))
         with open(os.path.join(self.scratch, "tabs", "q1.md"), "w") as fh:
             fh.write("x\n")
-        views = os.path.join(self.scratch, "coordinator", "views", "%s-open-1-fetch" % SID)
-        os.makedirs(views)
-        with open(os.path.join(views, "q1.json"), "w") as fh:
-            fh.write("{}")
-        listed = os.path.join(self.scratch, "coordinator", "lists", "doc-a.json")
-        os.makedirs(os.path.dirname(listed))
-        with open(listed, "w") as fh:
-            fh.write("{}")
-        board = {"jobs": {
-            "%s-open-1-fetch" % SID: {"state": "done", "kind": "fetch", "sitting": SID,
-                                      "result": {"views": views, "list": listed}},
-            "%s-open-linedoc-probe" % SID: {"state": "queued", "kind": "probe",
-                                             "sitting": SID},
-            "s202001020304-b1-1-fetch": {"state": "done", "kind": "fetch",
-                                         "sitting": "s202001020304",
-                                         "result": {"views": views, "list": listed}}}}
-        with open(os.path.join(self.state, "board.json"), "w") as fh:
-            json.dump(board, fh)
+        self.board(self.fetched(["a", "b"], ["a", "b"]),
+                   ("%s-open-linedoc-probe" % SID, {"state": "queued", "kind": "probe",
+                                                     "sitting": SID, "batch": "open"}))
         self.tool("progress.py", "done", "paged", "--detail", "marked by hand")
         said = self.tool("progress.py", "adopt").stdout
         self.assertEqual(said, "marked from evidence: tab-list tabs graph\n")
         steps = self.record()["steps"]
         self.assertEqual(steps["paged"]["detail"], ["marked by hand"])
         self.assertTrue(steps["graph"]["detail"][0].startswith("evidence: the graph file"))
-        self.assertIn("the fetch %s-open-1-fetch done" % SID, steps["tabs"]["detail"][0])
-        self.assertNotIn("line-doc", steps)
-        self.assertNotIn("shares", steps)
+        self.assertIn("a view of each of its 2 tabs", steps["tabs"]["detail"][0])
+        for step in ("line-doc", "shares", "report"):
+            self.assertNotIn(step, steps)
         # the brief installed from this graph is evidence too
         where = self.tool("brief.py", "install", graph, "--line", "rotation", "--at",
                           T).stdout.strip().splitlines()[-1]
         found = progress.evidence(self.scratch, SID, self.state, where)
-        self.assertTrue(found["brief"].startswith("the brief in %s, made from" % where))
+        self.assertTrue(found["brief"][1][0].startswith("evidence: the brief in %s" % where))
         self.assertNotIn("brief", progress.evidence(self.scratch, SID, self.state, None))
+
+    def test_weak_or_foreign_evidence_is_none(self):
+        self.open_sitting()
+        # a graph that does not read, and an empty paged tab
+        with open(os.path.join(self.scratch, "graph.json"), "w") as fh:
+            fh.write('{"questions": 5}')
+        os.makedirs(os.path.join(self.scratch, "tabs"))
+        open(os.path.join(self.scratch, "tabs", "q1.md"), "w").close()
+        # a fetch of a later batch, and one of another sitting
+        self.board(self.fetched(["a"], ["a"], batch="b2"),
+                   self.fetched(["a"], ["a"], sitting="s202001020304"))
+        self.assertEqual(progress.evidence(self.scratch, SID, self.state, None), {})
+
+    def test_tabs_with_views_missing_are_blocked_with_the_names(self):
+        self.open_sitting()
+        names = ["t%d" % n for n in range(12)]
+        self.board(self.fetched(names, names[:2]))
+        self.assertIn("tabs (blocked)", self.tool("progress.py", "adopt").stdout)
+        row = self.record()["steps"]["tabs"]
+        self.assertEqual(row["state"], "blocked")
+        self.assertEqual(row["detail"][0], "10 missing")
+        self.assertEqual(row["detail"][1:], names[2:2 + progress.DETAILS - 1])
+
+    def test_the_report_from_what_the_speaker_exported(self):
+        self.open_sitting()
+        ordo = os.path.join(self.scratch, "speaker", "ordo")
+        os.makedirs(ordo)
+        with open(os.path.join(ordo, "current.json"), "w") as fh:
+            json.dump({"data": {"next": {"kind": "work", "prompt": ""}}}, fh)
+        self.assertNotIn("report", progress.evidence(self.scratch, SID, None, None))
+        with open(os.path.join(ordo, "current.json"), "w") as fh:
+            json.dump({"data": {"next": {"kind": "work", "prompt": "Water the plants."}}}, fh)
+        self.assertIn("report", self.tool("progress.py", "adopt").stdout)
+        os.remove(os.path.join(ordo, "current.json"))
+        with open(os.path.join(ordo, "session.json"), "w") as fh:
+            json.dump({"at": T, "in_hand": []}, fh)
+        self.assertIn("session record exported",
+                      progress.evidence(self.scratch, SID, None, None)["report"][1][0])
+
+    def test_adopt_refuses_another_sitting_s_scratch(self):
+        self.open_sitting()
+        with open(os.path.join(self.scratch, "graph.json"), "w") as fh:
+            fh.write("{}")
+        os.makedirs(os.path.join(self.scratch, "speaker"), exist_ok=True)
+        with open(os.path.join(self.scratch, "speaker", "progress.json"), "w") as fh:
+            json.dump({"sitting": "s202001020304", "rev": 1, "steps": {}}, fh)
+        self.assertIn("a record of sitting s202001020304 stands in this scratch",
+                      self.tool("progress.py", "adopt", code=1).stderr)
+        # a sitting opened with a scratch carried from another
+        self.tool("state.py", "close")
+        old = self.scratch
+        self.scratch = os.path.join(self.env["HOME"], ".claude", "jobs", "j2", "tmp", "s")
+        self.tool("state.py", "open", "s203001020305", self.scratch, "--adopt", old)
+        self.assertIn("carried from %s" % os.path.realpath(old),
+                      self.tool("progress.py", "adopt", code=1).stderr)
 
     def test_an_unreadable_record_is_set_aside_never_deleted(self):
         self.open_sitting()

@@ -182,7 +182,8 @@ def handover(data, words: str, at: str, session=None) -> tuple:
 def single_handover(data) -> None:
     """At most one hand-over, first in hand: where more than one stands, as a
     reconcile of a restored list with its record may leave them, the one
-    written last, by its instant, keeps the mark; each other loses it and
+    written last, by its instant, keeps the mark (an undated one loses to
+    any dated one); each other loses it and
     its words open with SUPERSEDED, so that none is lost and none is read
     as current."""
     marked = [e for e in data["in_hand"] if is_handover(e)]
@@ -716,6 +717,10 @@ def reconcile(data, stored_doc: dict, mark: dict, at: str, session=None) -> List
                 entry["session"] = who or session
             if kind == "in_hand" and is_handover(item):
                 entry[HANDOVER] = True
+                if not (isinstance(item, dict) and item.get("at")):
+                    # undated: it loses to any dated hand-over, never wins by
+                    # the time of the seed
+                    entry["at"] = ""
             eid = item.get("id") if isinstance(item, dict) else None
             if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid[0] == KINDS[kind] \
                     and eid not in used:
@@ -786,6 +791,10 @@ def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
                 entry["session"] = who or session
             if kind == "in_hand" and is_handover(item):
                 entry[HANDOVER] = True
+                if not (isinstance(item, dict) and item.get("at")):
+                    # undated: it loses to any dated hand-over, never wins by
+                    # the time of the seed
+                    entry["at"] = ""
             if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid not in used \
                     and eid[0] == KINDS[kind]:
                 entry["id"] = eid

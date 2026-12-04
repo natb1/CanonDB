@@ -196,13 +196,15 @@ class CheckoutTest(Base):
             json.dump({"artifact": "x"}, fh)
         self.env["CLAUDE_CODE_SESSION_ID"] = SESSION
 
-    def started(self, at, root=None):
+    def started(self, at, root=None, head=True):
         where = os.path.join(brief.brief_dir(os.path.realpath(self.project), self.env),
                              "sessions", SESSION)
         os.makedirs(where, exist_ok=True)
+        made = {"at": at, "source": "startup", "root": os.path.realpath(root or self.root)}
+        if head:
+            made["head"] = self.commits[1] if head is True else head
         with open(os.path.join(where, reload.STARTED), "w") as fh:
-            json.dump({"at": at, "source": "startup",
-                       "root": os.path.realpath(root or self.root)}, fh)
+            json.dump(made, fh)
 
     def ask(self, commit, *more, code=0):
         return self.check(commit, "--root", self.root, *more, code=code, cwd=self.project)
@@ -224,8 +226,10 @@ class CheckoutTest(Base):
         self.started("2030-01-02T05:00:00+01:00")
         said = self.ask(self.commits[0], "--put-at", self.PUT).stdout
         self.assertTrue(said.startswith("yes\n"), said)
-        self.assertIn("read from the checkout's HEAD at %s" % os.path.realpath(self.root), said)
+        self.assertIn("read from the start of this session from the checkout %s"
+                      % os.path.realpath(self.root), said)
         self.assertIn("after the action was put", said)
+        self.assertIn("the live HEAD is not read", said)
         self.assertTrue(self.ask(self.commits[2], "--put-at", self.PUT, code=1).stdout
                         .startswith("no\n"))
 
@@ -247,6 +251,64 @@ class CheckoutTest(Base):
                                                            self.root, code=2).stderr)
 
 
+class MovedHeadTest(CheckoutTest):
+    def test_a_head_moved_under_the_session_is_not_what_it_runs(self):
+        # the session loaded commit 0; the checkout has since moved to commit 1
+        self.started("2030-01-02T04:00:00Z", head=self.commits[0])
+        said = self.ask(self.commits[1], "--put-at", self.PUT, code=1).stdout
+        self.assertTrue(said.startswith("no\n"), said)
+        self.assertIn("The copy running is %s" % self.commits[0], said)
+        self.started("2030-01-02T04:00:00Z", head=False)
+        self.assertIn("recorded no commit", self.ask(self.commits[1], "--put-at", self.PUT,
+                                                     code=2).stderr)
+
+
+class KillTest(Base):
+    def test_an_ended_tool_kills_its_clone_and_removes_the_directory(self):
+        """A git that hangs on clone, named first on the PATH; the tool ended
+        by SIGTERM kills its group and removes the temporary directory."""
+        import signal
+        import time
+        root = self.cached(self.commits[1], clone="shallow")
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_dir)
+        said = os.path.join(self.tmp, "said")
+        real = shutil.which("git")
+        with open(os.path.join(bin_dir, "git"), "w") as fh:
+            fh.write("#!/bin/sh\n"
+                     'case " $* " in *" clone "*)\n'
+                     '  for a in "$@"; do last="$a"; done\n'
+                     '  mkdir -p "$last"\n'
+                     '  echo "$$ $last" > %s.tmp && mv %s.tmp %s\n'
+                     '  exec sleep 120;;\n'
+                     'esac\n'
+                     'exec %s "$@"\n' % (said, said, said, real))
+        os.chmod(os.path.join(bin_dir, "git"), 0o755)
+        env = dict(self.env, PATH=bin_dir + os.pathsep + self.env.get("PATH", ""))
+        proc = subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "reload.py"),
+                                 "check", self.commits[0], "--root", root],
+                                cwd=self.elsewhere, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        until = time.monotonic() + 60
+        while not os.path.exists(said) and time.monotonic() < until:
+            time.sleep(0.05)
+        with open(said) as fh:
+            pid, bare = fh.read().split()
+        self.assertTrue(os.path.isdir(bare))
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, err)
+        self.assertFalse(os.path.exists(os.path.dirname(bare)))
+        time.sleep(0.2)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pid), 0)
+
+    def test_the_url_follows_a_double_dash(self):
+        import inspect
+        self.assertIn('"--", url, bare', inspect.getsource(reload._clone))
+        self.assertEqual(reload.CLONE_TIMEOUT, 60)
+
+
 class StartRecordTest(Base):
     def test_the_session_start_hook_records_a_start_and_not_a_compaction(self):
         project = os.path.join(self.tmp, "project")
@@ -266,12 +328,14 @@ class StartRecordTest(Base):
             self.assertEqual(done.returncode, 0, done.stderr)
 
         start("compact")
+        start("clear")
         self.assertFalse(os.path.exists(where))
         start("resume")
         with open(where) as fh:
             got = json.load(fh)
-        self.assertEqual((got["source"], got["root"]),
-                         ("resume", os.path.dirname(os.path.realpath(HERE))))
+        root = os.path.dirname(os.path.realpath(HERE))
+        self.assertEqual((got["source"], got["root"]), ("resume", root))
+        self.assertEqual(got.get("head"), reload.head_of(root))
         self.assertIsNotNone(reload._when(got["at"]))
 
 

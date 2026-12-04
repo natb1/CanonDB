@@ -83,10 +83,18 @@ speaker reads `tools/progress.py status`, which the hooks also print after the w
 a sitting is open, and resumes at the first step it names not done, a blocked one among them,
 doing again nothing it shows done. Where it says no record stands for a sitting already under
 way, opened before the record was kept, the speaker runs `tools/progress.py adopt`, which marks
-done each step of the sitting whose evidence it finds on disk or on the board (the graph file, the
-paged tabs, a done fetch with its list and views, the probe done, the brief installed from this
-graph), its detail naming the evidence; another step of the sitting is marked only where its
-evidence stands, the speaker's `--detail` naming it, and a step with no evidence is not done. No
+each step of the sitting whose evidence it finds on disk or on the board, its detail naming the
+evidence: the graph file that reads as a graph, a paged tab not empty, a done fetch of the
+opening's own batch, `open`, of this sitting with its list and a view of every tab it was given
+(`tabs` blocked, with the names missing, where some have none), the probe done, the brief
+installed from this graph, and, for `report`, the card exported to `$SCRATCH/speaker` holding an
+action or the session record exported there; it refuses a scratch carried from another sitting,
+or one where another sitting's record stands. The opening's jobs are added in the batch `open`.
+What it cannot see is plain: `shares`, `residue`, `divergence` and `lines` are run again over the
+graph; `report` is never made again on a resume of a sitting whose card already holds an action
+or whose session record stands, and is marked done with that as its named evidence. Another step
+of the sitting is marked only where its evidence stands, the speaker's `--detail` naming it, and
+a step with no evidence is not done. No
 step is marked done that was not, nor from what an earlier session is remembered to have done.
 Where the record cannot be read, `tools/progress.py aside` renames it beside itself under the
 time, never deleting it, and the record starts anew.
@@ -98,9 +106,9 @@ not resolved, the speaker checks it itself, over the card read with a `get`, `ou
 `$SCRATCH/speaker`: `tools/reload.py check --current $SCRATCH/speaker/ordo/current.json`, run by
 its path under `${CLAUDE_PLUGIN_ROOT}`, since it reads the copy it runs from, and taking the
 commit and the action's `put_at` from the card. A copy in the plugin's cache is the copy the
-session loaded; a copy that is a checkout answers only where the session-start hook recorded this
-session starting from it after the action was put, since a checkout's `HEAD` moves under a
-session that loaded it before. Where the two commits differ, the tool asks a repository at hand
+session loaded; for a copy that is a checkout, whose `HEAD` moves under a session that loaded it
+before, the commit asked of is the `HEAD` the session-start hook recorded when this session
+started or resumed, and only where that was after the action was put. Where the two commits differ, the tool asks a repository at hand
 with whole history and, where none settles it, a temporary clone of the marketplace's remote,
 which needs the network. On `yes` the reload was made: the speaker writes the action's
 `resolved_at` and then writes it clear (`page.md`), and says so in the action context with the

@@ -1203,6 +1203,11 @@ class ResumeTest(unittest.TestCase):
                       "sitting is recorded open, in the order they were done.",
                       "the speaker runs `tools/progress.py adopt`",
                       "a step with no evidence is not done",
+                      "`shares`, `residue`, `divergence` and `lines` are run again over the "
+                      "graph; `report` is never made again on a resume of a sitting whose card "
+                      "already holds an action or whose session record stands",
+                      "it refuses a scratch carried from another sitting",
+                      "The opening's jobs are added in the batch `open`.",
                       "`tools/progress.py aside` renames it beside itself under the time, never "
                       "deleting it",
                       "resumes at the first step it names not done, a blocked one among them, "
@@ -1228,8 +1233,9 @@ class ResumeTest(unittest.TestCase):
                       "a `next.reload` that is not a commit's whole id or stands on any kind but "
                       "`work`",
                       "taking the commit and the action's `put_at` from the card",
-                      "a copy that is a checkout answers only where the session-start hook "
-                      "recorded this session starting from it after the action was put"):
+                      "the commit asked of is the `HEAD` the session-start hook recorded when "
+                      "this session started or resumed, and only where that was after the "
+                      "action was put"):
             self.assertIn(words, self.skill)
 
     def test_one_hand_over(self):
@@ -2722,7 +2728,8 @@ class BriefLinesTest(unittest.TestCase):
                              "sessions", "s1")
         os.makedirs(where)
         with open(os.path.join(where, reload.STARTED), "w") as fh:
-            json.dump({"at": LATER, "source": "startup", "root": os.path.realpath(ROOT)}, fh)
+            json.dump({"at": LATER, "source": "startup", "root": os.path.realpath(ROOT),
+                       "head": head}, fh)
         text = [s for s in lines(SKILL, "reload.py") if "--current" in s][0]
         self.assertIn("--current $SCRATCH/speaker/ordo/current.json", text)
         said = self.run_line("reload.py", "check", having="--current")
