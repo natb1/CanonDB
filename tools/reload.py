@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
 """reload.py check COMMIT | check --current FILE: whether the plugin copy running is at or after a commit.
 
-    reload.py check COMMIT [--repo DIR] [--root DIR]
-    reload.py check --current FILE [--repo DIR] [--root DIR]
+    reload.py check COMMIT [--put-at T] [--repo DIR] [--root DIR] [--no-fetch] [--session ID]
+    reload.py check --current FILE [--repo DIR] [--root DIR] [--no-fetch] [--session ID]
 
 `check` says whether the copy of the plugin this tool runs from is at or
-after COMMIT, seven to forty hex digits, or after the commit the card's
-`next.reload` names, read from FILE, `ordo/current` as `get` saves it. It
-prints `yes` or `no` on its first line and then what it found: the commit
-running, read from the checkout's `HEAD` where the plugin's root is a git
-checkout, else from the name of the plugin cache's directory, the first
-twelve characters of the commit it was installed from; and, where the two
-differ, the repository asked whether the one is an ancestor of the other,
-`--repo` where given, else the running root where it is a checkout, the
-marketplace's clone beside the cache, and the checkout the shell stands
-in. Exit 0 on yes, 1 on no. Where it cannot tell, the commit running not
-readable or no repository at hand holding both commits, or the card
-asking no reload, it prints `REFUSED:` and why, and exits 2. It fetches
-nothing, writes nothing and reaches no network: a commit merged since the
-repository was last fetched is not known there. `--root` asks of another
-copy than this tool's own, as a test does. What a pass shows is in
-`hypo/reload.py`.
+after COMMIT, a commit's whole id of forty hex digits, or after the commit
+the card's `next.reload` names, read with the action's `put_at` from FILE,
+`ordo/current` as `get` saves it. It prints `yes` or `no` on its first line
+and then what it found. The commit running is read from the name of the
+plugin cache's directory where the root sits in the cache's layout,
+`cache/<marketplace>/<plugin>/<twelve hex>`, which is the copy the session
+loaded; else from the checkout's `HEAD` where the root is a git checkout,
+which answers only where this session, by `--session` (default
+`$CLAUDE_CODE_SESSION_ID`), is recorded by the session-start hook as having
+started from that root after the action was put (`--put-at`, or the
+card's). Where the two commits differ, it asks, in order: a repository at
+hand with whole history (`--repo`, the root, the marketplace's clone, the
+checkout the shell stands in), a shallow one passed over; then, unless
+`--no-fetch`, a temporary bare clone of the marketplace clone's remote
+without blobs or trees, removed after. Exit 0 on yes, 1 on no. Where it
+cannot tell, it prints `REFUSED:`, what was tried and why, and exits 2: a
+clone that fails is a refusal, never a no. It writes nothing but the
+temporary clone, and changes neither the marketplace's clone nor the cache.
+`--root` asks of another copy than this tool's own, as a test does. What a
+pass shows is in `hypo/reload.py`.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import cli, reload  # noqa: E402
+from hypo import brief, cli, reload  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -48,18 +52,28 @@ def main(argv=None) -> int:
     p.add_argument("--current", metavar="FILE")
     p.add_argument("--repo", metavar="DIR")
     p.add_argument("--root", metavar="DIR")
+    p.add_argument("--put-at", metavar="T")
+    p.add_argument("--no-fetch", action="store_true")
+    p.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     args = ap.parse_args(argv)
     try:
         if bool(args.commit) == bool(args.current):
             raise reload.Refused("name a commit, or the card with --current, and not both")
-        commit = args.commit
+        commit, put_at = args.commit, args.put_at
         if args.current:
             try:
                 with open(args.current, encoding="utf-8") as fh:
-                    commit = reload.of_card(json.load(fh))
+                    card = json.load(fh)
             except (OSError, ValueError) as exc:
                 raise reload.Refused("%s cannot be read as JSON: %s" % (args.current, exc))
-        yes, said = reload.check(commit, args.root, args.repo, os.getcwd())
+            commit, put_at = reload.of_card(card)
+        root = brief.project_root(os.getcwd(), os.environ)
+        try:
+            where = brief.brief_dir(root, os.environ) if root else None
+        except brief.Refused:
+            where = None
+        yes, said = reload.check(commit, args.root, args.repo, os.getcwd(), put_at,
+                                 reload.started(where, args.session), not args.no_fetch)
     except reload.Refused as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 2

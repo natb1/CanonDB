@@ -63,34 +63,49 @@ the session's words: a record in the sitting's `$SCRATCH`, written and read only
 `tools/progress.py`, which finds the open sitting itself as `tools/state.py scratch` does and
 refuses where that refuses. Its steps are fixed, in the order the opening runs them, and
 `tools/progress.py steps` lists them with what each is: `agents`, `card`, `open-lines`, `board`,
-`line-doc`, `session`, `smoke`, `timed`, `comments`, `tab-list`, `tabs`, `paged`, `graph`,
-`shares`, `residue`, `divergence`, `lines`, `brief`, `predictions` and `report`; a name outside
-them is refused. A step of the sitting is done once for it: the line doc, the notebook's read and
-what is computed over it, the brief and the report of procedure 2. A step of the session is what
-the opening does again at every resume, the agents compared, the card, the open lines, the board,
-the session record, the smoke check, the timed jobs, the comments and the stamp of predictions,
-and counts as done only for the session that marked it. As each step is finished the speaker
-marks it, `tools/progress.py done <step>`, with `--detail <word>` for each word it leaves to say
-(a tab not fetched, by its name), or, where it cannot be finished, `tools/progress.py blocked
-<step> --reason "<why, in a few words>"`; a later mark replaces the earlier. `tools/brief.py
-install` and `tools/predictions.py stamp` mark `brief` and `predictions` themselves, where the
-graph they are given is the open sitting's `$SCRATCH/graph.json`. At the opening and at every
-resume, once `$SCRATCH` is found, the speaker reads `tools/progress.py status`, which the hooks
-also print with the work in hand where a sitting is open, and resumes at the first step it names
-not done, a blocked one among them, doing again nothing it shows done. No step is marked done that
-was not, nor from what an earlier session is remembered to have done.
+`line-doc-read`, `line-doc`, `session`, `smoke`, `timed`, `comments`, `tab-list`, `tabs`,
+`paged`, `graph`, `shares`, `residue`, `divergence`, `lines`, `brief`, `predictions` and
+`report`; a name outside them is refused. A step of the sitting is done once for it: the line
+doc made, the notebook's read and what is computed over it, the brief and the report of
+procedure 2. A step of the session is what the opening does again at every resume, the agents
+compared, the card, the open lines, the board, the line doc the last `probe` names read, the
+session record, the smoke check, the timed jobs, the comments and the stamp of predictions, and
+counts as done only for the session that marked it. As each step is finished the speaker marks
+it, `tools/progress.py done <step>`, with `--detail <word>` for each word it leaves to say (a tab
+not fetched, by its name; at most eight), or, where it cannot be finished, `tools/progress.py
+blocked <step> --reason "<why, in a few words>"`; a later mark replaces the earlier. The first
+steps, read before a new sitting is opened, are marked once the sitting is recorded open, in
+the order they were done. `tools/brief.py install` marks `brief` itself, and
+`tools/predictions.py stamp` marks `predictions`, the stamp made, where the graph either is given
+is the open sitting's `$SCRATCH/graph.json`; reading what the stamp printed is the speaker's act,
+done before the next step. At the opening and at every resume, once `$SCRATCH` is found, the
+speaker reads `tools/progress.py status`, which the hooks also print after the work in hand where
+a sitting is open, and resumes at the first step it names not done, a blocked one among them,
+doing again nothing it shows done. Where it says no record stands for a sitting already under
+way, opened before the record was kept, the speaker runs `tools/progress.py adopt`, which marks
+done each step of the sitting whose evidence it finds on disk or on the board (the graph file, the
+paged tabs, a done fetch with its list and views, the probe done, the brief installed from this
+graph), its detail naming the evidence; another step of the sitting is marked only where its
+evidence stands, the speaker's `--detail` naming it, and a step with no evidence is not done. No
+step is marked done that was not, nor from what an earlier session is remembered to have done.
+Where the record cannot be read, `tools/progress.py aside` renames it beside itself under the
+time, never deleting it, and the record starts anew.
 
 **A reload the card asks for.** The reload of the plugin after a merged build is put as a `work`
-action whose `next.reload` names the merge's commit (rule 9 of the round). At the opening and at
-every resume, once the card is read, where its `next` carries a `reload` and is not resolved, the
-speaker checks it itself, over the card read with a `get`, `out_dir` set to `$SCRATCH/speaker`:
-`tools/reload.py check --current $SCRATCH/speaker/ordo/current.json`, run by its path under
-`${CLAUDE_PLUGIN_ROOT}`, since it reads the copy it runs from, with `--repo <a checkout of the
-plugin's repository>` added where one stands on this machine, since the plugin's cache holds no
-history. On `yes` the reload was made: the speaker writes the action's `resolved_at` and then
-writes it clear (`page.md`), and says so in the action context with the commit the check found
-running. On `no` the action stands. Where it refuses, the action stands, and the speaker says in
-the action context why the check could not tell.
+action whose `next.reload` names the merge's whole commit id (rule 9 of the round). At the
+opening and at every resume, once the card is read, where its `next` carries a `reload` and is
+not resolved, the speaker checks it itself, over the card read with a `get`, `out_dir` set to
+`$SCRATCH/speaker`: `tools/reload.py check --current $SCRATCH/speaker/ordo/current.json`, run by
+its path under `${CLAUDE_PLUGIN_ROOT}`, since it reads the copy it runs from, and taking the
+commit and the action's `put_at` from the card. A copy in the plugin's cache is the copy the
+session loaded; a copy that is a checkout answers only where the session-start hook recorded this
+session starting from it after the action was put, since a checkout's `HEAD` moves under a
+session that loaded it before. Where the two commits differ, the tool asks a repository at hand
+with whole history and, where none settles it, a temporary clone of the marketplace's remote,
+which needs the network. On `yes` the reload was made: the speaker writes the action's
+`resolved_at` and then writes it clear (`page.md`), and says so in the action context with the
+commit the check found running. On `no` the action stands. Where it refuses, the action stands,
+and the speaker says in the action context why the check could not tell.
 
 **The smoke check.** `tools/lead.py record` ties a `lead` job's launch to its helper by the
 helper's id the Agent call's return names, which no test outside a live sitting shows the harness

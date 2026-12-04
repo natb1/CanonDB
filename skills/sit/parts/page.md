@@ -59,7 +59,7 @@ without `updated`; a `next` that writes a field the card draws without its `kind
 `prompt`, or whose `kind`, or a queue entry's, is not one of the four; a recommendation not
 a string or a list of strings; a `next.deferred` without its `prompt`; an `office_deferred`
 whose `since` is not a time or whose `bell` is not `HHMM`; a `next.reload` that is not a
-commit's id or stands on any kind but `work`; and a `question` carrying a
+commit's whole id or stands on any kind but `work`; and a `question` carrying a
 recommendation, or a `question` or
 `review` carrying a `how`. It refuses one thing more, which is not a shape: a `review` that
 shows a question for the AI's own record names the question's `lead.json` as `next.reading`,
@@ -163,8 +163,8 @@ context among them, and there are no bells.
   this action is resolved, or, for a reload of the plugin, when `tools/reload.py check` says the
   copy running is at or after its commit (`opening.md`), and counted only where it is not earlier
   than `put_at`; `reload`, on a `work` action that asks the principal to reload the plugin after a
-  merged build, the merge's commit, seven to forty hex digits, which the page does not draw and the
-  check reads (rule 9). A resolved
+  merged build, the merge's whole commit id, forty hex digits, which the page does not draw and
+  `tools/reload.py check` reads with `put_at` (rule 9). A resolved
   action is written clear, so that no answered action stays on the card: once no office it
   carried is unresolved (rule 7), where nothing is put as `next` in the same round, the speaker
   reads `ordo/current` with a `get`, `out_dir` set to `$SCRATCH/speaker`, and `tools/card.py clear

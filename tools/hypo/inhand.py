@@ -150,11 +150,26 @@ def is_handover(entry) -> bool:
     return isinstance(entry, dict) and entry.get(HANDOVER) is True
 
 
+#: the words a hand-over demoted to an ordinary entry opens with, so that no
+#: reader takes what it said for current
+SUPERSEDED = "Superseded hand-over, not current: "
+
+
+def utc(at: str) -> str:
+    """``at``, an ISO 8601 time with its offset, as UTC ending in Z;
+    Refused where it is none."""
+    got = when(at)
+    if got is None:
+        raise Refused("%r is not an ISO 8601 time with its offset" % at)
+    return got.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def handover(data, words: str, at: str, session=None) -> tuple:
     """Write the project's hand-over: a new entry in hand, marked so and put
-    first, replacing every hand-over standing. Returns its id and the ids it
-    replaced."""
+    first, its time in UTC, replacing every hand-over standing. Returns its
+    id and the ids it replaced."""
     text = _one_line(words)
+    at = utc(at)
     gone = [e.get("id") for e in data["in_hand"] if is_handover(e)]
     data["in_hand"] = [e for e in data["in_hand"] if not is_handover(e)]
     eid = add(data, text, at, False, session)
@@ -167,15 +182,19 @@ def handover(data, words: str, at: str, session=None) -> tuple:
 def single_handover(data) -> None:
     """At most one hand-over, first in hand: where more than one stands, as a
     reconcile of a restored list with its record may leave them, the one
-    written last keeps the mark and the others are ordinary entries; none
-    is lost."""
+    written last, by its instant, keeps the mark; each other loses it and
+    its words open with SUPERSEDED, so that none is lost and none is read
+    as current."""
     marked = [e for e in data["in_hand"] if is_handover(e)]
     if not marked:
         return
-    keep = max(enumerate(marked), key=lambda x: (str(x[1].get("at") or ""), x[0]))[1]
+    floor = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    keep = max(enumerate(marked), key=lambda x: (when(x[1].get("at")) or floor, x[0]))[1]
     for e in marked:
         if e is not keep:
             e.pop(HANDOVER, None)
+            if not str(e.get("text") or "").startswith(SUPERSEDED):
+                e["text"] = SUPERSEDED + str(e.get("text") or "")
     data["in_hand"] = [keep] + [e for e in data["in_hand"] if e is not keep]
 
 

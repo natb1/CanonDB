@@ -36,7 +36,7 @@ a `title` or a `prompt`; a `next.deferred` that is not an object with a
 offset or whose `bell` is not HHMM; a `background` that is not a list of
 strings; a `next.reload`, the commit of a merged build whose reload of the
 plugin the action asks for (`tools/reload.py check --current` reads it),
-that is not seven to forty lowercase hex digits or is given on any kind but
+that is not a commit's whole id, forty lowercase hex digits, or is given on any kind but
 `work`; and a `next.reading`, the absolute path of the `lead.json` of a
 question for the AI's own record that a review shows, that is given on any
 kind but a review, cannot be read with the question's `question.md` beside

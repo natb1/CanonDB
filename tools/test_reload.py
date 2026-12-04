@@ -1,6 +1,7 @@
 """Whether the plugin copy running is at or after a commit: `reload.py
 check`, run as a process over an invented repository, a copy that is a
-checkout of it, and copies laid out as the harness's plugin cache."""
+checkout of it, copies laid out as the harness's plugin cache, a shallow
+marketplace clone, and the session-start hook's record of a start."""
 
 import json
 import os
@@ -10,13 +11,16 @@ import sys
 import tempfile
 import unittest
 
-from hypo import reload
+from hypo import brief, reload
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+HOOKS = os.path.join(os.path.dirname(HERE), "hooks")
+SESSION = "sess-r"
 
 
 def git(repo, *args):
-    env = dict(os.environ, GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@example.invalid",
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@example.invalid",
                GIT_COMMITTER_NAME="a", GIT_COMMITTER_EMAIL="a@example.invalid",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     done = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True,
@@ -50,36 +54,49 @@ class Base(unittest.TestCase):
         git(self.repo, "checkout", "-q", "main")
         self.elsewhere = os.path.join(self.tmp, "elsewhere")
         os.makedirs(self.elsewhere)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("GIT_") and k not in (
+                        "CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID")}
+        self.env["HOME"] = os.path.join(self.tmp, "home")
 
-    def cached(self, commit, marketplace=True):
+    def cached(self, commit, clone="full", url=None):
         """A copy laid out as the harness's cache lays one out, and the
-        marketplace's clone beside it where asked."""
+        marketplace's clone beside it: whole, shallow, or none."""
         plugins = os.path.join(self.tmp, "plugins")
         root = os.path.join(plugins, "cache", "market", "principal", commit[:12])
         os.makedirs(root, exist_ok=True)
-        if marketplace and not os.path.isdir(os.path.join(plugins, "marketplaces", "market")):
-            os.makedirs(os.path.join(plugins, "marketplaces"), exist_ok=True)
-            git(self.tmp, "clone", "-q", self.repo, os.path.join(plugins, "marketplaces",
-                                                                  "market"))
+        market = os.path.join(plugins, "marketplaces", "market")
+        if clone and not os.path.isdir(market):
+            os.makedirs(os.path.dirname(market), exist_ok=True)
+            source = "file://" + self.repo
+            if clone == "shallow":
+                git(self.tmp, "clone", "-q", "--depth", "1", source, market)
+            else:
+                git(self.tmp, "clone", "-q", source, market)
+            if url:
+                git(market, "remote", "set-url", "origin", url)
         return root
 
-    def check(self, *args, code=0, cwd=None):
+    def check(self, *args, code=0, cwd=None, env=None):
         done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "reload.py"),
                                "check"] + list(args), cwd=cwd or self.elsewhere,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=300,
+                              env=env or self.env)
         self.assertEqual(done.returncode, code, (done.stdout, done.stderr))
         return done
 
 
 class CacheTest(Base):
     def test_the_same_commit_is_yes_with_no_repository(self):
-        root = self.cached(self.commits[1], marketplace=False)
-        said = self.check(self.commits[1][:7], "--root", root).stdout.splitlines()
+        root = self.cached(self.commits[1], clone=None)
+        said = self.check(self.commits[1], "--root", root).stdout.splitlines()
         self.assertEqual(said[0], "yes")
         self.assertIn("read from the name of the plugin cache's directory %s" % root, said[1])
-        self.assertIn("It is the commit", said[2])
+        self.assertIn("is the copy the session loaded, so when the session started is not "
+                      "asked", said[2])
+        self.assertIn("It is the commit", said[3])
 
-    def test_an_older_commit_is_yes_and_a_newer_no_by_the_marketplace_s_clone(self):
+    def test_an_older_commit_is_yes_and_a_newer_no_by_a_whole_clone(self):
         root = self.cached(self.commits[1])
         said = self.check(self.commits[0], "--root", root).stdout
         self.assertTrue(said.startswith("yes\n"), said)
@@ -87,77 +104,175 @@ class CacheTest(Base):
                       % (self.commits[0][:12], self.commits[1][:12]), said)
         said = self.check(self.commits[2], "--root", root, code=1).stdout
         self.assertTrue(said.startswith("no\n"), said)
-        self.assertIn("is not an ancestor", said)
-        # a commit on another branch is not before the copy running
         self.assertTrue(self.check(self.side, "--root", root, code=1).stdout
                         .startswith("no\n"))
 
-    def test_no_repository_holding_both_cannot_tell(self):
-        root = self.cached(self.commits[1], marketplace=False)
-        done = self.check(self.commits[0], "--root", root, code=2)
-        self.assertEqual(done.stdout, "")
-        self.assertIn("REFUSED:", done.stderr)
-        self.assertIn("cannot be told", done.stderr)
-        # a repository named holds both
-        self.assertTrue(self.check(self.commits[0], "--root", root, "--repo", self.repo)
-                        .stdout.startswith("yes\n"))
-        # and the checkout the shell stands in is asked too
-        self.assertTrue(self.check(self.commits[0], "--root", root, cwd=self.repo)
-                        .stdout.startswith("yes\n"))
-        # a commit fetched nowhere cannot be told
-        self.assertIn("does not hold", self.check("abcdef1", "--root", root, "--repo",
-                                                  self.repo, code=2).stderr)
-
-
-class CheckoutTest(Base):
-    def test_a_checkout_is_read_by_its_head(self):
-        root = os.path.join(self.tmp, "checkout")
-        git(self.repo, "worktree", "add", "-q", "--detach", root, self.commits[1])
+    def test_a_shallow_clone_is_passed_over_for_a_temporary_clone_of_its_remote(self):
+        root = self.cached(self.commits[1], clone="shallow")
+        market = os.path.join(self.tmp, "plugins", "marketplaces", "market")
+        before = git(market, "rev-parse", "HEAD"), sorted(os.listdir(market))
         said = self.check(self.commits[0], "--root", root).stdout
         self.assertTrue(said.startswith("yes\n"), said)
-        self.assertIn("read from the checkout's HEAD at %s" % os.path.realpath(root), said)
-        self.assertTrue(self.check(self.commits[2], "--root", root, code=1).stdout
-                        .startswith("no\n"))
+        self.assertIn("is shallow, its history cut, and is passed over", said)
+        self.assertIn("A temporary clone of file://%s was made and removed after" % self.repo,
+                      said)
+        said = self.check(self.commits[2], "--root", root, code=1).stdout
+        self.assertTrue(said.startswith("no\n"), said)
+        # the marketplace's clone is left as it was, and still shallow
+        self.assertEqual((git(market, "rev-parse", "HEAD"), sorted(os.listdir(market))),
+                         before)
+        self.assertEqual(git(market, "rev-parse", "--is-shallow-repository"), "true")
+        # with no fetch, a shallow clone alone cannot tell, and says so
+        done = self.check(self.commits[0], "--root", root, "--no-fetch", code=2)
+        self.assertIn("cannot be told", done.stderr)
 
-    def test_a_root_that_is_neither_cannot_tell(self):
-        root = os.path.join(self.tmp, "copy")
+    def test_a_clone_that_fails_is_a_refusal_never_a_no(self):
+        root = self.cached(self.commits[1], clone="shallow",
+                           url="file://" + os.path.join(self.tmp, "gone"))
+        done = self.check(self.commits[0], "--root", root, code=2)
+        self.assertEqual(done.stdout, "")
+        self.assertIn("could not be made", done.stderr)
+        self.assertIn("tried:", done.stderr)
+
+    def test_a_named_or_standing_repository_is_asked_before_any_clone(self):
+        root = self.cached(self.commits[1], clone=None)
+        self.assertIn("cannot be told", self.check(self.commits[0], "--root", root,
+                                                   code=2).stderr)
+        self.assertTrue(self.check(self.commits[0], "--root", root, "--repo", self.repo)
+                        .stdout.startswith("yes\n"))
+        self.assertTrue(self.check(self.commits[0], "--root", root, cwd=self.repo)
+                        .stdout.startswith("yes\n"))
+        self.assertIn("does not hold", self.check("ab" * 20, "--root", root, "--repo",
+                                                  self.repo, code=2).stderr)
+
+    def test_a_redirecting_git_variable_is_taken_out(self):
+        root = self.cached(self.commits[1], clone=None)
+        env = dict(self.env, GIT_DIR=os.path.join(self.repo, ".git"),
+                   GIT_WORK_TREE=self.repo)
+        said = self.check(self.commits[1], "--root", root, env=env).stdout
+        self.assertIn("the name of the plugin cache's directory", said)
+        plain = os.path.join(self.tmp, "copy")
+        os.makedirs(plain)
+        self.assertIn("neither a git checkout", self.check(self.commits[1], "--root", plain,
+                                                          env=env, code=2).stderr)
+
+
+class LayoutTest(Base):
+    def test_a_name_of_twelve_hex_outside_the_cache_is_no_cache_copy(self):
+        root = os.path.join(self.tmp, "elsewhere", "copies", self.commits[1][:12])
         os.makedirs(root)
         self.assertIn("neither a git checkout nor a directory of the plugin cache",
-                      self.check(self.commits[0], "--root", root, code=2).stderr)
+                      self.check(self.commits[1], "--root", root, code=2).stderr)
+
+    def test_only_a_whole_commit_id_is_asked(self):
+        root = self.cached(self.commits[1], clone=None)
+        for bad in (self.commits[1][:7], self.commits[1][:12], "g" * 40, "not-a-commit"):
+            with self.subTest(bad=bad):
+                self.assertIn("is not a commit's whole id",
+                              self.check(bad, "--root", root, code=2).stderr)
+        self.check("--root", root, code=2)
+        self.check(self.commits[0], "--current", "x", "--root", root, code=2)
+        self.assertIn("is not a git checkout",
+                      self.check(self.commits[0], "--root", root, "--repo", self.elsewhere,
+                                 code=2).stderr)
 
     def test_the_tool_s_own_copy_is_asked_by_default(self):
         self.assertEqual(reload.plugin_root(), os.path.dirname(os.path.realpath(HERE)))
 
 
-class CardTest(Base):
-    def test_the_commit_is_read_from_the_card(self):
-        root = self.cached(self.commits[1])
+class CheckoutTest(Base):
+    """A checkout answers only for a session recorded as starting from it
+    after the action was put."""
+
+    PUT = "2030-01-02T03:04:05Z"
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, "checkout")
+        git(self.repo, "worktree", "add", "-q", "--detach", self.root, self.commits[1])
+        self.project = os.path.join(self.tmp, "project")
+        os.makedirs(os.path.join(self.project, ".principal"))
+        with open(os.path.join(self.project, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "x"}, fh)
+        self.env["CLAUDE_CODE_SESSION_ID"] = SESSION
+
+    def started(self, at, root=None):
+        where = os.path.join(brief.brief_dir(os.path.realpath(self.project), self.env),
+                             "sessions", SESSION)
+        os.makedirs(where, exist_ok=True)
+        with open(os.path.join(where, reload.STARTED), "w") as fh:
+            json.dump({"at": at, "source": "startup",
+                       "root": os.path.realpath(root or self.root)}, fh)
+
+    def ask(self, commit, *more, code=0):
+        return self.check(commit, "--root", self.root, *more, code=code, cwd=self.project)
+
+    def test_no_put_at_or_no_start_recorded_cannot_tell(self):
+        self.assertIn("--put-at", self.ask(self.commits[0], code=2).stderr)
+        self.assertIn("no start of this session", self.ask(self.commits[0], "--put-at",
+                                                           self.PUT, code=2).stderr)
+        self.started("2030-01-02T04:00:00Z", root=self.elsewhere)
+        self.assertIn("no start of this session", self.ask(self.commits[0], "--put-at",
+                                                           self.PUT, code=2).stderr)
+
+    def test_a_session_that_loaded_before_the_action_was_put_cannot_tell(self):
+        self.started("2030-01-02T03:00:00Z")
+        self.assertIn("loaded its plugin at 2030-01-02T03:00:00Z, before the action was put",
+                      self.ask(self.commits[1], "--put-at", self.PUT, code=2).stderr)
+
+    def test_a_session_started_after_reads_the_head(self):
+        self.started("2030-01-02T05:00:00+01:00")
+        said = self.ask(self.commits[0], "--put-at", self.PUT).stdout
+        self.assertTrue(said.startswith("yes\n"), said)
+        self.assertIn("read from the checkout's HEAD at %s" % os.path.realpath(self.root), said)
+        self.assertIn("after the action was put", said)
+        self.assertTrue(self.ask(self.commits[2], "--put-at", self.PUT, code=1).stdout
+                        .startswith("no\n"))
+
+    def test_the_card_gives_the_commit_and_put_at(self):
+        self.started("2030-01-02T04:00:00Z")
         card = os.path.join(self.tmp, "current.json")
         with open(card, "w") as fh:
             json.dump({"data": {"next": {"kind": "work", "prompt": "Reload the plugin.",
-                                         "reload": self.commits[0]}}}, fh)
-        self.assertTrue(self.check("--current", card, "--root", root).stdout
-                        .startswith("yes\n"))
+                                         "reload": self.commits[0], "put_at": self.PUT}}}, fh)
+        self.assertTrue(self.check("--current", card, "--root", self.root, cwd=self.project)
+                        .stdout.startswith("yes\n"))
         with open(card, "w") as fh:
             json.dump({"next": {"kind": "work", "prompt": "Water the plants."}}, fh)
-        self.assertIn("asks for no reload",
-                      self.check("--current", card, "--root", root, code=2).stderr)
+        self.assertIn("asks for no reload", self.check("--current", card, "--root", self.root,
+                                                       cwd=self.project, code=2).stderr)
         with open(card, "w") as fh:
             fh.write("{")
-        self.assertIn("cannot be read as JSON",
-                      self.check("--current", card, "--root", root, code=2).stderr)
+        self.assertIn("cannot be read as JSON", self.check("--current", card, "--root",
+                                                           self.root, code=2).stderr)
 
-    def test_a_commit_and_a_card_both_or_neither_and_a_bad_id_are_refused(self):
-        root = self.cached(self.commits[1], marketplace=False)
-        self.check("--root", root, code=2)
-        self.check(self.commits[0], "--current", "x", "--root", root, code=2)
-        for bad in ("abc", "not-a-commit", "g" * 12):
-            with self.subTest(bad=bad):
-                self.assertIn("is not a commit's id",
-                              self.check(bad, "--root", root, code=2).stderr)
-        self.assertIn("is not a git checkout",
-                      self.check(self.commits[0], "--root", root, "--repo", self.elsewhere,
-                                 code=2).stderr)
+
+class StartRecordTest(Base):
+    def test_the_session_start_hook_records_a_start_and_not_a_compaction(self):
+        project = os.path.join(self.tmp, "project")
+        os.makedirs(os.path.join(project, ".principal"))
+        with open(os.path.join(project, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "x"}, fh)
+        where = os.path.join(brief.brief_dir(os.path.realpath(project), self.env),
+                             "sessions", "sess-h", reload.STARTED)
+
+        def start(source):
+            call = {"hook_event_name": "SessionStart", "source": source,
+                    "session_id": "sess-h", "cwd": project}
+            done = subprocess.run([sys.executable, "-B", os.path.join(HOOKS,
+                                                                      "brief-session.py"),
+                                   "inhand"], input=json.dumps(call).encode(),
+                                  capture_output=True, env=self.env, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+        start("compact")
+        self.assertFalse(os.path.exists(where))
+        start("resume")
+        with open(where) as fh:
+            got = json.load(fh)
+        self.assertEqual((got["source"], got["root"]),
+                         ("resume", os.path.dirname(os.path.realpath(HERE))))
+        self.assertIsNotNone(reload._when(got["at"]))
 
 
 if __name__ == "__main__":

@@ -85,8 +85,10 @@ class ModuleTest(unittest.TestCase):
         said = "\n".join(progress.status(data, "sess-b", clock=T))
         self.assertIn("- agents (each session): done %s (0m ago) by session sess-a; not yet "
                       "done by this session" % T, said)
-        self.assertIn("- tab-list (once): done %s (0m ago) by session sess-a" % T, said)
+        self.assertIn("Done: tab-list.", said)
+        self.assertNotIn("- tab-list", said)
         self.assertIn("- graph (once): not done", said)
+        self.assertIn("- line-doc-read (each session): not done", said)
         self.assertTrue(said.endswith("Next: agents."))
         self.assertIn("not an instruction", said)
 
@@ -96,6 +98,7 @@ class ModuleTest(unittest.TestCase):
             progress.mark(data, name, "done", T, "s")
         self.assertIsNone(progress.next_step(data, "s"))
         self.assertIn("Next: none; every step is done.", progress.status(data, "s"))
+        self.assertIn("Done: %s." % ", ".join(progress.NAMES), progress.status(data, "s"))
         progress.mark(data, "tabs", "blocked", T, "s", "two tabs not fetched",
                       ["conventions", "tradition"])
         self.assertEqual(progress.next_step(data, "s"), "tabs")
@@ -112,8 +115,9 @@ class ModuleTest(unittest.TestCase):
                      ("tabs", "blocked", T, "s", "x" * (progress.WORDS + 1))):
             with self.subTest(args=args), self.assertRaises(progress.Refused):
                 progress.mark(data, *args)
-        with self.assertRaises(progress.Refused):
-            progress.mark(data, "tabs", "done", T, "s", None, [" "])
+        for detail in ([" "], ["w"] * (progress.DETAILS + 1), ["x" * (progress.DETAIL + 1)]):
+            with self.subTest(detail=detail[:2]), self.assertRaises(progress.Refused):
+                progress.mark(data, "tabs", "done", T, "s", None, detail)
         self.assertEqual(data["steps"], {})
         # a step of the sitting needs no session
         progress.mark(data, "graph", "done", T, None)
@@ -140,6 +144,7 @@ class CliTest(Base):
         self.assertIn("The opening of sitting %s, kept at %s" % (
             SID, os.path.join(self.scratch, "speaker", "progress.json")), said)
         self.assertTrue(said.endswith("Next: agents.\n"), said)
+        self.assertIn("No record of this sitting's opening stands", said)
         self.assertFalse(os.path.exists(os.path.join(self.scratch, "speaker",
                                                      "progress.json")))
         self.assertEqual(self.tool("progress.py", "done", "agents", "--at", T, "--session",
@@ -174,6 +179,8 @@ class CliTest(Base):
         self.assertIn("A record of sitting s202001020304 stands there and is set aside", said)
         self.assertIn("- graph (once): not done", said)
         self.tool("progress.py", "done", "shares")
+        self.assertNotIn("No record of this sitting's opening stands",
+                         self.tool("progress.py", "status").stdout)
         self.assertEqual(set(self.record()["steps"]), {"shares"})
         with open(os.path.join(self.scratch, "speaker", "progress.json"), "w") as fh:
             fh.write("[]")
@@ -213,6 +220,82 @@ class CliTest(Base):
                           if n.endswith(".tmp")], [])
 
 
+class SequenceTest(Base):
+    def test_the_first_steps_are_marked_once_the_sitting_is_open_in_their_order(self):
+        self.tool("state.py", "set", self.state)
+        # read before a new sitting is opened: marking them is refused then
+        self.assertIn("no sitting is recorded open",
+                      self.tool("progress.py", "done", "agents", "--session", "s",
+                                code=1).stderr)
+        self.tool("state.py", "open", SID, self.scratch)
+        for step in ("agents", "card", "open-lines", "board"):
+            self.tool("progress.py", "done", step, "--session", "s")
+        said = self.tool("progress.py", "status", "--session", "s").stdout
+        self.assertIn("Done: agents, card, open-lines, board.", said)
+        self.assertTrue(said.endswith("Next: line-doc-read.\n"), said)
+
+
+class AdoptAsideTest(Base):
+    def test_adopt_marks_only_what_its_evidence_shows(self):
+        self.open_sitting()
+        self.assertIn("marked from evidence: none", self.tool("progress.py", "adopt").stdout)
+        graph = os.path.join(self.scratch, "graph.json")
+        shutil.copyfile(fixture("brief"), graph)
+        os.makedirs(os.path.join(self.scratch, "tabs"))
+        with open(os.path.join(self.scratch, "tabs", "q1.md"), "w") as fh:
+            fh.write("x\n")
+        views = os.path.join(self.scratch, "coordinator", "views", "%s-open-1-fetch" % SID)
+        os.makedirs(views)
+        with open(os.path.join(views, "q1.json"), "w") as fh:
+            fh.write("{}")
+        listed = os.path.join(self.scratch, "coordinator", "lists", "doc-a.json")
+        os.makedirs(os.path.dirname(listed))
+        with open(listed, "w") as fh:
+            fh.write("{}")
+        board = {"jobs": {
+            "%s-open-1-fetch" % SID: {"state": "done", "kind": "fetch", "sitting": SID,
+                                      "result": {"views": views, "list": listed}},
+            "%s-open-linedoc-probe" % SID: {"state": "queued", "kind": "probe",
+                                             "sitting": SID},
+            "s202001020304-b1-1-fetch": {"state": "done", "kind": "fetch",
+                                         "sitting": "s202001020304",
+                                         "result": {"views": views, "list": listed}}}}
+        with open(os.path.join(self.state, "board.json"), "w") as fh:
+            json.dump(board, fh)
+        self.tool("progress.py", "done", "paged", "--detail", "marked by hand")
+        said = self.tool("progress.py", "adopt").stdout
+        self.assertEqual(said, "marked from evidence: tab-list tabs graph\n")
+        steps = self.record()["steps"]
+        self.assertEqual(steps["paged"]["detail"], ["marked by hand"])
+        self.assertTrue(steps["graph"]["detail"][0].startswith("evidence: the graph file"))
+        self.assertIn("the fetch %s-open-1-fetch done" % SID, steps["tabs"]["detail"][0])
+        self.assertNotIn("line-doc", steps)
+        self.assertNotIn("shares", steps)
+        # the brief installed from this graph is evidence too
+        where = self.tool("brief.py", "install", graph, "--line", "rotation", "--at",
+                          T).stdout.strip().splitlines()[-1]
+        found = progress.evidence(self.scratch, SID, self.state, where)
+        self.assertTrue(found["brief"].startswith("the brief in %s, made from" % where))
+        self.assertNotIn("brief", progress.evidence(self.scratch, SID, self.state, None))
+
+    def test_an_unreadable_record_is_set_aside_never_deleted(self):
+        self.open_sitting()
+        path = os.path.join(self.scratch, "speaker", "progress.json")
+        self.assertIn("no record stands", self.tool("progress.py", "aside", code=1).stderr)
+        self.tool("progress.py", "done", "graph")
+        self.assertIn("reads; nothing is set aside",
+                      self.tool("progress.py", "aside", code=1).stderr)
+        with open(path, "w") as fh:
+            fh.write("{")
+        self.tool("progress.py", "done", "shares", code=1)
+        said = self.tool("progress.py", "aside", "--at", T).stdout.strip()
+        self.assertEqual(said, "set aside: %s.unreadable-20300102T030405Z" % path)
+        with open(said.split(": ", 1)[1]) as fh:
+            self.assertEqual(fh.read(), "{")
+        self.tool("progress.py", "done", "shares")
+        self.assertEqual(set(self.record()["steps"]), {"shares"})
+
+
 class OwnMarksTest(Base):
     def test_install_and_stamp_over_the_sitting_s_graph_mark_their_steps(self):
         self.open_sitting()
@@ -248,6 +331,21 @@ class OwnMarksTest(Base):
 
 
 class HookTest(Base):
+    def test_the_progress_pushes_no_row_of_the_view_out(self):
+        self.open_sitting()
+        call = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "s"}
+        before = self.hook("brief-session.py", call, "inhand")
+        for n, name in enumerate(progress.NAMES):
+            self.tool("progress.py", "blocked", name, "--session", "s", "--reason", "x" * 250,
+                      "--detail", "d" * 200, "--detail", "e" * 200)
+        after = self.hook("brief-session.py", call, "inhand")
+        view = after[:after.index("The opening of sitting")]
+        self.assertEqual(view, before[:before.index("The opening of sitting")])
+        self.assertLessEqual(len(after) - len(view), progress.SHOWN)
+        self.assertIn("Next: agents.", after)
+        self.assertIn("(the rest: tools/progress.py status)", after)
+        self.assertLessEqual(len(after), 10000)
+
     def test_the_work_in_hand_carries_the_opening_s_progress_where_a_sitting_is_open(self):
         call = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "sess-b"}
         self.tool("state.py", "set", self.state)
@@ -259,7 +357,7 @@ class HookTest(Base):
         self.tool("progress.py", "done", "tab-list", "--session", "sess-a")
         said = self.hook("brief-session.py", call, "inhand")
         self.assertIn("The opening of sitting %s" % SID, said)
-        self.assertIn("- tab-list (once): done ", said)
+        self.assertIn("Done: tab-list.", said)
         self.assertIn("Next: agents.", said)
         self.assertLess(said.index("a fetch"), said.index("The opening of sitting"))
         said = self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
@@ -270,6 +368,7 @@ class HookTest(Base):
             fh.write("{")
         said = self.hook("brief-session.py", call, "inhand")
         self.assertIn("The opening's progress of sitting %s could not be read" % SID, said)
+        self.assertIn("tools/progress.py aside sets it aside", said)
         self.assertIn("a fetch", said)
 
 

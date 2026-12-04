@@ -23,7 +23,8 @@ and a standing restore mark; and the helpers the hooks recorded as started
 by this session, by the session's id the harness gives it, and not yet
 ended, each with its age, and those another session started and did not
 see end; and, where a sitting is open, which steps of its opening are done
-and the next (`tools/progress.py status`), after the list's entries. It
+and the next (`tools/progress.py status`), after all of that and within a
+bound of its own, so that it pushes nothing of the view out. It
 reads these stores and writes none of them; one it cannot read
 is said in one line and the rest printed, and where the whole runs past
 what it prints, rows of the board and of the launches are left out, the
@@ -32,6 +33,9 @@ recorded for the project, it prints the list this session kept before in
 its own scratch, where one is recorded, and no board, and says that none is
 set; where a list any session kept stands apart from the project's, it
 records where.
+At a start, resume or clear, and never a compaction, it also records when
+the session started and from which plugin root (`record_start`), the one
+file it writes, for `tools/reload.py check`.
 Where the state is served from a root whose required mount is absent, it
 reads nothing and says so.
 It prints a record and never an instruction.
@@ -145,18 +149,16 @@ def inhand_words(b, directory: str, session, root=None) -> str:
         return "The work in hand is not read: %s.\n" % down
     recorded = state.recorded(root, os.environ) if root else None
     home = state.find(root, os.environ) if root else None
-    opening = tuple(opening_words(root, session))
+    opening = opening_words(root, session)
     if recorded and not home:
         return ("The state directory recorded for this project, %s, is gone.\n" % recorded
-                + "".join(x + "\n" for x in opening)
                 + combined.cut(combined.others_view(directory, session, None), inhand.SHOWN,
-                               "tools/inhand.py list $STATE"))
+                               "tools/inhand.py list $STATE") + opening)
     if home:
         where = inhand.path_of(home)
         return combined.view(where, session, directory, home, where, project=True,
                              others=True, home=home,
-                             absent="No work in hand is kept in %s yet." % home,
-                             extra=opening)
+                             absent="No work in hand is kept in %s yet." % home) + opening
     path = inhand.pointer(directory, session)
     if not path:
         return ("No session's id was given and no state directory is recorded for this "
@@ -175,28 +177,56 @@ def inhand_words(b, directory: str, session, root=None) -> str:
     elif not kept and not said:
         extra.append("The session has kept no list of its own.")
     extra.append("No state directory is recorded for this project.")
-    extra.extend(opening)
     return combined.view(kept if standing else None, session, directory,
-                         where=kept if standing else "", extra=tuple(extra))
+                         where=kept if standing else "", extra=tuple(extra)) + opening
 
 
-def opening_words(root, session) -> list:
+def opening_words(root, session) -> str:
     """Where a sitting is open, its opening's progress as `tools/progress.py
-    status` prints it (`hypo.progress`), a record and never an instruction;
-    nothing where none is open, and one line where it cannot be read."""
-    from hypo import progress
+    status` prints it (`hypo.progress`), a record and never an instruction,
+    after the combined view and within `progress.SHOWN` characters of its
+    own, so that it pushes no row of the board or the launches out; nothing
+    where none is open, and one line where it cannot be read."""
+    from hypo import combined, progress
     if not root:
-        return []
+        return ""
     try:
         got = progress.open_sitting(root, os.environ)
     except progress.Refused:
-        return []
+        return ""
     try:
         data, other = progress.load(got["scratch"], got["id"])
-        return progress.status(data, session, progress.path_of(got["scratch"]), other)
+        return progress.bounded(progress.status(data, session,
+                                                progress.path_of(got["scratch"]), other))
     except Exception as exc:  # noqa: BLE001 - a store not read is said, never raised
-        return ["The opening's progress of sitting %s could not be read: %s."
-                % (got.get("id"), exc)]
+        return ("The opening's progress of sitting %s could not be read: %s; tools/progress.py "
+                "aside sets it aside, so that a new record can start.\n"
+                % (combined.clean(got.get("id")), combined.clean(exc)))
+
+
+#: the sources at which a session loads its plugin afresh
+LOADS = ("startup", "resume", "clear")
+
+
+def record_start(b, directory: str, call) -> bool:
+    """At a start, resume or clear (never a compaction), record when this
+    session started and from which plugin root, `sessions/<id>/started.json`
+    in the brief's directory, which `tools/reload.py check` reads to tell
+    whether a checkout's HEAD is what the session loaded. Never raises."""
+    try:
+        from hypo import atomic, inhand, reload
+        if call.get("source") not in LOADS:
+            return False
+        where = inhand.session_dir(directory, call.get("session_id"))
+        if not where:
+            return False
+        inhand._private(where)
+        atomic.write_json(os.path.join(where, reload.STARTED),
+                          {"at": inhand.now(), "source": call["source"],
+                           "root": os.path.realpath(b.ROOT)})
+        return True
+    except Exception:  # noqa: BLE001 - a record not made is no reason to fail a start
+        return False
 
 
 def speaking(b, call) -> bool:
@@ -234,6 +264,7 @@ def main(argv) -> int:
                 print("No brief can be kept for this project: its directory would stand in a checkout.")
             return 0
         if which == "inhand":
+            record_start(b, directory, call)
             sys.stdout.write(inhand_words(b, directory, call.get("session_id"), root))
             return 0
         _, directory = b.reading(call.get("cwd") or os.getcwd(), os.environ)

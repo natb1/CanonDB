@@ -377,7 +377,29 @@ class InhandStateTest(Base):
         kept = self.kept()["in_hand"]
         self.assertEqual([(e["text"], e.get("handover")) for e in kept],
                          [("written after the restore", True),
-                          ("as the record held it", None)])
+                          ("Superseded hand-over, not current: as the record held it", None)])
+        self.assertIn("Superseded hand-over, not current: as the record held it",
+                      self.tool("inhand.py", "list", self.state).stdout)
+
+    def test_the_latest_hand_over_is_told_by_its_instant_and_written_in_utc(self):
+        from hypo import inhand
+        self.assertEqual(self.tool("inhand.py", "handover", self.state, "one", "--at",
+                                   "2020-01-02T05:00:00+03:00", "--session", "a").stdout,
+                         "w1\n")
+        self.assertEqual(self.kept()["in_hand"][0]["at"], "2020-01-02T02:00:00Z")
+        self.tool("inhand.py", "handover", self.state, "two", "--at", "yesterday",
+                  "--session", "a", code=1)
+        # by the string the offset form would sort last; by the instant it is first
+        data = {"in_hand": [{"id": "w1", "text": "earlier", "at": "2030-01-02T05:00:00+03:00",
+                             "handover": True},
+                            {"id": "w2", "text": "later", "at": "2030-01-02T03:00:00Z",
+                             "handover": True}], "schedule": []}
+        inhand.single_handover(data)
+        self.assertEqual([(e["id"], e.get("handover"), e["text"]) for e in data["in_hand"]],
+                         [("w2", True, "later"),
+                          ("w1", None, inhand.SUPERSEDED + "earlier")])
+        inhand.single_handover(data)
+        self.assertEqual(data["in_hand"][1]["text"], inhand.SUPERSEDED + "earlier")
 
     def test_concurrent_hand_overs_leave_one(self):
         procs = [subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "inhand.py"),

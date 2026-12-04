@@ -25,11 +25,16 @@ counts as done only where the session that asks marked it, and one an
 earlier session marked is shown as done then and not yet now.
 
 A step is marked `done`, or `blocked` with a short reason, and either with
-a detail of words (the names of tabs not fetched, say). A later mark of a
-step replaces the earlier. The status lists every step in order with its
-state, and names the first step not done, a blocked one among them, as the
-next. A record of another sitting than the one open is set aside: the
-status says so, and the next mark begins the record anew.
+a detail of at most ``DETAILS`` words (the names of tabs not fetched, say).
+A later mark of a step replaces the earlier. The status names the steps
+done on one line, spells each step not done or blocked, and names the
+first step not done, a blocked one among them, as the next; where nothing
+was ever marked it says no record stands. A record of another sitting
+than the one open is set aside: the status says so, and the next mark
+begins the record anew. ``adopt`` marks, for a sitting opened before the
+record was kept, each step of the sitting whose evidence stands on disk or
+on the board, and no other; ``aside`` renames a record that cannot be read,
+never deleting it, so that a new one can start.
 
 The record is changed under an exclusive lock and written whole
 (`hypo.atomic`), so that two writers lose nothing of each other's.
@@ -53,6 +58,7 @@ STEPS: Tuple[Tuple[str, str, str], ...] = (
     ("open-lines", SESSION, "the open documents of lines read"),
     ("board", SESSION, "the board read: status and verify, a restore reconciled, an earlier "
                        "sitting's jobs closed, claimed jobs named"),
+    ("line-doc-read", SESSION, "the line doc the last probe names read"),
     ("line-doc", SITTING, "the line doc made and its id put on the board by the probe job"),
     ("session", SESSION, "ordo/session read and the work in hand set against it, each entry "
                          "an earlier session left taken up or off"),
@@ -70,7 +76,8 @@ STEPS: Tuple[Tuple[str, str, str], ...] = (
     ("lines", SITTING, "the open lines exported and checked, moved and orphans run, and "
                        "ordered over the graph"),
     ("brief", SITTING, "the brief installed over the graph for the line in hand"),
-    ("predictions", SESSION, "the record of predictions stamped and read"),
+    ("predictions", SESSION, "the record of predictions stamped by tools/predictions.py "
+                             "stamp; reading what it printed is the speaker's act"),
     ("report", SITTING, "procedure 2's brief written on the page and the first action put"),
 )
 NAMES = tuple(s[0] for s in STEPS)
@@ -78,8 +85,12 @@ KIND = {s[0]: s[1] for s in STEPS}
 STATES = ("done", "blocked")
 #: where the record stands in the sitting's scratch
 FILE = os.path.join("speaker", "progress.json")
-#: the longest reason or word of detail kept
-WORDS = 300
+#: the longest reason or word of detail kept, and the most words of detail
+WORDS, DETAILS = 300, 8
+#: the longest word of detail
+DETAIL = 200
+#: the most the status gives a hook to print, after the work in hand
+SHOWN = 1500
 
 
 class Refused(ValueError):
@@ -182,6 +193,12 @@ def mark(data, step: str, how: str, at: str, session: Optional[str],
     if reason:
         row["reason"] = reason
     words = [_one_line(d, "a word of detail") for d in detail or ()]
+    if len(words) > DETAILS:
+        raise Refused("%d words of detail are given; at most %d are kept" % (len(words), DETAILS))
+    for w in words:
+        if len(w) > DETAIL:
+            raise Refused("a word of detail holds %d characters; at most %d are kept"
+                          % (len(w), DETAIL))
     if words:
         row["detail"] = words
     data["steps"][step] = row
@@ -208,14 +225,25 @@ def next_step(data, session: Optional[str]) -> Optional[str]:
 
 def status(data, session: Optional[str], where: str = "", other: Optional[str] = None,
            clock: Optional[str] = None) -> List[str]:
-    """The record as lines: a head, one line a step in order, and the next."""
+    """The record as lines: a head; where nothing was ever marked, a line
+    saying no record stands; the steps done, by name on one line; each step
+    not done or blocked spelled on its own; and the next."""
     from . import inhand
     out = ["The opening of sitting %s%s (a record of what is done, not an instruction):"
            % (data.get("sitting"), ", kept at " + where if where else "")]
     if other:
         out.append("A record of sitting %s stands there and is set aside; it is not this "
                    "sitting's." % other)
+    if not data.get("rev"):
+        out.append("No record of this sitting's opening stands: nothing is marked yet. Where "
+                   "the sitting was opened before the record was kept, the steps of the sitting "
+                   "are marked from evidence that stands (tools/progress.py adopt), never from "
+                   "what a session is remembered to have done.")
+    done = [n for n in NAMES if done_now(data, n, session)]
+    out.append("Done: %s." % (", ".join(done) if done else "none"))
     for name in NAMES:
+        if name in done:
+            continue
         row = data["steps"].get(name)
         kind = "each session" if KIND[name] == SESSION else "once"
         if not row:
@@ -224,7 +252,7 @@ def status(data, session: Optional[str], where: str = "", other: Optional[str] =
             by = "session %s" % row.get("session") if row.get("session") else "no session"
             said = "%s %s (%s ago) by %s" % (row["state"], row.get("at"),
                                              inhand.age(row.get("at"), clock), by)
-            if row["state"] == "done" and not done_now(data, name, session):
+            if row["state"] == "done":
                 said += "; not yet done by this session"
             if row.get("reason"):
                 said += ": %s" % row["reason"]
@@ -234,6 +262,122 @@ def status(data, session: Optional[str], where: str = "", other: Optional[str] =
     step = next_step(data, session)
     out.append("Next: %s." % step if step else "Next: none; every step is done.")
     return out
+
+
+#: how a mark made from evidence opens its detail
+EVIDENCE = "evidence: "
+
+
+def bounded(lines: List[str], limit: int = SHOWN) -> str:
+    """The status as text within ``limit`` characters, for a hook: the head,
+    the next and the done line kept, the steps spelled cut from the end with
+    a line saying where the whole is printed."""
+    text = "".join(x + "\n" for x in lines)
+    if len(text) <= limit:
+        return text
+    tail = lines[-1] + "\n(the rest: tools/progress.py status)\n"
+    kept = ""
+    for x in lines[:-1]:
+        x = x[:300]
+        if len(kept) + len(x) + 1 + len(tail) > limit:
+            break
+        kept += x + "\n"
+    return kept + tail
+
+
+def evidence(scratch: str, sitting: str, home: Optional[str], brief_dir: Optional[str]
+             ) -> Dict[str, str]:
+    """The steps of the sitting whose evidence stands, each with the
+    evidence in words: the graph file; the paged tabs; a done fetch of this
+    sitting on the board whose list file stands (the tab list) and whose
+    views stand (the tabs); this sitting's probe done (the line doc); the
+    brief installed over this graph. Reads, never writes."""
+    out: Dict[str, str] = {}
+    graph = os.path.join(scratch, "graph.json")
+    if os.path.isfile(graph):
+        out["graph"] = "the graph file %s" % graph
+    tabs = os.path.join(scratch, "tabs")
+    if os.path.isdir(tabs) and any(n.endswith(".md") for n in os.listdir(tabs)):
+        out["paged"] = "the paged tabs in %s" % tabs
+    jobs = {}
+    if home:
+        try:
+            text = regular.read_text(os.path.join(home, "board.json"))
+            got = json.loads(text) if text else {}
+            jobs = got.get("jobs") if isinstance(got, dict) and isinstance(got.get("jobs"),
+                                                                           dict) else {}
+        except (OSError, ValueError):
+            jobs = {}
+    for jid in sorted(jobs):
+        job = jobs[jid]
+        if not isinstance(job, dict) or job.get("state") != "done" \
+                or job.get("sitting") != sitting:
+            continue
+        result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        if job.get("kind") == "fetch":
+            listed, views = result.get("list"), result.get("views")
+            if "tab-list" not in out and isinstance(listed, str) and os.path.isfile(listed):
+                out["tab-list"] = "the fetch %s done, its list %s" % (jid, listed)
+            if "tabs" not in out and isinstance(views, str) and os.path.isdir(views) \
+                    and os.listdir(views):
+                out["tabs"] = "the fetch %s done, its views %s" % (jid, views)
+        if job.get("kind") == "probe" and result.get("line_doc"):
+            out.setdefault("line-doc", "the probe %s done" % jid)
+    if brief_dir and "graph" in out:
+        try:
+            with open(os.path.join(brief_dir, brief.FILES["source"]), encoding="utf-8") as fh:
+                made = json.load(fh)
+            if isinstance(made, dict) and made.get("graph") == os.path.realpath(graph):
+                out["brief"] = "the brief in %s, made from %s" % (brief_dir, graph)
+        except (OSError, ValueError):
+            pass
+    return {k: v[:DETAIL - len(EVIDENCE)] for k, v in out.items()}
+
+
+def adopt(scratch: str, sitting: str, at: str, session: Optional[str], home: Optional[str],
+          brief_dir: Optional[str]) -> List[str]:
+    """Mark done, under the record's lock, each step of the sitting not yet
+    marked whose evidence stands, its detail naming the evidence. Returns
+    the steps marked."""
+    found = evidence(scratch, sitting, home, brief_dir)
+    marked: List[str] = []
+    state.private(os.path.dirname(path_of(scratch)))
+    with atomic.locked(path_of(scratch)):
+        data, _ = load(scratch, sitting)
+        for name in NAMES:
+            if name in found and name not in data["steps"]:
+                mark(data, name, "done", at, session, None, [EVIDENCE + found[name]])
+                marked.append(name)
+        if marked:
+            atomic.write_json(path_of(scratch), data)
+    return marked
+
+
+def aside(scratch: str, at: str) -> str:
+    """Set an unreadable record aside, renamed `progress.json.unreadable-<time>`
+    beside it and never deleted, so that a new record can start; Refused
+    where the record reads."""
+    path = path_of(scratch)
+    if not os.path.lexists(path):
+        raise Refused("no record stands at %s" % path)
+    try:
+        text = regular.read_text(path)
+        data = json.loads(text or "")
+        if isinstance(data, dict) and isinstance(data.get("steps"), dict) \
+                and isinstance(data.get("sitting"), str):
+            raise Refused("the record at %s reads; nothing is set aside" % path)
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, Refused):
+            raise
+    stamp = at.replace(":", "").replace("-", "")
+    target = "%s.unreadable-%s" % (path, stamp)
+    n = 1
+    while os.path.lexists(target):
+        n += 1
+        target = "%s.unreadable-%s-%d" % (path, stamp, n)
+    with atomic.locked(path):
+        os.rename(path, target)
+    return target
 
 
 def change(scratch: str, sitting: str, step: str, how: str, at: str, session: Optional[str],

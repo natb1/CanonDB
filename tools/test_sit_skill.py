@@ -1195,8 +1195,16 @@ class ResumeTest(unittest.TestCase):
                       "session's words",
                       "written and read only by `tools/progress.py`",
                       "counts as done only for the session that marked it",
-                      "`tools/brief.py install` and `tools/predictions.py stamp` mark `brief` "
-                      "and `predictions` themselves",
+                      "`tools/brief.py install` marks `brief` itself, and "
+                      "`tools/predictions.py stamp` marks `predictions`, the stamp made",
+                      "reading what the stamp printed is the speaker's act",
+                      "the line doc the last `probe` names read",
+                      "The first steps, read before a new sitting is opened, are marked once the "
+                      "sitting is recorded open, in the order they were done.",
+                      "the speaker runs `tools/progress.py adopt`",
+                      "a step with no evidence is not done",
+                      "`tools/progress.py aside` renames it beside itself under the time, never "
+                      "deleting it",
                       "resumes at the first step it names not done, a blocked one among them, "
                       "doing again nothing it shows done",
                       "and it reads the opening's progress, `tools/progress.py status`, and "
@@ -1207,7 +1215,8 @@ class ResumeTest(unittest.TestCase):
             self.assertIn(words, self.skill)
 
     def test_a_reload_checks_itself(self):
-        for words in ("naming the merge's commit in its `next.reload` (`page.md`), so that a "
+        for words in ("naming the merge's whole commit id in its `next.reload` (`page.md`), so "
+                      "that a "
                       "session resuming checks the reload itself and clears the action on a yes",
                       "names the reload owed, its commit in `next.reload`, which every resume "
                       "checks with `tools/reload.py check` and clears on a yes",
@@ -1216,8 +1225,11 @@ class ResumeTest(unittest.TestCase):
                       "action context",
                       "On `no` the action stands.",
                       "Where it refuses, the action stands",
-                      "a `next.reload` that is not a commit's id or stands on any kind but "
-                      "`work`"):
+                      "a `next.reload` that is not a commit's whole id or stands on any kind but "
+                      "`work`",
+                      "taking the commit and the action's `put_at` from the card",
+                      "a copy that is a checkout answers only where the session-start hook "
+                      "recorded this session starting from it after the action was put"):
             self.assertIn(words, self.skill)
 
     def test_one_hand_over(self):
@@ -1240,6 +1252,8 @@ class ResumeTest(unittest.TestCase):
                       "checkout's path>`, so that nothing installed there is lost"):
             self.assertIn(words, self.skill)
         self.assertNotIn("one directory to a checkout", self.skill)
+        self.assertIn("a session that spans the reload that moved the brief does not see, "
+                      "once, the helpers it launched before", self.skill)
 
 
 class LineTest(unittest.TestCase):
@@ -2661,7 +2675,7 @@ class BriefLinesTest(unittest.TestCase):
         self.run_line("progress.py", "blocked", values={
             "<step>": "tabs", "<why, in a few words>": "one tab not fetched"})
         said = self.run_line("progress.py", "status")
-        self.assertIn("- agents (each session): done ", said)
+        self.assertIn("Done: agents.", said)
         self.assertIn("- tabs (once): blocked ", said)
         self.assertTrue(said.endswith("Next: card.\n"), said)
         # each step the skill names is one the tool knows, in its order
@@ -2675,7 +2689,7 @@ class BriefLinesTest(unittest.TestCase):
         # the brief installed over the sitting's graph marks its own step
         self.run_line("brief.py", "install",
                       values={"<the line's questions>": "rotation", "<time>": T})
-        self.assertIn("- brief (once): done ", self.run_line("progress.py", "status"))
+        self.assertIn("Done: agents, brief.", self.run_line("progress.py", "status"))
 
     def test_the_hand_over_written_by_the_skill_s_line(self):
         state = os.path.join(self.base, "durable", "state")
@@ -2699,7 +2713,16 @@ class BriefLinesTest(unittest.TestCase):
         os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
         with open(os.path.join(self.scratch, "speaker", "ordo", "current.json"), "w") as fh:
             json.dump({"next": {"kind": "work", "prompt": "Reload the plugin.",
-                                "reload": head[:12], "put_at": T}, "updated": T}, fh)
+                                "reload": head, "put_at": T}, "updated": T}, fh)
+        # the plugin here runs from a checkout: the session is recorded as
+        # starting from it after the action was put, as the start hook records it
+        from hypo import brief, reload
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        where = os.path.join(brief.brief_dir(os.path.realpath(self.project), self.env),
+                             "sessions", "s1")
+        os.makedirs(where)
+        with open(os.path.join(where, reload.STARTED), "w") as fh:
+            json.dump({"at": LATER, "source": "startup", "root": os.path.realpath(ROOT)}, fh)
         text = [s for s in lines(SKILL, "reload.py") if "--current" in s][0]
         self.assertIn("--current $SCRATCH/speaker/ordo/current.json", text)
         said = self.run_line("reload.py", "check", having="--current")

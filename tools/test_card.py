@@ -192,14 +192,14 @@ class CheckTest(unittest.TestCase):
                                                          "bell": "0800"}, "updated": T}), [])
         self.assertEqual(card.check({"office_deferred": DELETE, "updated": T}), [])
 
-    def test_a_reload_names_a_commit_on_a_work_action(self):
+    def test_a_reload_names_a_whole_commit_id_on_a_work_action(self):
+        whole_id = "0123abcd" * 5
         work = {"kind": "work", "prompt": "Reload the plugin, and say when it is done.",
-                "reload": "0123abc"}
+                "reload": whole_id}
         self.assertEqual(card.check({"next": work, "updated": T}), [])
-        self.assertEqual(card.check({"next": dict(work, reload="0" * 40), "updated": T}), [])
-        for bad in ("0123ab", "0" * 41, "0123ABC", "main", 7):
+        for bad in ("0123abc", whole_id[:12], whole_id + "0", whole_id.upper(), "main", 7):
             self.refused({"next": dict(work, reload=bad), "updated": T},
-                         "next.reload is not a commit's id")
+                         "next.reload is not a commit's whole id")
         self.refused({"next": dict(work, kind="review"), "updated": T},
                      "next.reload is given on a 'review'")
         self.assertEqual(card.check({"next": dict(work, reload=DELETE), "updated": T}), [])

@@ -220,8 +220,8 @@ def _next(value) -> List[str]:
     return out
 
 
-#: a commit's id as `next.reload` carries it: seven to forty hex digits
-COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
+#: a commit's id as `next.reload` carries it: the whole id, forty hex digits
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
 
 def _reload(value: dict) -> List[str]:
@@ -230,7 +230,7 @@ def _reload(value: dict) -> List[str]:
     reads: a commit's id, on a `work` action alone."""
     out = []
     if not (isinstance(value["reload"], str) and COMMIT.match(value["reload"])):
-        out.append("next.reload is not a commit's id of seven to forty lowercase hex digits")
+        out.append("next.reload is not a commit's whole id of forty lowercase hex digits")
     if value.get("kind") != "work":
         out.append("next.reload is given on a %r; the reload of the plugin is put as a work "
                    "action" % value.get("kind"))

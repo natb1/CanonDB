@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""progress.py steps|status|done|blocked: which steps of the open sitting's opening are done, kept as data.
+"""progress.py steps|status|done|blocked|adopt|aside: which steps of the open sitting's opening are done, kept as data.
 
     progress.py steps                      print the steps, in order, each with
                                            its kind and what it is
@@ -8,6 +8,9 @@
     progress.py done STEP [--detail W]...  mark a step done
     progress.py blocked STEP --reason R [--detail W]...
                                            mark a step blocked, with why
+    progress.py adopt                      mark done each step of the sitting
+                                           not yet marked whose evidence stands
+    progress.py aside                      set an unreadable record aside
 
 Every mode but `steps` takes `--session ID`, the session's id, which
 defaults to `$CLAUDE_CODE_SESSION_ID`; `done` and `blocked` take `--at T`,
@@ -23,8 +26,20 @@ and where a served root's required mount is absent. The steps are fixed
 sitting is done once for the sitting; a step of the session is done again
 by every session that resumes it, and counts as done only where this
 session marked it, so it is marked with the session's id. A later mark of a
-step replaces the earlier. `status` names the first step not done, a
-blocked one among them, as the next. `tools/brief.py install` and
+step replaces the earlier; at most 8 words of detail are kept, each of at
+most 200 characters. `status` names the steps done on one line, spells
+each one not done or blocked, and names the first step not done, a blocked
+one among them, as the next; where nothing was ever marked it says no
+record stands. `adopt`, for a sitting opened before the record was kept,
+marks done each step of the sitting not yet marked whose evidence it
+finds itself, its detail naming the evidence: the graph file
+`$SCRATCH/graph.json` (`graph`), paged tabs in `$SCRATCH/tabs` (`paged`), a
+done fetch of this sitting on the board whose list file and views stand
+(`tab-list`, `tabs`), this sitting's probe done (`line-doc`), and the brief
+installed from this sitting's graph (`brief`); it marks nothing else.
+`aside` renames a record that cannot be read to
+`progress.json.unreadable-<time>` beside it, never deleting it, so that a
+new record can start; it refuses a record that reads. `tools/brief.py install` and
 `tools/predictions.py stamp` mark their own steps, `brief` and
 `predictions`, where the graph they are given is the open sitting's
 `$SCRATCH/graph.json`. Every change is made under the record's lock and
@@ -39,7 +54,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli, progress  # noqa: E402
+from hypo import brief, cli, progress, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -51,6 +66,10 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
     sub.add_parser("steps")
+    for mode in ("adopt", "aside"):
+        p = sub.add_parser(mode)
+        p.add_argument("--at")
+        p.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     p = sub.add_parser("status")
     p.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     for mode in ("done", "blocked"):
@@ -68,7 +87,24 @@ def main(argv=None) -> int:
                                    else "once", words))
         return 0
     try:
-        got = progress.open_sitting(brief.project_root(os.getcwd(), os.environ), os.environ)
+        root = brief.project_root(os.getcwd(), os.environ)
+        got = progress.open_sitting(root, os.environ)
+        if args.mode == "aside":
+            print("set aside: %s" % progress.aside(got["scratch"], args.at or progress.now()))
+            return 0
+        if args.mode == "adopt":
+            try:
+                home = state.where(root, os.environ)
+            except state.Refused:
+                home = None
+            try:
+                where = brief.read_dir(root, os.environ)
+            except brief.Refused:
+                where = None
+            marked = progress.adopt(got["scratch"], got["id"], args.at or progress.now(),
+                                    args.session, home, where)
+            print("marked from evidence: %s" % (" ".join(marked) if marked else "none"))
+            return 0
         if args.mode == "status":
             data, other = progress.load(got["scratch"], got["id"])
             print("\n".join(progress.status(data, args.session,

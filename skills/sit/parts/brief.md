@@ -45,7 +45,10 @@ notebook it names, outside every repository, so that no commit takes a sentence 
 into a public checkout, and one directory to a project, as its `$STATE` is, so that a session in
 any checkout or worktree of the project finds the brief another installed. Where that directory
 holds no brief yet, the hooks read the one installed before under `principal/brief/<the checkout's
-path>`, so that nothing installed there is lost; every install writes the project's. At the opening, once the whole-notebook graph is made
+path>`, so that nothing installed there is lost; every install writes the project's. What the hooks kept
+of each session under the old place, its helpers' launches and where it kept a list, is not read
+from there: a session that spans the reload that moved the brief does not see, once, the
+helpers it launched before, and the speaker reads each as gone or not by the board. At the opening, once the whole-notebook graph is made
 (procedure 1), and again whenever the line in hand changes or a batch point's check moves the
 notebook:
 

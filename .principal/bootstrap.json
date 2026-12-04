@@ -1055,7 +1055,7 @@
         ".principal/bootstrap.json"
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3231",
-      "rounds": 1
+      "rounds": 2
     }
   ]
 }
