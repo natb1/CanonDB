@@ -73,6 +73,10 @@ STEPS: Tuple[Tuple[str, str, str], ...] = (
     ("shares", SITTING, "tools/shares.py run over the graph"),
     ("residue", SITTING, "tools/residue.py list --by-share run over the graph"),
     ("divergence", SITTING, "tools/divergence.py list run over the graph"),
+    ("check", SITTING, "tools/check.py run over the graph to $SCRATCH/speaker/check.json, its "
+                       "errors listed on the page"),
+    ("reach-read", SITTING, "the reach uses not yet read handed by tools/reach.py unread, read, "
+                            "and recorded by tools/reach.py take"),
     ("lines", SITTING, "the open lines exported and checked, moved and orphans run, and "
                        "ordered over the graph"),
     ("brief", SITTING, "the brief installed over the graph for the line in hand"),

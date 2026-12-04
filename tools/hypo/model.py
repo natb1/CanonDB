@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 #: How far a question or an answer has got, each on its own. Held: in the
 #: notebook only — a question drafted and not yet put, an answer the principal
@@ -739,6 +739,27 @@ class Question:
 
 
 @dataclass
+class Unread:
+    """A tab the document lists and the read did not take: by its name, with
+    the project and the party the list gives it, and the questions read
+    whose header list names it as a raiser. A rule whose finding stands on
+    one is a rule that waits on that tab, and says so, rather than a fault."""
+
+    name: str
+    project: str = ""
+    party: str = AUTHOR
+    raises: List[str] = field(default_factory=list)
+
+    @staticmethod
+    def read(r: _Reader, data: Any, where: str) -> "Unread":
+        d = r.obj(data, where)
+        return Unread(name=r.text(d, "name", where),
+                      project=r.text(d, "project", where, required=False),
+                      party=r.text(d, "party", where, required=False, default=AUTHOR) or AUTHOR,
+                      raises=r.strings(d, "raises", where))
+
+
+@dataclass
 class Graph:
     """The graph file: the artifact it caches, its mode, and its questions.
 
@@ -761,10 +782,32 @@ class Graph:
     #: top level, which is the order they depend on one another; empty for a
     #: notebook of one project.
     projects: List[str] = field(default_factory=list)
+    #: The tabs the document lists that the read did not take, where
+    #: ``read.py`` recorded them: every tab outside a scope, or, over a read
+    #: with none, the tabs the directory did not hold. Empty is every listed
+    #: tab read, or a file that records none.
+    unread: List[Unread] = field(default_factory=list)
 
     @property
     def partial(self) -> bool:
+        """Read for a scope: narrowed on purpose, by ``--scope`` or ``--project``."""
         return bool(self.scope)
+
+    @property
+    def incomplete(self) -> bool:
+        """Read for a scope, or missing a tab the document lists."""
+        return bool(self.scope) or bool(self.unread)
+
+    def unread_names(self) -> Set[str]:
+        return {u.name for u in self.unread}
+
+    def raised_on_unread(self) -> Dict[str, List[str]]:
+        """question -> the unread tabs its header list names as raisers."""
+        out: Dict[str, List[str]] = {}
+        for u in self.unread:
+            for qid in u.raises:
+                out.setdefault(qid, []).append(u.name)
+        return {k: sorted(v) for k, v in out.items()}
 
     # -- lookups -------------------------------------------------------
     def by_id(self) -> Dict[str, Question]:
@@ -798,6 +841,8 @@ class Graph:
                        for i, v in enumerate(r.seq(d, "questions", where))],
             scope=r.strings(d, "scope", where),
             projects=r.strings(d, "projects", where),
+            unread=[Unread.read(r, v, "unread[%d]" % i)
+                    for i, v in enumerate(r.seq(d, "unread", where))],
         )
 
 

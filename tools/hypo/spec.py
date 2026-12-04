@@ -18,9 +18,11 @@ make one is the whole notebook's to check.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from . import project, text
 from .model import (ANSWERERS, CANON, CITATION_HEADINGS, CLAIM, GLYPHS, TRADITION, Graph, KINDS,
@@ -28,6 +30,26 @@ from .model import (ANSWERERS, CANON, CITATION_HEADINGS, CLAIM, GLYPHS, TRADITIO
 
 ERROR = "ERROR"
 WARN = "WARN"
+#: a finding whose cause is a tab the read did not take: the rule waits on
+#: it, or on a pending note's being applied, and the message names which
+WAIT = "WAIT"
+#: work not yet done and no fault: what a root with no answer of record
+#: yet does not state, and what stands beneath it unraised
+OWED = "OWED"
+#: a standing state that is no fault, said in one quiet line
+NOTE = "NOTE"
+#: a ``reach`` finding a reader has read as the plain word: not reported,
+#: only counted
+READ = "READ"
+
+#: the two verdicts a reading of a ``reach`` use gives: the plain word, or
+#: the defined sense
+ORDINARY = "ordinary"
+TERM = "term"
+VERDICTS = (ORDINARY, TERM)
+
+#: the severities below ERROR that ``check.py`` prints and counts apart
+BELOW = (WAIT, OWED, NOTE)
 
 #: The three sources a hinge's thesis part must name, as they are written.
 PROVENANCE = ("model:", "harness:", "canon:")
@@ -38,7 +60,10 @@ HANDLE = re.compile(r"[A-Za-z]\w*[-_]\d+")
 #: Words that stand in for an absent optional field instead of leaving it out.
 SENTINELS = ("none", "n/a", "na", "-", "\u2014", "nil", "null")
 
-Yield = Iterator[Tuple[Optional[str], str]]
+#: ``(question, message)``, or with a third item, the severity this one
+#: finding takes in place of the check's (``None`` keeps it), and a fourth,
+#: the finding's ``detail``
+Yield = Iterator[tuple]
 
 
 @dataclass
@@ -62,14 +87,20 @@ class Finding:
     severity: str
     question: Optional[str]
     message: str
+    #: what a reader needs beyond the message, where a check gives it: the
+    #: tabs a WAIT waits on, and for ``reach`` the use and its key
+    detail: Optional[dict] = None
 
     def line(self) -> str:
         return "%-5s %-21s %-14s %s" % (
             self.severity, self.check, self.question or "-", self.message)
 
     def as_dict(self) -> dict:
-        return {"check": self.check, "severity": self.severity,
-                "question": self.question, "message": self.message}
+        out = {"check": self.check, "severity": self.severity,
+               "question": self.question, "message": self.message}
+        if self.detail:
+            out.update(self.detail)
+        return out
 
 
 CHECKS: List[Check] = []
@@ -198,26 +229,50 @@ def term_target(graph: Graph) -> Yield:
     # a partial graph holds what stands above its questions and not what
     # stands below: a target it does not hold is a tab that was not read
     elsewhere = graph.partial
+    unread = graph.unread_names()
     for q in graph.questions:
         for term in q.terms():
             if term.to not in known and not elsewhere:
-                yield q.id, "term %r leads to %r, which is no question" % (
-                    term.title, term.to)
+                yield _missing(q.id, "term %r leads to %r" % (term.title, term.to),
+                               term.to, unread)
         for mention in q.mentions():
             if mention.to not in known and not elsewhere:
-                yield q.id, "mention %r points at %r, which is no question" % (
-                    mention.title, mention.to)
+                yield _missing(q.id, "mention %r points at %r" % (mention.title, mention.to),
+                               mention.to, unread)
         for definition in q.definitions:
             if not definition.question:
                 continue
             if definition.question not in known:
                 if elsewhere:
                     continue
-                yield q.id, "definition %r shadows %r, which is no question" % (
-                    definition.word, definition.question)
+                yield _missing(q.id, "definition %r shadows %r" % (
+                    definition.word, definition.question), definition.question, unread)
             elif definition.question == q.id:
                 yield q.id, ("definition %r shadows its own question, whose "
                              "thesis already fixes the sense" % definition.word)
+
+
+def waiting(qid: Optional[str], message: str, on: Iterable[str],
+            what: str = "whose tab was not read") -> tuple:
+    """A finding that waits on ``on``, named in its message and its detail."""
+    names = sorted(set(on))
+    return (qid, "%s; waits on %s, %s" % (message, ", ".join(repr(n) for n in names), what),
+            WAIT, {"waits_on": names})
+
+
+def _on_pending(qid: Optional[str], said: str, when: str) -> tuple:
+    """A finding that stands only in a pending note: not yet the tab's word."""
+    return (qid, "%s; it stands only in a pending note, which waits on the run "
+                 "that applies it: %s" % (said, when), WAIT, {"waits_on": ["pending note"]})
+
+
+def _missing(qid: str, said: str, target: str, unread: Set[str]) -> tuple:
+    """An edge to a question the graph does not hold: a tab the document
+    lists and the read did not take waits on it; anything else is no
+    question."""
+    if target in unread:
+        return waiting(qid, said, [target])
+    return qid, "%s, which is no question" % said
 
 
 @check("tradition-target", "every tradition edge names a question that is a tradition")
@@ -239,7 +294,7 @@ def tradition_target(graph: Graph) -> Yield:
         for what, to in edges:
             if to not in known:
                 if not graph.partial:  # a party's tab this read did not take
-                    yield q.id, "%s %r, which is no question" % (what, to)
+                    yield _missing(q.id, "%s %r" % (what, to), to, graph.unread_names())
             elif to not in traditions:
                 yield q.id, ("%s %r, which is a question "
                              "of this graph and not a tradition" % (what, to))
@@ -272,8 +327,10 @@ def one_root(graph: Graph) -> Yield:
     ``scope-closed`` vouches for the kind of every question read.
     """
     ins = project.in_edges(graph)
+    on_unread = graph.raised_on_unread()
+    unanswered = unanswered_roots(graph)
+    by_id = graph.by_id()
     for q in graph.questions:
-        by_id = graph.by_id()
         own = sorted(s for s in ins.get(q.id, [])
                      if s in by_id and by_id[s].project == q.project)
         if q.kind == "root" and own and not q.tradition:
@@ -283,7 +340,14 @@ def one_root(graph: Graph) -> Yield:
             yield q.id, ("its kind is root, and a term edge leads to it from %s"
                          % ", ".join(own))
         elif q.kind != "root" and not ins.get(q.id) and not graph.partial:
-            yield q.id, "nothing raises it, and its kind is %r rather than root" % q.kind
+            said = "nothing raises it, and its kind is %r rather than root" % q.kind
+            if on_unread.get(q.id):
+                # its header list names a raiser whose tab was not read
+                yield waiting(q.id, said, on_unread[q.id])
+            elif unanswered.get(q.project) and not q.tradition:
+                yield q.id, said + _owed(unanswered[q.project]), OWED
+            else:
+                yield q.id, said
     found = project.candidates(graph)
     several = len(found) > 1
     for name in project.projects(graph):
@@ -294,10 +358,44 @@ def one_root(graph: Graph) -> Yield:
         if not roots:
             if graph.partial:
                 continue
-            yield None, ("no question is a root%s: every non-tradition question "
-                         "has an incoming term edge" % where)
+            said = ("no question is a root%s: every non-tradition question "
+                    "has an incoming term edge" % where)
+            mine = sorted(u.name for u in graph.unread if u.project == name)
+            if mine:
+                yield waiting(None, said, mine)
+            else:
+                yield None, said
         else:
-            yield None, "%d roots%s, expected one: %s" % (len(roots), where, ", ".join(roots))
+            said = "%d roots%s, expected one: %s" % (len(roots), where, ", ".join(roots))
+            # owed only beneath a project's one root while it is unanswered:
+            # the unraised are the same fact as the owed lines on each; where
+            # two questions of kind root stand, it is a fault, answered or not
+            explained = [r for r in roots if on_unread.get(r) and not graph.partial]
+            if explained and len(roots) - len(explained) <= 1:
+                yield waiting(None, said, [u for r in explained for u in on_unread[r]])
+            elif unanswered.get(name) and not graph.partial:
+                yield None, said + _owed(unanswered[name]), OWED
+            else:
+                yield None, said
+
+
+def unanswered_roots(graph: Graph) -> Dict[str, List[str]]:
+    """project -> its one root, where the project holds exactly one question
+    of kind root and that root holds no answer of record yet: in thread, or
+    with no answer at all. What it does not yet state, and what stands
+    beneath it unraised, is work owed. A project with two roots owes
+    nothing: that is a fault, answered or not."""
+    roots: Dict[str, List] = {}
+    for q in graph.questions:
+        if q.kind == "root" and not q.tradition:
+            roots.setdefault(q.project, []).append(q)
+    return {p: [qs[0].id] for p, qs in roots.items()
+            if len(qs) == 1 and (qs[0].state == STATES[1] or not qs[0].theses)}
+
+
+def _owed(roots: Iterable[str]) -> str:
+    return ("; the root %s holds no answer of record yet, so this is work owed "
+            "and not a fault" % " and ".join(sorted(roots)))
 
 
 @check("scope-closed",
@@ -623,21 +721,74 @@ def definition_anchorable(graph: Graph) -> Yield:
     how the answer was drawn, in the encoding's own words, and brings none
     in.
     """
+    pools = {q.id: _anchoring(q) for q in graph.questions}
+    above: Optional[Dict[str, Set[str]]] = None
+    known = {q.id for q in graph.questions}
     for q in graph.questions:
-        pool = [text.plain(thesis.text) for thesis in q.theses]
-        # a note on a tradition edge is part of the answer it hangs on, and an
-        # imported word usually stands nowhere else on the tab
-        pool += [text.plain("%s %s" % (edge.note, edge.counter))
-                 for thesis in q.theses for edge in thesis.traditions]
-        if q.hinge is not None:
-            pool.extend(text.plain(part) for _, part in q.hinge.asking())
         for definition in q.definitions:
-            if not any(text.occurrences(body, form, True)
-                       for body in pool for form in text.forms(definition.word)):
-                yield q.id, ("definition %r does not occur as a word, in any "
-                             "regular form, in an answer or in the question's "
-                             "hinge, so the renderer cannot anchor it"
-                             % definition.word)
+            forms = text.forms(definition.word)
+            if _uses(pools[q.id], forms):
+                continue
+            said = ("definition %r does not occur as a word, in any regular form, "
+                    "in an answer or in the question's hinge" % definition.word)
+            # used below, by a question that reaches the entry as ``reach``
+            # computes it: the entry is doing its work where it is read
+            if above is None:
+                above = {x.id: _above(graph, x.id) for x in graph.questions}
+            users = sorted(x for x, seen in above.items()
+                           if x != q.id and q.id in seen and _uses(pools[x], forms))
+            if users:
+                yield (q.id, "definition %r is used below, in an answer or the hinge of "
+                       "%s, which reach it" % (definition.word, ", ".join(users)), NOTE)
+                continue
+            if definition.imported and any(
+                    _pending(note) and _uses([text.plain(note.body)], forms)
+                    for note in q.notes):
+                yield _on_pending(q.id, said, "it is anchored when the note is applied")
+                continue
+            # what reaches it and was not read may use it
+            below = sorted(t for t in project.reachable_from(graph, q.id) | _targets(graph, q.id)
+                           if t not in known and (t in graph.unread_names() or graph.partial))
+            if below:
+                yield waiting(q.id, said, below)
+                continue
+            yield q.id, said + ", nor below it, so the renderer cannot anchor it"
+
+
+def _anchoring(q) -> List[str]:
+    """Where a question brings a word in, as plain text: its answers, the
+    notes on their tradition edges, and the asker's parts of its hinge."""
+    pool = [text.plain(thesis.text) for thesis in q.theses]
+    # a note on a tradition edge is part of the answer it hangs on, and an
+    # imported word usually stands nowhere else on the tab
+    pool += [text.plain("%s %s" % (edge.note, edge.counter))
+             for thesis in q.theses for edge in thesis.traditions]
+    if q.hinge is not None:
+        pool.extend(text.plain(part) for _, part in q.hinge.asking())
+    return pool
+
+
+def _uses(pool: Iterable[str], forms: List[str]) -> bool:
+    return any(text.occurrences(body, form, True) for body in pool for form in forms)
+
+
+def _targets(graph: Graph, qid: str) -> Set[str]:
+    """The term targets of every question reachable from ``qid``: the tabs
+    below it, read or not."""
+    by_id = graph.by_id()
+    return {term.to for x in project.reachable_from(graph, qid) if x in by_id
+            for term in by_id[x].terms()}
+
+
+#: a note's opening word, as the notebook writes a pending one: ``pending:``,
+#: or the word standing alone; never a longer word that begins with it
+PENDING = re.compile(r"pending\b", re.I)
+
+
+def _pending(note) -> bool:
+    """A note opening with the word *pending*: a clause written to a later
+    run, discharged when that run applies it (``dictation-pending``)."""
+    return bool(PENDING.match(note.body.strip()))
 
 
 
@@ -713,9 +864,15 @@ def end_stated(graph: Graph) -> Yield:
                              "no end of ours" % " and ".join(stated))
         elif q.kind == "root":
             if missing:
-                yield q.id, ("the root states no %s: what the asking is for, and how "
-                             "that is read and pursued, are stated where everything "
-                             "below inherits them" % " and no ".join(missing))
+                said = ("the root states no %s: what the asking is for, and how "
+                        "that is read and pursued, are stated where everything "
+                        "below inherits them" % " and no ".join(missing))
+                if q.id in unanswered_roots(graph).get(q.project, []):
+                    # the project's one root, put and not yet answered: the
+                    # end is stated with the answer
+                    yield q.id, said + _owed([q.id]), OWED
+                else:
+                    yield q.id, said
         elif len(stated) == 1:
             yield q.id, ("the hinge states %s and no %s, and the two are stated "
                          "together" % (stated[0], missing[0]))
@@ -1004,10 +1161,9 @@ def reach(graph: Graph) -> Yield:
     imports = _imported(graph)
     above = {q.id: _above(graph, q.id) for q in graph.questions}
     parties = set(graph.tradition_ids())
-    # one finding per word and part, however often the part uses it: a word
-    # used twice in one answer is one thing out of reach, not two
-    counted: Dict[Tuple[str, str, str, str], int] = {}
     by_id = graph.by_id()
+    on_unread = graph.raised_on_unread()
+    defining: Dict[str, List[dict]] = {}
     # the projects that read each party: those of the questions citing it,
     # over the party's own lineage, with a borrowed sense counted as a citation
     cited_in = {q.id: {by_id[x].project for x in above[q.id]
@@ -1020,32 +1176,137 @@ def reach(graph: Graph) -> Yield:
         # the projects whose vocabulary this part is read in: its own, and for
         # a party's question, the projects of whatever cites the party
         scope = {by_id[x].project for x in seen if x in by_id and not by_id[x].tradition}
-        for what, prose in _prose(q):
-            for word, form in _words_used(vocabulary, prose):
-                if senses[word] & seen:
-                    continue
-                owners = [by_id[o] for o in senses[word] if o in by_id]
-                # a word is this part's to reach only in the projects that
-                # read it: an author's word in its own project, and a party's
-                # in the projects whose questions cite the party
-                if owners and not any((cited_in[o.id] if o.tradition else {o.project}) & scope
-                                      for o in owners):
-                    continue  # another project's word, which this one does not read
-                if any(word in imports.get(other, set()) for other in seen):
-                    continue
-                key = (q.id, what, form, word)
-                counted[key] = counted.get(key, 0) + 1
-    for (qid, what, form, word), times in counted.items():
-        fixed = sorted(senses[word])
-        # a party's notebook never stands above a question here, so no edge
-        # and no move of the definition can bring its word into reach: an
-        # import that names the party is the one remedy, and is named
-        remedy = ("; a party's word is brought in by an import that names the party"
-                  if all(owner in parties for owner in fixed) else "")
-        yield qid, ("%s uses %r%s, and its sense is fixed on %s, which %s "
-                    "cannot reach%s"
-                    % (what, form, _times(times), " and ".join(fixed),
-                       qid, remedy))
+        # the unread tabs that raise a question of this lineage: its reach
+        # was not read whole, and a word out of it may be in it after all
+        gaps = sorted({u for x in seen for u in on_unread.get(x, [])})
+        uses: List[Use] = []
+        for what, prose, pending in _parts(q):
+            for block in _blocks(prose):
+                counted: Dict[Tuple[str, str], int] = {}
+                for word, form in _words_used(vocabulary, block):
+                    if senses[word] & seen:
+                        continue
+                    owners = [by_id[o] for o in senses[word] if o in by_id]
+                    # a word is this part's to reach only in the projects that
+                    # read it: an author's word in its own project, and a
+                    # party's in the projects whose questions cite the party
+                    if owners and not any((cited_in[o.id] if o.tradition else {o.project})
+                                          & scope for o in owners):
+                        continue  # another project's word, which this one does not read
+                    if any(word in imports.get(other, set()) for other in seen):
+                        continue
+                    counted[(word, form)] = counted.get((word, form), 0) + 1
+                for (word, form), times in counted.items():
+                    uses.append(Use(what, block, pending, word, form, times))
+        for use in _once(uses):
+            fixed = sorted(senses[use.word])
+            # a party's notebook never stands above a question here, so no
+            # edge and no move of the definition can bring its word into
+            # reach: an import that names the party is the one remedy, and
+            # is named
+            remedy = ("; a party's word is brought in by an import that names the party"
+                      if all(owner in parties for owner in fixed) else "")
+            said = ("%s uses %r%s, and its sense is fixed on %s, which %s cannot reach%s"
+                    % (use.what, use.form, _times(use.times), " and ".join(fixed),
+                       q.id, remedy))
+            digest = block_hash(use.block)
+            fixing = defining.setdefault(use.word, _defining(graph, use.word, fixed))
+            detail = {"word": use.form, "part": use.what, "hash": digest,
+                      "block": use.block, "senses": fixing,
+                      "key": reading_key(q.id, use.form, use.what, digest, fixing)}
+            if use.pending:
+                found = _on_pending(q.id, said, "it is read when the note is applied")
+                yield found[0], found[1], WAIT, dict(detail, waits_on=["pending note"])
+            elif gaps:
+                found = waiting(q.id, said, gaps)
+                yield found[0], found[1], WAIT, dict(detail, **found[3])
+            else:
+                yield q.id, said, None, detail
+
+
+@dataclass
+class Use:
+    """One use of a word out of reach: the part it is in, the block of that
+    part, whether the part is a pending note, the word, the form it stands
+    in, and how often it stands in the block."""
+    what: str
+    block: str
+    pending: bool
+    word: str
+    form: str
+    times: int
+
+
+#: the parts a reader names when a part is reached by more than one name:
+#: these are the general ones, and the named part is reported in their place
+_GENERAL = ("a note", "an answer", "a headline")
+
+
+def _once(uses: List[Use]) -> List[Use]:
+    """One use, one finding: a use reached by two names, a headline and the
+    answer under it, a note and the note on a citation, is one, reported
+    under the most specific part. Two uses of a form are one where the block
+    of either holds the other's whole."""
+    def rank(u: Use) -> Tuple[int, int]:
+        return (1 if u.what in _GENERAL else 0, -len(u.block))
+    kept: List[Use] = []
+    for use in sorted(uses, key=rank):
+        mine = _norm(text.plain(use.block))
+        # the same use only where the dropped block holds no more uses of the
+        # word than the kept one accounts for: one with more holds another
+        if any(k.form == use.form and use.times <= k.times
+               and (mine in _norm(text.plain(k.block)) or _norm(text.plain(k.block)) in mine)
+               for k in kept):
+            continue
+        kept.append(use)
+    order = {id(u): i for i, u in enumerate(uses)}
+    return sorted(kept, key=lambda u: order[id(u)])
+
+
+def _parts(q) -> Iterator[Tuple[str, str, bool]]:
+    """``_prose``, with whether each part is a pending note."""
+    notes = iter(q.notes)
+    for what, prose in _prose(q):
+        # ``_prose`` yields the notes in their order, each as "a note"
+        yield what, prose, _pending(next(notes)) if what == "a note" else False
+
+
+def _blocks(prose: str) -> List[str]:
+    """The blocks of a part: its paragraphs, as the page parts them."""
+    return [b.strip() for b in re.split(r"\n[ \t]*\n", prose or "") if b.strip()]
+
+
+def block_hash(block: str) -> str:
+    """What a reading of a use is bound to: the SHA-256 of the block's text,
+    its first twelve hex digits. A changed block is read again."""
+    return hashlib.sha256(block.strip().encode("utf-8")).hexdigest()[:12]
+
+
+def _defining(graph: Graph, word: str, owners: Iterable[str]) -> List[dict]:
+    """The defining side of a word, as a reading of a use is bound to it:
+    each tab that fixes its sense, with the text of the entries there that
+    define it and the hash of that text. A second definition, or one
+    rewritten, changes it, and the use is read again."""
+    by_id = graph.by_id()
+    out = []
+    for owner in sorted(owners):
+        q = by_id.get(owner)
+        texts = [d.body for d in (q.definitions if q is not None else [])
+                 if text.fold(d.word) == word and not d.imported]
+        joined = "\n\n".join(texts)
+        out.append({"tab": owner, "text": joined, "hash": block_hash(joined)})
+    return out
+
+
+def reading_key(question: str, word: str, part: str, digest: str,
+                fixing: Sequence[dict] = ()) -> str:
+    """The key a reading of one ``reach`` use is recorded under: the using
+    question, the word as matched, the part it stands in, the block's hash,
+    and each tab fixing the word's sense with the hash of its definition,
+    as one short digest."""
+    made = json.dumps([question, word, part, digest,
+                       [[f["tab"], f["hash"]] for f in fixing]], ensure_ascii=False)
+    return hashlib.sha256(made.encode("utf-8")).hexdigest()[:16]
 
 
 def _times(n: int) -> str:
@@ -1728,7 +1989,7 @@ def dictation_pending(graph: Graph) -> Yield:
     for q in graph.questions:
         for note in q.notes:
             words = note.body.strip()
-            if words.lower().startswith("pending"):
+            if _pending(note):
                 yield q.id, ("a pending note on %s, a clause no run has yet applied: %s"
                              % (note.section, _clip(words)))
 
@@ -1801,7 +2062,8 @@ def claim_open(graph: Graph) -> Yield:
 
 # -- the runner -------------------------------------------------------------
 
-def run(graph: Graph, only: Optional[Iterable[str]] = None) -> List[Finding]:
+def run(graph: Graph, only: Optional[Iterable[str]] = None,
+        readings: Optional[Dict[str, dict]] = None) -> List[Finding]:
     """Every finding, in check order; ``only`` naming no check is refused,
     since running nothing and finding nothing would read as a pass."""
     wanted = set(only) if only else None
@@ -1814,9 +2076,52 @@ def run(graph: Graph, only: Optional[Iterable[str]] = None) -> List[Finding]:
         if wanted and spec.id not in wanted:
             continue
         severity = spec.severity_over(graph)
-        for qid, message in spec.fn(graph):
-            findings.append(Finding(spec.id, severity, qid, message))
-    return findings
+        for found in spec.fn(graph):
+            qid, message = found[0], found[1]
+            own = found[2] if len(found) > 2 and found[2] else severity
+            detail = found[3] if len(found) > 3 else None
+            findings.append(Finding(spec.id, own, qid, message, detail))
+    return apply_readings(findings, readings)
+
+
+def apply_readings(findings: List[Finding],
+                   readings: Optional[Dict[str, dict]]) -> List[Finding]:
+    """The ``reach`` findings with the readings recorded of their uses.
+
+    A use read as ``ordinary`` is the plain word, and is no finding: it is
+    kept as READ, which is counted and never printed. One read as ``term``
+    is the defined sense, and stays an ERROR that says who read it, when and
+    why, until it is mended. One with no reading stays as it was found, and
+    an ERROR says it has not been read. A use that waits (a pending note, a
+    tab not read) and is read as ordinary is READ like any other, since a
+    plain word is plain in a pending note too; one read as the term still
+    waits, and says it was read so and falls due when what it waits on is
+    applied or read."""
+    readings = readings or {}
+    out: List[Finding] = []
+    for f in findings:
+        key = (f.detail or {}).get("key") if f.check == "reach" else None
+        if key is None:
+            out.append(f)
+            continue
+        got = readings.get(key)
+        if got and got.get("verdict") == ORDINARY:
+            f.severity = READ
+            f.detail = dict(f.detail, reading=got)
+        elif got and got.get("verdict") == TERM:
+            f.detail = dict(f.detail, reading=got)
+            said = ("read as the defined sense by %s at %s: %s"
+                    % (got.get("by", "?"), got.get("at", "?"), got.get("reason", "")))
+            if f.severity == ERROR:
+                f.message += "; " + said
+            elif f.severity == WAIT:
+                due = ("when the note is applied" if f.detail.get("waits_on") == ["pending note"]
+                       else "when what it waits on is read")
+                f.message += "; %s; it falls due %s" % (said, due)
+        elif f.severity == ERROR:
+            f.message += "; this use has not been read"
+        out.append(f)
+    return out
 
 
 def errors(findings: Iterable[Finding]) -> List[Finding]:

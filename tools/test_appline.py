@@ -258,6 +258,83 @@ class ReadErrorTest(unittest.TestCase):
         self.assertIn("REFUSED", done.stderr)
 
 
+#: an application whose line was broken across blocks: the description in a
+#: paragraph of its own, a list under it, and the rest of the line after
+BROKEN_WHAT = "tools/y.py, a second tool"
+BROKEN_END = "◆ A thesis · tools/y.py · postulate (while the principal answers this question)"
+
+
+def broken_view(extra="", end_h=None):
+    item = "the first thing it does"
+    return ("<doc rev='7'>"
+            "<paragraph id='abc.0' h='%s' heading='3'><text id='.1'>⚙ the second tool</text>"
+            "</paragraph>"
+            "<paragraph id='.2' h='%s'><text id='.3'>%s</text></paragraph>"
+            "<list id='.4' h='0000aaaa' kind='bullet'><listItem id='.5' h='0000bbbb'>"
+            "<paragraph id='.6' h='%s'><text id='.7'>%s</text></paragraph></listItem></list>"
+            "%s"
+            "<paragraph id='.8' h='%s'><text id='.9'>%s</text></paragraph>"
+            "<paragraph id='.10' h='%s' heading='2'><text id='.11'>Works</text></paragraph>"
+            "</doc>" % (h("⚙ the second tool"), h(BROKEN_WHAT), BROKEN_WHAT, h(item), item,
+                        extra, end_h or h(BROKEN_END), BROKEN_END, h("Works")))
+
+
+class MendTest(unittest.TestCase):
+    """A line broken across blocks, made one line again where it stands."""
+
+    def test_the_first_block_takes_the_whole_line_and_the_ending_goes(self):
+        ops, whole = appline.mend_ops(broken_view(), "abc.0")
+        self.assertEqual(whole, "%s · %s" % (BROKEN_WHAT, BROKEN_END))
+        self.assertEqual([o["op"] for o in ops], ["replace", "delete"])
+        self.assertEqual(ops[0]["target"]["ids"], ["abc.2"])
+        self.assertEqual((ops[0]["ifHash"], ops[0]["ifRev"]), (h(BROKEN_WHAT), 7))
+        self.assertEqual(ops[0]["with"]["from"]["content"], whole)
+        self.assertEqual(ops[1]["target"]["ids"], ["abc.8"])
+        self.assertEqual((ops[1]["ifHash"], ops[1]["ifRev"]), (h(BROKEN_END), 7))
+        # the list stays under the line
+        self.assertNotIn("abc.4", [o["target"]["ids"][0] for o in ops])
+
+    def test_two_endings_make_no_one_line(self):
+        extra = "<paragraph id='.20' h='%s'><text id='.21'>%s</text></paragraph>" % (
+            h(BROKEN_END), BROKEN_END)
+        with self.assertRaises(appline.Refused):
+            appline.mend_ops(broken_view(extra), "abc.0")
+
+    def test_a_paragraph_between_is_refused(self):
+        extra = "<paragraph id='.20' h='%s'><text id='.21'>a stray</text></paragraph>" % h(
+            "a stray")
+        with self.assertRaises(appline.Refused):
+            appline.mend_ops(broken_view(extra), "abc.0")
+
+    def test_a_whole_line_is_not_mended(self):
+        with self.assertRaises(appline.Refused):
+            appline.mend_ops(view(), "abc.0")
+
+    def test_an_ending_that_is_not_the_page_is_refused(self):
+        with self.assertRaises(appline.Refused):
+            appline.mend_ops(broken_view(end_h="00000000"), "abc.0")
+
+    def test_a_note_after_the_ending_stays_and_does_not_defeat_the_mend(self):
+        note = ("<blockquote id='.20' h='0000cccc'><paragraph id='.21' h='%s'><text id='.22'>"
+                "pending: a later run says more</text></paragraph></blockquote>"
+                % h("pending: a later run says more"))
+        shape = broken_view().replace("<paragraph id='.10'", note + "<paragraph id='.10'")
+        ops, whole = appline.mend_ops(shape, "abc.0")
+        self.assertEqual([o["target"]["ids"][0] for o in ops], ["abc.2", "abc.8"])
+
+    def test_a_block_that_is_no_note_after_the_ending_is_refused(self):
+        stray = "<paragraph id='.20' h='%s'><text id='.21'>a stray</text></paragraph>" % h(
+            "a stray")
+        shape = broken_view().replace("<paragraph id='.10'", stray + "<paragraph id='.10'")
+        with self.assertRaises(appline.Refused):
+            appline.mend_ops(shape, "abc.0")
+
+    def test_the_tool_prints_the_ops(self):
+        done = run("application.py", "mend", "-", "--heading", "abc.0", stdin=broken_view())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(json.loads(done.stdout)["ops"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
 

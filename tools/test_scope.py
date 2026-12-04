@@ -42,12 +42,17 @@ class ReadScopeTest(unittest.TestCase):
         self.assertEqual(checked.returncode, 0, checked.stdout)
         self.assertIn("scoped to canon", checked.stdout)
 
-    def test_the_same_split_unscoped_is_faulted(self):
-        """What the scope excuses is real over a whole notebook: a term
-        leading to a tab not read is a term leading nowhere."""
+    def test_the_same_split_unscoped_says_it_is_partial(self):
+        """Read without a scope, the tabs the directory lacks are recorded:
+        the check says the graph is partial, and a term leading to a tab not
+        read waits on it rather than leading nowhere."""
         self.keep("ti-esti", "canon")
         run("read.py", self.manifest, self.tabs, "-o", self.out)
-        self.assertEqual(run("check.py", self.out).returncode, 1)
+        done = run("check.py", self.out, "--no-readings")
+        # no ERROR, but not read whole: the exit says so, as a checker reads it
+        self.assertEqual(done.returncode, 3, done.stdout)
+        self.assertIn("partial: the notebook was not read whole; 3 tab(s)", done.stdout)
+        self.assertIn("WAIT", done.stdout)
 
     def test_a_raiser_not_read_is_refused(self):
         """attenuation is raised on canon and on party; party was not read."""

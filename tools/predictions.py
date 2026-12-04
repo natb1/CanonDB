@@ -20,7 +20,10 @@ wait as note words, one ``*.txt`` file each, in a directory passed as
                                     GRAPH is the open sitting's
                                     ``$SCRATCH/graph.json``, the opening's step
                                     ``predictions`` is marked done
-                                    (``tools/progress.py``)
+                                    (``tools/progress.py``); a graph read
+                                    for a scope is refused, and one that did
+                                    not read a tab the document lists is
+                                    said on standard error (``PARTIAL:``)
     check-seal FILE --graph GRAPH --stamp FILE [--added DIR]
                                     refuse a sealed file of the speaker's own that
                                     does not end with the stamp of the record as
@@ -103,6 +106,16 @@ def main(argv=None) -> int:
         if args.mode == "tally":
             print(json.dumps(predictions.tally(preds, recorded), indent=1, ensure_ascii=False))
         elif args.mode == "stamp":
+            # a stamp over a scoped read would tally a few tabs' notes as the
+            # record's; one missing tabs the list names is said, loudly
+            if graph.partial:
+                raise predictions.Refused(["the graph was read for %s alone; a stamp is "
+                                           "made over the opening's read, with no scope"
+                                           % ", ".join(graph.scope)])
+            if graph.unread:
+                print("PARTIAL: the stamp is made over a graph that did not read %d tab(s) "
+                      "the document lists: %s" % (len(graph.unread), ", ".join(
+                          u.name for u in graph.unread)), file=sys.stderr)
             sys.stdout.write(predictions.stamp(preds, recorded, args.at))
             said = progress.mark_if_opening("predictions", args.graph, os.getcwd(),
                                             os.environ)

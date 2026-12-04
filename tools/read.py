@@ -16,6 +16,13 @@ The ancestors are supplied, never assumed — a tab whose header list names a
 raiser whose tab is not in the directory is refused, since every rule that
 reads over the lineage would read over a gap.
 
+The tabs the document lists and the directory does not hold are recorded in
+the graph file under `unread`, by name, with their project and party and the
+read questions whose header list names one as a raiser: with a scope, every
+tab outside it; without one, the tabs a fetch did not bring. `check.py` then
+says the graph is partial, and reports a finding whose cause is one of them
+as waiting on it (`WAIT`) and not as an error.
+
 The enum the states point at is in neither the document read nor the exports,
 so `--state-enum ID` names it, and a rebuild over an existing graph file keeps
 the one that file holds rather than dropping it — dropped, every state would
@@ -83,6 +90,9 @@ def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
     if stray:
         raise Stray("%s.md names no tab of the document" % ".md, ".join(stray))
     questions = []
+    #: the raisers a read tab's header list names whose tabs were not read,
+    #: which a read with no scope keeps as what its rules wait on
+    raised_by: dict = {}
     # as text, as ``read.parties`` takes the same fields: an order the document
     # reports as a number would otherwise not sort beside the others
     for tab_id, meta in sorted(tabs.items(), key=lambda kv: (str(kv[1].get("order", "")),
@@ -94,8 +104,10 @@ def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
         # projected from the parents' terms, never stored; over a scope it is
         # what says an ancestor's tab is missing, which nothing else can
         incoming = q.pop("incoming", None) or []
+        absent = sorted({src for _, src in incoming if src and src not in bodies})
+        for src in absent:
+            raised_by.setdefault(src, []).append(q["id"])
         if scope:
-            absent = sorted({src for _, src in incoming if src and src not in bodies})
             if absent:
                 raise OutOfScope("%s is raised on %s, whose tab was not read; a "
                                  "scoped read takes the ancestors of every tab it "
@@ -116,6 +128,22 @@ def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
     graph["questions"] = questions
     if scope:
         graph["scope"] = list(scope)
+    # the tabs the list names and the directory did not hold, by name: what
+    # a rule whose finding stands on one of them waits on, and what says the
+    # graph is partial though no scope narrowed it
+    unread = []
+    for tab_id, meta in sorted(tabs.items(), key=lambda kv: str(kv[1].get("name", kv[0]))):
+        name = str(meta.get("name", tab_id))
+        if name in bodies or name in reserved:
+            continue
+        entry = {"name": name, "party": party.get(tab_id, model.AUTHOR)}
+        if project_of.get(tab_id):
+            entry["project"] = project_of[tab_id]
+        if raised_by.get(name):
+            entry["raises"] = sorted(set(raised_by[name]))
+        unread.append(entry)
+    if unread:
+        graph["unread"] = unread
     return graph
 
 
@@ -235,6 +263,11 @@ def main(argv=None) -> int:
         with open(args.out, "w", encoding="utf-8") as fh:
             fh.write(text)
         print("%d questions -> %s%s" % (len(graph["questions"]), args.out, whence))
+        if graph.get("unread") and not graph.get("scope"):
+            # said where the read was not narrowed on purpose: a directory
+            # that lacks a tab the list names is a partial read all the same
+            print("partial: %d tab(s) the document lists were not read: %s"
+                  % (len(graph["unread"]), ", ".join(u["name"] for u in graph["unread"])))
     else:
         sys.stdout.write(text)
         return 0

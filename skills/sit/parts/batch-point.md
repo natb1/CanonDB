@@ -43,6 +43,62 @@ not read (**Attenuation**); and `review`, handed the
 rows file and a file of what the rows were drawn to carry from the line doc. The coordinator
 runs each of them.
 
+**No graph is left in an error state: the user's notebook.** No round, batch point, close or
+hand-over ends with the check showing an ERROR that is not on the page as the next thing owed.
+Every finding `tools/check.py` prints as `ERROR` is a fault of the notebook, and is mended; what
+is no fault it prints below that, `WAIT` (a rule that waits on a tab the read did not take, or on
+a pending note's being applied, named in the line), `OWED` (what a root with no answer of record
+yet does not state, and what stands beneath it unraised) or `NOTE`, and none of them is an error.
+A finding goes below ERROR only by the check's own rules or by a reading recorded with
+`tools/reach.py`, never by the speaker's word, so the rule is not met by silencing. So, before the `record` job is added, the speaker checks the
+tabs the rows will touch as they stand: the `fetch` the rows are made from takes those tabs and
+their ancestors, as the chain's own `fetch` does, and the speaker runs `tools/page.py` and
+`tools/read.py --scope` over it as the checker does, and `tools/check.py <that graph> --json >
+$SCRATCH/speaker/check-before/<record job id>.json`. Once the chain's `check` is done or failed,
+the speaker compares, over the graph the checker wrote: `tools/check.py $SCRATCH/check/<check job
+id>/graph.json --since $SCRATCH/speaker/check-before/<record job id>.json >
+$SCRATCH/speaker/check-since/<record job id>.txt`, which prints the findings new since the write
+and each error that stood before on a line of its own, `stood`, and exits 1 on a new `ERROR`; a
+`reach` use that stood and whose block the write edited is the same use re-keyed, printed `stood
+(re-keyed)` and no new error. Over
+the checker's graph, read for a scope, it exits 0 otherwise; the check exits 3 only over a graph
+read without a scope that lacks tabs the document lists, the notebook not read whole. A record chain whose check ends with an error that was not
+there before the write is not left standing: the speaker puts the mend, or the undoing of the
+write, to the principal as the next action in the same round, its rows shown as any rows, and
+the recorder writes it. A
+`check` that failed on errors that all stood before the write failed on no fault of the write: the
+speaker says so in the action context, fails the jobs after it `superseded`, and adds the
+`review` again as a job of its own. Errors that stood before are not passed over: each stands on the page as the next thing
+owed, an action in its turn, and each batch point lists them in the action context, by check and
+tab, until they are mended, and a
+mend a tool draws is put as rows like any other: `tools/application.py mend` for an application
+whose line was broken across blocks, `tools/inplace.py work join` for a work's note written as
+two paragraphs.
+
+**Words out of reach are read.** A `reach` finding says that a word whose sense is fixed on a tab
+stands on one that cannot reach it; the match cannot tell the defined term from the plain word.
+Each such finding whose message says the use has not been read is read, at each batch point over
+the chain's check, and at the opening once the graph is read: a reader with the use before it,
+the block `tools/check.py --json` prints with the finding, says whether the word is the defined
+sense (`term`) or the plain word or another sense (`ordinary`), in one sentence of reason. No
+kind of the sitting carries this reading: the reviewer's work is a record read against its rows,
+and its definition takes no other input. So the speaker reads them in the open way: it briefs a
+helper of the full tier directly for the reading, as work the kinds do not carry, handing it the
+findings, `$SCRATCH/speaker/reach/<n>.json`, which `tools/reach.py unread <the graph> -o
+$SCRATCH/speaker/reach/<n>.json` writes (each use with no reading: its key, question, word, part,
+block and the definitions fixing the word, and nothing written by hand), and the notebook's
+address, and the helper writes back the same list with `verdict` and `reason` added to each item;
+run the confined way, where the speaker starts no
+helper but the coordinator, it reads them itself and writes the same file. The speaker records
+them with `tools/reach.py take <that file> --graph <the graph> --by <who read them>`, which binds
+each to its use by its key, the block it stands in and the definitions it was read against, and
+refuses the whole file where any item names no one finding, saying each; a changed block, or a
+definition of the word added or rewritten, is read again. A use read as `ordinary` is then counted and
+not thrown; one read as `term` stays an `ERROR` until it is mended, and the mend, an edge, the
+definition moved, or an import that names the party, is a row put to the principal. Readings whose
+use no longer stands are taken off only by `tools/reach.py prune --graph <the opening's graph>`,
+each said on the page.
+
 A link of the chain that fails stops the chain there: the jobs after it stay `queued`, blocked,
 and `status` names them. The speaker reads the failed job's reply, the file
 `$SCRATCH/coordinator/replies/<job id>`, since a failed job carries no result, tells the principal on the page, in the action context, which link failed and why in a sentence, and
@@ -134,6 +190,9 @@ mended is said in the action context too, and the check run again after. A fault
 as an open line of kind `work`.
 
 **7 — Closing.** The close is a batch point like the others, its check of continuity among it.
+A sitting does not close, nor hand over to another session, while an ERROR of the notebook
+stands without saying so: each is named on the page and in the hand-over entry
+(`tools/inhand.py handover`), as the next thing owed.
 Before the close, and before a session hands the sitting over to another, the speaker says on the
 page that the session's timed jobs end with it (`bells.md`). Run `status` again and say on the page, in the action
 context, what stands open: jobs not done, failures by kind, what waits on the principal, the questions spent

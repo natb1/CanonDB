@@ -64,7 +64,7 @@ the session's words: a record in the sitting's `$SCRATCH`, written and read only
 refuses where that refuses. Its steps are fixed, in the order the opening runs them, and
 `tools/progress.py steps` lists them with what each is: `agents`, `card`, `open-lines`, `board`,
 `line-doc-read`, `line-doc`, `session`, `smoke`, `timed`, `comments`, `tab-list`, `tabs`,
-`paged`, `graph`, `shares`, `residue`, `divergence`, `lines`, `brief`, `predictions` and
+`paged`, `graph`, `shares`, `residue`, `divergence`, `check`, `reach-read`, `lines`, `brief`, `predictions` and
 `report`; a name outside them is refused. A step of the sitting is done once for it: the line
 doc made, the notebook's read and what is computed over it, the brief and the report of
 procedure 2. A step of the session is what the opening does again at every resume, the agents
@@ -172,7 +172,15 @@ id>/*.json -o $SCRATCH/tabs --outlines $SCRATCH/outlines` over the lifted views,
 $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json $SCRATCH/tabs -o $SCRATCH/graph.json`,
 with no `--scope`, as `/principal:dictate` step
 1 gives them, then `tools/shares.py`, `tools/residue.py list $SCRATCH/graph.json --by-share` and
-`tools/divergence.py list $SCRATCH/graph.json`; then the open lines are exported and checked,
+`tools/divergence.py list $SCRATCH/graph.json`, and `tools/check.py $SCRATCH/graph.json --json >
+$SCRATCH/speaker/check.json`, whose errors are listed on the page in the brief and whose `reach`
+uses not yet read are read as the batch point gives it (**Words out of reach are read**,
+`batch-point.md`); the graph is partial where it did not read every tab the document lists, which
+the check says in its first line, and a finding that waits on such a tab is a `WAIT` and not an
+error. The check exits 1 where an ERROR stands, and else 3 where, read without a scope, the graph
+lacks tabs the document lists, which the opening's read of one project does whenever the
+notebook holds others: an exit of 3 here says the notebook was not read whole, and is no error;
+then the open lines are exported and checked,
 `moved` and `orphans` run over them, and `order` over this graph (**The open lines**, **The
 tool**). Then the brief is installed over this graph for the line in hand
 (**The brief and the neighbourhood**). `residue.py list --by-share` is run over this

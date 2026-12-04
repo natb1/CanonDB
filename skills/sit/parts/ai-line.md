@@ -304,6 +304,26 @@ or its question, and a question or an answer holding `<<<` or `>>>`, which no te
    the node id `add` put in the key and that read, and a second `place` job with the rows file
    `rows` wrote. A tab that already stands and holds its heading alone, the root's among
    them, takes the second step alone.
+   **No graph is left in an error state: the AI's own.** The rule here is stricter than on the
+   user's side, since the graph is the AI's own to keep: placing a clean-context answer never
+   leaves the AI's graph with an ERROR. Before each `place` job the speaker keeps the check of
+   the tabs it will write as they stand, from the `fetch` the rows were made from, which takes
+   them and their ancestors to the AI's root: `tools/page.py`, `tools/read.py --scope` and
+   `tools/check.py <that graph> --json > $SCRATCH/speaker/check-before/<place job id>.json`. After
+   the job, a `fetch` of the placed tab and its ancestors and a `check` over it, as a record
+   chain's, and the speaker compares, `tools/check.py <the checker's graph> --since
+   $SCRATCH/speaker/check-before/<place job id>.json`. A new ERROR is mended in the same round by
+   the tools that derive the record, `tools/hinges.py` (its `place` and `rows`) and `tools/ai_tab.py`, the
+   answer drawn again where the derivation is at fault, with no question put to the principal for
+   it. The board marks a `place` job done when the `ai-recorder` reports, before any check can
+   run; while an ERROR the placing brought stands, the speaker adds no later `place` job of the
+   line and does not count the question placed, and no tool holds that (**Attenuation**). Where a
+   mend cannot be derived, the placing is to be undone; the `ai-recorder` sends inserts alone, so
+   no kind takes a placed block off: the speaker says so on the page, in the action context, and
+   carries the undoing as an open line of kind `change`. A root of the AI's that holds its
+   heading alone has no answer of record yet: the check says `OWED` of what it does not state
+   and of what stands beneath it unraised, unfinished work and no error; once the root has its
+   answer of record, everything under it is held to no errors.
    The comparing run's lines go on the user's side.
 10. **Every presupposition is a hinge.** Every presupposition a question carries in, drafted on
    the user's side or drawn, as the AI's answer names it under `Presupposes:`, one a line, is

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import xml.etree.ElementTree as ET
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import page, read, render
 from .model import GLYPHS, STANDINGS, Application, Question, Thesis
@@ -322,3 +322,71 @@ def delete_ops(source, heading: str, line_id: str) -> List[dict]:
         # left half there, each hashing as it should
         raise Refused("block %s is not the line under the heading %s" % (line_id, heading))
     return guarded_delete(source, [heading, line_id])
+
+
+def _top(source) -> List[tuple]:
+    """The view's top-level blocks in page order, each with its full id."""
+    root = ET.fromstring(page.view_xml(source))
+    full = page.full_ids(root)
+    return [(full[node], node) for node in root if full.get(node) and node.tag != "gone"]
+
+
+def mend_ops(source, heading: str) -> Tuple[List[dict], str]:
+    """An application whose line was broken across blocks, made one line
+    again: the first block under the heading holds the description alone,
+    lists may follow, and a last paragraph holds the rest of the line, from
+    the answer's mark on; notes may follow it, and stay. The first block is replaced by the whole line, as
+    the renderer writes it from the parts found; the lists stay under it;
+    the leftover ending is deleted. Each write guarded by its block's hash
+    and the read's rev. Refused where the parts found do not make exactly
+    one line. Returns the ops and the line."""
+    head = block(source, heading)
+    if head.get("heading") != "3" or not page.inline(head).startswith(MARK + " "):
+        raise Refused("block %s is not an application heading" % heading)
+    order = _top(source)
+    ids = [bid for bid, _ in order]
+    if heading not in ids:
+        raise Refused("block %s is not one of the view's top-level blocks" % heading)
+    under = []
+    for bid, node in order[ids.index(heading) + 1:]:
+        if node.get("heading"):
+            break
+        under.append((bid, node))
+    # notes standing after the line's ending, before the next heading, stay
+    # where they are: a note is the page's own block and no part of the line
+    while under and under[-1][1].tag == "blockquote":
+        under.pop()
+    if not under or under[0][1].tag != "paragraph":
+        raise Refused("no paragraph stands under the heading %s" % heading)
+    first_id, first = under[0]
+    what = page.inline(first).strip()
+    if read.APPLICATION_LINE.match(what):
+        raise Refused("the first block under %s is a whole application line already; "
+                      "nothing is broken" % heading)
+    mark = "%s " % GLYPHS["thesis"]
+    endings = [(bid, node) for bid, node in under[1:]
+               if node.tag == "paragraph" and page.inline(node).strip().startswith(mark)]
+    if len(endings) != 1:
+        raise Refused("%d paragraphs under %s open with the answer's mark, and one is the "
+                      "line's ending" % (len(endings), heading))
+    end_id, end = endings[0]
+    if under[-1][0] != end_id:
+        raise Refused("a block that is no note follows the ending of the line under %s"
+                      % heading)
+    between = under[1:-1]
+    if any(node.tag != "list" for _, node in between):
+        raise Refused("a block that is no list stands between the description and the "
+                      "ending under %s, so the parts do not make one line" % heading)
+    joined = "%s · %s" % (what, page.inline(end).strip())
+    if read.IN_PAGE_LINK.search(joined) or read.CHIP.search(joined):
+        raise Refused("the line carries an in-page link or a chip, which a replace's "
+                      "markdown cannot carry; write the tab whole")
+    fields = parse(joined)
+    whole = line(fields)
+    block(source, first_id)  # the description's hash, checked
+    at = rev(source)
+    ops = [{"op": "replace", "target": {"kind": "blocks", "ids": [first_id]},
+            "ifHash": first.get("h", ""), "ifRev": at, "with": inline_markdown(whole)}]
+    ops += guarded_delete(source, [end_id])
+    return ops, whole
+

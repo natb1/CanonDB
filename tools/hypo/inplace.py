@@ -1268,3 +1268,61 @@ def hinge_amend(source, bid: str, day: str, by: str,
     if got.get("hinge", {}).get("thesis") != text.canonical(new_md):
         raise Refused("the provenance does not read back as written")
     return [_words_op(bid, node, rev(source), new)], old_md, new_md
+
+
+# -- a work's note ----------------------------------------------------------
+
+#: the glyph that opens a work's heading, as the renderer writes it
+WORK = GLYPHS["work"]
+
+
+def work_join(source, heading: str) -> Tuple[List[dict], str]:
+    """A work's note written as two paragraphs or more, joined into the one
+    paragraph ``work-fields`` asks for: the first paragraph takes the words
+    of all of them, parted by a single space, as a ``text`` write; every
+    paragraph after it is deleted. No word changes. Each write guarded by
+    its block's hash and the read's rev. Refused where a block under the
+    heading is no paragraph, where the note is one paragraph already, where
+    a paragraph after the first carries a chip or a mark, which a text write
+    cannot carry, and where a mark ends the first, which the joined words
+    would run into. Returned with the joined words."""
+    _heading(source, heading, WORK)
+    order = appline._top(source)
+    ids = [bid for bid, _ in order]
+    if heading not in ids:
+        raise Refused("block %s is not one of the view's top-level blocks" % heading)
+    under = []
+    for bid, node in order[ids.index(heading) + 1:]:
+        if node.get("heading"):
+            break
+        under.append((bid, node))
+    try:
+        labelled = bool(under) and under[0][1].tag == "paragraph" and read.work_fields(
+            page.inline(under[0][1]).strip()) is not None
+    except read.ParseError as exc:
+        raise Refused("the work's line under %s does not read back: %s" % (heading, exc))
+    if labelled:
+        under = under[1:]  # the work's labelled line, which is no part of the note
+    if any(node.tag != "paragraph" for _, node in under):
+        raise Refused("a block under the work %s is no paragraph, so its note is not "
+                      "paragraphs to join" % heading)
+    if len(under) < 2:
+        raise Refused("the note under the work %s is one paragraph already" % heading)
+    runs = [pieces(block(source, bid)) for bid, _ in under]
+    for (bid, _), rest in zip(under[1:], runs[1:]):
+        if any(p.chip is not None or p.marks for p in rest):
+            raise Refused("block %s carries a chip or a mark, which a text write cannot "
+                          "carry into the first paragraph; write the tab whole" % bid)
+    parts = [letters(r).strip() for r in runs]
+    if not all(parts):
+        raise Refused("a paragraph of the note is empty")
+    new = " ".join(parts)
+    if new.split() != " ".join(letters(r) for r in runs).split():
+        raise Refused("the joined words are not the note's words")  # pragma: no cover
+    reworded(runs[0], new, "join the paragraphs by a body write")
+    first_id, first = under[0]
+    at = rev(source)
+    ops = [_words_op(first_id, first, at, new)]
+    ops += appline.guarded_delete(source, [bid for bid, _ in under[1:]])
+    return ops, new
+

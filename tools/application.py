@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""application.py replace|insert|delete — write one application in place.
+"""application.py replace|insert|delete|mend — write one application in place.
 
     application.py replace READ --block ID [--what T] [--link T] [--note T] [--standing S] [--clause T]
     application.py insert READ --after ID --name N --what T --thesis T --link T --standing S [--note T]
     application.py delete READ --heading ID --line ID
+    application.py mend READ --heading ID
 
 READ is a saved ``search`` or ``view`` result of the tab (the tool's JSON, or
 its xml alone; `-` for stdin). Prints the ``ops`` of one prose ``update`` as
@@ -16,6 +17,15 @@ nobody gives it: it is read off the question line and the state of the
 answer ``--thesis`` names, so READ is the tab's view, which holds both. On a
 tab with no Applications section the insert opens it, and refuses an
 ``--after`` that is not the last block before Works, Cited by or Hinge.
+
+``mend`` makes one line again of an application whose line was broken
+across blocks — a first paragraph holding the description alone, lists
+under it, and a last paragraph holding the rest, from the answer's mark on,
+any notes after it staying where they are —
+which ``replace`` and ``delete`` refuse as no application line. READ is the
+tab's view; the first paragraph is replaced by the whole line the renderer
+builds from the parts found, the lists stay under it, and the ending is
+deleted, each guarded. Refused where the parts do not make exactly one line.
 """
 
 from __future__ import annotations
@@ -55,6 +65,9 @@ def main(argv=None) -> int:
     dele.add_argument("read")
     dele.add_argument("--heading", required=True)
     dele.add_argument("--line", required=True)
+    mend = sub.add_parser("mend")
+    mend.add_argument("read")
+    mend.add_argument("--heading", required=True)
     args = ap.parse_args(argv)
 
     try:
@@ -77,6 +90,9 @@ def main(argv=None) -> int:
             ops = [appline.insert_op(args.after, args.name, fields,
                                      appline.opens_section(source, args.after))]
             print("new: %s" % appline.line(fields), file=sys.stderr)
+        elif args.mode == "mend":
+            ops, whole = appline.mend_ops(cli.source(args.read), args.heading)
+            print("new: %s" % whole, file=sys.stderr)
         else:
             ops = appline.delete_ops(cli.source(args.read), args.heading, args.line)
     except appline.Refused as exc:

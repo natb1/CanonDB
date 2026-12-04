@@ -1108,5 +1108,69 @@ class EndWordsTest(unittest.TestCase):
             inplace.words_replace(view, bid, self.q.hinge.end + " And more.")
 
 
+def _h(words):
+    import hashlib
+    return hashlib.sha256(words.encode("utf-8")).hexdigest()[:8]
+
+
+def work_view(*paragraphs, line="author: A. Writer · date: 1901"):
+    """The least view of a work: its heading, its labelled line, and its
+    note as the paragraphs given."""
+    blocks = ["<paragraph id='w.0' h='%s' heading='3'><text id='.1'>❦ writer-1901</text>"
+              "</paragraph>" % _h("❦ writer-1901")]
+    if line:
+        blocks.append("<paragraph id='.2' h='%s'><text id='.3'>%s</text></paragraph>"
+                      % (_h(line), line))
+    for i, words in enumerate(paragraphs):
+        blocks.append("<paragraph id='.%d' h='%s'>%s</paragraph>"
+                      % (10 + i, _h(re.sub(r"<[^>]+>", "", words)),
+                         words if words.startswith("<") else "<text>%s</text>" % words))
+    blocks.append("<paragraph id='.30' h='%s' heading='2'><text>Cited by</text></paragraph>"
+                  % _h("Cited by"))
+    return "<doc rev='4'>%s</doc>" % "".join(blocks)
+
+
+class WorkJoinTest(unittest.TestCase):
+    """A work's note broken into paragraphs, joined into one and no word
+    changed."""
+
+    def test_two_paragraphs_become_one_with_a_single_space(self):
+        ops, words = inplace.work_join(work_view("Read for its method.",
+                                                 "Set aside for its dates."), "w.0")
+        self.assertEqual(words, "Read for its method. Set aside for its dates.")
+        self.assertEqual([o["op"] for o in ops], ["replace", "delete"])
+        self.assertEqual(ops[0]["target"]["ids"], ["w.10"])
+        self.assertEqual(ops[0]["with"]["as"], "text")
+        self.assertEqual(ops[0]["with"]["from"]["content"], words)
+        self.assertEqual((ops[0]["ifHash"], ops[0]["ifRev"]), (_h("Read for its method."), 4))
+        self.assertEqual(ops[1]["target"]["ids"], ["w.11"])
+        self.assertEqual(ops[1]["ifHash"], _h("Set aside for its dates."))
+
+    def test_a_work_with_no_line_joins_its_note_too(self):
+        ops, words = inplace.work_join(work_view("One.", "Two.", "Three.", line=""), "w.0")
+        self.assertEqual(words, "One. Two. Three.")
+        self.assertEqual([o["target"]["ids"][0] for o in ops], ["w.10", "w.11", "w.12"])
+
+    def test_one_paragraph_is_refused(self):
+        with self.assertRaises(appline.Refused):
+            inplace.work_join(work_view("Only one."), "w.0")
+
+    def test_a_mark_after_the_first_is_refused(self):
+        with self.assertRaises(appline.Refused):
+            inplace.work_join(work_view("One.", "<bold><text>Two.</text></bold>"), "w.0")
+
+    def test_a_heading_that_is_no_work_is_refused(self):
+        bad = work_view("One.", "Two.").replace("❦ writer-1901", "◆ writer-1901").replace(
+            _h("❦ writer-1901"), _h("◆ writer-1901"))
+        with self.assertRaises(appline.Refused):
+            inplace.work_join(bad, "w.0")
+
+    def test_the_tool_prints_the_ops(self):
+        done = run("inplace.py", "work", "join", "-", "--heading", "w.0",
+                   stdin=work_view("One.", "Two."))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(json.loads(done.stdout)["ops"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
