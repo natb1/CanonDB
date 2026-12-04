@@ -1056,6 +1056,40 @@
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3231",
       "rounds": 3
+    },
+    {
+      "question": "context",
+      "application": "the check throws only errors: a partial read says so, a word out of reach is read, an unanswered root owes, a definition used below is anchored, two mends drawn, and no graph is left in an error state",
+      "files": [
+        "skills/dictate/SKILL.md",
+        "skills/sit/parts/attenuation.md",
+        "skills/sit/parts/batch-point.md",
+        "skills/sit/parts/opening.md",
+        "tools/application.py",
+        "tools/brief.py",
+        "tools/check.py",
+        "tools/hypo/appline.py",
+        "tools/hypo/inplace.py",
+        "tools/hypo/model.py",
+        "tools/hypo/readings.py",
+        "tools/hypo/spec.py",
+        "tools/inplace.py",
+        "tools/predictions.py",
+        "tools/reach.py",
+        "tools/read.py",
+        "tools/test_appline.py",
+        "tools/test_cli.py",
+        "tools/test_inplace.py",
+        "tools/test_scope.py",
+        "tools/test_waits.py",
+        "skills/sit/SKILL.md",
+        "skills/sit/parts/ai-line.md",
+        "skills/bootstrap/SKILL.md",
+        "tools/test_sit_skill.py",
+        ".principal/bootstrap.json"
+      ],
+      "pull_request": "https://github.com/natb1/CanonDB/pull/PENDING",
+      "rounds": 1
     }
   ]
 }

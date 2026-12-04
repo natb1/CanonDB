@@ -3083,5 +3083,57 @@ class WhenToAskForABootstrapTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(ROOT, f)), f)
 
 
+class NoErrorStateTest(unittest.TestCase):
+    """No graph is left in an error state: the user's notebook, by every
+    skill that writes it, and the AI's own graph, by the placing of a clean
+    answer. Each stated once where it governs, its short form in the core."""
+
+    def has(self, text, *phrases):
+        for phrase in phrases:
+            self.assertIn(" ".join(phrase.split()), text)
+
+    def test_the_core_keeps_the_short_form(self):
+        with open(SKILL, encoding="utf-8") as fh:
+            core = " ".join(fh.read().split())
+        self.has(core, "**No graph is left in an error state** (`batch-point.md`, `ai-line.md`).",
+                 "compared with the check before the write (`tools/check.py --since`)",
+                 "`WAIT`, `OWED` and `NOTE` are no errors",
+                 "never by the speaker's word")
+
+    def test_the_batch_point_holds_the_user_s_notebook(self):
+        part = flat(os.path.join(PARTS, "batch-point.md"))
+        self.has(part, "**No graph is left in an error state: the user's notebook.**",
+                 "No round, batch point, close or hand-over ends with the check showing an "
+                 "ERROR that is not on the page as the next thing owed.",
+                 "never by the speaker's word, so the rule is not met by silencing",
+                 "--since $SCRATCH/speaker/check-before/<record job id>.json",
+                 "A sitting does not close, nor hand over to another session, while an ERROR "
+                 "of the notebook stands without saying so")
+
+    def test_the_ai_line_holds_the_ai_s_graph(self):
+        part = flat(os.path.join(PARTS, "ai-line.md"))
+        self.has(part, "**No graph is left in an error state: the AI's own.**",
+                 "with no question put to the principal for it",
+                 "once the root has its answer of record, everything under it is held to no "
+                 "errors")
+        self.has(flat(os.path.join(PARTS, "attenuation.md")),
+                 "no tool keeps it open while an ERROR it brought stands")
+
+    def test_dictate_and_bootstrap_hold_it_too(self):
+        dictate = flat(os.path.join(ROOT, "skills", "dictate", "SKILL.md"))
+        self.has(dictate, "`tools/check.py $SCRATCH/graph.json --since $SCRATCH/check-before.json`",
+                 "never by the run's word")
+        boot = flat(os.path.join(ROOT, "skills", "bootstrap", "SKILL.md"))
+        self.has(boot, "no graph is left in an error state", "(`tools/check.py --since`)",
+                 "never by the run's word")
+
+    def test_words_out_of_reach_are_read_by_the_speaker_in_the_open_way(self):
+        part = flat(os.path.join(PARTS, "batch-point.md"))
+        self.has(part, "**Words out of reach are read.**",
+                 "No kind of the sitting carries this reading",
+                 "So the speaker reads them in the open way",
+                 "`tools/reach.py take <that file> --graph <the graph> --by <who read them>`")
+
+
 if __name__ == "__main__":
     unittest.main()

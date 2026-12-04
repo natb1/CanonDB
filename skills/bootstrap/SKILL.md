@@ -181,7 +181,12 @@ can decide is tooled, as `/principal:dictate` step 3 says. Run the plugin's test
   `update` per tab. It refuses a read whose block does not hash to the `h` the document
   printed, so a read copied by hand is checked before anything is built from it. No body is
   written, so no other tab's links are retired and no relink is owed. Re-check by reading
-  each touched tab back with `sinceRev` at its bookmark.
+  each touched tab back with `sinceRev` at its bookmark, and run the check over the touched tabs
+  and their ancestors as `/principal:dictate` step 5 gives it, compared with the check before
+  the write (`tools/check.py --since`): no graph is left in an error state. A new ERROR is mended
+  or the write undone in the same round; an ERROR that stood before is named in the round's
+  report as the next thing owed until it is gone; a finding goes below ERROR only by the check's
+  own rules or a reading recorded with `tools/reach.py`, never by the run's word.
 
 **7 — Publish.** Commit on the round's branch, push it, and open the pull request against
 `main`, ready for review, or push to the one already open. The body lists the applications

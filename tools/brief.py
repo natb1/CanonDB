@@ -39,7 +39,9 @@ made ->`, outside every repository, so that no `git add` reaches it and no
 public checkout holds a sentence of the notebook. It copies the graph there
 (the hooks read it to brief a helper and to check a text as it leaves),
 records the graph's source path, and writes `standing.md` and
-`neighbourhood.md` with their manifests. The conventions are the tabs the
+`neighbourhood.md` with their manifests. It refuses a graph read for a
+scope, and says on standard error, opening `PARTIAL:`, which tabs the
+document lists a graph with no scope did not read. The conventions are the tabs the
 key `conventions` of `.principal/notebook.json` names, else a tab called
 `conventions`, and `--conventions` names others. Exit 1 on a refusal.
 """
@@ -188,7 +190,17 @@ def _run(args) -> int:
                                     args.ceiling)
         sys.stdout.write(words)
         return 0
-    # install
+    # install: never from a graph read for a scope, which holds a few tabs
+    # and their ancestors; a graph missing tabs the document lists is said
+    # loudly, since the opening's own read of one project is such a graph
+    if graph.partial:
+        raise brief.Refused(["the graph was read for %s alone; the brief is installed from "
+                             "the opening's read, with no scope" % ", ".join(graph.scope)])
+    if graph.unread:
+        print("PARTIAL: the brief is installed from a graph that did not read %d tab(s) the "
+              "document lists: %s" % (len(graph.unread),
+                                      ", ".join(u.name for u in graph.unread)),
+              file=sys.stderr)
     line = brief.resolve(graph, args.line, records)
     first = brief.standing(graph, digest, args.side, args.at, records, conventions,
                            args.standing_max, args.ceiling)

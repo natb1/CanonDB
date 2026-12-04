@@ -18,6 +18,7 @@
     inplace.py words replace READ --block ID --text T [--markdown]
     inplace.py note insert READ --after ID --text T
     inplace.py note delete READ --block ID
+    inplace.py work join READ --heading ID
 
 READ is a saved ``search`` or ``view`` result of the tab (the tool's JSON, or
 its xml alone; `-` for stdin). Prints the ``ops`` of one prose ``update`` as
@@ -55,6 +56,11 @@ from ``residue.py note``. ``note delete`` takes one note off, guarded as
 every delete here is, once what it held stands on the tab; it refuses a
 block that is not a note. It alone prints the read's rev on the call as
 well (``{"ifRev": …, "ops": …}``), the one ``ifRev`` the document holds.
+
+``work join`` joins a work's note, written as two paragraphs or more, into
+the one paragraph ``check.py``'s ``work-fields`` asks for, parted by a single
+space and changing no word: the first paragraph takes the words as a text
+write and the rest are deleted, each guarded; READ is the tab's view.
 
 ``incoming insert`` lands one item per call: the document takes no insert
 anchored on a block it has not placed yet, so a second item for the same
@@ -195,6 +201,10 @@ def _parser() -> argparse.ArgumentParser:
     p = note.add_parser("delete")
     p.add_argument("read")
     p.add_argument("--block", required=True, help="the note's blockquote")
+    work = parts.add_parser("work").add_subparsers(dest="mode", required=True)
+    p = work.add_parser("join")
+    p.add_argument("read")
+    p.add_argument("--heading", required=True, help="the work's heading")
     return ap
 
 
@@ -324,6 +334,10 @@ def _ops(args) -> list:
     if part == "note" and mode == "delete":
         ops, words = inplace.note_delete(cli.source(args.read), args.block)
         say("old: %s" % words)
+        return ops
+    if part == "work" and mode == "join":
+        ops, words = inplace.work_join(cli.source(args.read), args.heading)
+        say("new: %s" % words)
         return ops
     raise Refused("no %s %s" % (part, mode))  # pragma: no cover - argparse decides
 

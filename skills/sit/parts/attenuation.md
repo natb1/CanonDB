@@ -42,6 +42,23 @@ What no tool decides. Hold these by reading.
   did not read, are not seen by it; a write that could make one goes by `/principal:dictate`,
   which checks over the whole graph, and the `review` reads the rows against what they were to
   carry.
+- **What the check throws is held by tool, what a word means by reading.** `tools/check.py` decides
+  by script which findings are errors and which are said below them: a finding whose cause is a
+  tab the read did not take, which `tools/read.py` records by name, waits on it; a root in thread
+  or with no answer owes its end and what stands beneath it; a definition used by a question that
+  reaches it is anchored there; a word standing only in a pending note waits on the note; and
+  `--since` holds which errors a write made. What a tab not read would have shown is not seen: a
+  term to it may lead nowhere once it is read, and a graph read without it passes what waits on
+  it. Whether a `reach` use is the defined term or the plain word is the reader's reading, and
+  no tool reads it: `tools/reach.py` binds each verdict to the hash of the block's text, so a
+  changed block is read again, and refuses a reader's file that names no one use, but a verdict
+  recorded by hand with the right key passes. That a new error is mended or undone in the same
+  round, and that errors standing are listed each time until mended, is held by reading; so is
+  that the speaker reads the unread uses at each batch point and at the opening, since no kind
+  carries that reading. In the AI's graph, the board marks a `place` job done when the
+  `ai-recorder` reports, and no tool keeps it open while an ERROR it brought stands: that no
+  later `place` of the line is added meanwhile is held by reading, and a placing no tool can
+  mend cannot be taken off by any kind, since the `ai-recorder` sends inserts alone.
 - **The guards have a blind spot outside the project.** A speaking session started outside the
   project, with no `CLAUDE_PROJECT_DIR` in its environment, finds no notebook file, and the
   guard on the notebook then gives no opinion, the interviewer included; the write gate and the

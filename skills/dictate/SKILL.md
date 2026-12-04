@@ -199,6 +199,23 @@ graph: it records its scope, every rule runs over it, and one that needs a tab o
 a term leads to below — says nothing there. A missing ancestor is
 an ERROR (`scope-closed`), not a gap read over.
 
+The notebook is kept at no errors. Before the write, run the same check over the tabs it will
+touch as they stand and keep it, `tools/check.py <graph> --json > $SCRATCH/check-before.json`;
+after it, `tools/check.py $SCRATCH/graph.json --since $SCRATCH/check-before.json` prints only
+what is new and exits 1 on a new ERROR. A write whose check ends with an error that was not there
+before is not left standing: mend it or undo it in the same run, and put whichever to the
+principal where it is not the run's to decide; no run ends with the check showing an ERROR that
+is not named as the next thing owed. Errors that stood before are not passed over: the run's
+report lists each, by check and tab, as the next thing owed, until it is mended. A finding goes
+below ERROR only by the check's own rules or by a reading recorded with `tools/reach.py`, never
+by the run's word. What the check prints below ERROR is no fault and counts among no errors: `WAIT`, a rule that waits on a tab the read did not
+take (a graph read without every tab the document lists says so in its first line) or on a
+pending note's being applied; `OWED`, what a root with no answer of record yet does not state and
+what stands beneath it unraised; `NOTE`, a standing state. A `reach` use not yet read says so,
+and is read as the sitting's batch point gives it, its verdict recorded with `tools/reach.py`.
+Two mends a tool draws: `tools/application.py mend` for an application whose line was broken
+across blocks, and `tools/inplace.py work join` for a work's note written as two paragraphs.
+
 **6 — Commit** the tooling and skill changes on a branch of their own and open a pull request
 against `main`. There is one standing branch, `main`, and every other is a pull request's, so
 nothing waits on a branch that is not going to be merged. What the principal reports of the
@@ -629,7 +646,8 @@ a procedure rather than a script.
   borrowings, notes, term and mention headlines, tradition notes and counters, deadlocks,
   suspensions and cues, and what each application is named and said to be. Each is judged from the tab it
   is written on. What the check cannot judge is whether a word in reach is used in the sense
-  that was fixed for it.
+  that was fixed for it, nor whether a word out of reach is the defined term or the plain word:
+  that is read, and the reading recorded with `tools/reach.py`, bound to the block's text.
 - **A party's word is imported, never assumed.** A party's notebook never stands above a question
   of yours, so its term of art is brought in by an entry that names the party and takes its sense
   — and a word of the notebook's own that a question cannot reach is a missing edge or a

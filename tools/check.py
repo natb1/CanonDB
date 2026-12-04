@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""check.py <graph.json> [--json] [--scope Q ...] — run every check over a graph file.
+"""check.py <graph.json> [--json] [--scope Q ...] [--since FILE] — run every check over a graph file.
 
 Prints one line per finding and a summary; exits 1 if any finding is an ERROR.
-Findings and aggregates only: no file contents are printed.
+Findings and aggregates only: no file contents are printed, save in `--json`,
+where a `reach` finding carries the block its use stands in, so that a reader
+can find the use and read it.
 
 A graph of the whole notebook is checked whole. A graph of the tabs a
 dictation touches and their ancestors — `read.py --scope` writes one, and
@@ -11,6 +13,25 @@ could only be answered by a tab outside it says nothing there. `--scope`
 names the questions for a graph file that does not record them. Reach up the
 lineage is never excused: `scope-closed` is an ERROR where an ancestor's tab
 is missing, so a partial check refuses rather than read over a gap.
+
+A graph read without a tab the document lists is partial too, though no
+scope narrowed it, and the graph file says which (`read.py` records them):
+one line says so and names them, and a finding whose cause is one of them
+is a WAIT that names the tab it waits on, never an ERROR. A use standing
+only in a pending note waits likewise, on the run that applies the note.
+What a root with no answer of record yet does not state, and what stands
+beneath it unraised, is OWED. A NOTE is a standing state and no fault.
+None of the three counts among the errors.
+
+A `reach` finding is read: the readings recorded with `tools/reach.py`
+(`$STATE/reach-readings.json`, found as `tools/state.py where` finds
+`$STATE`, else the file `--readings` names; `--no-readings` reads none)
+take a use read as the plain word off the findings, counted in the summary,
+and keep one read as the defined sense an ERROR that says who read it.
+
+`--since FILE` compares with an earlier `--json` output, saved before a
+write: it prints only the findings new since, and what of the earlier is
+gone, and exits 1 only on a new ERROR.
 """
 
 from __future__ import annotations
@@ -22,9 +43,12 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, model, spec  # noqa: E402
+from hypo import cli, model, readings, spec  # noqa: E402
 
 cli.quiet_pipe()
+
+#: the file the readings of `reach` uses are kept in, under `$STATE`
+READINGS = readings.FILE
 
 
 def main(argv=None) -> int:
@@ -41,6 +65,12 @@ def main(argv=None) -> int:
     ap.add_argument("--scope", nargs="+", metavar="QUESTION",
                     help="the questions the graph was read for, with their "
                          "ancestors; overrides the scope the file records")
+    ap.add_argument("--readings", metavar="FILE",
+                    help="the readings of reach uses to apply, in place of $STATE's")
+    ap.add_argument("--no-readings", action="store_true",
+                    help="apply no reading of a reach use")
+    ap.add_argument("--since", metavar="FILE",
+                    help="an earlier --json output: print only what is new since it")
     args = ap.parse_args(argv)
 
     if args.list:
@@ -49,9 +79,23 @@ def main(argv=None) -> int:
         return 0
     if not args.graph:
         ap.error("give a graph file, or --list")
+    if args.readings and args.no_readings:
+        ap.error("name a readings file, or --no-readings, and not both")
     unknown = sorted(set(args.only or ()) - {c.id for c in spec.CHECKS})
     if unknown:  # running no check would print 0 errors and read as a pass
         ap.error("no check is named %s" % ", ".join(unknown))
+
+    earlier = None
+    if args.since:
+        try:
+            with open(args.since, encoding="utf-8") as fh:
+                earlier = json.load(fh)
+            if not isinstance(earlier.get("findings"), list):
+                raise ValueError("it holds no list of findings")
+        except (OSError, ValueError, AttributeError) as exc:
+            print("ERROR since: %s is no output of check.py --json (%s)" % (args.since, exc),
+                  file=sys.stderr)
+            return 1
 
     try:
         graph = model.load(args.graph)
@@ -60,33 +104,135 @@ def main(argv=None) -> int:
         _report(findings, args.as_json, args.graph, 0)
         return 1
 
+    found, whence = {}, ""
+    if not args.no_readings:
+        try:
+            found, whence = load_readings(args.readings)
+        except ValueError as exc:
+            print("ERROR readings: %s" % exc, file=sys.stderr)
+            return 1
+
     if args.scope:
         graph.scope = list(args.scope)
-    findings = spec.run(graph, only=args.only)
-    _report(findings, args.as_json, args.graph, len(graph.questions), graph.scope)
+    findings = spec.run(graph, only=args.only, readings=found)
+    if earlier is not None:
+        return _since(findings, earlier, args.as_json, args.graph, graph)
+    _report(findings, args.as_json, args.graph, len(graph.questions), graph.scope,
+            graph, whence)
     return 1 if spec.errors(findings) else 0
 
 
+def readings_path() -> str:
+    """`$STATE/reach-readings.json`, where a `$STATE` is found; else ''."""
+    from hypo import brief, state
+    root = brief.project_root(os.getcwd(), os.environ)
+    if not root:
+        return ""
+    try:
+        return os.path.join(state.where(root, os.environ), READINGS)
+    except (state.Refused, OSError, ValueError):
+        return ""
+
+
+def load_readings(path=None):
+    """The readings by key, and the file they came from ('' where none was
+    read). A file named and not readable is refused; `$STATE`'s, where none
+    stands, is no reading at all."""
+    named = bool(path)
+    path = path or readings_path()
+    if not path or (not named and not os.path.exists(path)):
+        return {}, ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        rows = data["readings"]
+        return {row["key"]: row for row in rows}, path
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError("%s cannot be read as readings (%s)" % (path, exc))
+
+
+def _same(f: dict) -> tuple:
+    return (f.get("check"), f.get("question"), f.get("message"))
+
+
+def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
+    shown = [f for f in findings if f.severity != spec.READ]
+    before = {_same(f) for f in earlier.get("findings", [])}
+    now = {_same(f.as_dict()) for f in shown}
+    new = [f for f in shown if _same(f.as_dict()) not in before]
+    stood = [f for f in shown if _same(f.as_dict()) in before]
+    stood_errors = [f for f in stood if f.severity == spec.ERROR]
+    gone = [f for f in earlier.get("findings", []) if _same(f) not in now]
+    new_errors = [f for f in new if f.severity == spec.ERROR]
+    if as_json:
+        print(json.dumps({
+            "graph": os.path.basename(path),
+            "unread": [u.name for u in graph.unread],
+            "new": [f.as_dict() for f in new],
+            "new_errors": len(new_errors),
+            "stood": len(stood),
+            "stood_errors": len(stood_errors),
+            "gone": gone,
+        }, indent=2, ensure_ascii=False))
+    else:
+        if graph.unread:
+            print(_partial(graph))
+        for finding in new:
+            print(finding.line())
+        for f in gone:
+            print("gone  %-21s %-14s %s" % (f.get("check"), f.get("question") or "-",
+                                            f.get("message")))
+        print("%s since the earlier check: %d new (%d errors), %d stood before (%d errors), "
+              "%d gone" % (os.path.basename(path), len(new), len(new_errors), len(stood),
+                           len(stood_errors), len(gone)))
+    return 1 if new_errors else 0
+
+
+def _partial(graph) -> str:
+    names = [u.name for u in graph.unread]
+    how = "scoped, and " if graph.scope else ""
+    return "partial: %s%d tab(s) the document lists were not read: %s" % (
+        how, len(names), ", ".join(names))
+
+
 def _report(findings, as_json: bool, path: str, questions: int,
-            scope=()) -> None:
+            scope=(), graph=None, whence: str = "") -> None:
     errors = [f for f in findings if f.severity == spec.ERROR]
     warns = [f for f in findings if f.severity == spec.WARN]
+    below = {sev: [f for f in findings if f.severity == sev] for sev in spec.BELOW}
+    ordinary = [f for f in findings if f.severity == spec.READ]
+    unread = [u.name for u in graph.unread] if graph is not None else []
     if as_json:
         print(json.dumps({
             "graph": os.path.basename(path),
             "questions": questions,
+            "read": [q.id for q in graph.questions] if graph is not None else [],
             "scope": list(scope),
+            "unread": unread,
             "errors": len(errors),
             "warnings": len(warns),
-            "findings": [f.as_dict() for f in findings],
+            "waiting": len(below[spec.WAIT]),
+            "owed": len(below[spec.OWED]),
+            "notes": len(below[spec.NOTE]),
+            "read_as_ordinary": len(ordinary),
+            "readings": whence,
+            "findings": [f.as_dict() for f in findings if f.severity != spec.READ],
         }, indent=2, ensure_ascii=False))
         return
+    if unread:
+        print(_partial(graph))
     for finding in findings:
-        print(finding.line())
+        if finding.severity != spec.READ:
+            print(finding.line())
     scoped = (" (scoped to %s and their ancestors)" % ", ".join(scope)
               if scope else "")
-    print("%s: %d questions%s, %d errors, %d warnings" % (
-        os.path.basename(path), questions, scoped, len(errors), len(warns)))
+    more = "".join(", %d %s" % (len(below[sev]), name)
+                   for sev, name in ((spec.WAIT, "waiting"), (spec.OWED, "owed"),
+                                     (spec.NOTE, "notes")) if below[sev])
+    if ordinary:
+        more += ", %d reach uses read as ordinary (%s)" % (len(ordinary), whence)
+    print("%s: %d questions%s, %d errors, %d warnings%s" % (
+        os.path.basename(path), questions, scoped, len(errors), len(warns), more))
 
 
 if __name__ == "__main__":

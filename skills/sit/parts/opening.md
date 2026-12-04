@@ -172,7 +172,12 @@ id>/*.json -o $SCRATCH/tabs --outlines $SCRATCH/outlines` over the lifted views,
 $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json $SCRATCH/tabs -o $SCRATCH/graph.json`,
 with no `--scope`, as `/principal:dictate` step
 1 gives them, then `tools/shares.py`, `tools/residue.py list $SCRATCH/graph.json --by-share` and
-`tools/divergence.py list $SCRATCH/graph.json`; then the open lines are exported and checked,
+`tools/divergence.py list $SCRATCH/graph.json`, and `tools/check.py $SCRATCH/graph.json --json >
+$SCRATCH/speaker/check.json`, whose errors are listed on the page in the brief and whose `reach`
+uses not yet read are read as the batch point gives it (**Words out of reach are read**,
+`batch-point.md`); the graph is partial where it did not read every tab the document lists, which
+the check says in its first line, and a finding that waits on such a tab is a `WAIT` and not an
+error; then the open lines are exported and checked,
 `moved` and `orphans` run over them, and `order` over this graph (**The open lines**, **The
 tool**). Then the brief is installed over this graph for the line in hand
 (**The brief and the neighbourhood**). `residue.py list --by-share` is run over this
