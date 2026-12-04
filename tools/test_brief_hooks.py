@@ -152,6 +152,74 @@ class SessionTest(Base):
                                                    "inhand"))
 
 
+class KeyedByProjectTest(Base):
+    """The brief's directory is the project's, named as `tools/state.py`
+    names it, so another worktree of the project finds it; a brief installed
+    before under the checkout's path is read where the project's holds none."""
+
+    START = {"hook_event_name": "SessionStart", "source": "startup"}
+
+    def worktree(self):
+        other = os.path.join(self.tmp, "worktree")
+        os.makedirs(os.path.join(other, ".principal"))
+        shutil.copy(os.path.join(self.project, ".principal", "notebook.json"),
+                    os.path.join(other, ".principal", "notebook.json"))
+        return other
+
+    def test_another_worktree_of_the_project_finds_the_brief(self):
+        from hypo import brief, state
+        where = self.install()
+        root = os.path.realpath(self.project)
+        self.assertEqual(where, brief.brief_dir(root, self.env))
+        self.assertEqual(os.path.basename(where), state.project_name(root))
+        other = self.worktree()
+        self.assertEqual(brief.brief_dir(os.path.realpath(other), self.env), where)
+        first = self.hook("brief-session.py", self.START, "1", cwd=other)
+        self.assertIn("The brief matches the graph it was made from", first)
+        self.assertIn("from %s" % where, first)
+        helper = json.loads(self.hook("brief-subagent.py", {
+            "hook_event_name": "SubagentStart", "agent_id": "a1",
+            "agent_type": "principal:comparer"}, "1", cwd=other))
+        self.assertIn("additionalContext", helper.get("hookSpecificOutput", {}))
+        # a notebook of another project is another brief
+        with open(os.path.join(other, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "x", "project": "two"}, fh)
+        self.assertIn("No brief is installed for this project",
+                      self.hook("brief-session.py", self.START, "1", cwd=other))
+
+    def test_a_brief_installed_under_the_checkout_s_path_is_still_read(self):
+        from hypo import brief
+        root = os.path.realpath(self.project)
+        where = self.install()
+        old = brief.checkout_dir(root, self.env)
+        self.assertNotEqual(old, where)
+        shutil.move(where, old)
+        self.assertEqual(brief.read_dir(root, self.env), old)
+        first = self.hook("brief-session.py", self.START, "1")
+        self.assertIn("The brief matches the graph it was made from", first)
+        self.assertIn("from %s" % old, first)
+        got = self.decision("convention-gate.py", {
+            "tool_name": "Bash", "tool_input": {"command": "git commit -m 'Let the human "
+                                                           "choose the beds'"}})
+        self.assertIn("[check:user-named]",
+                      got["hookSpecificOutput"]["permissionDecisionReason"])
+        # an install writes the project's, which is read from then on
+        self.assertEqual(self.install(), where)
+        self.assertEqual(brief.read_dir(root, self.env), where)
+        self.assertIn("from %s" % where, self.hook("brief-session.py", self.START, "1"))
+        # where neither holds a brief, the project's is named
+        shutil.rmtree(where)
+        shutil.rmtree(old)
+        self.assertEqual(brief.read_dir(root, self.env), where)
+
+    def test_a_project_naming_no_artifact_keeps_its_old_place(self):
+        from hypo import brief
+        with open(os.path.join(self.project, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"conventions": "wording"}, fh)
+        root = os.path.realpath(self.project)
+        self.assertEqual(brief.brief_dir(root, self.env), brief.checkout_dir(root, self.env))
+
+
 class PreCompactTest(Base):
     def test_the_list_and_its_path_go_into_the_compaction(self):
         call = {"hook_event_name": "PreCompact", "trigger": "auto", "custom_instructions": None,

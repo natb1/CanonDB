@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""inhand.py add|done|list|export|seed|job|timed|hold|holds|comments|import DIR …: the work in hand, kept on disk.
+"""inhand.py add|handover|done|list|export|seed|job|timed|hold|holds|comments|import DIR …: the work in hand, kept on disk.
 
     inhand.py add DIR WORDS [--at T] [--schedule]  add an entry; prints its id
+    inhand.py handover DIR WORDS [--at T]          write the project's one hand-over,
+                                                   replacing any standing; prints its
+                                                   id and the ids it replaced
     inhand.py done DIR ID                          take an entry off
     inhand.py list DIR                             print the combined view
     inhand.py export DIR [--at T] [--if-version N] [--out OUT]
@@ -29,7 +32,12 @@ session's, each entry carrying the id of the session that added it, so that
 a new session sees the entries of the one before and may take any of them
 off. An entry is in hand (`w<n>`: an act begun that is no job on the board;
 a job awaited is the board's, which `list` shows) or, with `--schedule`, on the sitting's schedule
-(`s<n>`: a bell tick, a time to come back). Every writing mode loads,
+(`s<n>`: a bell tick, a time to come back). `handover` writes the one
+entry in hand that is the hand-over, marked `"handover": true`, in the same
+locked write that takes off every hand-over standing; `list`, the export
+and the hooks show it first and as such, `seed` and `reconcile` keep its
+mark from the record, and an entry without the mark is an ordinary entry.
+Every writing mode loads,
 changes and writes the list under an exclusive lock, whole, raising its
 count of changes, `rev`, and stamping its time of change, `changed`; and
 refuses where DIR is the project's recorded state directory and is gone,
@@ -133,7 +141,8 @@ def _lost(directory: str) -> Optional[str]:
     return None
 
 
-WRITING = ("add", "done", "job", "timed", "hold", "comments", "import", "seed", "reconcile")
+WRITING = ("add", "handover", "done", "job", "timed", "hold", "comments", "import", "seed",
+           "reconcile")
 
 
 def main(argv=None) -> int:
@@ -146,6 +155,10 @@ def main(argv=None) -> int:
     p.add_argument("words")
     p.add_argument("--at")
     p.add_argument("--schedule", action="store_true")
+    p = sub.add_parser("handover")
+    p.add_argument("dir")
+    p.add_argument("words")
+    p.add_argument("--at")
     p = sub.add_parser("done")
     p.add_argument("dir")
     p.add_argument("id")
@@ -231,6 +244,9 @@ def main(argv=None) -> int:
             stamp = getattr(args, "at", None) or inhand.now()
             if args.mode == "add":
                 print(inhand.add(data, args.words, args.at, args.schedule, args.session))
+            elif args.mode == "handover":
+                eid, gone = inhand.handover(data, args.words, args.at, args.session)
+                print("%s%s" % (eid, ", replacing " + " ".join(gone) if gone else ""))
             elif args.mode == "done":
                 print("done: %s" % inhand.done(data, args.id)["id"])
             elif args.mode == "job":

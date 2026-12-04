@@ -8,7 +8,8 @@ work in hand of the project, kept in its state directory (`tools/inhand.py`)
 or, where none is recorded, this session's own list, the path of that file, and the combined view
 `brief-session.py inhand` prints (`hypo/combined.py`): the list as it stands, the board's jobs not
 done with a standing lease and restore mark, and the helpers the hooks recorded as started and not
-yet ended, each with its age, said as a record of what is pending and holding no instruction. It
+yet ended, each with its age, and, where a sitting is open, which steps of its opening are done
+(`tools/progress.py status`), said as a record of what is pending and holding no instruction. It
 reads and writes nothing else. After the compaction `brief-session.py inhand` prints the
 list back from the file, so nothing in hand rests on the summary alone.
 

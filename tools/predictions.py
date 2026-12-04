@@ -16,7 +16,11 @@ wait as note words, one ``*.txt`` file each, in a directory passed as
                                     more predictions carry, as JSON
     stamp GRAPH --at T [--added DIR]
                                     the tally as text, ending with the line
-                                    ``predictions-read: <sha256> <T>``
+                                    ``predictions-read: <sha256> <T>``; where
+                                    GRAPH is the open sitting's
+                                    ``$SCRATCH/graph.json``, the opening's step
+                                    ``predictions`` is marked done
+                                    (``tools/progress.py``)
     check-seal FILE --graph GRAPH --stamp FILE [--added DIR]
                                     refuse a sealed file of the speaker's own that
                                     does not end with the stamp of the record as
@@ -41,7 +45,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, predictions  # noqa: E402
+from hypo import cli, predictions, progress  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -100,6 +104,10 @@ def main(argv=None) -> int:
             print(json.dumps(predictions.tally(preds, recorded), indent=1, ensure_ascii=False))
         elif args.mode == "stamp":
             sys.stdout.write(predictions.stamp(preds, recorded, args.at))
+            said = progress.mark_if_opening("predictions", args.graph, os.getcwd(),
+                                            os.environ)
+            if said:
+                print(said, file=sys.stderr)
         else:
             print("ok: %s" % predictions.check_seal(_read(args.sealed, "sealed"),
                                                     _read(args.stamp, "stamp"),

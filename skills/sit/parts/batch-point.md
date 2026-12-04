@@ -60,7 +60,8 @@ nothing not so resolved or carried. Then the line doc is emptied of what is now 
 
 **Continuity at a batch point.** At each batch point, after the line doc is emptied, and before a
 sitting is closed or handed over, nothing is left for the next session to clean up by hand. The
-work in hand is exported and sent if this round changed it (**The brief and the neighbourhood**);
+hand-over is rewritten whole, `tools/inhand.py handover`, and the work in hand exported and sent
+if this round changed it (**The brief and the neighbourhood**);
 then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, run where no served root
 is set, while `$STATE` or the open `$SCRATCH` stands outside the served root, and where its config
 names other sources. Where no served root is set, it mirrors `$STATE`,

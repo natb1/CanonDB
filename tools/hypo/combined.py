@@ -12,7 +12,8 @@ changes and stamps no time. `tools/inhand.py list`, the pre-compaction hook
 and the session-start print (`hooks/brief-session.py inhand`) print what
 ``view`` gives, in this order:
 
-1. the list's own entries, in hand, then the schedule and the timed jobs;
+1. the list's own entries: the hand-over first, where one stands, then
+   the rest in hand, then the schedule and the timed jobs;
 2. the board's jobs not done: queued, claimed, waiting, and failed with
    attempts left (a job failed `superseded` is closed and is not shown),
    each by its id, kind, state, age and claimant, addresses and counts
@@ -146,17 +147,23 @@ def head_line(where: str, session, project: bool) -> Line:
 
 
 def entry_lines(data, clock: Optional[str]) -> List[Line]:
-    """The list's own lines: its change, the entries in hand and on the
-    schedule, each entry's words whole, and the timed jobs with who holds
-    them."""
+    """The list's own lines: its change, the hand-over, the entries in hand
+    and on the schedule, each entry's words whole, and the timed jobs with
+    who holds them."""
     data = data or inhand.empty()
     out: List[Line] = []
     if data.get("rev"):
         out.append(Line("Change %s, at %s." % (clean(data.get("rev")),
                                                 when(data.get("changed")))))
+    for e in data["in_hand"]:
+        if inhand.is_handover(e):
+            out.append(Line("Hand-over %s, from session %s, %s: %s" % (
+                clean(e.get("id")), clean(e.get("session") or "-"),
+                "written %s" % _ago(e.get("at"), clock) if e.get("at")
+                else "carrying no time", clean(e.get("text"), None)), cap=None))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
         out.append(Line("%s:" % title))
-        rows = [e for e in data[kind] if isinstance(e, dict)]
+        rows = [e for e in data[kind] if isinstance(e, dict) and not inhand.is_handover(e)]
         if not rows:
             out.append(Line("- (none)"))
         for e in rows:

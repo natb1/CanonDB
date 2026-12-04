@@ -1182,6 +1182,86 @@ class PartsTest(unittest.TestCase):
                 self.assertTrue(fh.readline().startswith("Read this part "), name)
 
 
+class ResumeTest(unittest.TestCase):
+    """What a session resuming a sitting reads from durable state alone: the
+    opening's progress, a reload the card asks for, the one hand-over, and
+    the brief keyed by the project."""
+
+    def setUp(self):
+        self.skill = flat(SKILL)
+
+    def test_the_opening_s_progress_is_data(self):
+        for words in ("Which steps of the opening are done is kept as data, never only in the "
+                      "session's words",
+                      "written and read only by `tools/progress.py`",
+                      "counts as done only for the session that marked it",
+                      "`tools/brief.py install` marks `brief` itself, and "
+                      "`tools/predictions.py stamp` marks `predictions`, the stamp made",
+                      "reading what the stamp printed is the speaker's act",
+                      "the line doc the last `probe` names read",
+                      "The first steps, read before a new sitting is opened, are marked once the "
+                      "sitting is recorded open, in the order they were done.",
+                      "the speaker runs `tools/progress.py adopt`",
+                      "a step with no evidence is not done",
+                      "`shares`, `residue`, `divergence` and `lines` are run again over the "
+                      "graph; `report` is never made again on a resume where an action was put, "
+                      "or the session record written, after this sitting opened",
+                      "it refuses a scratch carried from another sitting",
+                      "The opening's jobs are added in the batch `open`.",
+                      "`tools/progress.py aside` renames it beside itself under the time, never "
+                      "deleting it",
+                      "resumes at the first step it names not done, a blocked one among them, "
+                      "doing again nothing it shows done",
+                      "and it reads the opening's progress, `tools/progress.py status`, and "
+                      "resumes the opening at the first step it names not done",
+                      "a session resuming reads `tools/progress.py status` and resumes at the "
+                      "first step it names not done",
+                      "the work in hand in `$STATE` and `tools/progress.py status`"):
+            self.assertIn(words, self.skill)
+
+    def test_a_reload_checks_itself(self):
+        for words in ("naming the merge's whole commit id in its `next.reload` (`page.md`), so "
+                      "that a "
+                      "session resuming checks the reload itself and clears the action on a yes",
+                      "names the reload owed, its commit in `next.reload`, which every resume "
+                      "checks with `tools/reload.py check` and clears on a yes",
+                      "On `yes` the reload was made: the speaker writes the action's "
+                      "`resolved_at` and then writes it clear (`page.md`), and says so in the "
+                      "action context",
+                      "On `no` the action stands.",
+                      "Where it refuses, the action stands",
+                      "a `next.reload` that is not a commit's whole id or stands on any kind but "
+                      "`work`",
+                      "taking the commit and the action's `put_at` from the card",
+                      "the commit asked of is the `HEAD` the session-start hook recorded when "
+                      "this session started or resumed, and only where that was after the "
+                      "action was put"):
+            self.assertIn(words, self.skill)
+
+    def test_one_hand_over(self):
+        for words in ("One entry is the hand-over, `tools/inhand.py handover`, shown first: "
+                      "exactly one, rewritten whole at each batch point and whenever what it "
+                      "says has changed before a turn ends, never added beside an older one",
+                      "It holds what is not finished, the order of what comes next and what "
+                      "not to do, and nothing the opening's progress",
+                      "An entry written before the mark, with none, is an ordinary entry",
+                      "The hand-over is rewritten whole, `tools/inhand.py handover`, and the "
+                      "work in hand exported and sent if this round changed it"):
+            self.assertIn(words, self.skill)
+
+    def test_the_brief_is_the_project_s(self):
+        for words in ("`principal/brief/<the project's name>` there, the name `tools/state.py` "
+                      "gives the project by the notebook it names",
+                      "so that a session in any checkout or worktree of the project finds the "
+                      "brief another installed",
+                      "the hooks read the one installed before under `principal/brief/<the "
+                      "checkout's path>`, so that nothing installed there is lost"):
+            self.assertIn(words, self.skill)
+        self.assertNotIn("one directory to a checkout", self.skill)
+        self.assertIn("a session that spans the reload that moved the brief does not see, "
+                      "once, the helpers it launched before", self.skill)
+
+
 class LineTest(unittest.TestCase):
     """The line in the AI's graph, and what the sitting's other rules say of
     it: the key sentences."""
@@ -2576,6 +2656,84 @@ class BriefLinesTest(unittest.TestCase):
         self.run_line("persist.py", "restore", "state")
         self.assertTrue(os.path.isfile(os.path.join(state, "inhand.json")))
         self.run_line("state.py", "close")
+
+    def open_sitting(self, state):
+        """The sitting recorded open with this scratch, as `state.py open`
+        records it."""
+        from hypo import state as state_mod
+        self.run_line("state.py", "set", values={"<an absolute directory>": state})
+        state_mod.mark(self.scratch, state_mod.SITTING_KIND)
+        config = os.path.join(self.base, "home", ".claude", "principal", "state.json")
+        with open(config) as fh:
+            data = json.load(fh)
+        data["sittings"]["notebook:doc:abc#"] = {"id": "s203001020304", "scratch": self.scratch}
+        with open(config, "w") as fh:
+            json.dump(data, fh)
+
+    def test_the_opening_s_progress_marked_and_read(self):
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        self.open_sitting(os.path.join(self.base, "durable", "state"))
+        progress_lines = lines(SKILL, "progress.py")
+        self.assertIn("tools/progress.py status", progress_lines)
+        self.assertIn("tools/progress.py steps", progress_lines)
+        self.run_line("progress.py", "done", values={"<step>": "agents", " --detail <word>": ""},
+                      having="done <step>")
+        self.run_line("progress.py", "blocked", values={
+            "<step>": "tabs", "<why, in a few words>": "one tab not fetched"})
+        said = self.run_line("progress.py", "status")
+        self.assertIn("Done: agents.", said)
+        self.assertIn("- tabs (once): blocked ", said)
+        self.assertTrue(said.endswith("Next: card.\n"), said)
+        # each step the skill names is one the tool knows, in its order
+        from hypo import progress
+        opening = flat(os.path.join(PARTS, "opening.md"))
+        named = opening[opening.index("**The opening's progress.**"):
+                        opening.index("**A reload the card asks for.**")]
+        listed = re.findall(r"`([a-z-]+)`", named[named.index("`agents`"):
+                                                   named.index("a name outside")])
+        self.assertEqual(tuple(listed), progress.NAMES)
+        # the brief installed over the sitting's graph marks its own step
+        self.run_line("brief.py", "install",
+                      values={"<the line's questions>": "rotation", "<time>": T})
+        self.assertIn("Done: agents, brief.", self.run_line("progress.py", "status"))
+
+    def test_the_hand_over_written_by_the_skill_s_line(self):
+        state = os.path.join(self.base, "durable", "state")
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        self.run_line("state.py", "set", values={"<an absolute directory>": state})
+        words = {"<what is not finished; what comes next, in order; what not to do>":
+                 "the review is owed; then the close; no new line", "<time>": T,
+                 "$STATE": state}
+        self.assertEqual(self.run_line("inhand.py", values=words,
+                                       having="handover $STATE").strip(), "w1")
+        self.assertEqual(self.run_line("inhand.py", values=words,
+                                       having="handover $STATE").strip(), "w2, replacing w1")
+        said = self.run_line("inhand.py", "list", values={"$STATE": state})
+        self.assertIn("Hand-over w2, from session s1", said)
+
+    @unittest.skipUnless(shutil.which("git") and os.path.exists(os.path.join(ROOT, ".git")),
+                         "the plugin runs from no checkout here")
+    def test_the_reload_the_card_asks_for_checked_by_the_skill_s_line(self):
+        head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True,
+                              text=True, timeout=60).stdout.strip()
+        os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
+        with open(os.path.join(self.scratch, "speaker", "ordo", "current.json"), "w") as fh:
+            json.dump({"next": {"kind": "work", "prompt": "Reload the plugin.",
+                                "reload": head, "put_at": T}, "updated": T}, fh)
+        # the plugin here runs from a checkout: the session is recorded as
+        # starting from it after the action was put, as the start hook records it
+        from hypo import brief, reload
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        where = os.path.join(brief.brief_dir(os.path.realpath(self.project), self.env),
+                             "sessions", "s1")
+        os.makedirs(where)
+        with open(os.path.join(where, reload.STARTED), "w") as fh:
+            json.dump({"at": LATER, "source": "startup", "root": os.path.realpath(ROOT),
+                       "head": head}, fh)
+        text = [s for s in lines(SKILL, "reload.py") if "--current" in s][0]
+        self.assertIn("--current $SCRATCH/speaker/ordo/current.json", text)
+        said = self.run_line("reload.py", "check", having="--current")
+        self.assertTrue(said.startswith("yes\n"), said)
 
     def test_the_continuity_check_and_the_backup(self):
         state = os.path.join(self.base, "durable", "state")

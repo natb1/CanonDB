@@ -105,7 +105,10 @@ project's work in hand in its durable state directory (`tools/state.py`), each e
 session that added it, `hooks/inhand-log.py` records each helper's launch,
 start and end by the session's id, and `hooks/inhand-precompact.py` puts both, with the board's
 jobs not done, into a compaction's input, one view of three stores that writes none of them,
-which the session's start and `tools/inhand.py list` print back; `tools/smoke.py` checks on demand,
+which the session's start and `tools/inhand.py list` print back, the one hand-over entry
+(`tools/inhand.py handover`) first; `tools/progress.py` keeps which steps of a sitting's opening
+are done in its scratch, which those hooks print too, and `tools/reload.py check` says whether
+the plugin copy running is at or after a merged commit; `tools/smoke.py` checks on demand,
 in a live sitting, that the hooks' record of an Agent call's return names the helper it ran. `tools/continuity.py check` checks, by exact
 things only, that a sitting's session could end now and the next resume from durable state alone,
 and `tools/persist.py backup` mirrors the state directory, the open sitting's scratch and the

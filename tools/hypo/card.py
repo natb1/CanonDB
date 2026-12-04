@@ -213,8 +213,27 @@ def _next(value) -> List[str]:
                    "resolved_at and asks removed, and resolved_at alone is an update of its own")
     if _present(value, "deferred"):
         out.extend(_deferred(value["deferred"]))
+    if _present(value, "reload"):
+        out.extend(_reload(value))
     if _present(value, "reading"):
         out.extend(_reading(value))
+    return out
+
+
+#: a commit's id as `next.reload` carries it: the whole id, forty hex digits
+COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _reload(value: dict) -> List[str]:
+    """``next.reload``, the commit of a merged build whose reload of the
+    plugin the action asks for, which `tools/reload.py check --current`
+    reads: a commit's id, on a `work` action alone."""
+    out = []
+    if not (isinstance(value["reload"], str) and COMMIT.match(value["reload"])):
+        out.append("next.reload is not a commit's whole id of forty lowercase hex digits")
+    if value.get("kind") != "work":
+        out.append("next.reload is given on a %r; the reload of the plugin is put as a work "
+                   "action" % value.get("kind"))
     return out
 
 

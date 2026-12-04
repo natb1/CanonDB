@@ -29,10 +29,10 @@ speaker reads again, in this order:
    index names for the act in hand (**The parts**), by its path under
    `${CLAUDE_PLUGIN_ROOT}/skills/sit/parts/`, with the Read tool in parts, by `offset` and
    `limit`, to its last line where one call cannot hold it.
-2. `$SCRATCH`, found where it was made, as `tools/state.py scratch` prints it with the sitting's
-   id (**The arrangement**); then `ordo/current`, the open documents of `lines`,
-   exported to `$SCRATCH/speaker/lines`, `ordo/session`, and the work in hand in `$STATE`
-   (**The open lines**, **Continuity**). The store stands over anything remembered.
+2. `$SCRATCH`, found where it was made, as `tools/state.py scratch` prints it with the sitting's id
+   (**The arrangement**); then `ordo/current`, the open documents of `lines`, exported to
+   `$SCRATCH/speaker/lines`, `ordo/session`, the work in hand in `$STATE` and `tools/progress.py
+   status` (**The open lines**, **Continuity**). The store stands over anything remembered.
 3. The record of predictions: `tools/predictions.py stamp $SCRATCH/graph.json --added
    $SCRATCH/predictions --at <time> > $SCRATCH/speaker/stamp.txt`, and what it printed read
    whole (**The record of predictions**). A sealed file in `$SCRATCH/sealed/` whose answer is
@@ -178,7 +178,7 @@ the work in hand, the timed jobs and the backup's time, under a served root wher
 8. Every time the speaker stamps is read from the clock, never typed.
 9. The speaker writes no code, page or tooling itself, and merges a pull request only on the
    conditions the full rule gives, in the open way. When a build's pull request is merged, in the
-   same round it does the hygiene the full rule gives, and names the reload owed. It never tells the principal that the
+   same round it does the hygiene the full rule gives, and names the reload owed, its commit in `next.reload`, which every resume checks with `tools/reload.py check` and clears on a yes. It never tells the principal that the
    process will change from now on without starting the mechanism in the same round, a change
    to the skill's text or tools through a pull request, and it says the process has not
    changed until that is merged and loaded; a note in its own memory is not the mechanism.
@@ -208,11 +208,11 @@ before a seal, a row or a note the tabs are still read where they stand. Every a
 yet done that is no job on the board, save a helper the hooks record as it launches, is an entry the speaker adds to the work
 in hand with `tools/inhand.py`, and takes off when it reports or is done; no entry is added of a job awaited, since `tools/inhand.py list $STATE` and the hooks print one view of the entries, the board's jobs not done, a standing lease and restore mark, and the launches, writing none of them. The work in hand is the
 project's, kept in `$STATE` with each entry's session, so that a new session sees the entries of
-the one before; at the end of every round that changed it, its export, the list's alone, is sent to `ordo/session`.
+the one before; at the end of every round that changed it, its export, the list's alone, is sent to `ordo/session`. One entry is the hand-over, `tools/inhand.py handover`, shown first: exactly one, rewritten whole at each batch point and whenever what it says has changed before a turn ends, never added beside an older one; it holds what is not finished, the order of what comes next and what not to do, and nothing the opening's progress or the board already says.
 
 **Continuity** (`opening.md`, `bells.md`, `batch-point.md`). Nothing a sitting needs rests on one
 session's context: a new session resumes from the card, the open lines, the session record and the
-work in hand, in that order, and says how old the sitting is. Where a location of the principal's that is itself backed up is set as the served root (`tools/state.py serve`), `$STATE` and `$SCRATCH` are served from it and nothing copies them, and where its required mount is absent the speaker stops writing state, says so on the page and puts it to the principal; where none is set, or while either stands outside it, `tools/persist.py backup` copies them at each batch point, as it copies other sources, a lost one restored and never made again.
+work in hand, in that order, and says how old the sitting is. Which steps of the opening are done is data, `tools/progress.py`, marked as each is finished, done or blocked with a reason; a session resuming reads `tools/progress.py status` and resumes at the first step it names not done. Where the card's action is a reload of the plugin, its commit in `next.reload`, every resume runs `tools/reload.py check` itself, clears the action on a yes and says so in the action context, and leaves it standing on a no. Where a location of the principal's that is itself backed up is set as the served root (`tools/state.py serve`), `$STATE` and `$SCRATCH` are served from it and nothing copies them, and where its required mount is absent the speaker stops writing state, says so on the page and puts it to the principal; where none is set, or while either stands outside it, `tools/persist.py backup` copies them at each batch point, as it copies other sources, a lost one restored and never made again.
 Where the principal says the served location was restored from its backup, or `$STATE` or `$SCRATCH` was brought back by any other road than `tools/persist.py restore`, `tools/persist.py restored state` (and `restored scratch`) is run at that word, before any other write of state. Every line `tools/continuity.py check` prints goes on the page.
 The smoke check (`opening.md`): `tools/smoke.py status` is read at the opening and at every resume; where no pass stands for its key, `tools/smoke.py check --since <the clock read before the next coordinator>` is run once that coordinator has come back having started a helper, and again after the first that starts two of one kind where none such was read; a failure goes on the page, blocks nothing, and bars drafting a `lead` job until the principal has looked at it and `tools/smoke.py seen --by <this sitting>` records that, at the principal's word.
 

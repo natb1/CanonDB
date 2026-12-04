@@ -6,12 +6,17 @@ Not a hook: `hooks.json` names none of it. Each of `brief-session.py`,
 `convention-gate.py` loads it by its path beside the hook.
 
 Where the brief lives. `tools/brief.py install` writes it, and these hooks
-read it, at `<config home>/principal/brief/<the project's path, every
-character but a letter or digit made ->`, the config home being
-`$CLAUDE_CONFIG_DIR` where it is set and `~/.claude` otherwise
-(`hypo.brief.brief_dir`): outside every repository, so that no `git add`
-stages it and no public checkout holds a sentence of the notebook, and keyed
-by the checkout, so that two checkouts do not share one. The project is the
+read it, at `<config home>/principal/brief/<the project's name>`, the
+config home being `$CLAUDE_CONFIG_DIR` where it is set and `~/.claude`
+otherwise, and the name the one `tools/state.py` gives the project, by the
+notebook it names (`hypo.brief.brief_dir`): outside every repository, so
+that no `git add` stages it and no public checkout holds a sentence of the
+notebook, and keyed by the project, so that every worktree of it finds the
+same brief. Where that directory holds no brief, the brief is read from
+where it stood before, keyed by the checkout's path (`reading`,
+`hypo.brief.read_dir`), so that nothing installed there is lost; the
+sessions' records of the work in hand and the helpers launched are kept
+in the project's directory alone (`where`). The project is the
 nearest of `CLAUDE_PROJECT_DIR`, the cwd and its ancestors that holds
 `.principal/notebook.json`; where none does, there is no project, and every
 one of these hooks prints and decides nothing.
@@ -104,12 +109,26 @@ def side_for(agent, cwd, env, table=None, own: str = AGENTS, main: bool = True):
 
 
 def where(cwd, env):
-    """The project and the brief's directory, or (None, None)."""
+    """The project and the brief's directory, where every write goes, or
+    (None, None)."""
     root = brief.project_root(cwd, env)
     if not root:
         return None, None
     try:
         return root, brief.brief_dir(root, env)
+    except brief.Refused:
+        return root, None
+
+
+def reading(cwd, env):
+    """The project and the directory the brief is read from: the brief's
+    directory, or the checkout's old one where only that holds a brief; or
+    (None, None)."""
+    root = brief.project_root(cwd, env)
+    if not root:
+        return None, None
+    try:
+        return root, brief.read_dir(root, env)
     except brief.Refused:
         return root, None
 

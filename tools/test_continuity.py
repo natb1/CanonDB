@@ -291,6 +291,164 @@ class InhandStateTest(Base):
         self.assertEqual(kept["rev"], 40)
         self.assertEqual([n for n in os.listdir(self.state) if n.endswith(".tmp")], [])
 
+    def test_one_hand_over_replaced_whole_and_shown_first(self):
+        self.tool("inhand.py", "add", self.state, "an act in hand", "--at", T,
+                  "--session", "sess-a")
+        self.assertEqual(self.tool("inhand.py", "handover", self.state,
+                                   "the review is owed; then the close", "--at", T,
+                                   "--session", "sess-a").stdout, "w2\n")
+        self.assertEqual(self.tool("inhand.py", "handover", self.state,
+                                   "the close is next; nothing else", "--at", LATER,
+                                   "--session", "sess-b").stdout, "w3, replacing w2\n")
+        kept = self.kept()
+        self.assertEqual(kept["in_hand"], [
+            {"id": "w3", "text": "the close is next; nothing else", "at": LATER,
+             "session": "sess-b", "handover": True},
+            {"id": "w1", "text": "an act in hand", "at": T, "session": "sess-a"}])
+        self.assertEqual(kept["rev"], 3)
+        self.tool("inhand.py", "handover", self.state, "  ", "--session", "sess-b", code=1)
+        for said in (self.tool("inhand.py", "list", self.state, "--session", "sess-b").stdout,
+                     self.hook("brief-session.py", {"hook_event_name": "SessionStart",
+                                                    "source": "startup",
+                                                    "session_id": "sess-c"}, "inhand"),
+                     self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
+                                                        "trigger": "auto",
+                                                        "session_id": "sess-b"})):
+            self.assertIn("Hand-over w3, from session sess-b, written %s, " % LATER, said)
+            self.assertIn("the close is next; nothing else", said)
+            self.assertNotIn("the review is owed", said)
+            self.assertLess(said.index("Hand-over w3"), said.index("In hand:"))
+            self.assertNotIn("- w3 ", said)
+            self.assertIn("- w1 (since %s, " % T, said)
+        # the export carries the mark, and a seed from it keeps it
+        out = os.path.join(self.tmp, "scratch", "speaker", "session")
+        batch = self.tool("inhand.py", "export", self.state, "--at", LATER, "--out", out,
+                          "--session", "sess-b").stdout.strip()
+        with open(os.path.join(out, "session.json")) as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["in_hand"][0], {"id": "w3", "text": "the close is next; nothing "
+                                             "else", "at": LATER, "session": "sess-b",
+                                             "handover": True})
+        self.assertTrue(os.path.isfile(batch))
+        record = self.record(**dict(doc, at="2999-01-01T00:00:00Z"))
+        os.remove(os.path.join(self.state, "inhand.json"))
+        self.tool("inhand.py", "seed", self.state, record, "--at", LATER, "--session", "sess-c")
+        self.assertEqual([(e["id"], e.get("handover")) for e in self.kept()["in_hand"]],
+                         [("w3", True), ("w1", None)])
+        # the hand-over is taken off as any entry
+        self.tool("inhand.py", "done", self.state, "w3", "--session", "sess-c")
+        self.assertNotIn("Hand-over", self.tool("inhand.py", "list", self.state).stdout)
+
+    def test_the_mark_is_what_the_list_and_its_record_agree_on(self):
+        from hypo import inhand
+        plain = {"in_hand": [{"id": "w1", "text": "x", "session": "a"}], "schedule": []}
+        marked = {"in_hand": [{"id": "w1", "text": "x", "session": "a", "handover": True}],
+                  "schedule": []}
+        self.assertNotEqual(inhand.content(plain), inhand.content(marked))
+        self.assertEqual(continuity.work_in_hand(dict(marked, rev=1, changed=T),
+                                                 dict(marked, at=LATER, rev=1)), [])
+
+    def test_entries_without_the_mark_stay_ordinary(self):
+        old = os.path.join(self.tmp, "scratch", "speaker")
+        self.write(os.path.join(old, "inhand.json"),
+                   {"in_hand": [{"id": "w1", "text": "a hand-over written as an entry",
+                                 "at": T}], "schedule": [], "next": 2})
+        self.tool("inhand.py", "import", self.state, old, "--session", "sess-a")
+        record = self.record(at="2999-01-01T00:00:00Z", schedule=[],
+                             in_hand=[{"id": "w4", "text": "an older note", "at": T},
+                                      {"id": "w5", "text": "a note marked", "at": T,
+                                       "handover": "yes"}])
+        self.tool("inhand.py", "seed", self.state, record, "--at", LATER, "--session", "sess-a")
+        self.assertEqual([e.get("handover") for e in self.kept()["in_hand"]], [None, None])
+        self.assertNotIn("Hand-over", self.tool("inhand.py", "list", self.state).stdout)
+
+    def test_a_reconcile_leaves_one_hand_over_the_latest(self):
+        from hypo import inhand
+        self.tool("inhand.py", "handover", self.state, "as the copy held it", "--at", OLD,
+                  "--session", "sess-a")
+        inhand.mark_unreconciled(self.state, OLD, T)
+        self.tool("inhand.py", "handover", self.state, "written after the restore", "--at", T,
+                  "--session", "sess-b")
+        record = self.record(at=LATER, schedule=[],
+                             in_hand=[{"id": "w7", "text": "as the record held it", "at": OLD,
+                                       "session": "sess-a", "handover": True}])
+        self.tool("inhand.py", "reconcile", self.state, record, "--at", LATER,
+                  "--session", "sess-b")
+        kept = self.kept()["in_hand"]
+        self.assertEqual([(e["text"], e.get("handover")) for e in kept],
+                         [("written after the restore", True),
+                          ("Superseded hand-over, not current: as the record held it", None)])
+        self.assertIn("Superseded hand-over, not current: as the record held it",
+                      self.tool("inhand.py", "list", self.state).stdout)
+
+    def test_the_latest_hand_over_is_told_by_its_instant_and_written_in_utc(self):
+        from hypo import inhand
+        self.assertEqual(self.tool("inhand.py", "handover", self.state, "one", "--at",
+                                   "2020-01-02T05:00:00+03:00", "--session", "a").stdout,
+                         "w1\n")
+        self.assertEqual(self.kept()["in_hand"][0]["at"], "2020-01-02T02:00:00Z")
+        self.tool("inhand.py", "handover", self.state, "two", "--at", "yesterday",
+                  "--session", "a", code=1)
+        # by the string the offset form would sort last; by the instant it is first
+        data = {"in_hand": [{"id": "w1", "text": "earlier", "at": "2030-01-02T05:00:00+03:00",
+                             "handover": True},
+                            {"id": "w2", "text": "later", "at": "2030-01-02T03:00:00Z",
+                             "handover": True}], "schedule": []}
+        inhand.single_handover(data)
+        self.assertEqual([(e["id"], e.get("handover"), e["text"]) for e in data["in_hand"]],
+                         [("w2", True, "later"),
+                          ("w1", None, inhand.SUPERSEDED + "earlier")])
+        inhand.single_handover(data)
+        self.assertEqual(data["in_hand"][1]["text"], inhand.SUPERSEDED + "earlier")
+
+    def test_an_undated_hand_over_seeded_loses_to_a_dated_one(self):
+        record = self.record(at="2999-01-01T00:00:00Z", schedule=[], in_hand=[
+            {"id": "w1", "text": "undated", "handover": True},
+            {"id": "w2", "text": "dated", "at": OLD, "handover": True}])
+        self.tool("inhand.py", "seed", self.state, record, "--at", LATER, "--session", "s")
+        kept = self.kept()["in_hand"]
+        self.assertEqual([(e["id"], e.get("handover"), e["text"]) for e in kept],
+                         [("w2", True, "dated"),
+                          ("w1", None, "Superseded hand-over, not current: undated")])
+
+    def test_an_undated_hand_over_stays_undated_through_export_and_seed(self):
+        record = self.record(at="2999-01-01T00:00:00Z", schedule=[], in_hand=[
+            {"id": "w1", "text": "undated", "handover": True}])
+        self.tool("inhand.py", "seed", self.state, record, "--at", LATER, "--session", "s")
+        out = os.path.join(self.tmp, "scratch", "speaker", "session")
+        self.tool("inhand.py", "export", self.state, "--at", LATER, "--out", out,
+                  "--session", "s")
+        with open(os.path.join(out, "session.json")) as fh:
+            doc = json.load(fh)
+        self.assertNotIn("at", doc["in_hand"][0])
+        os.remove(os.path.join(self.state, "inhand.json"))
+        again = self.record(**dict(doc, at="2999-01-02T00:00:00Z"))
+        self.tool("inhand.py", "seed", self.state, again, "--at", LATER, "--session", "s")
+        self.assertEqual(self.kept()["in_hand"][0]["at"], "")
+        said = self.tool("inhand.py", "list", self.state).stdout
+        self.assertIn("Hand-over w1, from session s, carrying no time: undated", said)
+        self.assertNotIn("unreadable", said.split("Hand-over")[1].split("\n")[0])
+        from hypo import inhand
+        self.assertIn("carrying no time: undated", inhand.listing(self.kept()))
+
+    def test_concurrent_hand_overs_leave_one(self):
+        procs = [subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "inhand.py"),
+                                   "handover", self.state, "hand-over %d" % i, "--at", T,
+                                   "--session", "sess-%d" % (i % 3)],
+                                  cwd=self.project, env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+                 for i in range(20)]
+        for p in procs:
+            self.assertEqual(p.wait(timeout=120), 0, p.stderr.read())
+            p.stdout.close()
+            p.stderr.close()
+        kept = self.kept()
+        self.assertEqual(len(kept["in_hand"]), 1)
+        self.assertTrue(kept["in_hand"][0]["handover"])
+        self.assertEqual(kept["rev"], 20)
+        self.assertEqual(kept["next"], 21)
+        self.assertEqual([n for n in os.listdir(self.state) if n.endswith(".tmp")], [])
+
     def test_the_export_carries_the_list_whole(self):
         self.tool("inhand.py", "add", self.state, "one", "--at", T, "--session", "sess-a")
         self.tool("inhand.py", "add", self.state, "two", "--at", T, "--session", "sess-a")
