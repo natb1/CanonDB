@@ -375,6 +375,11 @@ class CoordinatorTest(Gate):
                 "%s/views.py %s/v --list-only" % (t, m),
                 "%s/views.py --helper a1 %s/v --list-only --doc %s/d.json" % (t, m, m),
                 "%s/views.py --helper a1 %s/v --list-only --list-only" % (t, m),
+                # an assignment in front of the command, whatever it names
+                "CLAUDE_CODE_SESSION_ID=x %s/views.py --helper a1 %s/v --list-only" % (t, m),
+                "CLAUDE_CONFIG_DIR=%s %s/views.py --helper a1 %s/v --list-only" % (m, t, m),
+                "HOME=%s %s/views.py --helper a1 %s/v --list-only" % (m, t, m),
+                "env CLAUDE_CODE_SESSION_ID=x %s/views.py --helper a1 %s/v" % (t, m),
                 "mkdir -p %s/answers" % s,
                 "mkdir -p %s/.claude/coordinator" % self.home,
                 # a restore by another road is marked at the principal's word, never by it

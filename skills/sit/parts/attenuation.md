@@ -51,13 +51,13 @@ What no tool decides. Hold these by reading.
 - **The fetch stands on a transcript no tool promises.** The coordinator lifts the views from
   the fetcher's transcript, which `tools/views.py --helper` finds by the fetcher's id. The
   harness names a helper in the Agent call's result by its id (`agentId: <id>`), not by a
-  path. The tool looks for `agent-<id>.jsonl` in `<config home>/projects/<the session's
-  project>/<session id>/subagents/`: the config home `$CLAUDE_CONFIG_DIR`, else `~/.claude`;
-  the project's directory named from `CLAUDE_PROJECT_DIR` with every character but a letter or
-  a digit read as `-`, and where that is not set, as a helper's shell is not given it, every
-  project's directory there; the session's id `$CLAUDE_CODE_SESSION_ID`, the main session's,
-  which a helper's shell is given too. That the harness keeps the file there, a helper's helper
-  among them, is what a live session has shown for one version of the harness, 2.1.335; nothing
+  path. The tool looks for `agent-<id>.jsonl` in `<config home>/projects/<a project's
+  directory>/<session id>/subagents/`: the config home `$CLAUDE_CONFIG_DIR`, else `~/.claude`;
+  the session's id `$CLAUDE_CODE_SESSION_ID`, the main session's, which a helper's shell is
+  given too; and every project's directory there, since a helper's shell is not given the
+  project and the harness may keep a session under a directory named otherwise, the session's
+  id telling the one session apart. Two found, none found, or a link on the way, and the tool
+  refuses. That the harness keeps the file there, a helper's helper among them, is what a live session has shown for one version of the harness, 2.1.335; nothing
   promises it, and it may change with the harness. Where the result names no id, or the tool
   finds no such file or more than one, the `fetch` fails with the reason `helper`, and every
   later link waits on it; the speaker says so to the principal on the page, in the action
@@ -66,11 +66,16 @@ What no tool decides. Hold these by reading.
   `tools/smoke.py check` finds each helper's transcript it reads the same way, and fails where
   one is not found, so a harness that keeps it elsewhere shows there before a fetch fails.
   A read too large for the conversation the harness saves to a file, and the fetcher, which
-  cannot open a file, reports it `saved`; `tools/views.py` reads that file only under the
-  session's own `tool-results/` directory, a regular file, and judges from what it holds whether
-  the tab is whole. The fetcher cannot see a cursor in a saved read, so a tab whose saved read
-  is not whole is never read on from: the `fetch` fails, and no part of a tab is saved as the
-  whole. The connector gives no read of bounded size to page by; a tab whose first read is too
+  cannot open a file, reports it `saved`; `tools/views.py` reads that file only where the
+  result is the harness's own wording and nothing else, and only as a regular file of the
+  harness's name in the session's own `tool-results/` directory, and judges from what it holds
+  whether the tab is whole: a saved view must name the node read and say `complete: true`
+  outright. The fetcher cannot see a cursor in a saved read, so a tab whose saved read is not
+  whole is never read on from: the `fetch` fails, and no part of a tab is saved as the whole. A
+  tab or the tab list that was read and is not saved whole, a tab list that says it is not
+  complete among them, fails the run too, so a tab is never left out without a word. What the
+  tool does not check is that the fetcher read every tab it was handed: a tab never read at all
+  is missing from the views, and the check that follows reads only what was saved. The connector gives no read of bounded size to page by; a tab whose first read is too
   large and not whole cannot be fetched by this road. That the harness saves a read there, as a
   list of text parts holding the result's object, is what a live session has shown for the same
   harness version, and may change with it.

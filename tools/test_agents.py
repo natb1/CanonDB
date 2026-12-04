@@ -423,9 +423,10 @@ class BodyTest(unittest.TestCase):
                       "`--by coordinator --reason helper`", body)
         self.assertIn("Where it names none, `fail` the job with `--by coordinator "
                       "--reason helper`", body)
-        self.assertIn("Where either run exits other than 0, its transcript not found or a read "
-                      "not whole among them, or the first saves no tab list, `fail` the job with "
-                      "`--reason helper` instead.", body)
+        self.assertIn("Where either run exits other than 0, which it does where its transcript "
+                      "is not found or where a tab or the tab list it read was not saved whole, "
+                      "or the first saves no tab list, `fail` the job with `--reason helper` "
+                      "instead.", body)
         self.assertIn("whether it is whole is `views.py`'s to judge, not yours or the "
                       "fetcher's", body)
 

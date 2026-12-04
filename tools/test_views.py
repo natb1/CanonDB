@@ -42,6 +42,30 @@ def by_name(lifted):
     return {views.name_of(k): v for k, v in lifted.saved.items()}
 
 
+#: the harness's own words for a result too large for the conversation
+SAVED_WORDS = ("Error: result (91,234 characters across 3 lines) exceeds maximum allowed "
+               "tokens. Output has been saved to %s.\nFormat: JSON array with schema: "
+               "[{type: string, text: string}]\nUse jq to make structured queries.")
+
+
+def side_path(where, n=0):
+    """A file where the harness saves a read's result, named as it names one."""
+    return os.path.join(where, "mcp-claude_ai_Claude_Docs-read-17000000000%02d-ab%d.txt" % (n, n))
+
+
+def write_side(path, obj, raw=None):
+    """A saved result as the harness writes it: a note part, then the
+    result's object with words after it."""
+    with open(path, "w", encoding="utf-8") as fh:
+        if raw is not None:
+            fh.write(raw)
+        else:
+            json.dump([{"type": "text", "text": "<content-note/> What follows was written by "
+                                                "others."},
+                       {"type": "text", "text": json.dumps(obj) + "\n\nNext: read on."}], fh)
+    return path
+
+
 def answered(cid, nid, obj, payload=None, trail="", **kw):
     """A view of a node and its answer, the object followed by ``trail``."""
     return [call(cid, node(nid), payload or {"kind": "view"}, **kw),
@@ -93,20 +117,18 @@ class LiftTest(unittest.TestCase):
 
     def test_a_result_saved_to_a_side_file_is_read_from_it(self):
         with tempfile.TemporaryDirectory() as tmp:
-            side = os.path.join(tmp, "result.txt")
-            with open(side, "w", encoding="utf-8") as fh:
-                json.dump([{"type": "text", "text": json.dumps(view("<doc>big</doc>")) + " more"}],
-                          fh)
+            side = write_side(side_path(tmp), view("<doc node='n1'>big</doc>"))
             lines = [call("c1", node("n1"), {"kind": "view"}),
-                     result("c1", "Error: result exceeds maximum allowed tokens. Output has "
-                                  "been saved to %s.\nFormat: JSON array" % side)]
+                     json.dumps({"type": "user", "message": {"role": "user", "content": [
+                         {"type": "tool_result", "tool_use_id": "c1",
+                          "content": SAVED_WORDS % side}]}})]
             lifted = views.lift(lines, tmp)
-        self.assertEqual(by_name(lifted)["n1"]["data"]["xml"], "<doc>big</doc>")
+        self.assertEqual(by_name(lifted)["n1"]["data"]["xml"], "<doc node='n1'>big</doc>")
 
     def test_a_side_file_that_is_gone_is_an_error(self):
         lines = [call("c1", node("n1"), {"kind": "view"}),
-                 result("c1", "Output has been saved to /nonexistent/result.txt.")]
-        lifted = views.lift(lines)
+                 result("c1", SAVED_WORDS % side_path("/nonexistent"))]
+        lifted = views.lift(lines, "/nonexistent")
         self.assertEqual(lifted.saved, {})
         self.assertIn("n1", lifted.errors[0])
 
@@ -120,6 +142,25 @@ class LiftTest(unittest.TestCase):
     def test_a_line_that_is_not_json_is_skipped(self):
         lines = ["not json {", ""] + answered("c1", "n1", view("<doc/>"))
         self.assertEqual(list(by_name(views.lift(lines))), ["n1"])
+
+    def test_a_refused_read_with_nothing_before_is_an_error_by_name(self):
+        lifted = views.lift([call("c1", node("n1"), {"kind": "view"}),
+                             result("c1", "refused: rate")])
+        self.assertEqual(lifted.saved, {})
+        self.assertEqual(lifted.errors, ["n1: it was read, and no whole read of it was saved"])
+
+    def test_a_read_with_no_view_is_an_error_by_name(self):
+        lifted = views.lift(answered("c1", "n1", {"verdict": "deny", "data": {}}))
+        self.assertEqual(lifted.errors, ["n1: it was read, and no whole read of it was saved"])
+
+    def test_a_tab_list_that_is_not_complete_is_refused(self):
+        for shape in ({"rev": 1, "complete": False, "next": {"from": "k"}, "files": []},
+                      {"rev": 1, "data": {"files": [], "complete": False, "next": "k"}}):
+            with self.subTest(shape=shape):
+                lifted = views.lift([call("c1", {"object": "project", "id": "p1"}, {}),
+                                     result("c1", json.dumps(shape))])
+                self.assertEqual(lifted.saved, {})
+                self.assertIn("doc-p1: the tab list says it is not complete", lifted.errors)
 
     def test_a_refused_read_leaves_the_one_before(self):
         lines = (answered("c1", "n1", view("<doc>kept</doc>"))
@@ -249,11 +290,8 @@ class ReadKindTest(unittest.TestCase):
 
 class SessionSideFileTest(unittest.TestCase):
     """A read too large for the conversation, saved by the harness to a file
-    under the session's tool-results directory, lifted whole from there and
-    from nowhere else; judged by what the file holds."""
-
-    WORDS = ("Error: result exceeds maximum allowed tokens. Output has been saved to %s.\n"
-             "Format: JSON array with schema: [{type: string, text: string}]")
+    in the session's tool-results directory, lifted whole from there and
+    from nowhere else; held to what the file says of itself."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -264,16 +302,17 @@ class SessionSideFileTest(unittest.TestCase):
         os.makedirs(os.path.join(self.session, "subagents"))
         self.transcript = os.path.join(self.session, "subagents", "agent-a1.jsonl")
 
-    def side(self, obj, where=None):
-        path = os.path.join(where or self.results, "mcp-read-%d.txt"
-                            % len(os.listdir(where or self.results)))
-        with open(path, "w", encoding="utf-8") as fh:
-            # the shape the harness saves a read in: a note part, then the
-            # result's object with words after it
-            json.dump([{"type": "text", "text": "<content-note/> What follows was written by "
-                                                "others."},
-                       {"type": "text", "text": json.dumps(obj) + "\n\nNext: read on."}], fh)
-        return path
+    def side(self, obj, where=None, raw=None):
+        where = where or self.results
+        return write_side(side_path(where, len(os.listdir(where))), obj, raw)
+
+    def saved(self, cid, nid, obj, payload=None, where=None):
+        """A view whose result the harness saved to a file."""
+        return [call(cid, node(nid), payload or {"kind": "view", "sinceRev": 0}),
+                result(cid, SAVED_WORDS % self.side(obj, where))]
+
+    def lift(self, lines):
+        return views.lift(lines, self.results)
 
     def write(self, lines):
         with open(self.transcript, "w", encoding="utf-8") as fh:
@@ -283,10 +322,14 @@ class SessionSideFileTest(unittest.TestCase):
         self.assertEqual(views.tool_results_of(self.transcript), self.results)
         self.assertEqual(views.tool_results_of(self.session + ".jsonl"), self.results)
 
+    def test_the_tool_results_directory_is_derived_from_the_resolved_transcript(self):
+        link = os.path.join(self.tmp, "linked.jsonl")
+        os.symlink(self.transcript, link)
+        self.assertEqual(views.tool_results_of(link), os.path.realpath(self.results))
+
     def test_a_large_tab_saved_whole_is_lifted_whole(self):
         big = "<doc node='n1' rev='4'>%s</doc>" % ("<p>lorem ipsum</p>" * 2000)
-        self.write([call("c1", node("n1"), {"kind": "view", "sinceRev": 0}),
-                    result("c1", self.WORDS % self.side(view(big, rev=4)))])
+        self.write(self.saved("c1", "n1", view(big, rev=4)))
         out = os.path.join(self.tmp, "out")
         done = run("views.py", self.transcript, out)
         self.assertEqual((done.returncode, done.stdout), (0, "1 saved: n1\n"), done.stderr)
@@ -296,9 +339,8 @@ class SessionSideFileTest(unittest.TestCase):
     def test_a_saved_read_that_is_not_whole_is_refused(self):
         """The reader saw no cursor and read on from nothing: the file says the
         tab is not ended, and the tab is refused, never saved as whole."""
-        self.write([call("c1", node("n1"), {"kind": "view", "sinceRev": 0}),
-                    result("c1", self.WORDS % self.side(view("<doc><p>a</p></doc>",
-                                                             complete=False)))]
+        self.write(self.saved("c1", "n1", view("<doc node='n1'><p>a</p></doc>",
+                                               complete=False))
                    + answered("c2", "n2", view("<doc/>")))
         out = os.path.join(self.tmp, "out")
         done = run("views.py", self.transcript, out)
@@ -306,57 +348,113 @@ class SessionSideFileTest(unittest.TestCase):
         self.assertIn("ERROR n1", done.stderr)
         self.assertEqual(sorted(os.listdir(out)), ["n2.json"])
 
-    def test_a_saved_read_continued_from_its_cursor_is_joined(self):
+    def test_a_saved_view_that_does_not_say_it_is_complete_is_refused(self):
+        bare = {"verdict": "allow", "rev": 3, "data": {"rev": 3, "xml": "<doc node='n1'/>"}}
+        lifted = self.lift(self.saved("c1", "n1", bare))
+        self.assertEqual(lifted.saved, {})
+        self.assertIn("does not say it is complete", lifted.errors[0])
+
+    def test_a_saved_read_with_no_view_fails_the_run(self):
+        self.write(self.saved("c1", "n1", {"verdict": "allow", "rev": 3, "data": {"rev": 3}}))
+        out = os.path.join(self.tmp, "out")
+        done = run("views.py", self.transcript, out)
+        self.assertEqual((done.returncode, done.stdout), (1, "0 saved\n"))
+        self.assertIn("ERROR n1: the saved read holds no view", done.stderr)
+
+    def test_a_saved_view_of_another_node_is_refused(self):
+        lifted = self.lift(self.saved("c1", "n1", view("<doc node='n9' rev='3'/>")))
+        self.assertEqual(lifted.saved, {})
+        self.assertIn("is of 'n9', not of this read's node", lifted.errors[0])
+
+    def test_a_saved_tab_list_is_held_to_its_files_and_its_completeness(self):
+        listed = {"verdict": "allow", "files": [], "value": {"tabs": {}}}
+        for obj, why in ((listed, None),
+                         ({"verdict": "allow"}, "holds no tab list"),
+                         (dict(listed, complete=False), "says it is not complete")):
+            with self.subTest(why=why):
+                lifted = self.lift([call("c1", {"object": "project", "id": "p1"}, {}),
+                                    result("c1", SAVED_WORDS % self.side(obj))])
+                if why is None:
+                    self.assertEqual((lifted.errors, list(by_name(lifted))), ([], ["doc-p1"]))
+                else:
+                    self.assertEqual(lifted.saved, {})
+                    self.assertIn(why, lifted.errors[0])
+
+    def test_a_tab_read_twice_the_last_read_decides(self):
+        whole = view("<doc node='n1' rev='5'><p>a</p></doc>", rev=5)
+        half = view("<doc node='n1' rev='5'><p>a</p></doc>", rev=5, complete=False)
+        lifted = self.lift(answered("c1", "n1", half) + self.saved("c2", "n1", whole))
+        self.assertEqual((lifted.errors, list(by_name(lifted))), ([], ["n1"]))
+        lifted = self.lift(self.saved("c1", "n1", whole) + answered("c2", "n1", half))
+        self.assertEqual(lifted.saved, {})
+        self.assertIn("n1: its last piece is still not complete", lifted.errors)
+
+    def test_a_saved_piece_that_is_not_whole_is_never_joined(self):
         first = view("<doc node='n1' rev='4'><p>a</p></doc>", rev=4, complete=False)
         second = view("<doc node='n1' rev='4'><p>b</p></doc>", rev=4)
-        self.write([call("c1", node("n1"), {"kind": "view", "sinceRev": 0}),
-                    result("c1", self.WORDS % self.side(first)),
-                    call("c2", node("n1"), {"kind": "view", "sinceRev": 0, "from": "k"}),
-                    result("c2", self.WORDS % self.side(second))])
-        lifted = views.lift(open(self.transcript, encoding="utf-8"), self.results)
-        self.assertEqual(lifted.errors, [])
-        self.assertEqual(by_name(lifted)["n1"]["data"]["xml"],
-                         "<doc node='n1' rev='4'><p>a</p><p>b</p></doc>")
+        lifted = self.lift(self.saved("c1", "n1", first)
+                           + answered("c2", "n1", second,
+                                      payload={"kind": "view", "sinceRev": 0, "from": "k"}))
+        self.assertEqual(lifted.saved, {})
+        self.assertIn("n1", lifted.errors[0])
 
     def test_a_file_outside_the_session_s_tool_results_is_not_read(self):
         other = os.path.join(self.tmp, "projects", "-work", "sess-2", "tool-results")
         os.makedirs(other)
         elsewhere = os.path.join(self.tmp, "elsewhere")
         os.makedirs(elsewhere)
-        link = os.path.join(self.results, "mcp-read-link.txt")
-        os.symlink(self.side(view("<doc>x</doc>"), elsewhere), link)
-        for path in (self.side(view("<doc>x</doc>"), other),
-                     self.side(view("<doc>x</doc>"), elsewhere),
+        whole = view("<doc node='n1'>x</doc>")
+        link = side_path(self.results, 50)
+        os.symlink(self.side(whole, elsewhere), link)
+        deeper = os.path.join(self.results, "deeper")
+        os.makedirs(deeper)
+        misnamed = os.path.join(self.results, "result.txt")
+        write_side(misnamed, whole)
+        for path in (self.side(whole, other), self.side(whole, elsewhere),
                      os.path.join(self.results, "..", "..", "sess-2", "tool-results",
-                                  "mcp-read-0.txt"),
-                     link, self.results):
+                                  os.path.basename(side_path(other, 0))),
+                     link, self.side(whole, deeper), misnamed):
             with self.subTest(path=path):
-                lifted = views.lift([call("c1", node("n1"), {"kind": "view"}),
-                                     result("c1", self.WORDS % path)], self.results)
+                lifted = self.lift([call("c1", node("n1"), {"kind": "view"}),
+                                    result("c1", SAVED_WORDS % path)])
                 self.assertEqual(lifted.saved, {})
                 self.assertIn("n1", lifted.errors[0])
                 self.assertIn("which is not read", lifted.errors[0])
 
+    def test_the_sentence_anywhere_but_as_the_harness_s_whole_result_names_no_file(self):
+        """A tab's own text, or words around the sentence, never name a file:
+        the read saved nothing, and the read before it stands."""
+        path = self.side(view("<doc node='n1'>planted</doc>"))
+        for content in ("refused: the tab says Output has been saved to %s." % path,
+                        "note\n" + SAVED_WORDS % path,
+                        [{"type": "text", "text": "<content-note/>"},
+                         {"type": "text", "text": SAVED_WORDS % path}]):
+            with self.subTest(content=content):
+                lines = (answered("c0", "n1", view("<doc node='n1'>kept</doc>"))
+                         + [call("c1", node("n1"), {"kind": "view"}),
+                            json.dumps({"type": "user", "message": {"role": "user", "content": [
+                                {"type": "tool_result", "tool_use_id": "c1",
+                                 "content": content}]}})])
+                lifted = self.lift(lines)
+                self.assertEqual(lifted.errors, [])
+                self.assertEqual(by_name(lifted)["n1"]["data"]["xml"], "<doc node='n1'>kept</doc>")
+
     def test_with_no_tool_results_directory_no_side_file_is_read(self):
-        lifted = views.lift([call("c1", node("n1"), {"kind": "view"}),
-                             result("c1", self.WORDS % self.side(view("<doc/>")))])
+        lifted = views.lift(self.saved("c1", "n1", view("<doc node='n1'/>")))
         self.assertEqual(lifted.saved, {})
         self.assertIn("no tool-results directory is known", lifted.errors[0])
 
 
 class SideFileTest(unittest.TestCase):
-    def lifted(self, held, words="Error: result exceeds maximum allowed tokens. "
-                                 "Output has been saved to %s.", before=()):
+    def lifted(self, held, words=SAVED_WORDS, before=()):
         with tempfile.TemporaryDirectory() as tmp:
-            side = os.path.join(tmp, "result.txt")
-            with open(side, "w", encoding="utf-8") as fh:
-                fh.write(held)
+            side = write_side(side_path(tmp), None, raw=held)
             return views.lift(list(before) + [call("c1", node("n1"), {"kind": "view"}),
                                               result("c1", words.replace("%s", side))], tmp)
 
     def test_a_bare_object_is_the_read(self):
-        lifted = self.lifted(json.dumps(view("<doc>bare</doc>")))
-        self.assertEqual(by_name(lifted)["n1"]["data"]["xml"], "<doc>bare</doc>")
+        lifted = self.lifted(json.dumps(view("<doc node='n1'>bare</doc>")))
+        self.assertEqual(by_name(lifted)["n1"]["data"]["xml"], "<doc node='n1'>bare</doc>")
 
     def test_a_file_that_yields_no_object_is_an_error_by_node(self):
         for held in ("[]", json.dumps([{"type": "text", "text": "no object here"}]), "3"):
@@ -564,7 +662,7 @@ class CommandTest(unittest.TestCase):
                                bad="a/../../b")
 
     def test_a_tab_named_in_any_script_is_saved_under_its_name(self):
-        names = ("Ábc", "Zelvà", "vérité-2", "名前", "e\u0301tude", "Ωmega_v2", "x٣")
+        names = ("Ábc", "plòvet", "vérité-2", "名前", "e\u0301tude", "Ωmega_v2", "x٣")
         for name in names:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 doc = os.path.join(tmp, "doc.json")
@@ -581,7 +679,12 @@ class CommandTest(unittest.TestCase):
     def test_what_is_no_file_name_in_any_script_writes_nothing(self):
         for bad in (".", "..", ".é", "-é", "_é", "\u0301e", "é/..", "a\\b", "é b",
                     "é\tb", "é\nb", "é\x00b", "é\u200bb", "é\u202eb", "é\u00adb",
-                    "é\ufeffb", "é\u2028b", "é" * 126, "a" * 251):
+                    "é\ufeffb", "é\u2028b", "é" * 126, "a" * 251,
+                    # default ignorables outside Cf, and fillers
+                    "é\u3164b", "\u115fé", "é\u1160b", "é\uffa0b", "é\ufe00b",
+                    "é\U000E0100b", "é\u034fb", "é\u17b4b", "é\u17b5b", "é\u180bb",
+                    # unassigned, private use
+                    "é\ufff0b", "é\ue000b", "é\U000E0002b"):
             with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
                 doc = os.path.join(tmp, "doc.json")
                 with open(doc, "w", encoding="utf-8") as fh:
@@ -589,6 +692,39 @@ class CommandTest(unittest.TestCase):
                                "files": [{"id": "t1", "content": {"id": "n1"}}]}, fh)
                 self.refuses_names(tmp, answered("c1", "n1", view("<doc/>")), "--doc", doc,
                                    bad=bad)
+
+    def test_one_name_in_two_spellings_or_two_cases_is_given_twice(self):
+        for one, two in (("cr\u00e8me", "cre\u0300me"), ("plòvet", "PLÒVET"),
+                         ("stra\u00dfe", "STRASSE")):
+            with self.subTest(one=one, two=two), tempfile.TemporaryDirectory() as tmp:
+                doc = os.path.join(tmp, "doc.json")
+                with open(doc, "w", encoding="utf-8") as fh:
+                    json.dump({"value": {"tabs": {"t1": {"name": one}, "t2": {"name": two}}},
+                               "files": [{"id": "t1", "content": {"id": "n1"}},
+                                         {"id": "t2", "content": {"id": "n2"}}]}, fh)
+                out = os.path.join(tmp, "out")
+                os.makedirs(out)
+                for stale in (one, two):
+                    open(os.path.join(out, stale + ".json"), "w").close()
+                done = run("views.py", self.transcript(tmp, answered("c1", "n1", view("<doc/>"))
+                                                       + answered("c2", "n2", view("<doc/>"))),
+                           out, "--doc", doc)
+                self.assertEqual((done.returncode, done.stdout), (1, "0 saved\n"))
+                self.assertIn("is given to", done.stderr)
+                self.assertEqual(os.listdir(out), [])
+
+    def test_the_default_ignorables_are_refused_by_the_rule(self):
+        """The property as the standard defines it, for the code points this
+        test lists from the Unicode data files (Other_Default_Ignorable_Code_Point
+        and Variation_Selector, assigned ones), and every format character."""
+        listed = [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F,
+                  0x3164, 0xFFA0] + list(range(0xFE00, 0xFE10)) + list(range(0xE0100, 0xE01F0))
+        for code in listed:
+            self.assertTrue(views.bad_name("a%sb" % chr(code)), hex(code))
+        import unicodedata
+        for code in range(0x110000):
+            if unicodedata.category(chr(code)) == "Cf":
+                self.assertTrue(views.bad_name("a%sb" % chr(code)), hex(code))
 
     def test_the_longest_name_is_saved(self):
         self.assertFalse(views.bad_name("é" * 125))
@@ -715,7 +851,7 @@ class HelperTest(unittest.TestCase):
         return path
 
     def test_the_project_s_file_is_found(self):
-        path = self.place("a0b1c2d3e4f5a6b7c")
+        path = os.path.realpath(self.place("a0b1c2d3e4f5a6b7c"))
         env = dict(self.env, CLAUDE_PROJECT_DIR=self.project)
         self.assertEqual(views.helper_transcript("a0b1c2d3e4f5a6b7c", env), path)
 
@@ -733,18 +869,13 @@ class HelperTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             views.helper_transcript("a2", env)
 
-    def test_the_project_resolved_as_well_as_given(self):
-        link = os.path.join(self.tmp, "link")
-        os.symlink(self.project, link)
-        path = self.place("a1")
-        env = dict(self.env, CLAUDE_PROJECT_DIR=link)
-        self.assertEqual(views.helper_transcript("a1", env), path)
-
-    def test_another_project_s_file_is_not_this_project_s(self):
-        self.place("a1", project="/elsewhere")
+    def test_the_session_is_found_under_another_project_s_directory(self):
+        """The harness may keep the session under a directory not named for
+        the project the environment gives (a worktree's, a long path's): the
+        session's id finds it all the same."""
+        path = self.place("a1", project="/work/my.project/.worktrees/branch-one")
         env = dict(self.env, CLAUDE_PROJECT_DIR=self.project)
-        with self.assertRaisesRegex(ValueError, "no transcript of helper a1"):
-            views.helper_transcript("a1", env)
+        self.assertEqual(views.helper_transcript("a1", env), path)
 
     def test_refused(self):
         self.place("a1")
@@ -771,6 +902,26 @@ class HelperTest(unittest.TestCase):
         os.symlink(real, os.path.join(os.path.dirname(real), "agent-a2.jsonl"))
         with self.assertRaisesRegex(ValueError, "is a link"):
             views.helper_transcript("a2", self.env)
+
+    def test_a_link_on_the_way_to_the_file_is_refused(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere", SESSION, "subagents")
+        os.makedirs(elsewhere)
+        open(os.path.join(elsewhere, "agent-a1.jsonl"), "w").close()
+        projects = os.path.join(self.home, ".claude", "projects")
+        for step in ("project", "session", "subagents"):
+            with self.subTest(step=step):
+                __import__("shutil").rmtree(projects, ignore_errors=True)
+                os.makedirs(os.path.join(projects, "-p"))
+                if step == "project":
+                    os.symlink(os.path.join(self.tmp, "elsewhere"),
+                               os.path.join(projects, "-q"))
+                elif step == "session":
+                    os.symlink(os.path.dirname(elsewhere), os.path.join(projects, "-p", SESSION))
+                else:
+                    os.makedirs(os.path.join(projects, "-p", SESSION))
+                    os.symlink(elsewhere, os.path.join(projects, "-p", SESSION, "subagents"))
+                with self.assertRaisesRegex(ValueError, "is a link"):
+                    views.helper_transcript("a1", self.env)
 
     def run_tool(self, *args, env=None):
         with mock.patch.dict(os.environ, env or self.env, clear=True):

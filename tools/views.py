@@ -9,10 +9,12 @@ digits, the session's id is not given, or no such file or more than one is
 found, the run is refused before anything is written, and exits 1.
 
 A read the harness saved to a file, being too large for the conversation,
-is read from that file only where it stands under the session's
-``tool-results`` directory (``hypo/views.py``), and is judged whole or not
-by what it holds: a tab whose read is not whole is refused by name, and the
-run exits 1.
+is read from that file only where the result is the harness's own wording
+and the file stands in the session's ``tool-results`` directory
+(``hypo/views.py``); it is held to naming the node read and saying
+``complete: true`` outright. A tab or tab list that was read and is not
+saved whole, a tab list that says it is not complete among them, is refused
+by name, and the run exits 1.
 
 Each ``view`` of a node the transcript holds is written as ``<node id>.json``
 under the out dir, and each read of a project's tab list as
@@ -36,9 +38,9 @@ not given together. Prints one line: how many were saved, and their names.
 A node whose last piece is not complete, or whose pieces do not join, is
 refused by name, any file of its name in the out dir is removed, and the
 run exits 1; what was whole is still written. A name that is not a plain
-file name (letters, digits and marks of any script, ``.``, ``_`` and
-``-``, opening with a letter or a digit, at most 250 bytes) is refused by
-name before anything is written, and then nothing is.
+file name (``hypo/views.py`` says which) is refused by name before
+anything is written, and then nothing is. Two names equal under NFC and
+case folding are one name, and are refused as given twice.
 """
 
 from __future__ import annotations
@@ -121,21 +123,24 @@ def main(argv=None) -> int:
         for wrong in bad:
             print("ERROR %r: not a file name; nothing was written" % wrong, file=sys.stderr)
         return 1
-    by_name = {}
+    by_name, spelled = {}, {}
     for key in every:
-        by_name.setdefault(name(key), []).append(key)
+        # one name under NFC and case folding is one file, however spelled
+        same = views.same_name(name(key))
+        by_name.setdefault(same, []).append(key)
+        spelled.setdefault(same, set()).add(name(key))
     errors = [e for k, e in zip(lifted.refused, lifted.errors) if kept(k)]
     named, refused = {}, {name(k) for k in lifted.refused if kept(k)}
-    for each, keys in by_name.items():
+    for same, keys in by_name.items():
         if len(keys) > 1:
             # one file cannot hold two tabs, and neither is the one meant
             errors.extend("%s: the name %s is given to %s as well"
-                          % (views.name_of(k), each,
+                          % (views.name_of(k), name(k),
                              ", ".join(views.name_of(o) for o in keys if o != k))
                           for k in keys)
-            refused.add(each)
+            refused.update(spelled[same])
         elif keys[0] in lifted.saved:
-            named[each] = keys[0]
+            named[name(keys[0])] = keys[0]
     for error in errors:
         print("ERROR %s" % error, file=sys.stderr)
     os.makedirs(args.out, exist_ok=True)

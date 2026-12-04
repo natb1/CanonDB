@@ -297,9 +297,9 @@ class CommandTest(unittest.TestCase):
         self.brief = brief.brief_dir(os.path.realpath(self.h.project), self.h.env)
         self.rows(GOOD)
 
-    def transcript(self, helper):
+    def transcript(self, helper, slug=None):
         """A helper's transcript where the harness keeps one for the session."""
-        slug = "".join(c if c.isalnum() else "-" for c in self.h.project)
+        slug = slug or "".join(c if c.isalnum() else "-" for c in self.h.project)
         where = os.path.join(self.h.home, ".claude", "projects", slug, SESSION, "subagents")
         os.makedirs(where, exist_ok=True)
         path = os.path.join(where, "agent-%s.jsonl" % helper)
@@ -323,9 +323,9 @@ class CommandTest(unittest.TestCase):
         with open(os.path.join(where, "launches.json"), "w") as fh:
             json.dump(rows, fh)
 
-    def run_tool(self, *args):
+    def run_tool(self, *args, **more):
         env = dict(self.h.env, CLAUDE_CODE_SESSION_ID=SESSION,
-                   PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))
+                   PATH=self.bin + os.pathsep + os.environ.get("PATH", ""), **more)
         return subprocess.run([sys.executable, "-B", os.path.join(HERE, "smoke.py")]
                               + list(args), cwd=self.h.project, env=env, capture_output=True,
                               text=True, timeout=60)
@@ -369,6 +369,18 @@ class CommandTest(unittest.TestCase):
                       "the lift looks: no transcript of helper e5f6a7b8 in session %s's "
                       "subagents" % (T2, SESSION), done.stdout)
         self.assertEqual(done.stdout.splitlines()[-1], "smoke: failed")
+
+    def test_a_session_kept_under_another_project_s_directory_passes(self):
+        """The main session's shell is given the project, and the harness keeps
+        the session under a directory named otherwise: the check still finds
+        each transcript by the session's id."""
+        projects = os.path.join(self.h.home, ".claude", "projects")
+        __import__("shutil").rmtree(projects)
+        for each in GOOD:
+            self.transcript(each["returned_agent"], slug="-work-worktrees-branch-one")
+        done = self.run_tool("check", "--since", T0, CLAUDE_PROJECT_DIR=self.h.project)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[-1], "smoke: ok")
 
     def test_failures(self):
         for bad, words in (

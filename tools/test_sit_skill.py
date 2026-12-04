@@ -252,16 +252,16 @@ class Walk(unittest.TestCase):
                                          re.sub(r"[^A-Za-z0-9]", "-", self.project), session)
             read = {"verdict": "allow", "rev": 6, "data": {"rev": 6, "xml": xml}}
             if qid in saved:
-                side = os.path.join(where_session, "tool-results", "read-%d.txt" % n)
+                # saved whole: its tag names the node read, and it says it is complete
+                body = self.graph.get(qid).body
+                read["data"].update(complete=True,
+                                    xml=xml.replace("<doc ", '<doc node="%s" ' % body, 1))
+                side = test_views.side_path(os.path.join(where_session, "tool-results"), n)
                 os.makedirs(os.path.dirname(side), exist_ok=True)
-                with open(side, "w", encoding="utf-8") as fh:
-                    json.dump([{"type": "text", "text": "<content-note/>"},
-                               {"type": "text", "text": json.dumps(read)}], fh)
-                out += [test_views.call("c%d" % n, test_views.node(self.graph.get(qid).body),
+                test_views.write_side(side, read)
+                out += [test_views.call("c%d" % n, test_views.node(body),
                                         {"kind": "view", "sinceRev": 0}),
-                        test_views.result("c%d" % n, "Error: result exceeds maximum allowed "
-                                          "tokens. Output has been saved to %s.\nFormat: JSON "
-                                          "array" % side)]
+                        test_views.result("c%d" % n, test_views.SAVED_WORDS % side)]
                 continue
             out += test_views.answered("c%d" % n, self.graph.get(qid).body, read,
                                        payload={"kind": "view", "sinceRev": 0})
@@ -920,8 +920,9 @@ class SentenceTest(unittest.TestCase):
                       "letters and digits, never a transcript's path.",
                       "`tools/smoke.py check` finds each helper's transcript it reads the same "
                       "way, and fails where one is not found",
-                      "reads that file only under the session's own `tool-results/` directory, "
-                      "a regular file, and judges from what it holds whether the tab is whole.",
+                      "a saved view must name the node read and say `complete: true` outright.",
+                      "What the tool does not check is that the fetcher read every tab it was "
+                      "handed",
                       "a tab whose first read is too large and not whole cannot be fetched by "
                       "this road",
                       "The check also fails where a helper's transcript is not where "

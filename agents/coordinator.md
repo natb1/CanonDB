@@ -108,9 +108,9 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
    `views` and the tab list's path under `list` before `done`. You never name a transcript's
    path: the shell gate refuses it. A tab the fetcher reports `saved`, a read the harness saved
    to a file, is lifted from that file, and whether it is whole is `views.py`'s to judge, not
-   yours or the fetcher's. Where either run exits other than 0, its transcript not found or a
-   read not whole among them, or the first saves no tab list, `fail` the job with `--reason
-   helper` instead.
+   yours or the fetcher's. Where either run exits other than 0, which it does where its
+   transcript is not found or where a tab or the tab list it read was not saved whole, or the
+   first saves no tab list, `fail` the job with `--reason helper` instead.
 6. Drop the lease, and stop.
 
 ## What you hand back
