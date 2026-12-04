@@ -13,7 +13,7 @@ no launch's description goes on it: a launch is described by its job's id alone.
 | `observe` | `mid` | none: the speaker | `subject`: the address of what is observed | `recorded`: the address it is recorded at |
 | `seal` | `full` | `clean-reader` | `notebook`, `question`: the question's file, `$SCRATCH/questions/<n>.md` | `reply`: the sealed file, `fingerprint` |
 | `grade` | `mid` | `grader` | `sealed`: the seal's `reply`, `answer`: the answer's file | `reply`: the grade, `fingerprint` |
-| `fetch` | `small` | `fetcher` | `notebook`, `tabs`: a file of tab names, one name a line | `reply`, `fingerprint`, `views`: `$SCRATCH/coordinator/views/<job id>`, `list`: `$SCRATCH/coordinator/lists/<job id>/doc-<document id>.json` |
+| `fetch` | `small` | `fetcher` | `notebook`, `tabs`: a file of tab names, one name a line; where a tab list an earlier fetch saved stands, each tab's node id in place of its name, which `tools/views.py ids <that list> <name>...` prints | `reply`, `fingerprint`, `views`: `$SCRATCH/coordinator/views/<job id>`, `list`: `$SCRATCH/coordinator/lists/<job id>/doc-<document id>.json` |
 | `record` | `mid` | `recorder` | `notebook`, `rows`: the rows file | `reply`: the recorder's report, `fingerprint` |
 | `check` | `small` | `checker` | `views` and `list`: the fetch's `$SCRATCH/coordinator/views/<job id>` and `$SCRATCH/coordinator/lists/<job id>/doc-<document id>.json` | `reply`: what the tools printed, `fingerprint` |
 | `review` | `full` | `reviewer` | `notebook`, `rows`, `owed`: what the rows were to carry | `reply`: the findings, `fingerprint` |
@@ -55,7 +55,10 @@ $SCRATCH/coordinator/views/<job id> --doc $SCRATCH/coordinator/lists/<job id>/do
 id>.json`, so that each file is named for its tab and the views directory holds the tabs and
 nothing else. A read too large for the conversation, which the harness saves to a file under the
 session's `tool-results/` directory and the fetcher reports `saved`, is lifted from that file, and
-`tools/views.py` judges from what it holds whether the tab is whole. Where the result names no id,
+`tools/views.py` judges from what it holds whether the tab is whole. A tab list too large for the
+conversation is saved to a file the fetcher cannot open, and a fetcher handed names then has
+nothing to read them against; a tab handed by its node id it reads without the list, and
+`tools/views.py --doc` judges a tab read by its id as one read by its name. Where the result names no id,
 the tool finds no transcript for it, or a tab is not whole, the coordinator fails the `fetch` with
 the reason `helper` (see **Attenuation**).
 

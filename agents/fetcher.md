@@ -26,7 +26,10 @@ last read at. A script lifts what you fetched from the record of this run; your 
 whole of the work, and what you say about it is not.
 
 First read the document's tab list once: a read of the document itself, by its id, the
-trailing id of the address you were handed, and no search. Then read each tab named as a whole
+trailing id of the address you were handed, and no search. A tab handed by a node id is read
+by that id, as a node, whether or not you can see the tab list; one handed by its tab id, the
+key the tab list gives it, is read first as a `file`, whose answer names the node that is its
+body, and then that node. Then read each tab named as a whole
 view, a read whose payload is `{"kind":"view","sinceRev":0}`, unless you were handed another
 form, and then in that form. The `sinceRev` of 0 is what makes the read the whole tab as the
 tools take it: the writers that change a block in place refuse a saved view whose `<doc>` tag
