@@ -474,12 +474,15 @@ def restore(config: dict, project: str, name: str, target: str, now: str
 
 def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str) -> List[str]:
     """Leave in ``directory``, a `$STATE` brought back by another road than
-    ``restore`` (a served location's own backup among them), the three marks
-    a restore of `$STATE` leaves, ``now`` the restore's time, copying
-    nothing: RESTORED, the list's mark not yet reconciled and the board's.
-    Refused where either mark already stands, which is reconciled first, and
-    where a time given is not an ISO 8601 UTC time ending in Z. Returns the
-    paths written."""
+    ``restore`` (a served location's own backup among them), the marks a
+    restore of `$STATE` leaves, ``now`` the restore's time, copying nothing:
+    the board's mark first, then the list's mark not yet reconciled, then
+    RESTORED, and, with ``copy_at``, LAST-BACKUP the copy's time, as a
+    restore stamps it; so that one cut off midway leaves the board's bar
+    standing. Where a run was cut off, the board's mark standing, a run
+    again completes what is missing with that mark's times. Refused where
+    all three stand for one restore, and where a time given is not an ISO
+    8601 UTC time ending in Z. Returns the paths written."""
     if not board.is_time(now):
         raise Refused("the restore's time %r is not an ISO 8601 UTC time ending in Z" % (now,))
     if copy_at is not None and not board.is_time(copy_at):
@@ -488,18 +491,58 @@ def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str) ->
         raise Refused("the copy's time %s is later than the restore's, %s" % (copy_at, now))
     if not os.path.isdir(directory) or os.path.islink(directory):
         raise Refused("%s is not a directory" % directory)
-    standing = [name for name in (inhand.UNRECONCILED, board.RESTORED)
-                if os.path.lexists(os.path.join(directory, name))]
-    if standing:
-        raise Refused("the mark(s) of a restore not yet reconciled stand in %s: %s; reconcile "
-                      "first (tools/inhand.py reconcile, tools/board.py reconcile), then run "
-                      "this again" % (directory, ", ".join(standing)))
+    standing = board.restored(directory)
+    if standing is not None:
+        # a run cut off, or a restore not yet reconciled: its times stand
+        if not board.is_time(standing.get("restored_at")):
+            raise Refused("the board's restore mark in %s cannot be read: it is put to the "
+                          "principal" % directory)
+        now, copy_at = standing["restored_at"], standing.get("copy_at")
+        if copy_at is not None and not board.is_time(copy_at):
+            copy_at = None
+    try:
+        restored_words = read_restored(directory)
+    except Refused:
+        restored_words = None
+    path = os.path.join(directory, RESTORED)
+    whole = standing is not None \
+        and os.path.lexists(os.path.join(directory, inhand.UNRECONCILED)) \
+        and restored_words is not None and restored_words[1] == now
+    if whole:
+        raise Refused("all three marks of a restore at %s stand in %s: reconcile first "
+                      "(tools/inhand.py reconcile, tools/board.py reconcile)" % (now, directory))
+    written = []
+    if standing is None:
+        board.mark_restored(directory, copy_at, now)
+        written.append(os.path.join(directory, board.RESTORED))
+    if not os.path.lexists(os.path.join(directory, inhand.UNRECONCILED)):
+        inhand.mark_unreconciled(directory, copy_at, now)
+        written.append(os.path.join(directory, inhand.UNRECONCILED))
+    if restored_words is None or restored_words[1] != now:
+        stamp(path, "%s %s" % (copy_at or "-", now))
+        written.append(path)
+    if copy_at:
+        stamp(os.path.join(directory, LAST_BACKUP), copy_at)
+        written.append(os.path.join(directory, LAST_BACKUP))
+    return written
+
+
+def mark_scratch_restored(directory: str, copy_at: Optional[str], now: str) -> str:
+    """Leave in ``directory``, a sitting's `$SCRATCH` brought back by another
+    road than ``restore``, the one mark a restore of it leaves, RESTORED,
+    copying nothing. Returns its path."""
+    if not board.is_time(now):
+        raise Refused("the restore's time %r is not an ISO 8601 UTC time ending in Z" % (now,))
+    if copy_at is not None and not board.is_time(copy_at):
+        raise Refused("the copy's time %r is not an ISO 8601 UTC time ending in Z" % (copy_at,))
+    if copy_at is not None and board.parse_time(copy_at) > board.parse_time(now):
+        raise Refused("the copy's time %s is later than the restore's, %s" % (copy_at, now))
+    if not os.path.isdir(directory) or os.path.islink(directory):
+        raise Refused("%s is not a directory: a scratch lost is restored with restore scratch"
+                      % directory)
     path = os.path.join(directory, RESTORED)
     stamp(path, "%s %s" % (copy_at or "-", now))
-    inhand.mark_unreconciled(directory, copy_at, now)
-    board.mark_restored(directory, copy_at, now)
-    return [path, os.path.join(directory, inhand.UNRECONCILED),
-            os.path.join(directory, board.RESTORED)]
+    return path
 
 
 def _copy_time(word: str) -> bool:

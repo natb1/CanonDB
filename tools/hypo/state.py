@@ -59,7 +59,7 @@ import shutil
 import uuid
 from typing import Dict, List, Optional
 
-from . import atomic, brief
+from . import atomic, brief, regular
 
 CONFIG = "state.json"
 #: the file in `$STATE` a successful backup writes its time to
@@ -115,11 +115,13 @@ def default_dir(root: str, env) -> str:
 
 
 def _read(path: str) -> Dict[str, object]:
+    """The state config, read as a store is (`hypo.regular`): only where it
+    is a regular file, never blocking on what stands in its place."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except FileNotFoundError:
-        return {"projects": {}, "sittings": {}}
+        text = regular.read_text(path)
+        if text is None:
+            return {"projects": {}, "sittings": {}}
+        data = json.loads(text)
     except (OSError, ValueError) as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))
     if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict) \

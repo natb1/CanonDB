@@ -51,7 +51,8 @@ an argument that is wrong.
   yet reconciled (`tools/board.py reconcile`); and a warning where the
   coordinator's `replies/` or `results/` in `$SCRATCH` hold a file for a job
   the board does not hold, written after the last restore `$STATE/RESTORED`
-  records (or with none): `$STATE` may have been brought back by another
+  records (none where no restore is recorded): `$STATE` may have been
+  brought back by another
   road than `persist.py restore`, which writes none of the marks a restore
   leaves (`persist.py restored state` writes them at the principal's word).
   A restore by another road leaves no such file where `$SCRATCH` came back
@@ -307,20 +308,31 @@ def _moved(faults) -> None:
 
 def _lost_replies(state_dir: str, scratch: str) -> List[str]:
     """A sign, never a proof, that `$STATE` was brought back by another road
-    than `persist.py restore`: a reply or result the coordinator wrote in
-    the open `$SCRATCH` for a job the board does not hold, written after the
-    last restore `$STATE/RESTORED` records, or with none recorded. Jobs are
-    never taken off a board but by a restore, and the coordinator writes a
-    job's reply only once it claimed it, so such a file says the board lost
-    the job; a board made anew by `state.py leave` and `set` says the same."""
-    found = board.load(os.path.join(state_dir, board.FILE))
-    if found.problems or found.meta is None:
-        return []
+    than `persist.py restore` after an earlier restore: a reply or result
+    the coordinator wrote in the open `$SCRATCH` for a job the board does
+    not hold, written after the last restore `$STATE/RESTORED` records.
+    Jobs are never taken off a board but by a restore, and the coordinator
+    writes a job's reply only once it claimed it, so such a file says the
+    board lost the job; a board made anew by `state.py leave` and `set` says
+    the same. Where no restore is recorded, nothing is said. The board is
+    read again after the files are listed, and a job is named only where
+    neither read holds it, so that a job added in between is never named."""
     try:
         got = persist.read_restored(state_dir)
     except persist.Refused:
         got = None
-    since = board.parse_time(got[1]).timestamp() if got else None
+    if got is None:
+        return []
+    since = board.parse_time(got[1]).timestamp()
+
+    def held():
+        found = board.load(os.path.join(state_dir, board.FILE))
+        if found.problems or found.meta is None:
+            return None
+        return set(found.jobs)
+    before = held()
+    if before is None:
+        return []
     out = []
     for part, suffix in (("replies", ""), ("results", ".json")):
         where = os.path.join(scratch, "coordinator", part)
@@ -330,24 +342,25 @@ def _lost_replies(state_dir: str, scratch: str) -> List[str]:
             continue
         for name in names:
             jid = name[:-len(suffix)] if suffix and name.endswith(suffix) else name
-            if not board.JOB_ID.fullmatch(jid) or jid in found.jobs:
+            if not board.JOB_ID.fullmatch(jid) or jid in before:
                 continue
             path = os.path.join(where, name)
             try:
                 written = os.lstat(path).st_mtime
             except OSError:
                 continue
-            if since is None or written > since:
-                out.append(path)
+            if written > since:
+                out.append((jid, path))
+    after = held() if out else None
+    out = [path for jid, path in out if after is not None and jid not in after]
     if not out:
         return []
     return ["board: the open $SCRATCH holds what the coordinator wrote for job(s) the board "
             "does not hold, written after the last restore $STATE records (%s): %s. $STATE may "
             "have been brought back by another road than persist.py restore; where the "
             "principal says it was, tools/persist.py restored state is run before any other "
-            "write of state" % (got[1] if got else "none recorded",
-                                ", ".join(out[:5]) + (" and %d more" % (len(out) - 5)
-                                                      if len(out) > 5 else ""))]
+            "write of state" % (got[1], ", ".join(out[:5]) + (" and %d more" % (len(out) - 5)
+                                                              if len(out) > 5 else ""))]
 
 
 def _check(args, now) -> int:

@@ -2549,6 +2549,25 @@ class BriefLinesTest(unittest.TestCase):
             self.assertIn(words, section)
 
 
+class HeadStandsAloneTest(unittest.TestCase):
+    """The head carries, in short form, what a session must do after a
+    compaction with no part read: the smoke check and a restore by another
+    road."""
+
+    def test_the_smoke_check_and_a_hand_restore_in_short_form(self):
+        core = flat(SKILL)
+        head = core[:core.index("## The parts")]
+        for words in ("`tools/smoke.py status` is read at the opening and at every resume",
+                      "`tools/smoke.py check --since",
+                      "bars drafting a `lead` job until the principal has looked at it",
+                      "`tools/smoke.py seen --by <this sitting>`",
+                      "by any other road than `tools/persist.py restore`, "
+                      "`tools/persist.py restored state`",
+                      "where none is set, or while either stands outside it, "
+                      "`tools/persist.py backup` copies them"):
+            self.assertIn(words, head)
+
+
 class SensitiveRuleTest(unittest.TestCase):
     """Ground rule 9 is held by reading: each place where it binds carries its
     own sentences, and the skill says no tool decides it."""

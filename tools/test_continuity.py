@@ -785,6 +785,10 @@ class ContinuityTest(Base):
         reply = self.write(os.path.join(scratch, "coordinator", "replies", "s1-b2-3-fetch"),
                            "status: ok\n")
         self.write(os.path.join(scratch, "coordinator", "replies", "notes"), "x\n")
+        # no restore recorded: nothing is said
+        done = self.run_check("--state", home, "--scratch", scratch)
+        self.assertNotIn("WARNING:", done.stdout)
+        self.write(os.path.join(home, "RESTORED"), "- 2000-01-01T00:00:00Z\n")
         done = self.run_check("--state", home, "--scratch", scratch)
         warned = [l for l in done.stdout.splitlines() if l.startswith("WARNING:")]
         self.assertEqual(len(warned), 1, done.stdout)
@@ -798,7 +802,7 @@ class ContinuityTest(Base):
         done = self.run_check("--state", home, "--scratch", scratch)
         self.assertNotIn("WARNING:", done.stdout)
         # a job the board holds is no sign
-        os.remove(os.path.join(home, "RESTORED"))
+        self.write(os.path.join(home, "RESTORED"), "- 2000-01-01T00:00:00Z\n")
         given = [{"id": "s1-b2-3-fetch", "sitting": "s1", "batch": "b2", "row": "3",
                   "kind": "fetch", "tier": "small", "waits_on": [], "inputs": {}}]
         added, _ = board_mod.add(begun._replace(rev=1), given, T)
@@ -806,6 +810,32 @@ class ContinuityTest(Base):
             json.dump(board_mod.commit(begun._replace(rev=1), added, T), fh)
         done = self.run_check("--state", home, "--scratch", scratch)
         self.assertNotIn("WARNING:", done.stdout)
+
+    def test_a_job_added_between_the_reads_is_never_named(self):
+        import importlib
+        from unittest import mock
+        from hypo import board as board_mod
+        tool = importlib.import_module("continuity")
+        scratch, home = self.board()
+        self.write(os.path.join(home, "RESTORED"), "- 2000-01-01T00:00:00Z\n")
+        empty = board_mod.Board(None, {}, 0, [])
+        begun = board_mod.init(empty, "doc:abc", T)
+        self.write(os.path.join(home, "board.json"), board_mod.commit(empty, begun, T))
+        self.write(os.path.join(scratch, "coordinator", "replies", "s1-b2-3-fetch"), "x\n")
+        given = [{"id": "s1-b2-3-fetch", "sitting": "s1", "batch": "b2", "row": "3",
+                  "kind": "fetch", "tier": "small", "waits_on": [], "inputs": {}}]
+        added, _ = board_mod.add(begun._replace(rev=1), given, T)
+        real = os.listdir
+
+        def listing(path):
+            got = real(path)
+            if path.endswith("replies"):
+                # the job is added while the directory is read
+                self.write(os.path.join(home, "board.json"),
+                           board_mod.commit(begun._replace(rev=1), added, T))
+            return got
+        with mock.patch.object(tool.os, "listdir", listing):
+            self.assertEqual(tool._lost_replies(home, scratch), [])
 
     def test_a_seal_is_matched_to_its_grade_only_by_a_grade_done(self):
         now = continuity.when(LATER)

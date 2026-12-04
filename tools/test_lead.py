@@ -663,7 +663,10 @@ class RestoredFileTest(CommandTest):
         self.assertEqual(done.returncode, 0, done.stderr)
         # the three marks, nothing copied
         self.assertEqual(sorted(os.listdir(self.store.dir)),
-                         sorted(listing + ["RESTORED", board.RESTORED, inhand.UNRECONCILED]))
+                         sorted(listing + ["RESTORED", board.RESTORED, inhand.UNRECONCILED,
+                                           "LAST-BACKUP"]))
+        with open(os.path.join(self.store.dir, "LAST-BACKUP")) as fh:
+            self.assertEqual(fh.read().strip(), "2020-01-01T00:00:00Z")
         with open(os.path.join(self.store.dir, "RESTORED")) as fh:
             copy, at = fh.read().split()
         self.assertEqual(copy, "2020-01-01T00:00:00Z")
@@ -695,6 +698,50 @@ class RestoredFileTest(CommandTest):
                              "--notebook", "doc1")
         self.assertEqual(done.returncode, 1)
         self.assertIn("which the board no longer holds", done.stderr)
+
+    def test_a_mark_cut_off_midway_leaves_the_bar_and_a_run_again_completes_it(self):
+        from unittest import mock
+        from hypo import persist
+        d = self.store.dir
+        with mock.patch.object(inhand, "mark_unreconciled", side_effect=OSError("cut")):
+            with self.assertRaises(OSError):
+                persist.mark_restored_elsewhere(d, "2020-01-01T00:00:00Z",
+                                                "2020-06-01T00:00:00Z")
+        # the board's bar stands; nothing after it was written
+        self.assertIsNotNone(board.restored(d))
+        for name in ("RESTORED", inhand.UNRECONCILED, "LAST-BACKUP"):
+            self.assertFalse(os.path.exists(os.path.join(d, name)))
+        # a run again, later, completes the rest with the standing mark's times
+        written = persist.mark_restored_elsewhere(d, None, "2021-01-01T00:00:00Z")
+        self.assertEqual(sorted(os.path.basename(w) for w in written),
+                         ["LAST-BACKUP", "RESTORED", inhand.UNRECONCILED])
+        with open(os.path.join(d, "RESTORED")) as fh:
+            self.assertEqual(fh.read().split(), ["2020-01-01T00:00:00Z", "2020-06-01T00:00:00Z"])
+        with open(os.path.join(d, "LAST-BACKUP")) as fh:
+            self.assertEqual(fh.read().strip(), "2020-01-01T00:00:00Z")
+        self.assertEqual(inhand.unreconciled(d)["restored_at"], "2020-06-01T00:00:00Z")
+        with self.assertRaisesRegex(persist.Refused, "all three marks"):
+            persist.mark_restored_elsewhere(d, None, "2021-01-01T00:00:00Z")
+
+    def test_restored_scratch_writes_the_mark_a_restore_of_it_leaves(self):
+        scratch = os.path.join(self.tmp, "scratch-s1")
+        os.makedirs(scratch)
+        config = os.path.join(self.config, "principal", "state.json")
+        with open(config) as fh:
+            data = json.load(fh)
+        data["sittings"] = {os.path.realpath(self.project): {"id": "s203001020304",
+                                                              "scratch": scratch}}
+        with open(config, "w") as fh:
+            json.dump(data, fh)
+        done = self.persist("restored", "scratch", "--copy-at", "2020-01-01T00:00:00Z")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(scratch, "RESTORED")) as fh:
+            copy, at = fh.read().split()
+        self.assertEqual(copy, "2020-01-01T00:00:00Z")
+        self.assertTrue(board.is_time(at))
+        # nothing of $STATE is marked
+        for name in ("RESTORED", board.RESTORED, inhand.UNRECONCILED):
+            self.assertFalse(os.path.exists(os.path.join(self.store.dir, name)))
 
     def test_restored_refuses_a_time_that_is_not_one(self):
         for argv in (["restored", "state", "--copy-at", "yesterday"],

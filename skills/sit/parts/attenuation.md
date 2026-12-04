@@ -209,11 +209,17 @@ What no tool decides. Hold these by reading.
   a launch that never started is closed once its job is marked failed through the board's gate.
   That the hooks' `tool_response` is the Agent result that names the helper's id is tested in a
   live sitting only by `tools/smoke.py check`, on demand (`opening.md`): a pass shows that, for
-  the harness's version and the code of `hooks/inhand-log.py` and `tools/hypo/inhand.py` its key
-  is made of, each return it read named the very helper its row's start named, and the result
-  stands for that key alone. It does not show that every return will, nor anything of a launch
-  outside its window, nor what a helper read or handed back; a return that names a word such as
-  `none` is read as naming nothing, and fails it. Every record `tools/lead.py record` writes
+  the harness's version and the code its key is made of (`hooks/inhand-log.py`,
+  `hooks/briefing.py`, `hooks/hooks.json`, `tools/hypo/inhand.py` and `tools/hypo/atomic.py`,
+  read under `$CLAUDE_PLUGIN_ROOT` where it is set, else beside the tool, which may not be the
+  copy the hooks run), each return it read named a helper whose start the hooks recorded, its
+  own row's or, where starts crossed, another row's of its kind, each start once; and the result
+  stands for that key alone, and only where the harness's version was read and the check read
+  every launch of its session in its window. It does not show that every return will, nor
+  anything of a launch outside its window, nor what a helper read or handed back; a return that
+  names a word such as `none`, a date or an address is read as naming nothing. That the principal
+  has looked at a failure is the speaker's record of the principal's word, `smoke.py seen`, and
+  nothing checks it. Every record `tools/lead.py record` writes
   names, as `tied_by`, the road that tied its launch to the helper, `agent-return` or
   `row-start`, so that the readings themselves carry the evidence. Where the return names no
   helper, and a launch stands open beside the reader's, no record is
@@ -382,7 +388,9 @@ What no tool decides. Hold these by reading.
   prints the three stores together reads the board without its lock, so it may be a write
   behind, and it decides nothing: a store it cannot read is one line in it, and what a hook
   prints of it is cut, the oldest rows of the board and the launches first, to what a hook may
-  print.
+  print. Every word it takes from a file but the speaker's own entries is collapsed to one line
+  and cut short, and a time printed only where it is one; the entries are printed whole, their
+  line breaks collapsed, so what the speaker wrote in them is what a compaction reads.
 - **Continuity is held in part by reading.** `tools/continuity.py check` sees only what it is
   handed, as it stood when it was read, and only exact things: a list's content and times, a pull
   request's state and head, a commit count, a file's time, a recorded time. What it does not
@@ -426,11 +434,12 @@ What no tool decides. Hold these by reading.
   `tools/continuity.py check` cannot detect it: the list and the board then read as current, and
   a job done after the copy reads as never done. `tools/persist.py restored state` writes the
   three marks, copying nothing, and is run only at the principal's word that such a restore was
-  made, before any other write of state. The check warns, and does not fail, where the
-  coordinator's `replies/` or `results/` in the open `$SCRATCH` hold a file for a job the board
-  does not hold, written after the last restore `RESTORED` records: a sign, since the board
-  drops a job only by a restore or a board made anew, and none where `$SCRATCH` came back from
-  the same copy.
+  made, before any other write of state; `restored scratch` writes the one mark of a restore of
+  `$SCRATCH`. The check warns, and does not fail, where the coordinator's `replies/` or
+  `results/` in the open `$SCRATCH` hold a file for a job the board does not hold, written after
+  the last restore `RESTORED` records: a sign, since the board drops a job only by a restore or a
+  board made anew, and none where `$SCRATCH` came back from the same copy, nor where no restore
+  was ever recorded.
 - **A served root is backed up by the principal's word.** Where a served root is set, `$STATE`
   and `$SCRATCH` are served from it and nothing copies them; that the root really is backed up,
   and how often, is the principal's word and the config's, and no tool can see it. So are the

@@ -4,25 +4,44 @@
 the Agent call's own return names, which the hook on PostToolUse records as
 ``returned_agent`` (`hooks/inhand-log.py`, ``hypo.inhand.agent_of``). That
 the harness's ``tool_response`` names the helper's id at all is an
-assumption no test here can show. This check reads the hooks' record of one
-session's launches as it stands after a live chain of jobs and passes only
-where, for every launch it reads (those launched within a window, or those
-described by the job ids given), ``returned_agent`` is present, is a
-plausible id (``hypo.inhand.plausible``: not a word such as ``none``), and
-equals the ``agent_id`` SubagentStart gave the same row; whatever the jobs'
-outcome. A window with no launch in it fails: nothing was shown.
+assumption no test here can show. This check reads the hooks' record of the
+calling session's launches as it stands after a live chain of jobs (those
+launched within a window, or those described by the job ids given) and
+passes only where every launch it reads came back, and:
+
+- its ``returned_agent`` is a plausible id (``hypo.inhand.plausible``: not
+  a word such as ``none``, a date or an address) and equals the
+  ``agent_id`` SubagentStart gave the same row (`found`), or the
+  ``agent_id`` another row of its kind read here was given (`crossed`: a
+  start is given to the oldest launch of a kind not yet started, so a
+  refused launch, or two of a kind started out of order, cross the starts;
+  ``lead.launch`` reads them the same way), each start matched once;
+- or it named no id and ran no helper of its own: its start, where it was
+  given one, was named by another row's return, and every start of its kind
+  read here was named by some return (`no helper of its own`). A return
+  that dropped its helper's id leaves that helper's start unnamed, and fails.
+
+A row of the coordinator's alone is not enough: at least one other helper's
+launch must be read. A window with no launch in it fails. A launch not yet
+back fails, said as not yet back. A row that cannot be read fails, said as
+unreadable.
 
 Its result is kept in `$STATE/smoke.json` under a key: the harness's version
-(`claude --version`, or ``unknown``) and the SHA-256 of the two files whose
-code makes the record, `hooks/inhand-log.py` and `tools/hypo/inhand.py`. A
-change of either, or of the harness, is a new key, for which no passing
-record stands until the check is run again. The latest result for a key
-stands for it: a failure after a pass takes the pass's place.
+(`claude --version`) and the SHA-256 of the files whose code makes or loads
+the record (``FILES``), read under the plugin root the hooks run from
+(`CLAUDE_PLUGIN_ROOT` where it is set and holds them, else the root beside
+the tool). A change of any of them, or of the harness, is a new key. A pass
+stands for its key only where the harness's version was read, and the check
+read every launch of the session in its window: one that left a launch of
+the window out, by `--until` or by naming jobs, is kept as partial and does
+not stand. The latest result for a key stands for it: a failure after a pass
+takes the pass's place. A failure is marked seen, at the principal's word,
+with who and when (``mark_seen``).
 
 What a pass shows: that in this harness, with this code, each return the
-check read named the very helper its row's start named. Not that every
-return will; not what the helper read or handed back; and nothing of a row
-outside what it read.
+check read named a helper whose start the hooks recorded, once each. Not
+that every return will; not what the helper read or handed back; and
+nothing of a row outside what it read.
 """
 
 from __future__ import annotations
@@ -33,11 +52,13 @@ import os
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
-from . import atomic, board, inhand
+from . import atomic, board, inhand, regular
+from .combined import clean
 
 FILE = "smoke.json"
-#: the files whose code makes the hooks' record, by the names the key gives
-FILES = ("hooks/inhand-log.py", "tools/hypo/inhand.py")
+#: the files whose code makes or loads the hooks' record, under the plugin root
+FILES = ("hooks/inhand-log.py", "hooks/briefing.py", "hooks/hooks.json",
+         "tools/hypo/inhand.py", "tools/hypo/atomic.py")
 UNKNOWN = "unknown"
 
 
@@ -47,15 +68,18 @@ class Refused(ValueError):
 
 def sha256_of(path: str) -> str:
     try:
-        with open(path, "rb") as fh:
-            return hashlib.sha256(fh.read()).hexdigest()
-    except OSError:
+        text = regular.read_text(path)
+    except (OSError, ValueError):
+        return "unreadable"
+    if text is None:
         return "missing"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def harness_version(run=subprocess.run) -> str:
     """The harness's version, as `claude --version` prints its first line;
-    ``unknown`` where it cannot be run or prints nothing."""
+    ``unknown`` where it cannot be run, fails, times out or prints
+    nothing."""
     try:
         done = run(["claude", "--version"], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -66,10 +90,19 @@ def harness_version(run=subprocess.run) -> str:
     return " ".join(words[0].split())[:200]
 
 
+def plugin_root(env, beside: str) -> Tuple[str, str]:
+    """The plugin root the hooks run from, and how it was found:
+    `CLAUDE_PLUGIN_ROOT` where it is set and holds the hooks' record code,
+    else ``beside``, the root the tool stands in."""
+    given = env.get("CLAUDE_PLUGIN_ROOT")
+    if given and os.path.isfile(os.path.join(given, FILES[0])):
+        return given, "CLAUDE_PLUGIN_ROOT"
+    return beside, "the root beside smoke.py"
+
+
 def key(version: str, root: str) -> Tuple[str, Dict[str, str]]:
     """The key a result is kept under, and what it is made of: the harness's
-    version and each file's SHA-256, the files read under ``root``, the
-    plugin's root."""
+    version and each file's SHA-256, the files read under ``root``."""
     made = {"harness": version}
     for name in FILES:
         made[name] = sha256_of(os.path.join(root, name))
@@ -84,81 +117,153 @@ def _when(value):
         return None
 
 
+def readable(row) -> Optional[str]:
+    """Why a launch row cannot be read, or None."""
+    if not isinstance(row, dict):
+        return "it is not an object"
+    for field in ("kind", "id"):
+        if not (isinstance(row.get(field), str) and row.get(field)):
+            return "its %s is not text" % field
+    if _when(row.get("at")) is None:
+        return "its launch time cannot be read"
+    for field in ("agent_id", "returned_agent", "description"):
+        if row.get(field) is not None and not isinstance(row.get(field), str):
+            return "its %s is not text" % field
+    return None
+
+
+def _name(row) -> str:
+    rid = row.get("id") if isinstance(row, dict) else None
+    return clean(rid) if isinstance(rid, str) else "a row"
+
+
 def chosen(rows: List[dict], since: Optional[str] = None, until: Optional[str] = None,
-           jobs: Tuple[str, ...] = ()) -> Tuple[List[dict], List[str]]:
+           jobs: Tuple[str, ...] = ()) -> Tuple[List[dict], List[str], int]:
     """The rows the check reads: with ``jobs``, those described by each job
     id; else those launched no earlier than ``since`` and no later than
-    ``until``. Returns the rows and a line for each thing that fails before
-    any row is read (a job id with no launch, a row whose time cannot be
-    read inside a window)."""
-    rows = [r for r in rows if isinstance(r, dict)]
+    ``until``. Returns the rows; a line for each thing that fails before any
+    row is read (a job id with no launch, a row that cannot be read among
+    those it would read, or inside the window); and how many readable rows
+    of the session launched in the window, from ``since`` or from the
+    earliest row read to now, it left out."""
     failed: List[str] = []
-    if jobs:
-        out = []
-        for jid in jobs:
-            mine = [r for r in rows if r.get("description") == jid]
-            if not mine:
-                failed.append("%s: no launch described by this job is recorded" % jid)
-            out.extend(r for r in mine if r not in out)
-        return out, failed
-    start, end = _when(since), _when(until) if until else None
-    if start is None:
-        raise Refused("--since %r is not an ISO 8601 UTC time ending in Z" % (since,))
-    if until and end is None:
-        raise Refused("--until %r is not an ISO 8601 UTC time ending in Z" % (until,))
+    start = end = None
+    if not jobs:
+        start = _when(since)
+        if start is None:
+            raise Refused("--since %r is not an ISO 8601 UTC time ending in Z" % (since,))
+        end = _when(until) if until else None
+        if until and end is None:
+            raise Refused("--until %r is not an ISO 8601 UTC time ending in Z" % (until,))
     out = []
     for r in rows:
-        at = _when(r.get("at"))
-        if at is None:
-            failed.append("%s: its launch time %r cannot be read" % (r.get("id"), r.get("at")))
+        why = readable(r)
+        if jobs:
+            if isinstance(r, dict) and r.get("description") in jobs:
+                if why:
+                    failed.append("%s: unreadable: %s" % (_name(r), why))
+                else:
+                    out.append(r)
             continue
-        if at >= start and (end is None or at <= end):
+        at = _when(r.get("at")) if isinstance(r, dict) else None
+        if at is not None and (at < start or (end is not None and at > end)):
+            continue
+        if why:
+            failed.append("%s: unreadable: %s" % (_name(r), why))
+        else:
             out.append(r)
-    return out, failed
+    for jid in jobs:
+        if not any(r.get("description") == jid for r in out):
+            failed.append("%s: no readable launch described by this job is recorded"
+                          % clean(jid))
+    begin = start if not jobs else min((_when(r["at"]) for r in out), default=None)
+    left_out = 0
+    if begin is not None:
+        for r in rows:
+            if readable(r) is None and _when(r["at"]) >= begin \
+                    and not any(r is o for o in out):
+                left_out += 1
+    return out, failed, left_out
 
 
-def verdict(row: dict) -> Tuple[bool, str]:
-    """Whether one row passes, and a line saying what was found."""
-    head = "%s %s %s, launched %s" % (row.get("id"), row.get("kind"),
-                                       row.get("description") or "-", row.get("at"))
-    start, back = row.get("agent_id"), row.get("returned_agent")
-    found = "start gave %s, return named %s" % (start or "none", back or "none")
-    if not row.get("returned") and not back:
-        return False, "%s: %s: failed, the Agent call has not come back" % (head, found)
-    if not back:
-        return False, "%s: %s: failed, the return named no id" % (head, found)
-    if not inhand.plausible(back):
-        return False, "%s: %s: failed, %r is no id" % (head, found, back)
-    if not start:
-        return False, "%s: %s: failed, no start was recorded on this row" % (head, found)
-    if back != start:
-        return False, "%s: %s: failed, the two differ" % (head, found)
-    return True, "%s: %s: found" % (head, found)
+def _coordinator(row) -> bool:
+    return row["kind"].split(":")[-1] == "coordinator"
 
 
 def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
     """Whether the rows pass, a line for each, and whether they hold two
-    helpers of one kind."""
+    helpers of one kind (the coordinator's aside)."""
     lines = list(failed)
-    ok = not failed and bool(rows)
     if not rows:
         lines.append("no launch was read: nothing is shown")
-    kinds: Dict[str, int] = {}
+        return False, lines, False
+    starts: Dict[Tuple[str, str], dict] = {}
     for r in rows:
-        good, said = verdict(r)
-        ok = ok and good
-        lines.append(said)
-        kinds[r.get("kind")] = kinds.get(r.get("kind"), 0) + 1
-    return ok, lines, any(n >= 2 for n in kinds.values())
+        if r.get("agent_id"):
+            starts.setdefault((r["kind"], r["agent_id"]), r)
+    used: Dict[Tuple[str, str], str] = {}
+    road: Dict[int, str] = {}
+    for n, r in enumerate(rows):
+        back = r.get("returned_agent")
+        if back and inhand.plausible(back) and back == r.get("agent_id"):
+            used[(r["kind"], back)] = r["id"]
+            road[n] = "found"
+    for n, r in enumerate(rows):
+        back = r.get("returned_agent")
+        if n in road or not back or not inhand.plausible(back):
+            continue
+        other = starts.get((r["kind"], back))
+        if other is not None and (r["kind"], back) not in used:
+            used[(r["kind"], back)] = r["id"]
+            road[n] = "crossed, the start given to %s" % clean(other["id"])
+    unnamed = {k for k in starts if k not in used}
+    running = False
+    for n, r in enumerate(rows):
+        start, back = r.get("agent_id"), r.get("returned_agent")
+        head = "%s %s %s, launched %s" % (clean(r["id"]), clean(r["kind"]),
+                                           clean(r.get("description") or "-"), r["at"])
+        found = "start gave %s, return named %s" % (clean(start or "none"),
+                                                    clean(back or "none"))
+        if n in road:
+            lines.append("%s: %s: %s" % (head, found, road[n]))
+        elif not r.get("returned") and not back:
+            running = True
+            lines.append("%s: %s: failed, not yet back" % (head, found))
+        elif not back:
+            if (not start or (r["kind"], start) in used) \
+                    and not any(k[0] == r["kind"] for k in unnamed):
+                road[n] = "none"
+                lines.append("%s: %s: no helper of its own ran (its launch was refused, or "
+                             "its start was named by another row's return)" % (head, found))
+            else:
+                lines.append("%s: %s: failed, the return named no id" % (head, found))
+        elif not inhand.plausible(back):
+            lines.append("%s: %s: failed, %r is no id" % (head, found, clean(back)))
+        elif (r["kind"], back) not in starts:
+            lines.append("%s: %s: failed, the two differ and no start of its kind read here "
+                         "was given that id" % (head, found))
+        else:
+            lines.append("%s: %s: failed, the two differ and the start it names was named "
+                         "by another return" % (head, found))
+    ok = not failed and len(road) == len(rows)
+    if running:
+        lines.append("a launch is not yet back: run the check again once it is")
+    helpers = [r for r in rows if not _coordinator(r)]
+    if not helpers:
+        ok = False
+        lines.append("no launch but the coordinator's own was read: at least one helper's is "
+                     "needed")
+    kinds: Dict[str, int] = {}
+    for r in helpers:
+        kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+    return ok, lines, any(v >= 2 for v in kinds.values())
 
 
 def load(state_dir: str) -> dict:
     path = os.path.join(state_dir, FILE)
     try:
-        with open(path, encoding="utf-8") as fh:
-            got = json.load(fh)
-    except FileNotFoundError:
-        return {"records": {}}
+        text = regular.read_text(path)
+        got = {"records": {}} if text is None else json.loads(text)
     except (OSError, ValueError) as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))
     if not isinstance(got, dict) or not isinstance(got.get("records"), dict):
@@ -166,17 +271,30 @@ def load(state_dir: str) -> dict:
     return got
 
 
-def keep(state_dir: str, digest: str, made: Dict[str, str], ok: bool, pair: bool,
-         count: int, session: str, at: str) -> str:
+def keep(state_dir: str, digest: str, record: dict) -> str:
     """Keep the result for ``digest``, under the file's lock, whole."""
     path = os.path.join(state_dir, FILE)
     with atomic.locked(path):
         got = load(state_dir)
-        got["records"][digest] = {"result": "ok" if ok else "failed", "at": at,
-                                  "session": session, "launches": count,
-                                  "two_of_one_kind": pair, "key": made}
+        got["records"][digest] = record
         atomic.write_json(path, got)
     return path
+
+
+def mark_seen(state_dir: str, digest: str, by: str, at: str) -> dict:
+    """Mark the failed result for ``digest`` as seen by the principal,
+    through the sitting ``by``, at ``at``."""
+    if not board.is_address(by):
+        raise Refused("--by %r is not a sitting's id" % (by,))
+    path = os.path.join(state_dir, FILE)
+    with atomic.locked(path):
+        got = load(state_dir)
+        record = got["records"].get(digest)
+        if not isinstance(record, dict) or record.get("result") != "failed":
+            raise Refused("no failed check stands for the current key: nothing to mark seen")
+        record["seen"] = {"by": by, "at": at}
+        atomic.write_json(path, got)
+    return record
 
 
 def standing(state_dir: str, digest: str) -> Optional[dict]:

@@ -38,33 +38,93 @@ GOOD = [row(1, "principal:coordinator", T0, "c0ffee01", "c0ffee01", description=
         row(3, "principal:fetcher", T2, "e5f6a7b8", "e5f6a7b8")]
 
 
+HELPER = GOOD[1]
+
+
+def judged(*rows):
+    return smoke.check(list(rows), [])
+
+
 class VerdictTest(unittest.TestCase):
-    def test_a_row_passes_only_on_an_id_matching_its_start(self):
-        for r, ok, words in ((GOOD[1], True, "found"),
+    def test_a_row_passes_only_on_an_id_a_start_gave(self):
+        for r, ok, words in ((HELPER, True, "found"),
                              (row(1, "k", T0, "a1b2c3d4"), False, "named no id"),
                              (row(1, "k", T0, "a1b2c3d4", "none"), False, "'none' is no id"),
                              (row(1, "k", T0, "a1b2c3d4", "NULL"), False, "is no id"),
                              (row(1, "k", T0, "a1b2c3d4", "abcdefgh"), False, "is no id"),
-                             (row(1, "k", T0, "a1b2c3d4", "f00dbabe"), False, "the two differ"),
-                             (row(1, "k", T0, None, "a1b2c3d4"), False, "no start"),
+                             (row(1, "k", T0, "a1b2c3d4", "2030-01-02T03"), False, "is no id"),
+                             (row(1, "k", T0, "a1b2c3d4", "f00dbabe"), False,
+                              "no start of its kind read here was given that id"),
+                             (row(1, "k", T0, None, "a1b2c3d4"), False,
+                              "no start of its kind"),
                              (row(1, "k", T0, "a1b2c3d4", returned=False), False,
-                              "has not come back")):
+                              "not yet back")):
             with self.subTest(row=r):
-                got, said = smoke.verdict(r)
-                self.assertEqual(got, ok, said)
-                self.assertIn(words, said)
+                got, lines, _ = judged(r)
+                self.assertEqual(got, ok, lines)
+                self.assertIn(words, lines[0])
+
+    def test_a_launch_still_running_is_not_yet_back_not_a_mismatch(self):
+        got, lines, _ = judged(HELPER, row(4, "principal:fetcher", T2, "e5f6a7b8",
+                                           returned=False))
+        self.assertFalse(got)
+        self.assertIn("failed, not yet back", lines[1])
+        self.assertNotIn("differ", "\n".join(lines))
+        self.assertIn("a launch is not yet back", lines[-1])
+
+    def test_crossed_starts_pass_each_matched_once(self):
+        # two of a kind started out of order: each start went to the other's row
+        a = row(1, "principal:fetcher", T0, "b2b2b2b2", "a1a1a1a1")
+        b = row(2, "principal:fetcher", T1, "a1a1a1a1", "b2b2b2b2")
+        got, lines, pair = judged(a, b)
+        self.assertTrue(got, lines)
+        self.assertTrue(all("crossed" in x for x in lines), lines)
+        self.assertTrue(pair)
+        # a refused launch took the next start: its own return names no id
+        refused = row(1, "principal:grader", T0, "c3c3c3c3")
+        ran = row(2, "principal:grader", T1, None, "c3c3c3c3")
+        got, lines, _ = judged(refused, ran)
+        self.assertTrue(got, lines)
+        self.assertIn("no helper of its own ran", lines[0])
+        self.assertIn("crossed, the start given to h1", lines[1])
+        # one start is never matched twice
+        got, lines, _ = judged(row(1, "principal:grader", T0, "c3c3c3c3", "c3c3c3c3"),
+                               row(2, "principal:grader", T1, None, "c3c3c3c3"))
+        self.assertFalse(got)
+        self.assertIn("named by another return", lines[1])
+        # a return that dropped its helper's id leaves a start unnamed, and fails
+        got, lines, _ = judged(row(1, "principal:grader", T0, "c3c3c3c3"),
+                               row(2, "principal:grader", T1, "d4d4d4d4", "d4d4d4d4"))
+        self.assertFalse(got)
+        self.assertIn("the return named no id", lines[0])
+
+    def test_the_coordinator_s_own_row_alone_is_not_enough(self):
+        got, lines, _ = judged(GOOD[0])
+        self.assertFalse(got)
+        self.assertIn("no launch but the coordinator's own", lines[-1])
+        self.assertTrue(judged(GOOD[0], HELPER)[0])
+
+    def test_an_unreadable_row_fails_and_crashes_nothing(self):
+        bad = dict(HELPER, kind=["principal", "fetcher"])
+        rows, failed, _ = smoke.chosen([GOOD[0], bad, GOOD[2]], T0)
+        self.assertIn("unreadable: its kind is not text", failed[0])
+        got, lines, _ = smoke.check(rows, failed)
+        self.assertFalse(got)
 
     def test_the_window_and_the_jobs(self):
-        rows, failed = smoke.chosen(GOOD, T1, T2)
+        rows, failed, left = smoke.chosen(GOOD, T1, T2)
         self.assertEqual([r["id"] for r in rows], ["h2", "h3"])
-        self.assertEqual(failed, [])
-        rows, failed = smoke.chosen(GOOD, jobs=("s1-b1-r1-seal", "s9-b9-r9-lead"))
+        self.assertEqual((failed, left), ([], 0))
+        rows, failed, left = smoke.chosen(GOOD, T0, T1)
+        self.assertEqual(left, 1)
+        rows, failed, left = smoke.chosen(GOOD, jobs=("s1-b1-r1-seal", "s9-b9-r9-lead"))
         self.assertEqual([r["id"] for r in rows], ["h1"])
-        self.assertIn("s9-b9-r9-lead: no launch", failed[0])
-        ok, lines, pair = smoke.check(*smoke.chosen(GOOD, T0))
+        self.assertIn("s9-b9-r9-lead: no readable launch", failed[0])
+        self.assertEqual(left, 2)
+        ok, lines, pair = smoke.check(*smoke.chosen(GOOD, T0)[:2])
         self.assertTrue(ok)
         self.assertTrue(pair)
-        ok, lines, pair = smoke.check(*smoke.chosen(GOOD, T3))
+        ok, lines, pair = smoke.check(*smoke.chosen(GOOD, T3)[:2])
         self.assertFalse(ok)
         self.assertIn("no launch was read", lines[-1])
         with self.assertRaises(smoke.Refused):
@@ -89,6 +149,17 @@ class VerdictTest(unittest.TestCase):
             self.assertNotIn(third, (first, second))
             self.assertNotEqual(smoke.key("1.0.1 (Claude Code)", root)[0], third)
 
+    def test_the_plugin_root_the_hooks_run_from(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(smoke.plugin_root({"CLAUDE_PLUGIN_ROOT": root}, "/beside"),
+                             ("/beside", "the root beside smoke.py"))
+            os.makedirs(os.path.join(root, "hooks"))
+            open(os.path.join(root, smoke.FILES[0]), "w").close()
+            self.assertEqual(smoke.plugin_root({"CLAUDE_PLUGIN_ROOT": root}, "/beside"),
+                             (root, "CLAUDE_PLUGIN_ROOT"))
+        for name in ("hooks/briefing.py", "hooks/hooks.json", "tools/hypo/atomic.py"):
+            self.assertIn(name, smoke.FILES)
+
     def test_the_harness_s_version_or_unknown(self):
         def ran(out, code=0):
             return lambda *a, **k: subprocess.CompletedProcess(a, code, out, "")
@@ -112,7 +183,18 @@ class AgentOfTest(unittest.TestCase):
                                ("agentId: none\nagentId: 9f8e7d6c", "9f8e7d6c"),
                                ({"agentId": "a1b2c3d4"}, "a1b2c3d4"),
                                ({"content": [{"type": "text", "text": "agentId: unknown"}]},
-                                None)):
+                                None),
+                               ({"agentId": None,
+                                 "content": "The field agent_id: 2030-01-02T03 was absent"},
+                                None),
+                               ("agentId: a1b2c3d4\nlater agentId: f00d1234 (to resume)",
+                                "f00d1234"),
+                               ('{"agentId": "ab12cd34"}', "ab12cd34"),
+                               ('{"content": [{"type": "text", "text": "agentId: ab12cd34"}]}',
+                                "ab12cd34"),
+                               ("agent_id: ab12@example", None),
+                               ("agentId: worker1.example.org", None),
+                               ("agentId: 20300102T030405", None)):
             with self.subTest(response=response):
                 self.assertEqual(inhand.agent_of(response), want)
 
@@ -153,19 +235,22 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         lines = done.stdout.splitlines()
         self.assertEqual(lines[-1], "smoke: ok")
-        self.assertEqual(len(lines), 4)
+        self.assertIn("the root beside smoke.py", lines[0])
+        self.assertEqual(len(lines), 5)
         self.assertIn("h2 principal:fetcher s1-b1-r2-fetch, launched %s: start gave a1b2c3d4, "
-                      "return named a1b2c3d4: found" % T1, lines[1])
+                      "return named a1b2c3d4: found" % T1, lines[2])
         done = self.run_tool("status")
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn("a passing record stands for the current key (harness 2.1.0 (Claude "
                       "Code)", done.stdout)
+        self.assertIn("session %s, since %s, checked" % (SESSION, T0), done.stdout)
         self.assertIn("two helpers of one kind among them", done.stdout)
         with open(os.path.join(self.h.state, smoke.FILE)) as fh:
             kept = json.load(fh)
         [record] = kept["records"].values()
-        self.assertEqual((record["result"], record["launches"], record["key"]["harness"]),
-                         ("ok", 3, "2.1.0 (Claude Code)"))
+        self.assertEqual((record["result"], record["standing"], record["launches"],
+                          record["key"]["harness"], record["session"], record["since"]),
+                         ("ok", True, 3, "2.1.0 (Claude Code)", SESSION, T0))
         # a new harness is a new key: nothing stands for it
         self.version("2.2.0 (Claude Code)")
         done = self.run_tool("status")
@@ -176,7 +261,9 @@ class CommandTest(unittest.TestCase):
         for bad, words in (
                 (row(4, "principal:checker", T2, "a1b2c3d4"), "the return named no id"),
                 (row(4, "principal:checker", T2, "a1b2c3d4", "none"), "'none' is no id"),
-                (row(4, "principal:checker", T2, "a1b2c3d4", "f00dbabe"), "the two differ")):
+                (row(4, "principal:checker", T2, "a1b2c3d4", "f00dbabe"), "the two differ"),
+                (dict(row(4, "principal:checker", T2, "a1b2c3d4", "a1b2c3d4"), kind=7),
+                 "unreadable: its kind is not text")):
             with self.subTest(words=words):
                 self.rows(GOOD[:2] + [bad])
                 done = self.run_tool("check", "--since", T0)
@@ -186,15 +273,46 @@ class CommandTest(unittest.TestCase):
                 done = self.run_tool("status")
                 self.assertEqual(done.returncode, 1)
                 self.assertIn("the last check for it failed", done.stdout)
+                self.assertIn("not yet seen", done.stdout)
 
-    def test_a_failure_after_a_pass_takes_its_place(self):
-        self.assertEqual(self.run_tool("check", "--job", "s1-b1-r1-seal").returncode, 0)
+    def test_a_failure_after_a_pass_takes_its_place_and_is_marked_seen(self):
+        self.assertEqual(self.run_tool("check", "--since", T0).returncode, 0)
         self.assertEqual(self.run_tool("status").returncode, 0)
-        self.assertIn("no two helpers of one kind", self.run_tool("status").stdout)
-        self.rows([row(1, "principal:coordinator", T0, "c0ffee01", "none",
-                       description="s1-b1-r1-seal")])
-        self.assertEqual(self.run_tool("check", "--job", "s1-b1-r1-seal").returncode, 1)
+        self.assertIn("nothing to mark seen", self.run_tool("seen", "--by", "s1").stderr)
+        self.rows(GOOD + [row(4, "principal:grader", T2, "e5e5e5e5", "none")])
+        self.assertEqual(self.run_tool("check", "--since", T0).returncode, 1)
         self.assertEqual(self.run_tool("status").returncode, 1)
+        done = self.run_tool("seen", "--by", "s1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.run_tool("status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("failed and seen by s1 at", done.stdout)
+        self.assertEqual(self.run_tool("seen", "--by", "a sentence").returncode, 1)
+
+    def test_a_partial_pass_does_not_stand(self):
+        for args in (("--since", T0, "--until", T1), ("--job", "s1-b1-r1-seal",
+                                                      "--job", "s1-b1-r2-fetch")):
+            with self.subTest(args=args):
+                done = self.run_tool("check", *args)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("partial: 1 launch(es)", done.stdout)
+                done = self.run_tool("status")
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("is partial, it left out 1 launch(es)", done.stdout)
+
+    def test_another_session_is_refused(self):
+        done = self.run_tool("check", "--since", T0, "--session", "sess-b")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is not the calling session's", done.stderr)
+        self.assertEqual(self.run_tool("check", "--since", T0, "--session", SESSION).returncode,
+                         0)
+        env = dict(self.h.env, PATH=self.bin + os.pathsep + os.environ.get("PATH", ""))
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "smoke.py"), "check",
+                               "--since", T0, "--session", SESSION], cwd=self.h.project,
+                              env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("calling session's id is not known", done.stderr)
 
     def test_nothing_read_fails_and_a_bad_call_is_refused(self):
         done = self.run_tool("check", "--since", T3)
@@ -206,13 +324,28 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(done.returncode, 1, args)
             self.assertIn("REFUSED:", done.stderr)
 
-    def test_no_harness_reads_unknown(self):
+    def test_an_unknown_harness_keeps_no_standing_pass(self):
+        with open(os.path.join(self.bin, "claude"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 3\n")
+        done = self.run_tool("check", "--since", T0)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("could not be read: the result is kept as not standing", done.stdout)
+        done = self.run_tool("status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("the harness's version could not be read", done.stdout)
         os.remove(os.path.join(self.bin, "claude"))
         env = dict(self.h.env, CLAUDE_CODE_SESSION_ID=SESSION, PATH=self.bin)
         done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "smoke.py"), "status"],
                               cwd=self.h.project, env=env, capture_output=True, text=True,
                               timeout=60)
         self.assertIn("harness unknown", done.stdout)
+        self.assertEqual(done.returncode, 1)
+
+    def test_a_pipe_in_place_of_the_record_never_hangs(self):
+        os.mkfifo(os.path.join(self.h.state, smoke.FILE))
+        done = self.run_tool("status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not a regular file", done.stderr)
 
 
 if __name__ == "__main__":

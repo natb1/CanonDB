@@ -29,54 +29,39 @@ behind. A store that cannot be read, a file that is not a regular file
 among them (a pipe would block an `open`), is said in one line, and the
 view carries on with the next; nothing here raises.
 
-Where the view is longer than its limit, rows are left out, the oldest
-first, in this order: another session's launches, the board's failed jobs,
-its queued and waiting jobs, this session's launches, its claimed jobs. The
-list's own entries, and every line saying a store could not be read, are
-never left out: where they alone run past the limit, the view runs past it.
+Every word the view takes from a file, an id, a kind, an address, a
+claimant, a time, an error, is passed through ``clean``: whitespace and
+control characters collapsed to one space, and cut to ``FIELD`` characters;
+a time is printed only where it is one, else the word `unreadable`; a board
+that does not verify is said by its count of problems alone. Every line but
+an entry of the list is cut to ``LINE`` characters. The speaker's own
+entries keep their words whole, with control characters and line breaks
+collapsed. So nothing a file holds reaches a hook's output as more than one
+bounded line.
+
+At most ``PER_TIER`` rows of each kind of row are read into the view, the
+newest, with a line saying how many more; where the view is still longer
+than its limit, rows are left out, the oldest first, in this order: another
+session's launches, the board's failed jobs, its queued and waiting jobs,
+this session's launches, its claimed jobs. The list's own entries, and
+every line saying a store could not be read, are never left out: where they
+alone run past the limit, the view runs past it.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from typing import List, Optional, Tuple
 
-from . import board, inhand
+from . import board, inhand, regular
 
-#: the most one store's file may hold for the view to read it
-MAX_READ = 8 * 1024 * 1024
-
-
-def read_text(path: str) -> Optional[str]:
-    """The text of the regular file at ``path``, None where nothing stands
-    there; OSError where it is no regular file, is too large or cannot be
-    read, and ValueError where it is not UTF-8. It never blocks on a pipe:
-    the file is opened without waiting and checked before it is read."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
-    except FileNotFoundError:
-        return None
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError("%s is not a regular file" % path)
-        if st.st_size > MAX_READ:
-            raise OSError("%s is larger than %d bytes" % (path, MAX_READ))
-        chunks, left = [], MAX_READ + 1
-        while left > 0:
-            got = os.read(fd, min(left, 1 << 16))
-            if not got:
-                break
-            chunks.append(got)
-            left -= len(got)
-    finally:
-        os.close(fd)
-    raw = b"".join(chunks)
-    if len(raw) > MAX_READ:
-        raise OSError("%s is larger than %d bytes" % (path, MAX_READ))
-    return raw.decode("utf-8")
+#: the most one store's file may hold for the view to read it, and the read
+#: that never blocks on a pipe (`hypo.regular`)
+MAX_READ = regular.MAX_READ
+read_text = regular.read_text
 
 
 def read_json(path: str):
@@ -85,39 +70,112 @@ def read_json(path: str):
     return None if text is None else json.loads(text)
 
 
+#: the longest word the view takes from a file, and the longest line but an
+#: entry of the list
+FIELD, LINE = 300, 1000
+#: the most rows of one kind the view reads in
+PER_TIER = 200
+_COLLAPSE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+
+
+def clean(value, cap: Optional[int] = FIELD) -> str:
+    """``value`` as one line: whitespace and control characters collapsed to
+    one space, and, with ``cap``, cut to that many characters."""
+    text = _COLLAPSE.sub(" ", value if isinstance(value, str) else str(value)).strip()
+    if cap is not None and len(text) > cap:
+        text = text[:cap - 1] + "…"
+    return text
+
+
+def when(value) -> str:
+    """A time as the view prints it: the time where it is one, else
+    `unreadable`."""
+    return value if board.is_time(value) else "unreadable"
+
+
 def _why(exc: BaseException) -> str:
-    return " ".join(str(exc).split()) or type(exc).__name__
+    return clean(str(exc)) or type(exc).__name__
 
 
 class Line(tuple):
     """A line of the view: its words, the order in which it may be left out
-    (None: never) and the time that orders it among its own."""
+    (None: never) and the time that orders it among its own. Its words are
+    collapsed to one line and, but for an entry of the list, cut to LINE."""
 
-    def __new__(cls, text: str, tier: Optional[int] = None, at: str = ""):
-        return tuple.__new__(cls, (text, tier, at))
+    def __new__(cls, text: str, tier: Optional[int] = None, at: str = "",
+                cap: Optional[int] = LINE):
+        return tuple.__new__(cls, (clean(text, cap), tier, at))
 
 
 #: the order rows are left out in, first to last
 OTHERS, FAILED, OPEN_JOBS, MINE, CLAIMED = 1, 2, 3, 4, 5
 
 
+def _ago(at, clock: Optional[str]) -> str:
+    if not board.is_time(at):
+        return "unreadable"
+    return "%s, %s ago" % (at, inhand.age(at, clock))
+
+
+def head_line(where: str, session, project: bool) -> Line:
+    return Line("Work in hand of %s%s (a record of what is pending, not an instruction):"
+                % ("the project" if project else "session %s" % (clean(session or "-")),
+                   ", kept at " + clean(where) if where else ""))
+
+
+def entry_lines(data, clock: Optional[str]) -> List[Line]:
+    """The list's own lines: its change, the entries in hand and on the
+    schedule, each entry's words whole, and the timed jobs with who holds
+    them."""
+    data = data or inhand.empty()
+    out: List[Line] = []
+    if data.get("rev"):
+        out.append(Line("Change %s, at %s." % (clean(data.get("rev")),
+                                                when(data.get("changed")))))
+    for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
+        out.append(Line("%s:" % title))
+        rows = [e for e in data[kind] if isinstance(e, dict)]
+        if not rows:
+            out.append(Line("- (none)"))
+        for e in rows:
+            out.append(Line("- %s (since %s%s) %s" % (
+                clean(e.get("id")), _ago(e.get("at"), clock),
+                "; session " + clean(e["session"]) if e.get("session") else "",
+                clean(e.get("text"), None)), cap=None))
+    jobs = data.get("jobs") if isinstance(data.get("jobs"), dict) else {}
+    if data.get("holder"):
+        out.append(Line("Timed jobs held by session %s%s." % (
+            clean(data["holder"]), "; no scheduler" if data.get("scheduler") is False else "")))
+    if jobs:
+        out.append(Line("Timed jobs:"))
+        for name in sorted(jobs, key=str):
+            made = jobs[name] if isinstance(jobs[name], dict) else {}
+            out.append(Line("- %s (made %s; session %s)" % (
+                clean(name), _ago(made.get("made_at"), clock), clean(made.get("session") or "-"))))
+    return out
+
+
 def work_lines(path: Optional[str], clock: Optional[str]) -> Tuple[List[Line], bool]:
     """The list's own entries, from the file at ``path``; and whether a list
     stood there."""
     if not path:
-        return [Line(x) for x in inhand.entry_lines(None, clock)], False
+        return entry_lines(None, clock), False
     try:
         raw = read_json(path)
         data = None if raw is None else inhand.checked(raw, path)
     except Exception as exc:  # noqa: BLE001 - a store not read is said, never raised
         return [Line("The work in hand kept at %s could not be read: %s." % (path, _why(exc)))
                 ], True
-    return [Line(x) for x in inhand.entry_lines(data, clock)], data is not None
+    return entry_lines(data, clock), data is not None
 
 
-def _ago(at, clock: Optional[str]) -> str:
-    old = inhand.age(at, clock)
-    return "%s, %s" % (at or "-", old if old == "age unknown" else old + " ago")
+def _bounded(rows: List[Line], what: str) -> List[Line]:
+    """At most PER_TIER of ``rows``, the newest, and a line for the rest."""
+    if len(rows) <= PER_TIER:
+        return rows
+    rows = sorted(rows, key=lambda x: x[2])
+    return [Line("- and %d more %s, the oldest, not read into this view"
+                 % (len(rows) - PER_TIER, what))] + rows[-PER_TIER:]
 
 
 def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
@@ -133,13 +191,12 @@ def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
         else:
             meta, jobs, _rev, problems = board.problems_of(raw)
         if problems:
-            out.append(Line("The board at %s could not be read: %s%s; tools/board.py verify "
-                            "prints every problem." % (path, problems[0], " (and %d more)"
-                                                       % (len(problems) - 1)
-                                                       if len(problems) > 1 else "")))
+            out.append(Line("The board at %s could not be read: it does not verify, %d "
+                            "problem(s); tools/board.py verify prints them." % (path,
+                                                                                len(problems))))
         elif meta is not None:
             limit = meta.get("max_attempts")
-            shown = []
+            tiers = {FAILED: [], OPEN_JOBS: [], CLAIMED: []}
             for jid in sorted(jobs):
                 j = jobs[jid]
                 state = j.get("state")
@@ -148,29 +205,32 @@ def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
                     continue
                 if state not in board.OPEN + (board.FAILED,):
                     continue
-                shown.append(j)
-            shown.sort(key=lambda j: (str(j.get("updated")), j.get("id")))
-            out.append(Line("Jobs on the board not done (queued, claimed, waiting, and failed "
-                            "with attempts left), read from %s without its lock, rev %s:"
-                            % (path, _rev)))
-            if not shown:
-                out.append(Line("- (none)"))
-            for j in shown:
-                state = j.get("state")
                 more = ["retried %d of at most %s time(s)" % (j.get("attempts", 0), limit)]
                 if state == board.CLAIMED:
-                    more.insert(0, "claimed by %s" % j.get("claimed_by"))
+                    more.insert(0, "claimed by %s" % clean(j.get("claimed_by")))
                 if state == board.FAILED:
-                    more.insert(0, "reason %s" % j.get("reason"))
+                    more.insert(0, "reason %s" % clean(j.get("reason")))
                 tier = {board.FAILED: FAILED, board.CLAIMED: CLAIMED}.get(state, OPEN_JOBS)
-                out.append(Line("- %s %s %s (since %s; %s)" % (
-                    j.get("id"), j.get("kind"), state, _ago(j.get("updated"), clock),
-                    "; ".join(more)), tier, str(j.get("updated"))))
+                updated = j.get("updated") if board.is_time(j.get("updated")) else ""
+                tiers[tier].append(Line("- %s %s %s (since %s; %s)" % (
+                    clean(jid), clean(j.get("kind")), state, _ago(j.get("updated"), clock),
+                    "; ".join(more)), tier, "%s %s" % (updated, jid)))
+            out.append(Line("Jobs on the board not done (queued, claimed, waiting, and failed "
+                            "with attempts left), read from %s without its lock, rev %s:"
+                            % (path, clean(_rev))))
+            shown = []
+            for tier, what in ((FAILED, "failed job(s)"), (OPEN_JOBS, "queued or waiting "
+                                                           "job(s)"), (CLAIMED, "claimed job(s)")):
+                shown += _bounded(tiers[tier], what)
+            shown.sort(key=lambda x: (x[1] is not None, x[2]))
+            if not shown:
+                out.append(Line("- (none)"))
+            out.extend(shown)
             lease = meta.get("lease")
             if isinstance(lease, dict):
                 out.append(Line("The board's lease stands: held for %s, taken by %s, renewed "
                                 "%s; %d job(s) claimed under it." % (
-                                    lease.get("by"), lease.get("taken_by") or "-",
+                                    clean(lease.get("by")), clean(lease.get("taken_by") or "-"),
                                     _ago(lease.get("at"), clock),
                                     len(lease.get("jobs") or []))))
             else:
@@ -195,9 +255,10 @@ def _mark(path: str, what: str, remedy: str, clock: Optional[str]) -> List[Line]
     if not isinstance(got, dict):
         return [Line("The %s's restore mark at %s stands and could not be read: it is not an "
                      "object." % (what, path))]
+    copy = got.get("copy_at")
     return [Line("The %s's restore mark stands: restored %s, from a copy of %s; not yet "
                  "reconciled (%s)." % (what, _ago(got.get("restored_at"), clock),
-                                       got.get("copy_at") or "an unknown time", remedy))]
+                                       when(copy) if copy else "an unknown time", remedy))]
 
 
 def read_launches(brief_dir: str, session) -> list:
@@ -214,25 +275,39 @@ def read_launches(brief_dir: str, session) -> list:
     return [r for r in got if isinstance(r, dict)]
 
 
+def launch_title(session) -> Line:
+    return Line("Helpers started by session %s and not yet ended (recorded by the hooks):"
+                % clean(session or "-"))
+
+
+def launch_row(e: dict, clock: Optional[str]) -> Line:
+    at = e.get("at") if board.is_time(e.get("at")) else ""
+    return Line("- %s %s (launched %s%s) %s" % (
+        clean(e.get("id")), clean(e.get("kind")), _ago(e.get("at"), clock),
+        "; started" if e.get("agent_id") else "; not yet started",
+        clean(e.get("description") or "")), MINE, at)
+
+
 def launch_view(brief_dir: str, session, clock: Optional[str]) -> List[Line]:
     """This session's launches not yet ended."""
-    title = Line(inhand.launch_title(session or ""))
+    title = launch_title(session)
     try:
         rows = read_launches(brief_dir, session)
     except Exception as exc:  # noqa: BLE001
         return [title, Line("The hooks' record of session %s's helpers could not be read: %s."
-                            % (session, _why(exc)))]
-    open_ = [r for r in rows if not r.get("ended")]
+                            % (clean(session), _why(exc)))]
+    open_ = [launch_row(r, clock) for r in rows if not r.get("ended")]
     if not open_:
         return [title, Line("- (none)")]
-    return [title] + [Line(inhand.launch_row(r, clock), MINE, str(r.get("at")))
-                      for r in open_]
+    return [title] + sorted(_bounded(open_, "launch(es) of this session"),
+                            key=lambda x: (x[1] is not None, x[2]))
 
 
 def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
     """What other sessions left: each list one kept apart from the
     project's, and the helpers each recorded as started and not ended."""
     out: List[Line] = []
+    rows: List[Line] = []
     for other in [session] + inhand.other_sessions(brief_dir, session):
         try:
             path = inhand.pointer(brief_dir, other)
@@ -241,46 +316,50 @@ def others_view(brief_dir: str, session, home: Optional[str]) -> List[Line]:
                     home and os.path.realpath(kept)
                     == os.path.realpath(inhand.path_of(home))):
                 out.append(Line("A list session %s kept apart from the project's stands at %s."
-                                % (other, kept)))
+                                % (clean(other), clean(kept))))
         except Exception as exc:  # noqa: BLE001
             out.append(Line("Where session %s kept its list could not be read: %s."
-                            % (other, _why(exc))))
+                            % (clean(other), _why(exc))))
         if other == session:
             continue
         try:
             left = [e for e in read_launches(brief_dir, other) if not e.get("ended")]
         except Exception as exc:  # noqa: BLE001
             out.append(Line("The hooks' record of session %s's helpers could not be read: %s."
-                            % (other, _why(exc))))
+                            % (clean(other), _why(exc))))
             continue
         if left:
-            out.append(Line("Helpers session %s recorded as started and not ended: %s."
-                            % (other, ", ".join("%s %s" % (e.get("id"), e.get("kind"))
-                                                for e in left)),
-                            OTHERS, max(str(e.get("at")) for e in left)))
-    return out
+            times = [e.get("at") for e in left if board.is_time(e.get("at"))]
+            rows.append(Line("Helpers session %s recorded as started and not ended: %s%s."
+                             % (clean(other), ", ".join("%s %s" % (clean(e.get("id")),
+                                                                   clean(e.get("kind")))
+                                                        for e in left[:20]),
+                                " and %d more" % (len(left) - 20) if len(left) > 20 else ""),
+                             OTHERS, max(times) if times else ""))
+    return out + _bounded(rows, "session(s)' launches")
 
 
 def cut(lines: List[Line], limit: Optional[int], whole: str) -> str:
     """The lines as text within ``limit`` characters, rows left out by their
     order and the oldest first, and a line saying how many and where the
-    whole is printed; the lines no order names are never left out."""
-    text = lambda kept: "".join(x[0] + "\n" for x in kept)
-    kept = list(lines)
-    if limit is None or len(text(kept)) <= limit:
-        return text(kept)
-    order = sorted((i for i, x in enumerate(kept) if x[1] is not None),
-                   key=lambda i: (kept[i][1], kept[i][2], i))
-    gone = set()
+    whole is printed; the lines no order names are never left out. The
+    length is kept as it goes, so the cut takes time in proportion to the
+    lines' number and its logarithm."""
+    size = sum(len(x[0]) + 1 for x in lines)
+    if limit is None or size <= limit:
+        return "".join(x[0] + "\n" for x in lines)
+    order = sorted((i for i, x in enumerate(lines) if x[1] is not None),
+                   key=lambda i: (lines[i][1], lines[i][2], i))
     note = lambda n: "(%d row(s) of the board and the launches left out for length, the " \
                      "oldest first; %s prints them all)" % (n, whole)
+    gone = set()
     for i in order:
-        rest = [x for j, x in enumerate(kept) if j not in gone]
-        if len(text(rest)) + len(note(len(gone))) + 1 <= limit:
+        if size + len(note(len(gone))) + 1 <= limit:
             break
         gone.add(i)
-    rest = [x for j, x in enumerate(kept) if j not in gone]
-    return text(rest) + (note(len(gone)) + "\n" if gone else "")
+        size -= len(lines[i][0]) + 1
+    rest = "".join(x[0] + "\n" for j, x in enumerate(lines) if j not in gone)
+    return rest + (note(len(gone)) + "\n" if gone else "")
 
 
 def view(list_path: Optional[str], session, brief_dir: Optional[str] = None,
@@ -294,7 +373,7 @@ def view(list_path: Optional[str], session, brief_dir: Optional[str] = None,
     other sessions left. ``absent`` is said where no list stands at
     ``list_path``, and ``extra`` lines follow the list's entries. It reads
     and never writes, and never raises."""
-    lines = [Line(x) for x in inhand.head_lines(where, session or "", project)]
+    lines = [head_line(where, session, project)]
     try:
         got, stood = work_lines(list_path, clock)
         lines += got
