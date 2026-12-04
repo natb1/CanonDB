@@ -261,7 +261,7 @@ class Walk(unittest.TestCase):
                 test_views.write_side(side, read)
                 out += [test_views.call("c%d" % n, test_views.node(body),
                                         {"kind": "view", "sinceRev": 0}),
-                        test_views.result("c%d" % n, test_views.SAVED_WORDS % side)]
+                        test_views.result("c%d" % n, test_views.saved_words(side))]
                 continue
             out += test_views.answered("c%d" % n, self.graph.get(qid).body, read,
                                        payload={"kind": "view", "sinceRev": 0})
@@ -920,7 +920,16 @@ class SentenceTest(unittest.TestCase):
                       "letters and digits, never a transcript's path.",
                       "`tools/smoke.py check` finds each helper's transcript it reads the same "
                       "way, and fails where one is not found",
-                      "a saved view must name the node read and say `complete: true` outright.",
+                      "holding a view that names the node read and says `complete: true` outright.",
+                      "`tools/views.py` takes the path only from the harness's line at its fixed "
+                      "place, never from a line after it, where the content may stand",
+                      "That refuses, too, ordinary spellings in the scripts that write a "
+                      "zero-width joiner or non-joiner inside a word; and a refused name stops the "
+                      "whole run",
+                      "a file of another spelling an earlier run left in the same directory is not "
+                      "removed",
+                      "any read refused or not whole fails it, a read of something not asked for "
+                      "included",
                       "What the tool does not check is that the fetcher read every tab it was "
                       "handed",
                       "a tab whose first read is too large and not whole cannot be fetched by "

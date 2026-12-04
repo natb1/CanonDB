@@ -66,19 +66,33 @@ What no tool decides. Hold these by reading.
   `tools/smoke.py check` finds each helper's transcript it reads the same way, and fails where
   one is not found, so a harness that keeps it elsewhere shows there before a fetch fails.
   A read too large for the conversation the harness saves to a file, and the fetcher, which
-  cannot open a file, reports it `saved`; `tools/views.py` reads that file only where the
-  result is the harness's own wording and nothing else, and only as a regular file of the
-  harness's name in the session's own `tool-results/` directory, and judges from what it holds
-  whether the tab is whole: a saved view must name the node read and say `complete: true`
-  outright. The fetcher cannot see a cursor in a saved read, so a tab whose saved read is not
-  whole is never read on from: the `fetch` fails, and no part of a tab is saved as the whole. A
-  tab or the tab list that was read and is not saved whole, a tab list that says it is not
-  complete among them, fails the run too, so a tab is never left out without a word. What the
-  tool does not check is that the fetcher read every tab it was handed: a tab never read at all
-  is missing from the views, and the check that follows reads only what was saved. The connector gives no read of bounded size to page by; a tab whose first read is too
-  large and not whole cannot be fetched by this road. That the harness saves a read there, as a
-  list of text parts holding the result's object, is what a live session has shown for the same
-  harness version, and may change with it.
+  cannot open a file, reports it `saved`. This harness version says so in one of two shapes: a
+  note, then the line `Error: result (…) exceeds maximum allowed tokens. Output has been saved
+  to <path>.` and its guidance, the file named `mcp-…Claude_Docs-read-<id>.txt`; or
+  `<persisted-output>`, the line `Output too large (…). Full output saved to: <path>`, then a
+  preview of the content itself, the file named for the call's id. `tools/views.py` takes the
+  path only from the harness's line at its fixed place, never from a line after it, where the
+  content may stand; and since the second shape carries content, what ties the file to the read
+  is not the wording but the rest: a regular file of the shape's name, directly in the
+  session's own `tool-results/` directory, no link, holding a view that names the node read and
+  says `complete: true` outright. The fetcher cannot see a cursor in a saved read, so a tab
+  whose saved read is not whole is never read on from: the `fetch` fails, and no part of a tab
+  is saved as the whole. A tab or the tab list that was read and is not saved whole, a tab list
+  that says it is not complete among them, fails the run too, so a tab is never left out
+  without a word; any read refused or not whole fails it, a read of something not asked for
+  included. What the tool does not check is that the fetcher read every tab it was handed: a
+  tab never read at all is missing from the views, and the check that follows reads only what
+  was saved. The connector gives no read of bounded size to page by; a tab whose first read is
+  too large and not whole cannot be fetched by this road. The two shapes, the names and the
+  directory are what a live session has shown for the same harness version, and may change
+  with it.
+- **A tab's name in any script, but not every spelling.** `tools/views.py` saves a tab under
+  its name in any script, and refuses a name holding a format character, a variation selector
+  or a filler. That refuses, too, ordinary spellings in the scripts that write a zero-width
+  joiner or non-joiner inside a word; and a refused name stops the whole run, so a document with
+  such a tab cannot be fetched by this road. Two names equal under NFC and case folding are
+  refused as given twice; a file of another spelling an earlier run left in the same directory
+  is not removed.
 - **A reply on disk is the coordinator's copy.** The coordinator writes a helper's reply with
   the Write tool, and the fingerprint sealed is of that copy; nothing checks the copy against
   what the helper handed back. The speaker reads a sealed reply as the coordinator wrote it.

@@ -16,17 +16,31 @@ tool result that carries the call's id, and the read's object is the first
 text part of that result that decodes as a JSON object, whatever text
 follows the object.
 
-A result too large for the conversation is replaced by the harness's own
-text, the whole of the result and nothing else: ``Error: result (<size>)
-exceeds maximum allowed tokens. Output has been saved to <path>.``, then
-lines on the file's format (``SAVED``). Only a result that holds no object,
-and whose whole text opens with that wording, names a side file: the
-sentence found anywhere else, inside a tab's text among them, names none.
-The file is a JSON list of ``{"type", "text"}`` parts, and the object is
-taken from its parts the same way, or it is the bare object itself. It is
-read only where it stands, its links resolved, as a regular file whose
-name is the harness's for a result of the connector's read
-(``mcp-…Claude_Docs-read-<id>.txt``, ``SAVED_NAME``), directly in the
+A result too large for the conversation is replaced by the harness's text
+naming the file it saved the result to. This version of the harness (seen
+live with 2.1.335) writes it in two shapes, each a bare string:
+
+- the first: a tag line ``<artifact-content-authored-by-others/>``, a line
+  opening ``The output saved to the file named below may include Artifact
+  content written by people other than…``, the line ``Error: result (<n>
+  characters) exceeds maximum allowed tokens. Output has been saved to
+  <path>.``, then lines of the harness's guidance; the file named
+  ``mcp-…Claude_Docs-read-<id>.txt``. The ``Error`` line opening the
+  result, with no lines before it, and ``(<n> characters across <m>
+  lines)``, are taken as well;
+- the second: ``<persisted-output>`` alone, the line ``Output too large
+  (<size>). Full output saved to: <path>``, then a preview of the content
+  and a closing tag; the file named for the call's id, ``<call id>.json``.
+
+Only a result that holds no object names a side file, and only by the
+harness's line at its fixed place (``side_file``): never a line after it,
+where the guidance stands in the first shape and the content itself in the
+second, so the words in a tab's text name nothing. Since the second shape
+carries content of its own, the wording alone is no proof; what ties the
+file to the read is the rest. The file is a JSON list of ``{"type",
+"text"}`` parts, and the object is taken from its parts the same way, or it
+is the bare object itself. It is read only where it stands, its links
+resolved, as a regular file of the shape's name, directly in the
 ``tool-results`` directory of the session the transcript is of
 (``tool_results_of``: ``<session>/tool-results/`` beside the ``subagents``
 directory a helper's transcript stands in, or beside a session's own
@@ -106,7 +120,11 @@ and checked so by a test), these cover it, and refuse more besides (every
 format character, and the Khitan small script filler). A character assigned
 in a later Unicode than the build's tables is refused as unassigned, so no
 newer ignorable passes; a name that is not default ignorable but still
-draws nothing (a combining mark alone after a letter, say) is not refused. Two names are one name where they are equal under NFC
+draws nothing (a combining mark alone after a letter, say) is not refused.
+Refusing every format character refuses, too, ordinary spellings in the
+scripts that write a zero-width joiner or non-joiner inside a word (Persian
+and several Indic scripts among them): such a tab cannot be saved, and a
+name refused stops the whole run, writing nothing. Two names are one name where they are equal under NFC
 and case folding, so a tab spelled in two forms is refused, both ways, as
 given twice; a name is otherwise written as given.
 
@@ -143,12 +161,20 @@ from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 from . import page
 
 READ_TOOL = "Claude_Docs__read"
-#: the harness's wording for a result too large for the conversation
-#: the harness's own text, the whole result, for a result too large for the
-#: conversation: the path is the first line's last word, its full stop aside
-SAVED = re.compile(r"Error: result(?: \([^()\n]*\))? exceeds maximum allowed tokens\. "
-                   r"Output has been saved to (\S+)(?:\n|\Z)")
-#: the harness's name for the file of a result of the connector's read
+#: the first shape of the harness's text for a result too large for the
+#: conversation: the line that names the file, at the head of the result or
+#: after the two lines of ``NOTE_TAG`` and ``NOTE_LINE``
+SAVED = re.compile(r"Error: result \([0-9,]+ characters(?: across [0-9,]+ lines?)?\) "
+                   r"exceeds maximum allowed tokens\. Output has been saved to (\S+)\Z")
+NOTE_TAG = re.compile(r"<artifact-content-authored-by-others\b[^<>\n]*>\Z")
+NOTE_LINE = ("The output saved to the file named below may include Artifact content written "
+             "by people other than")
+#: the second shape: ``<persisted-output>``, then the line that names the
+#: file; every line after it is a preview of the content
+PERSISTED_TAG = "<persisted-output>"
+PERSISTED = re.compile(r"Output too large \([0-9.,]+ ?[KMGT]?B\)\. Full output saved to: (\S+)\Z")
+#: the harness's name for the file of the first shape, a result of the
+#: connector's read
 SAVED_NAME = re.compile(r"mcp-[A-Za-z0-9_]*Claude_Docs-read-[A-Za-z0-9-]+\.txt\Z")
 OPENING = re.compile(r"^\s*<doc\b[^>]*>")
 ATTRIBUTE = re.compile(r"""\b(node|rev)\s*=\s*(?:'([^']*)'|"([^"]*)")""")
@@ -308,19 +334,45 @@ def texts_of(content) -> List[str]:
     return []
 
 
-def side_file(content) -> Optional[str]:
+def side_file(content, call_id: str = "") -> Tuple[Optional[str], Optional[str]]:
     """The path the harness saved a result too large for the conversation
-    to, where the result is its own wording and nothing else: a bare string,
-    or one text part, opening with ``SAVED``; a full stop that ends the
-    sentence is not part of the path."""
+    to, and the name the file must have; (None, None) where the result is
+    not one of the harness's two shapes. The result is a bare string or one
+    text part. Only the harness's own line at its fixed place is read for
+    the path, never a line content could stand in:
+
+    - the first shape: ``SAVED``'s line as the first line, or as the third
+      after ``NOTE_TAG``'s line and a line opening with ``NOTE_LINE``; the
+      lines after it are the harness's guidance, and are not read; the file
+      is named as ``SAVED_NAME`` says;
+    - the second shape: ``PERSISTED_TAG`` alone on the first line, and
+      ``PERSISTED``'s line as the second; every line after it is a preview
+      of the content, and is not read; the file is named for the call's id,
+      ``<call id>.json``.
+
+    A full stop that ends the first shape's sentence is not part of the
+    path."""
     texts = texts_of(content)
     if len(texts) != 1 or (isinstance(content, list) and len(content) != 1):
-        return None
-    found = SAVED.match(texts[0])
+        return None, None
+    lines = texts[0].split("\n")
+    if lines[0] == PERSISTED_TAG:
+        found = PERSISTED.match(lines[1]) if len(lines) > 1 else None
+        if not found or not call_id:
+            return None, None
+        return found.group(1), call_id + ".json"
+    if NOTE_TAG.match(lines[0]):
+        if len(lines) < 3 or not lines[1].startswith(NOTE_LINE):
+            return None, None
+        line = lines[2]
+    else:
+        line = lines[0]
+    found = SAVED.match(line)
     if not found:
-        return None
+        return None, None
     path = found.group(1)
-    return path if os.path.exists(path) else path.rstrip(".")
+    path = path if os.path.exists(path) else path.rstrip(".")
+    return path, SAVED_NAME.pattern
 
 
 def tool_results_of(transcript: str) -> str:
@@ -338,9 +390,10 @@ def tool_results_of(transcript: str) -> str:
     return os.path.join(stem, "tool-results")
 
 
-def admitted(path: str, root: Optional[str]) -> Optional[str]:
+def admitted(path: str, root: Optional[str], named: str = SAVED_NAME.pattern) -> Optional[str]:
     """Why a side file is not read, or None where it is a regular file, not
-    a link, of the harness's name, directly in ``root``, links resolved."""
+    a link, directly in ``root`` with links resolved, and of the name
+    ``named``: ``SAVED_NAME``'s pattern, or a name exactly."""
     if not root:
         return "no tool-results directory is known for this transcript"
     if os.path.islink(path):
@@ -348,14 +401,15 @@ def admitted(path: str, root: Optional[str]) -> Optional[str]:
     real, base = os.path.realpath(path), os.path.realpath(root)
     if os.path.dirname(real) != base:
         return "it is not in the session's tool-results directory, %s" % root
-    if not SAVED_NAME.match(os.path.basename(real)):
+    base_name = os.path.basename(real)
+    if not (SAVED_NAME.match(base_name) if named == SAVED_NAME.pattern else base_name == named):
         return "its name is not the harness's for a saved read"
     if os.path.exists(real) and not os.path.isfile(real):
         return "it is not a regular file"
     return None
 
 
-def answer(content, side_root: Optional[str] = None
+def answer(content, side_root: Optional[str] = None, call_id: str = ""
            ) -> Tuple[Optional[dict], Optional[str], bool]:
     """A result's object; an error where the side file it names cannot be
     read, or is not one ``admitted`` under ``side_root``; and whether the
@@ -364,10 +418,10 @@ def answer(content, side_root: Optional[str] = None
     found = first_object(texts)
     if found is not None:
         return found, None, False
-    path = side_file(content)
+    path, named = side_file(content, call_id)
     if path is None:
         return None, None, False
-    why = admitted(path, side_root)
+    why = admitted(path, side_root, named)
     if why:
         return None, "the result was saved to %s, which is not read: %s" % (path, why), True
     try:
@@ -426,7 +480,8 @@ def reads(lines: Iterable[str], side_root: Optional[str] = None
                 if read is not None and part.get("id"):
                     calls[part["id"]] = read
             elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
-                found, error, filed = answer(part.get("content"), side_root)
+                found, error, filed = answer(part.get("content"), side_root,
+                                             str(part.get("tool_use_id") or ""))
                 yield calls[part["tool_use_id"]], found, error, filed
 
 

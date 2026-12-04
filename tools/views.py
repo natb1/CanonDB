@@ -9,12 +9,14 @@ digits, the session's id is not given, or no such file or more than one is
 found, the run is refused before anything is written, and exits 1.
 
 A read the harness saved to a file, being too large for the conversation,
-is read from that file only where the result is the harness's own wording
-and the file stands in the session's ``tool-results`` directory
-(``hypo/views.py``); it is held to naming the node read and saying
+is read from that file only by the harness's line at its fixed place in
+one of the two shapes ``hypo/views.py`` gives, and only where the file
+stands in the session's ``tool-results`` directory under the shape's name;
+it is held to naming the node read and saying
 ``complete: true`` outright. A tab or tab list that was read and is not
 saved whole, a tab list that says it is not complete among them, is refused
-by name, and the run exits 1.
+by name, and the run exits 1: any read of the transcript refused or not
+whole fails the run, a read of something no one asked for included.
 
 Each ``view`` of a node the transcript holds is written as ``<node id>.json``
 under the out dir, and each read of a project's tab list as
@@ -39,8 +41,11 @@ A node whose last piece is not complete, or whose pieces do not join, is
 refused by name, any file of its name in the out dir is removed, and the
 run exits 1; what was whole is still written. A name that is not a plain
 file name (``hypo/views.py`` says which) is refused by name before
-anything is written, and then nothing is. Two names equal under NFC and
-case folding are one name, and are refused as given twice.
+anything is written, and then nothing is: one such name stops the whole
+run. Two names equal under NFC and case folding are one name, and are
+refused as given twice; the files of the spellings given in this run are
+removed, but a file of another spelling an earlier run left in the out dir
+is not.
 """
 
 from __future__ import annotations
