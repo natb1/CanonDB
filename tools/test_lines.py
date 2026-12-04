@@ -151,11 +151,26 @@ class CheckTest(Base):
             "q": rec("q", state="closed", closed_by={"sentence": " ", "answer": "a"}),
         }))
         text = "\n".join(found)
-        self.assertIn("c: state is closed with neither the user's sentence nor an answer", text)
+        self.assertIn("c: state is closed with neither the user's sentence, evidence nor an "
+                      "answer", text)
         self.assertIn("m: state is merged into no line", text)
         self.assertIn("x: state is dropped without the user's word", text)
         self.assertIn("o: state is open and the line still carries closed_by", text)
         self.assertIn("q: closed_by quotes no sentence of the user's", text)
+
+    def test_a_line_closed_on_evidence_is_sound(self):
+        found = every(lines.check({
+            "e": rec("e", state="closed", reopenable=True,
+                     closed_by={"evidence": "The build was merged."}),
+            "f": rec("f", state="closed", closed_by={"evidence": "  "}),
+            "g": rec("g", state="closed", closed_by={"answer": "a"}),
+        }))
+        text = "\n".join(found)
+        self.assertNotIn("e:", text)
+        self.assertIn("f: closed_by quotes no sentence of the user's and states no evidence",
+                      text)
+        self.assertIn("g: closed_by quotes no sentence of the user's and states no evidence",
+                      text)
 
     def test_parent_and_child_agree_on_both_sides(self):
         found = "\n".join(every(lines.check({
@@ -431,6 +446,40 @@ class CloseTest(Base):
                           self.refused(lines.close, self.given(), "b", sentence, "a.md", T))
         self.assertIn("--by-answer", self.refused(lines.close, self.given(), "b", "Yes.",
                                                   None, T))
+
+    def test_a_line_closes_on_evidence_stated(self):
+        writes = lines.close(self.given(), "b", None, None, T, evidence="The fault was mended.")
+        self.assertEqual(writes, [{
+            "op": "update", "collection": "lines", "doc_id": "b", "if_version": 11,
+            "data": {"state": "closed", "answered_by": None, "reopenable": True,
+                     "closed_by": {"evidence": "The fault was mended."},
+                     "proposed": None, "rank": None, "touched_at": T}}])
+        closed = standard()
+        for each in closed:
+            if each["id"] == "b":
+                each.update(writes[0]["data"])
+        self.assertEqual(lines.reopen(self.given(closed), "b", T)[0]["data"]["state"], "open")
+
+    def test_no_close_on_empty_evidence_or_on_both(self):
+        for evidence in ("", "   "):
+            self.assertIn("stated in words",
+                          self.refused(lines.close, self.given(), "b", None, None, T,
+                                       evidence=evidence))
+        self.assertIn("not both", self.refused(lines.close, self.given(), "b", "Yes.", "a.md",
+                                               T, evidence="Merged."))
+        self.assertIn("takes none", self.refused(lines.close, self.given(), "b", None, "a.md",
+                                                 T, evidence="Merged."))
+
+    def test_the_cli_closes_on_evidence_and_refuses_it_with_a_sentence(self):
+        self.given()
+        done = run("lines.py", "close", self.d.root, "b", "--evidence", "The reload was confirmed.",
+                   "--at", T, "--versions", self.d.versions)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)[0]["data"]["closed_by"],
+                         {"evidence": "The reload was confirmed."})
+        both = run("lines.py", "close", self.d.root, "b", "--evidence", "Merged.",
+                   "--sentence", "Yes.", "--at", T, "--versions", self.d.versions)
+        self.assertEqual((both.returncode, both.stdout), (2, ""))
 
     def test_a_line_not_open_is_not_closed(self):
         self.assertIn("e is closed, not open",
@@ -1351,6 +1400,7 @@ class SkillLinesTest(Base):
         shutil.copy(fixture("valid"), os.path.join(scratch, "graph.json"))
         values = {"$SCRATCH": scratch, "<time>": T, "<line>": "b", "<answered line>": "a",
                   "<answer>": "answers/1.md", "<the user's sentence>": "That is settled.",
+                  "<the fact>": "The build was merged.",
                   "<the user's word>": "Drop it.", "<parent>": "b", "<child>": "g",
                   "<closed line>": "e", "<flagged line>": "c",
                   "<keep|merge|drop>": "drop", "<other line>": "a",
