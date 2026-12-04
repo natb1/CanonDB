@@ -236,7 +236,6 @@ class AssignmentFuzzTest(Gate):
 class CoordinatorTest(Gate):
     def test_what_it_runs(self):
         t, m = TOOLS, self.mine
-        transcript = self.home + "/.claude/projects/-p/s1/subagents/agent-a1.jsonl"
         for command in (
                 "%s/board.py next" % t,
                 "%s/board.py next --for s1-b1-r1-review" % t,
@@ -253,10 +252,11 @@ class CoordinatorTest(Gate):
                 "%s/board.py verify" % t,
                 "%s/board.py show s1-b1-r1-seal" % t,
                 "%s/board.py lease drop --by coordinator --lease 0123456789abcdef" % t,
-                "%s/views.py %s/t.jsonl %s/lists/j1 --list-only" % (t, m, m),
-                "%s/views.py %s %s/lists/j1 --list-only" % (t, transcript, m),
-                "%s/views.py %s %s/views/j1 --doc %s/lists/j1/doc-p1.json"
-                % (t, transcript, m, m),
+                "%s/views.py --helper a0b1c2d3e4f5a6b7c %s/lists/j1 --list-only" % (t, m),
+                "%s/views.py --helper a1 %s/views/j1 --doc %s/lists/j1/doc-p1.json"
+                % (t, m, m),
+                "%s/views.py %s/views/j1 --helper a1 --names %s/n.tsv" % (t, m, m),
+                "%s/views.py --helper a1 %s/views/j1" % (t, m),
                 "date -u",
                 "date -u +%Y-%m-%dT%H:%M:%SZ",
                 "sha256sum %s/replies/j1" % m,
@@ -276,8 +276,8 @@ class CoordinatorTest(Gate):
                             "%s/results/s1-b1-r1-seal.json --lease 0123456789abcdef"
                             % (TOOLS, m),
                             "mkdir -p %s/out" % m,
-                            "%s/views.py %s/t.jsonl %s/views/j1 --doc %s/lists/j1/doc-p.json"
-                            % (TOOLS, m, m, m)):
+                            "%s/views.py --helper a1 %s/views/j1 --doc %s/lists/j1/doc-p.json"
+                            % (TOOLS, m, m)):
                 with self.subTest(command=command):
                     self.silent("principal:coordinator", command)
 
@@ -352,17 +352,34 @@ class CoordinatorTest(Gate):
                 "%s/board.py show" % t,
                 "%s/board.py verify --if-rev 1" % t,
                 "%s/board.py next -h" % t,
-                "%s/views.py %s/t.jsonl %s/.principal" % (t, m, p),
-                "%s/views.py %s/t.jsonl %s/views/j1" % (t, m, s),
-                "%s/views.py %s/t.jsonl %s/views/j1 --doc %s/notebook.json" % (t, m, m, p),
-                "%s/views.py %s/t.jsonl %s/views/j1 --names %s/n.tsv" % (t, m, m, s),
-                "%s/views.py %s/t.jsonl %s/views/j1 --do %s/x" % (t, m, m, m),
+                "%s/views.py --helper a1 %s/.principal" % (t, p),
+                "%s/views.py --helper a1 %s/views/j1" % (t, s),
+                "%s/views.py --helper a1 %s/views/j1 --doc %s/notebook.json" % (t, m, p),
+                "%s/views.py --helper a1 %s/views/j1 --names %s/n.tsv" % (t, m, s),
+                "%s/views.py --helper a1 %s/views/j1 --do %s/x" % (t, m, m),
+                "%s/views.py --helper a1 %s/.claude/agents/coordinator/v" % (t, self.home),
+                "%s/views.py --helper a1 %s/hooks/coordinator" % (t, ROOT),
+                # a transcript's path, never: the tool finds the helper's itself
+                "%s/views.py %s/t.jsonl %s/lists/j1 --list-only" % (t, m, m),
                 "%s/views.py /etc/passwd %s/views/j1 --list-only" % (t, m),
-                "%s/views.py %s/.claude/projects/x/secret.txt %s/v --list-only"
-                % (t, self.home, m),
-                "%s/views.py %s/.claude/agents/a.jsonl %s/v --list-only" % (t, self.home, m),
-                "%s/views.py %s/t.jsonl %s/.claude/agents/coordinator/v" % (t, m, self.home),
-                "%s/views.py %s/t.jsonl %s/hooks/coordinator" % (t, m, ROOT),
+                "%s/views.py %s/.claude/projects/-p/s1/subagents/agent-a1.jsonl %s/v "
+                "--list-only" % (t, self.home, m),
+                "%s/views.py --helper a1 %s/t.jsonl %s/v --list-only" % (t, m, m),
+                # an id that is not letters and digits, or given twice, or none
+                "%s/views.py --helper a1/../x %s/v --list-only" % (t, m),
+                "%s/views.py --helper a-1 %s/v --list-only" % (t, m),
+                "%s/views.py --helper '' %s/v --list-only" % (t, m),
+                "%s/views.py --helper %s %s/v --list-only" % (t, "a" * 65, m),
+                "%s/views.py --helper a1 --helper b2 %s/v --list-only" % (t, m),
+                "%s/views.py --helper=a1 %s/v --list-only" % (t, m),
+                "%s/views.py %s/v --list-only" % (t, m),
+                "%s/views.py --helper a1 %s/v --list-only --doc %s/d.json" % (t, m, m),
+                "%s/views.py --helper a1 %s/v --list-only --list-only" % (t, m),
+                # an assignment in front of the command, whatever it names
+                "CLAUDE_CODE_SESSION_ID=x %s/views.py --helper a1 %s/v --list-only" % (t, m),
+                "CLAUDE_CONFIG_DIR=%s %s/views.py --helper a1 %s/v --list-only" % (m, t, m),
+                "HOME=%s %s/views.py --helper a1 %s/v --list-only" % (m, t, m),
+                "env CLAUDE_CODE_SESSION_ID=x %s/views.py --helper a1 %s/v" % (t, m),
                 "mkdir -p %s/answers" % s,
                 "mkdir -p %s/.claude/coordinator" % self.home,
                 # a restore by another road is marked at the principal's word, never by it
@@ -518,21 +535,19 @@ class Round1cTest(Gate):
             with self.subTest(program=program):
                 self.denied("principal:coordinator", "jq '%s' %s/x.json" % (program, self.mine))
 
-    def test_minor_12_the_transcript_of_this_session_s_project(self):
+    def test_minor_12_a_fetch_s_transcript_by_the_helper_s_id_alone(self):
+        """The coordinator names the helper, never a path: what was once a
+        transcript under the session's project is refused now, wherever it
+        stands, and the id is admitted whatever the project."""
         env = dict(self.env, CLAUDE_PROJECT_DIR=self.project)
         mine = re.sub(r"[^A-Za-z0-9]", "-", self.project)
         projects = self.home + "/.claude/projects/"
-        command = "%s/views.py %s %s/lists/j1 --list-only"
-        self.silent("principal:coordinator", command % (
-            TOOLS, projects + mine + "/s1/subagents/agent-a1.jsonl", self.mine), env=env)
-        for path in (projects + "-other/s1/subagents/agent-a1.jsonl",
-                     projects + mine + "x/a.jsonl", projects + "a.jsonl"):
-            with self.subTest(path=path):
-                self.denied("principal:coordinator", command % (TOOLS, path, self.mine),
-                            env=env)
-        # where the session's project is not known, any project's, as before
-        self.silent("principal:coordinator", command % (
-            TOOLS, projects + "-other/s1/subagents/agent-a1.jsonl", self.mine))
+        path = projects + mine + "/s1/subagents/agent-a1.jsonl"
+        self.denied("principal:coordinator", "%s/views.py %s %s/lists/j1 --list-only"
+                    % (TOOLS, path, self.mine), env=env)
+        for given in (env, self.env):
+            self.silent("principal:coordinator", "%s/views.py --helper a1 %s/lists/j1 "
+                        "--list-only" % (TOOLS, self.mine), env=given)
 
 
 class HooksFileTest(unittest.TestCase):

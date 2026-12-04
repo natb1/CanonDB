@@ -11,8 +11,11 @@
         is the `agent_id` SubagentStart gave it (`found`) or gave another row
         of its kind read here (`crossed`), each start matched once; or where
         it named no id and ran no helper of its own, every start of its kind
-        named by some return. The check passes where every row does, whatever
-        the jobs' outcome, and at least one row is not the coordinator's own.
+        named by some return. A row tied by its return passes only where
+        the transcript of the helper it named is found as `views.py
+        --helper` finds it (`hypo/views.py`), the road a fetch's lift takes.
+        The check passes where every row does, whatever the jobs' outcome,
+        and at least one row is not the coordinator's own.
         A window with no launch, a job id with none, a row that cannot be
         read and a launch not yet back fail. Prints a line a launch, which it
         found, then one last line, `smoke: ok` or `smoke: failed`, and keeps
@@ -32,9 +35,9 @@
 
 The key is the harness's version (`claude --version`) and the SHA-256 of
 `hooks/inhand-log.py`, `hooks/briefing.py`, `hooks/hooks.json`,
-`tools/hypo/inhand.py` and `tools/hypo/atomic.py`, read under the plugin
-root the hooks run from: `$CLAUDE_PLUGIN_ROOT` where it is set and holds
-them, else the root beside this tool; the tool says which. A change of any
+`tools/hypo/inhand.py`, `tools/hypo/atomic.py` and `tools/hypo/views.py`,
+read under the plugin root the hooks run from: `$CLAUDE_PLUGIN_ROOT`
+where it is set and holds them, else the root beside this tool; the tool says which. A change of any
 of them, or of the harness, wants the check again. A pass does not stand
 where the harness's version could not be read (no `claude`, a failure or a
 time out): the check still runs and prints its verdict, and `status` says
@@ -62,7 +65,7 @@ import sys
 # the tool's own directory, its links resolved
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import brief, cli, combined, inhand, smoke, state  # noqa: E402
+from hypo import brief, cli, combined, inhand, smoke, state, views  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -181,7 +184,8 @@ def main(argv=None) -> int:
         rows, failed, left_out = smoke.chosen(every, args.since, args.until, tuple(args.job))
         failed += smoke.stale(rows, every, args.since)
         rows, other = smoke.stamped(rows, made["hooks/inhand-log.py"], mine)
-        ok, lines, pair = smoke.check(rows, failed + other)
+        ok, lines, pair = smoke.check(
+            rows, failed + other, lambda helper: views.helper_transcript(helper, os.environ))
         begin = args.since or min((r["at"] for r in rows), default=None)
         print("key: %s" % said_key)
         for line in lines:

@@ -33,6 +33,14 @@ unstarted and not back, fails the check: a start may have gone to it. Only
 rows stamped by the hook's code the key names, for the caller's session,
 are taken; any other fails.
 
+Where it is handed a way to find a helper's transcript (`tools/smoke.py`
+hands it ``hypo.views.helper_transcript``, the road `tools/views.py
+--helper` takes for a fetch), each row tied by its return, `found` or
+`crossed`, passes only where the transcript of the helper its return named
+is found that way; a row whose transcript is not found fails, said so. A
+harness that keeps a helper's transcript where the coordinator does not look
+then fails here, before the first fetch does.
+
 Its result is kept in `$STATE/smoke.json` under a key: the harness's version
 (`claude --version`) and the SHA-256 of the files whose code makes or loads
 the record (``FILES``), read under the plugin root the hooks run from
@@ -46,7 +54,8 @@ takes the pass's place. A failure is marked seen, at the principal's word,
 with who and when (``mark_seen``).
 
 What a pass shows: that in this harness, with this code, each return the
-check read named a helper whose start the hooks recorded, once each. Not
+check read named a helper whose start the hooks recorded, once each, and
+whose transcript stood where the coordinator's lift looks for it. Not
 that every return will; not what the helper read or handed back; and
 nothing of a row outside what it read.
 """
@@ -57,7 +66,7 @@ import hashlib
 import json
 import os
 import subprocess
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import atomic, board, inhand, regular
 from .combined import clean
@@ -65,7 +74,7 @@ from .combined import clean
 FILE = "smoke.json"
 #: the files whose code makes or loads the hooks' record, under the plugin root
 FILES = ("hooks/inhand-log.py", "hooks/briefing.py", "hooks/hooks.json",
-         "tools/hypo/inhand.py", "tools/hypo/atomic.py")
+         "tools/hypo/inhand.py", "tools/hypo/atomic.py", "tools/hypo/views.py")
 UNKNOWN = "unknown"
 
 
@@ -242,7 +251,8 @@ def stamped(rows: List[dict], hook: Optional[str], session: Optional[str]
     return out, failed
 
 
-def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
+def check(rows: List[dict], failed: List[str],
+          resolve: Optional[Callable[[str], str]] = None) -> Tuple[bool, List[str], bool]:
     """Whether the rows pass, a line for each, and whether they hold two
     helpers of one kind (the coordinator's aside). A row passes where its
     return named its own start (`found`) or another row's of its kind
@@ -251,7 +261,9 @@ def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
     started and a later launch of its kind was (a refused launch: the hooks
     record no return for it, and the start it would have had goes to the
     oldest launch of its kind not yet started). At least one row not the
-    coordinator's must be `found` or `crossed`."""
+    coordinator's must be `found` or `crossed`. With ``resolve``, a row tied
+    by its return fails where ``resolve`` of the helper's id it named raises
+    ValueError: its transcript is not where the lift looks."""
     lines = list(failed)
     if not rows:
         lines.append("no launch was read: nothing is shown")
@@ -286,7 +298,17 @@ def check(rows: List[dict], failed: List[str]) -> Tuple[bool, List[str], bool]:
         later = any(o.get("agent_id") and o["kind"] == r["kind"]
                     and _when(o["at"]) > _when(r["at"]) for o in rows)
         if n in road:
-            lines.append("%s: %s: %s" % (head, found, road[n]))
+            lost = None
+            if resolve is not None:
+                try:
+                    resolve(back)
+                except ValueError as exc:
+                    lost = clean(str(exc))
+            if lost is None:
+                lines.append("%s: %s: %s" % (head, found, road[n]))
+            else:
+                lines.append("%s: %s: %s, failed, its transcript is not found where the lift "
+                             "looks: %s" % (head, found, road.pop(n), lost))
         elif named and not back:
             road[n] = "none"
             lines.append("%s: %s: no helper of its own ran (its start was named by %s's "

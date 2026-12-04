@@ -14,15 +14,54 @@ asked is its ``ref`` (the object and its id) and its ``payload`` kind, each
 of which may arrive as an object or as a JSON string. Its answer is the
 tool result that carries the call's id, and the read's object is the first
 text part of that result that decodes as a JSON object, whatever text
-follows the object. A result too large for the conversation is replaced by
-the harness's short text, ``… Output has been saved to <path>.``; only a
-result that holds no object, and only that wording, names a side file. The
-file is a JSON list of ``{"type", "text"}`` parts, and the object is taken
-from its parts the same way, or it is the bare object itself. A result with
-no object and no such wording (a refusal, an error) saved nothing and is
-passed over, leaving any read before it; a side file that cannot be read,
-or that yields no object, is an error, since the read it held is then
-unknown.
+follows the object.
+
+A result too large for the conversation is replaced by the harness's text
+naming the file it saved the result to. This version of the harness (seen
+live with 2.1.335) writes it in two shapes, each a bare string:
+
+- the first: a tag line ``<artifact-content-authored-by-others/>``, a line
+  opening ``The output saved to the file named below may include Artifact
+  content written by people other than…``, the line ``Error: result (<n>
+  characters) exceeds maximum allowed tokens. Output has been saved to
+  <path>.``, then lines of the harness's guidance; the file named
+  ``mcp-…Claude_Docs-read-<id>.txt``. The ``Error`` line opening the
+  result, with no lines before it, and ``(<n> characters across <m>
+  lines)``, are taken as well;
+- the second: ``<persisted-output>`` alone, the line ``Output too large
+  (<size>). Full output saved to: <path>``, then a preview of the content
+  and a closing tag; the file named for the call's id, ``<call id>.json``.
+
+Only a result that holds no object names a side file, and only by the
+harness's line at its fixed place (``side_file``): never a line after it,
+where the guidance stands in the first shape and the content itself in the
+second, so the words in a tab's text name nothing. Since the second shape
+carries content of its own, the wording alone is no proof; what ties the
+file to the read is the rest. The file is a JSON list of ``{"type",
+"text"}`` parts, and the object is taken from its parts the same way, or it
+is the bare object itself. It is read only where it stands, its links
+resolved, as a regular file of the shape's name, directly in the
+``tool-results`` directory of the session the transcript is of
+(``tool_results_of``: ``<session>/tool-results/`` beside the ``subagents``
+directory a helper's transcript stands in, or beside a session's own
+``<session>.jsonl``, the transcript's path resolved first). A side file
+named anywhere else, that cannot be read, or that yields no object, is an
+error by the read's node, and nothing is read from it.
+
+A read lifted from a side file is held to more than one in the
+conversation, since the reader never saw it: a view must carry its xml,
+its ``<doc>`` tag must name the node the read was of (so another read's
+file, in a directory every helper of the session shares, is never taken
+for it), and its ``data`` must say ``complete: true`` outright, where a
+view in the conversation that says nothing of it is taken as whole; a tab
+list must hold its ``files``. Short of any of these the read is an error by
+its node, never passed over. A result with no object and no such wording
+(a refusal, an error) saved nothing and is passed over, leaving any read
+before it; but a node or a tab list that was read and ends with no whole
+read saved is an error by its name, so a tab read is never left out
+without a word. A tab list that says it is not complete (``complete:
+false``, at the top or under ``data``), in the conversation or saved, is
+an error too.
 
 What is kept: a ``view`` of a node, under ``("node", <node id>)``; a read of
 a project (the tab list) that is not a search, under ``("project",
@@ -65,9 +104,48 @@ looks for them. ``doc_names`` reads that shape and no other.
 
 A file's name is the node id, ``doc-<project id>``, or a name given for
 the node; the project id is the trailing id of what the read was handed
-(a bare id, a link, or a titled link ``…/<title>-<id>``). Only a name of
-``NAME``'s letters is ever a file name, so that a name a transcript or a tab
-carries cannot reach outside the out dir.
+(a bare id, a link, or a titled link ``…/<title>-<id>``). Only a name
+``bad_name`` admits is ever a file name: letters, digits and marks of any
+script, ``.``, ``_`` and ``-``, opening with a letter or a digit, at most
+250 bytes in UTF-8; so a tab named in any script is saved, and a name a
+transcript or a tab carries cannot reach outside the out dir (no
+separator, no ``.`` or ``..``). It refuses every character of the general
+categories Cc, Cf, Cs, Co and Cn (controls, format characters, surrogates,
+private use, and what the Python build's Unicode tables leave unassigned)
+and every character whose Unicode name says it is a variation selector or a
+filler, the combining grapheme joiner and the Khmer inherent vowels. The
+standard library exposes no Default_Ignorable_Code_Point property; for the
+characters the build's tables assign (Unicode 16.0 when this was written,
+and checked so by a test), these cover it, and refuse more besides (every
+format character, and the Khitan small script filler). A character assigned
+in a later Unicode than the build's tables is refused as unassigned, so no
+newer ignorable passes; a name that is not default ignorable but still
+draws nothing (a combining mark alone after a letter, say) is not refused.
+Refusing every format character refuses, too, ordinary spellings in the
+scripts that write a zero-width joiner or non-joiner inside a word (Persian
+and several Indic scripts among them): such a tab cannot be saved, and a
+name refused stops the whole run, writing nothing. Two names are one name where they are equal under NFC
+and case folding, so a tab spelled in two forms is refused, both ways, as
+given twice; a name is otherwise written as given.
+
+Where the transcript stands. The harness names a helper it ran by the
+helper's id in the Agent call's result (``agentId: <id>``), not by a path.
+It keeps the helper's transcript at
+``<config home>/projects/<project>/<session>/subagents/agent-<id>.jsonl``:
+the config home ``CLAUDE_CONFIG_DIR``, else ``~/.claude``; the session the
+main session's id, ``CLAUDE_CODE_SESSION_ID``, which a helper's shell is
+given too, and under which a helper a helper started is kept as well. The
+project's directory is not taken from ``CLAUDE_PROJECT_DIR``: a helper's
+shell is not given it, and the harness may keep a session under a
+directory named otherwise (a worktree's, a long path's). The session's id
+tells the one session, so every project's directory is searched for it.
+``helper_transcript`` finds that one file. It refuses an id that is not
+``HELPER``'s letters, a session's id that is not given or not ``SESSION``'s
+letters, no file found, more than one, and a link anywhere below the
+projects directory on the way to it (the project's directory, the
+session's, ``subagents`` or the file). That the harness keeps it there is what a live
+session has shown for one version of the harness, 2.1.335, and nothing
+promises it.
 """
 
 from __future__ import annotations
@@ -75,6 +153,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
@@ -82,8 +161,21 @@ from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 from . import page
 
 READ_TOOL = "Claude_Docs__read"
-#: the harness's wording for a result too large for the conversation
-SAVED_TO = re.compile(r"Output has been saved to:?\s+(\S+)")
+#: the first shape of the harness's text for a result too large for the
+#: conversation: the line that names the file, at the head of the result or
+#: after the two lines of ``NOTE_TAG`` and ``NOTE_LINE``
+SAVED = re.compile(r"Error: result \([0-9,]+ characters(?: across [0-9,]+ lines?)?\) "
+                   r"exceeds maximum allowed tokens\. Output has been saved to (\S+)\Z")
+NOTE_TAG = re.compile(r"<artifact-content-authored-by-others\b[^<>\n]*>\Z")
+NOTE_LINE = ("The output saved to the file named below may include Artifact content written "
+             "by people other than")
+#: the second shape: ``<persisted-output>``, then the line that names the
+#: file; every line after it is a preview of the content
+PERSISTED_TAG = "<persisted-output>"
+PERSISTED = re.compile(r"Output too large \([0-9.,]+ ?[KMGT]?B\)\. Full output saved to: (\S+)\Z")
+#: the harness's name for the file of the first shape, a result of the
+#: connector's read
+SAVED_NAME = re.compile(r"mcp-[A-Za-z0-9_]*Claude_Docs-read-[A-Za-z0-9-]+\.txt\Z")
 OPENING = re.compile(r"^\s*<doc\b[^>]*>")
 ATTRIBUTE = re.compile(r"""\b(node|rev)\s*=\s*(?:'([^']*)'|"([^"]*)")""")
 CLOSING = "</doc>"
@@ -93,8 +185,12 @@ UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-
 TAIL = re.compile(r"(?:^|-)([0-9A-Za-z_]{16,})$")
 #: the payload keys a whole view carries that are no cursor
 PLAIN = ("kind", "sinceRev")
-#: what a file may be called: a name and no path
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+#: the longest name a file may have, in bytes, with ``.json`` after it
+NAME_BYTES = 255 - len(".json")
+#: a helper's id, as the harness names it: letters and digits only
+HELPER = re.compile(r"[A-Za-z0-9]{1,64}\Z")
+#: a session's id: a UUID, or letters, digits and hyphens
+SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
 BLOCKS = ("paragraph", "list", "listItem", "table", "blockquote")
 _DECODER = json.JSONDecoder()
 
@@ -147,9 +243,44 @@ def trailing_id(value: str) -> str:
     return found.group(1) if found else segment
 
 
+#: what the Unicode names of the default-ignorable characters outside
+#: category Cf say, the standard library having no such property
+IGNORABLE_NAMES = ("VARIATION SELECTOR", "FILLER", "GRAPHEME JOINER", "KHMER VOWEL INHERENT")
+
+
+def _ignorable(ch: str) -> bool:
+    """A character with no glyph of its own or of no letter's worth: a
+    control, format, surrogate, private-use or unassigned one, or a default
+    ignorable the module's text names."""
+    if unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Cn"):
+        return True
+    name = unicodedata.name(ch, "")
+    return any(word in name for word in IGNORABLE_NAMES)
+
+
+def _named(ch: str) -> bool:
+    """A character a name may hold: a letter, a digit or a mark of any
+    script (a mark only after another), and ``.``, ``_`` and ``-``."""
+    return ch in "._-" or (unicodedata.category(ch)[0] in "LNM" and not _ignorable(ch))
+
+
 def bad_name(name: str) -> bool:
-    """Whether a name cannot be a file's: anything but ``NAME``'s letters."""
-    return not NAME.match(name)
+    """Whether a name cannot be a file's (the module's text says which)."""
+    if not isinstance(name, str) or not name:
+        return True
+    if unicodedata.category(name[0])[0] not in "LN" or _ignorable(name[0]):
+        return True
+    if not all(_named(ch) for ch in name):
+        return True
+    try:
+        return len(name.encode("utf-8")) > NAME_BYTES
+    except UnicodeEncodeError:
+        return True
+
+
+def same_name(name: str) -> str:
+    """The form two names are compared in: NFC, case folded."""
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def arguments(value) -> dict:
@@ -203,43 +334,133 @@ def texts_of(content) -> List[str]:
     return []
 
 
-def side_file(texts: Iterable[str]) -> Optional[str]:
-    """The path a result too large for the conversation was saved to, as
-    the harness's wording names it; a full stop or a bracket that ends the
-    sentence is not part of the path."""
-    for words in texts:
-        found = SAVED_TO.search(words)
-        if found:
-            path = found.group(1)
-            return path if os.path.exists(path) else path.rstrip(".,;:)'\"")
+def side_file(content, call_id: str = "") -> Tuple[Optional[str], Optional[str]]:
+    """The path the harness saved a result too large for the conversation
+    to, and the name the file must have; (None, None) where the result is
+    not one of the harness's two shapes. The result is a bare string or one
+    text part. Only the harness's own line at its fixed place is read for
+    the path, never a line content could stand in:
+
+    - the first shape: ``SAVED``'s line as the first line, or as the third
+      after ``NOTE_TAG``'s line and a line opening with ``NOTE_LINE``; the
+      lines after it are the harness's guidance, and are not read; the file
+      is named as ``SAVED_NAME`` says;
+    - the second shape: ``PERSISTED_TAG`` alone on the first line, and
+      ``PERSISTED``'s line as the second; every line after it is a preview
+      of the content, and is not read; the file is named for the call's id,
+      ``<call id>.json``.
+
+    A full stop that ends the first shape's sentence is not part of the
+    path."""
+    texts = texts_of(content)
+    if len(texts) != 1 or (isinstance(content, list) and len(content) != 1):
+        return None, None
+    lines = texts[0].split("\n")
+    if lines[0] == PERSISTED_TAG:
+        found = PERSISTED.match(lines[1]) if len(lines) > 1 else None
+        if not found or not call_id:
+            return None, None
+        return found.group(1), call_id + ".json"
+    if NOTE_TAG.match(lines[0]):
+        if len(lines) < 3 or not lines[1].startswith(NOTE_LINE):
+            return None, None
+        line = lines[2]
+    else:
+        line = lines[0]
+    found = SAVED.match(line)
+    if not found:
+        return None, None
+    path = found.group(1)
+    path = path if os.path.exists(path) else path.rstrip(".")
+    return path, SAVED_NAME.pattern
+
+
+def tool_results_of(transcript: str) -> str:
+    """Where the harness saves a result too large for the conversation, for
+    the session a transcript is of: ``<session>/tool-results``, the
+    session's directory being the one that holds the ``subagents``
+    directory a helper's transcript stands in, or, for a session's own
+    ``<session>.jsonl``, the directory of that name beside it; the
+    transcript's path resolved first."""
+    where = os.path.realpath(transcript)
+    parent = os.path.dirname(where)
+    if os.path.basename(parent) == "subagents":
+        return os.path.join(os.path.dirname(parent), "tool-results")
+    stem = where[:-len(".jsonl")] if where.endswith(".jsonl") else where
+    return os.path.join(stem, "tool-results")
+
+
+def admitted(path: str, root: Optional[str], named: str = SAVED_NAME.pattern) -> Optional[str]:
+    """Why a side file is not read, or None where it is a regular file, not
+    a link, directly in ``root`` with links resolved, and of the name
+    ``named``: ``SAVED_NAME``'s pattern, or a name exactly."""
+    if not root:
+        return "no tool-results directory is known for this transcript"
+    if os.path.islink(path):
+        return "it is a link"
+    real, base = os.path.realpath(path), os.path.realpath(root)
+    if os.path.dirname(real) != base:
+        return "it is not in the session's tool-results directory, %s" % root
+    base_name = os.path.basename(real)
+    if not (SAVED_NAME.match(base_name) if named == SAVED_NAME.pattern else base_name == named):
+        return "its name is not the harness's for a saved read"
+    if os.path.exists(real) and not os.path.isfile(real):
+        return "it is not a regular file"
     return None
 
 
-def answer(content) -> Tuple[Optional[dict], Optional[str]]:
-    """A result's object, and an error where the side file it names cannot
-    be read."""
+def answer(content, side_root: Optional[str] = None, call_id: str = ""
+           ) -> Tuple[Optional[dict], Optional[str], bool]:
+    """A result's object; an error where the side file it names cannot be
+    read, or is not one ``admitted`` under ``side_root``; and whether the
+    object was read from a side file."""
     texts = texts_of(content)
     found = first_object(texts)
     if found is not None:
-        return found, None
-    path = side_file(texts)
+        return found, None, False
+    path, named = side_file(content, call_id)
     if path is None:
-        return None, None
+        return None, None, False
+    why = admitted(path, side_root, named)
+    if why:
+        return None, "the result was saved to %s, which is not read: %s" % (path, why), True
     try:
         with open(path, encoding="utf-8") as fh:
             parts = json.load(fh)
     except (OSError, ValueError) as exc:
-        return None, "the result was saved to %s, which cannot be read: %s" % (path, exc)
+        return None, "the result was saved to %s, which cannot be read: %s" % (path, exc), True
     if isinstance(parts, dict) and not (parts.get("type") == "text"
                                         and isinstance(parts.get("text"), str)):
-        return parts, None
+        return parts, None, True
     found = first_object(texts_of([parts] if isinstance(parts, dict) else parts))
     if found is None:
-        return None, "the result was saved to %s, which holds no object" % path
-    return found, None
+        return None, "the result was saved to %s, which holds no object" % path, True
+    return found, None, True
 
 
-def reads(lines: Iterable[str]) -> Iterator[Tuple[Read, Optional[dict], Optional[str]]]:
+def from_file(read: "Read", found: dict) -> Optional[str]:
+    """Why a read lifted from a side file is not one the reader may be held
+    to without having seen it, or None."""
+    if read.object == "project":
+        return None if isinstance(found.get("files") if "files" in found else
+                                  data_of(found).get("files"), list) \
+            else "the saved read holds no tab list"
+    if "xml" not in data_of(found):
+        return "the saved read holds no view"
+    if tag_of(found).get("node") != read.id:
+        return "the saved view is of %r, not of this read's node" % tag_of(found).get("node")
+    if data_of(found).get("complete") is not True:
+        return "the saved view does not say it is complete"
+    return None
+
+
+def list_incomplete(found: dict) -> bool:
+    """Whether a tab list says it is not whole, at the top or under ``data``."""
+    return found.get("complete") is False or data_of(found).get("complete") is False
+
+
+def reads(lines: Iterable[str], side_root: Optional[str] = None
+          ) -> Iterator[Tuple[Read, Optional[dict], Optional[str], bool]]:
     """Each read the transcript answers, in its order, with its object and
     any error; a line that is not JSON is skipped."""
     calls: Dict[str, Read] = {}
@@ -259,8 +480,9 @@ def reads(lines: Iterable[str]) -> Iterator[Tuple[Read, Optional[dict], Optional
                 if read is not None and part.get("id"):
                     calls[part["id"]] = read
             elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
-                found, error = answer(part.get("content"))
-                yield calls[part["tool_use_id"]], found, error
+                found, error, filed = answer(part.get("content"), side_root,
+                                             str(part.get("tool_use_id") or ""))
+                yield calls[part["tool_use_id"]], found, error, filed
 
 
 def data_of(view: dict) -> dict:
@@ -330,18 +552,26 @@ def join(first: dict, second: dict) -> dict:
     return out
 
 
-def lift(lines: Iterable[str]) -> Lifted:
-    """Every tab and tab list the transcript read, by its key."""
+def lift(lines: Iterable[str], side_root: Optional[str] = None) -> Lifted:
+    """Every tab and tab list the transcript read, by its key; a side file
+    read only under ``side_root``, the session's tool-results directory."""
     saved: Dict[Key, dict] = {}
     errors: Dict[Key, str] = {}
     chains: Dict[Key, List[Tuple[Optional[str], dict]]] = {}
-    for read, found, error in reads(lines):
+    attempted = set()
+    for read, found, error, filed in reads(lines, side_root):
         if read.kind == "search":
             continue
         if read.object not in ("project", "node") or (
                 read.object == "node" and read.kind != "view"):
             continue
         key = (read.object, read.id)
+        attempted.add(key)
+        if found is not None and filed:
+            error = from_file(read, found)
+        if found is not None and not error and read.object == "project" \
+                and list_incomplete(found):
+            error = "the tab list says it is not complete"
         if error:
             # what came before is no longer known to be the last read
             errors[key] = error
@@ -379,6 +609,9 @@ def lift(lines: Iterable[str]) -> Lifted:
             saved[key] = tab_list(found) if read.object == "project" else found
             chains[key] = [(None, found)]
         errors.pop(key, None)
+    for key in attempted:
+        if key not in saved and key not in errors:
+            errors[key] = "it was read, and no whole read of it was saved"
     for key, got in list(saved.items()):
         if key[0] != "node":
             continue
@@ -435,3 +668,55 @@ def names(path: str) -> Dict[str, str]:
             if len(cols) >= 5 and cols[1].strip() and cols[4].strip():
                 out[cols[4].strip()] = cols[1].strip()
     return out
+
+
+def config_home(env) -> str:
+    """``CLAUDE_CONFIG_DIR`` where set, else ``~/.claude`` by ``HOME``."""
+    base = env.get("CLAUDE_CONFIG_DIR")
+    if isinstance(base, str) and base:
+        return base
+    home = env.get("HOME")
+    if not isinstance(home, str) or not home:
+        home = os.path.expanduser("~")
+    return os.path.join(home, ".claude")
+
+
+def helper_transcript(helper: str, env) -> str:
+    """The path of the transcript of the helper ``helper`` names, in this
+    session's ``subagents`` directory under any project's directory (the
+    module's text says where), its links resolved; or ValueError saying why
+    it is not found."""
+    if not isinstance(helper, str) or not HELPER.match(helper):
+        raise ValueError("%r is not a helper's id (letters and digits only)" % (helper,))
+    session = env.get("CLAUDE_CODE_SESSION_ID")
+    if not isinstance(session, str) or not session:
+        raise ValueError("the session's id is not known (CLAUDE_CODE_SESSION_ID)")
+    if not SESSION.match(session):
+        raise ValueError("%r is not a session's id" % (session,))
+    projects = os.path.join(config_home(env), "projects")
+    try:
+        dirs = sorted(os.listdir(projects))
+    except OSError:
+        dirs = []
+    leaf = "agent-%s.jsonl" % helper
+    found: Dict[str, str] = {}
+    for each in dirs:
+        steps = [os.path.join(projects, each)]
+        steps.append(os.path.join(steps[-1], session))
+        steps.append(os.path.join(steps[-1], "subagents"))
+        steps.append(os.path.join(steps[-1], leaf))
+        if not os.path.lexists(steps[-1]):
+            continue
+        linked = [p for p in steps if os.path.islink(p)]
+        if linked:
+            raise ValueError("%s is a link, not the harness's own" % linked[0])
+        if os.path.isfile(steps[-1]):
+            real = os.path.realpath(steps[-1])
+            found.setdefault(real, real)
+    if not found:
+        raise ValueError("no transcript of helper %s in session %s's subagents under %s"
+                         % (helper, session, projects))
+    if len(found) > 1:
+        raise ValueError("more than one transcript of helper %s: %s"
+                         % (helper, ", ".join(sorted(found))))
+    return next(iter(found))

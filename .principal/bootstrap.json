@@ -989,6 +989,32 @@
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3227",
       "rounds": 1
+    },
+    {
+      "question": "context",
+      "application": "the fetch's lift: by the helper's id, a tab named in any script, a read saved to a file",
+      "files": [
+        ".claude/agents/coordinator.md",
+        "agents/coordinator.md",
+        ".claude/agents/fetcher.md",
+        "agents/fetcher.md",
+        "hooks/kind-bash-gate.py",
+        "skills/sit/parts/attenuation.md",
+        "skills/sit/parts/board.md",
+        "skills/sit/parts/opening.md",
+        "tools/hypo/smoke.py",
+        "tools/hypo/views.py",
+        "tools/smoke.py",
+        "tools/views.py",
+        "tools/test_agents.py",
+        "tools/test_kind_bash_gate.py",
+        "tools/test_sit_skill.py",
+        "tools/test_smoke.py",
+        "tools/test_views.py",
+        ".principal/bootstrap.json"
+      ],
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3230",
+      "rounds": 1
     }
   ]
 }

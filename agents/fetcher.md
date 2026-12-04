@@ -36,16 +36,24 @@ tab and says there is more, read on from the cursor it gives until the read says
 ended. Read the tabs named and no others, and read each once to its end; a tab read twice is two
 views, and the script cannot tell which you meant.
 
+A read too large for the conversation does not come back to you: the harness saves it to a file
+and the result says only that the output has been saved to a path. You have no tool that opens a
+file, and you do not try. Such a read is `saved`: you cannot see whether it holds the whole tab
+or gives a cursor, so you read that tab no further and go on to the next. Whether a saved read
+holds the whole tab is judged by the script from what the file holds, never by you: a saved read
+that is not whole fails the fetch there.
+
 ## What you hand back
 
-A first line, `tab list` and `complete`, or `incomplete` with the reason the read gave; then one
-line per tab, in the order you were handed them: its name, the revision the read returned,
-and `complete`, or `incomplete` with the reason the read gave. Nothing of what you read goes in
+A first line, `tab list` and `complete`, `saved`, or `incomplete` with the reason the read gave;
+then one line per tab, in the order you were handed them: its name, the revision the read
+returned (none, for a read `saved`), and `complete`, `saved`, or `incomplete` with the reason the
+read gave. Nothing of what you read goes in
 your reply: no word of a tab, no summary, no judgment of it. A tab that does not exist, or that a
 read refused, is a line of its own saying so. Then one last line, exactly `status: ok` or
 `status: failed`, and nothing after it: `status: failed` where the tab list or any tab named
 was refused, does not exist, or is `incomplete`; `status: ok` where every line says
-`complete`.
+`complete` or `saved`.
 
 ## What you refuse
 

@@ -47,14 +47,17 @@ record (**The line in the AI's graph**, rule 3). Every helper ends its reply wit
 by a rule its definition gives, and the coordinator reads that line and nothing else of the
 reply: `done` on `status: ok`, `fail` with the reason `helper` on `status: failed` or where the
 line is missing. The fetcher reads the document's tab list before the tabs; for a `fetch` the
-coordinator takes the transcript path the harness gives for the fetcher it started, runs
-`tools/views.py <that transcript> $SCRATCH/coordinator/lists/<job id> --list-only`, which saves
-the tab list as `doc-<document id>.json` in the shape `tools/read.py` takes, and then
-`tools/views.py <that transcript> $SCRATCH/coordinator/views/<job id> --doc
-$SCRATCH/coordinator/lists/<job id>/doc-<document id>.json`, so
-that each file is named for its tab and the views directory holds the tabs and nothing else.
-Where the harness gives no transcript path, the coordinator fails the `fetch` with the reason
-`helper` (see **Attenuation**).
+coordinator takes the fetcher's id the harness names in the Agent call's result, runs
+`tools/views.py --helper <helper id> $SCRATCH/coordinator/lists/<job id> --list-only`, which
+finds the fetcher's transcript by that id and saves the tab list as `doc-<document id>.json` in
+the shape `tools/read.py` takes, and then `tools/views.py --helper <helper id>
+$SCRATCH/coordinator/views/<job id> --doc $SCRATCH/coordinator/lists/<job id>/doc-<document
+id>.json`, so that each file is named for its tab and the views directory holds the tabs and
+nothing else. A read too large for the conversation, which the harness saves to a file under the
+session's `tool-results/` directory and the fetcher reports `saved`, is lifted from that file, and
+`tools/views.py` judges from what it holds whether the tab is whole. Where the result names no id,
+the tool finds no transcript for it, or a tab is not whole, the coordinator fails the `fetch` with
+the reason `helper` (see **Attenuation**).
 
 ## The board
 
