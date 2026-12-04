@@ -335,9 +335,10 @@ def listing(data, where: str = "", session: str = "", launches=None,
         out.append("Change %s, at %s." % (data.get("rev"), data.get("changed") or "-"))
     first = [e for e in (data or empty())["in_hand"] if is_handover(e)]
     for entry in first:
-        out.append("Hand-over %s, from session %s, written %s (%s ago): %s" % (
-            entry.get("id"), entry.get("session") or "-", entry.get("at"),
-            age(entry.get("at"), clock), entry.get("text")))
+        out.append("Hand-over %s, from session %s, %s: %s" % (
+            entry.get("id"), entry.get("session") or "-",
+            "written %s (%s ago)" % (entry["at"], age(entry["at"], clock))
+            if entry.get("at") else "carrying no time", entry.get("text")))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
         out.append("%s:" % title)
         rows = [e for e in (data or empty())[kind] if not is_handover(e)]

@@ -226,7 +226,9 @@ def record_start(b, directory: str, call) -> bool:
         inhand._private(where)
         root = os.path.realpath(b.ROOT)
         made = {"at": inhand.now(), "source": call["source"], "root": root}
-        head = reload.head_of(root)
+        # one call of git, a few seconds at most: a start is never held for it,
+        # and a failure writes the record without a head
+        head = reload.head_of(root, reload.HOOK_TIMEOUT)
         if head:
             made["head"] = head
         atomic.write_json(os.path.join(where, reload.STARTED), made)

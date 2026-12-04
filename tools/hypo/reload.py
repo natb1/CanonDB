@@ -59,6 +59,8 @@ FULL = re.compile(r"^[0-9a-f]{40}$")
 CACHED = re.compile(r"^[0-9a-f]{12}$")
 #: how long one call of git may take, and the temporary clone
 TIMEOUT, CLONE_TIMEOUT = 30, 60
+#: how long the session-start hook gives git to read a checkout's HEAD
+HOOK_TIMEOUT = 3
 #: the variables that point git at another repository than the one asked
 REDIRECTING = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -277,13 +279,17 @@ def started(brief_dir: Optional[str], session: Optional[str]) -> Optional[dict]:
     return got if isinstance(got, dict) else None
 
 
-def head_of(root: str) -> Optional[str]:
+def head_of(root: str, timeout: int = TIMEOUT) -> Optional[str]:
     """The whole commit id of the checkout's HEAD at ``root``, where ``root``
-    is the top of a checkout; else None. The session-start hook records it."""
-    if toplevel(root) != os.path.realpath(root):
+    is the top of a checkout; else None. One call of git, within
+    ``timeout`` seconds; a failure or a time out is None. The session-start
+    hook records it, with a limit of ``HOOK_TIMEOUT``."""
+    code, out = _git(root, "rev-parse", "--show-toplevel", "HEAD^{commit}", timeout=timeout)
+    lines = out.splitlines()
+    if code != 0 or len(lines) != 2 or os.path.realpath(lines[0]) != os.path.realpath(root) \
+            or not FULL.match(lines[1]):
         return None
-    code, out = _git(root, "rev-parse", "--verify", "HEAD^{commit}")
-    return out if code == 0 and FULL.match(out) else None
+    return lines[1]
 
 
 def _loaded(root: str, put_at: Optional[str], start: Optional[dict]) -> Tuple[str, str]:

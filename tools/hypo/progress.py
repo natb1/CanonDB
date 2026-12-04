@@ -297,13 +297,14 @@ def _nonempty(path: str) -> bool:
 
 def _graph_reads(path: str) -> bool:
     """Whether ``path`` reads as the graph the tools read (`model.load`, as
-    `tools/brief.py` and `tools/predictions.py` load it)."""
+    `tools/brief.py` and `tools/predictions.py` load it), holding at least
+    one question."""
     from . import model
     try:
-        model.load(path)
+        graph = model.load(path)
     except Exception:  # noqa: BLE001 - a graph that does not read is no evidence
         return False
-    return True
+    return bool(getattr(graph, "questions", None))
 
 
 def _names(path) -> Optional[List[str]]:
@@ -328,10 +329,17 @@ def _shown(names: List[str]) -> List[str]:
     return out
 
 
-def _read_session(scratch: str) -> Optional[str]:
+def _read_session(scratch: str, sitting: str) -> Optional[str]:
     """The evidence that the opening's report was made, from what the
-    speaker exported to `$SCRATCH/speaker/ordo`: a card holding an action,
-    or a session record; None where neither stands."""
+    speaker exported to `$SCRATCH/speaker/ordo`: a card holding an action
+    put (`next.put_at`), or a session record written (`at`), after this
+    sitting opened, by the time its id records (`state.opened_at`); None
+    where neither stands, since both are exported before procedure 2 and
+    stand from earlier sittings."""
+    from . import inhand
+    opened = state.opened_at(sitting)
+    if opened is None:
+        return None
     for name, check in (("current.json", "next"), ("session.json", "at")):
         path = os.path.join(scratch, "speaker", "ordo", name)
         try:
@@ -345,9 +353,15 @@ def _read_session(scratch: str) -> Optional[str]:
             continue
         if check == "next" and isinstance(got.get("next"), dict) \
                 and str(got["next"].get("prompt") or "").strip():
-            return "the card exported to %s holds an action" % path
-        if check == "at" and got.get("at"):
-            return "the session record exported to %s stands" % path
+            put = inhand.when(got["next"].get("put_at"))
+            if put is not None and put > opened:
+                return "the card exported to %s holds an action put %s, after the sitting " \
+                       "opened" % (path, got["next"]["put_at"])
+        if check == "at":
+            at = inhand.when(got.get("at"))
+            if at is not None and at > opened:
+                return "the session record exported to %s was written %s, after the " \
+                       "sitting opened" % (path, got["at"])
     return None
 
 
@@ -365,7 +379,8 @@ def evidence(scratch: str, sitting: str, home: Optional[str], brief_dir: Optiona
     - `line-doc`: this sitting's probe done with its line doc;
     - `brief`: the brief installed from this sitting's graph;
     - `report`: the card exported to `$SCRATCH/speaker/ordo` holding an
-      action, or the session record exported there."""
+      action put after this sitting opened, or the session record exported
+      there written after it."""
     out: Dict[str, Tuple[str, List[str]]] = {}
 
     def done(step, words):
@@ -418,7 +433,7 @@ def evidence(scratch: str, sitting: str, home: Optional[str], brief_dir: Optiona
                 done("brief", "the brief in %s, made from %s" % (brief_dir, graph))
         except (OSError, ValueError):
             pass
-    report = _read_session(scratch)
+    report = _read_session(scratch, sitting)
     if report:
         done("report", report)
     return out

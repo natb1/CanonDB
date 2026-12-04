@@ -1204,8 +1204,8 @@ class ResumeTest(unittest.TestCase):
                       "the speaker runs `tools/progress.py adopt`",
                       "a step with no evidence is not done",
                       "`shares`, `residue`, `divergence` and `lines` are run again over the "
-                      "graph; `report` is never made again on a resume of a sitting whose card "
-                      "already holds an action or whose session record stands",
+                      "graph; `report` is never made again on a resume where an action was put, "
+                      "or the session record written, after this sitting opened",
                       "it refuses a scratch carried from another sitting",
                       "The opening's jobs are added in the batch `open`.",
                       "`tools/progress.py aside` renames it beside itself under the time, never "

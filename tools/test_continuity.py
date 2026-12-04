@@ -411,6 +411,26 @@ class InhandStateTest(Base):
                          [("w2", True, "dated"),
                           ("w1", None, "Superseded hand-over, not current: undated")])
 
+    def test_an_undated_hand_over_stays_undated_through_export_and_seed(self):
+        record = self.record(at="2999-01-01T00:00:00Z", schedule=[], in_hand=[
+            {"id": "w1", "text": "undated", "handover": True}])
+        self.tool("inhand.py", "seed", self.state, record, "--at", LATER, "--session", "s")
+        out = os.path.join(self.tmp, "scratch", "speaker", "session")
+        self.tool("inhand.py", "export", self.state, "--at", LATER, "--out", out,
+                  "--session", "s")
+        with open(os.path.join(out, "session.json")) as fh:
+            doc = json.load(fh)
+        self.assertNotIn("at", doc["in_hand"][0])
+        os.remove(os.path.join(self.state, "inhand.json"))
+        again = self.record(**dict(doc, at="2999-01-02T00:00:00Z"))
+        self.tool("inhand.py", "seed", self.state, again, "--at", LATER, "--session", "s")
+        self.assertEqual(self.kept()["in_hand"][0]["at"], "")
+        said = self.tool("inhand.py", "list", self.state).stdout
+        self.assertIn("Hand-over w1, from session s, carrying no time: undated", said)
+        self.assertNotIn("unreadable", said.split("Hand-over")[1].split("\n")[0])
+        from hypo import inhand
+        self.assertIn("carrying no time: undated", inhand.listing(self.kept()))
+
     def test_concurrent_hand_overs_leave_one(self):
         procs = [subprocess.Popen([sys.executable, "-B", os.path.join(HERE, "inhand.py"),
                                    "handover", self.state, "hand-over %d" % i, "--at", T,

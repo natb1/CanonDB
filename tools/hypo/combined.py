@@ -157,9 +157,10 @@ def entry_lines(data, clock: Optional[str]) -> List[Line]:
                                                 when(data.get("changed")))))
     for e in data["in_hand"]:
         if inhand.is_handover(e):
-            out.append(Line("Hand-over %s, from session %s, written %s: %s" % (
-                clean(e.get("id")), clean(e.get("session") or "-"), _ago(e.get("at"), clock),
-                clean(e.get("text"), None)), cap=None))
+            out.append(Line("Hand-over %s, from session %s, %s: %s" % (
+                clean(e.get("id")), clean(e.get("session") or "-"),
+                "written %s" % _ago(e.get("at"), clock) if e.get("at")
+                else "carrying no time", clean(e.get("text"), None)), cap=None))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
         out.append(Line("%s:" % title))
         rows = [e for e in data[kind] if isinstance(e, dict) and not inhand.is_handover(e)]

@@ -88,11 +88,14 @@ evidence: the graph file that reads as a graph, a paged tab not empty, a done fe
 opening's own batch, `open`, of this sitting with its list and a view of every tab it was given
 (`tabs` blocked, with the names missing, where some have none), the probe done, the brief
 installed from this graph, and, for `report`, the card exported to `$SCRATCH/speaker` holding an
-action or the session record exported there; it refuses a scratch carried from another sitting,
+action put after this sitting opened, or the session record exported there written after it; it
+refuses a scratch carried from another sitting,
 or one where another sitting's record stands. The opening's jobs are added in the batch `open`.
 What it cannot see is plain: `shares`, `residue`, `divergence` and `lines` are run again over the
-graph; `report` is never made again on a resume of a sitting whose card already holds an action
-or whose session record stands, and is marked done with that as its named evidence. Another step
+graph; `report` is never made again on a resume where an action was put, or the session record
+written, after this sitting opened, and is marked done with that as its named evidence; where
+neither was, it is not done, since both are exported before procedure 2 and stand from earlier
+sittings. Another step
 of the sitting is marked only where its evidence stands, the speaker's `--detail` naming it, and
 a step with no evidence is not done. No
 step is marked done that was not, nor from what an earlier session is remembered to have done.

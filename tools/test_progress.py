@@ -297,6 +297,11 @@ class AdoptAsideTest(Base):
         self.board(self.fetched(["a"], ["a"], batch="b2"),
                    self.fetched(["a"], ["a"], sitting="s202001020304"))
         self.assertEqual(progress.evidence(self.scratch, SID, self.state, None), {})
+        # an object the reader takes, holding no question, is no graph
+        for text in ("{}", '{"artifact": "x", "questions": []}'):
+            with open(os.path.join(self.scratch, "graph.json"), "w") as fh:
+                fh.write(text)
+            self.assertNotIn("graph", progress.evidence(self.scratch, SID, None, None))
 
     def test_tabs_with_views_missing_are_blocked_with_the_names(self):
         self.open_sitting()
@@ -308,20 +313,32 @@ class AdoptAsideTest(Base):
         self.assertEqual(row["detail"][0], "10 missing")
         self.assertEqual(row["detail"][1:], names[2:2 + progress.DETAILS - 1])
 
-    def test_the_report_from_what_the_speaker_exported(self):
-        self.open_sitting()
+    def test_the_report_only_from_what_was_written_after_the_sitting_opened(self):
+        self.open_sitting()  # SID opened 2030-01-02T03:04Z
         ordo = os.path.join(self.scratch, "speaker", "ordo")
         os.makedirs(ordo)
-        with open(os.path.join(ordo, "current.json"), "w") as fh:
-            json.dump({"data": {"next": {"kind": "work", "prompt": ""}}}, fh)
-        self.assertNotIn("report", progress.evidence(self.scratch, SID, None, None))
-        with open(os.path.join(ordo, "current.json"), "w") as fh:
-            json.dump({"data": {"next": {"kind": "work", "prompt": "Water the plants."}}}, fh)
+        card = os.path.join(ordo, "current.json")
+
+        def put(prompt, at):
+            with open(card, "w") as fh:
+                json.dump({"data": {"next": {"kind": "work", "prompt": prompt,
+                                             "put_at": at}}}, fh)
+
+        for prompt, at in (("", "2030-01-02T05:00:00Z"),
+                           ("Water the plants.", "2030-01-02T03:00:00Z"),
+                           ("Water the plants.", None)):
+            put(prompt, at)
+            self.assertNotIn("report", progress.evidence(self.scratch, SID, None, None))
+        put("Water the plants.", "2030-01-02T05:00:00Z")
         self.assertIn("report", self.tool("progress.py", "adopt").stdout)
-        os.remove(os.path.join(ordo, "current.json"))
-        with open(os.path.join(ordo, "session.json"), "w") as fh:
-            json.dump({"at": T, "in_hand": []}, fh)
-        self.assertIn("session record exported",
+        os.remove(card)
+        session = os.path.join(ordo, "session.json")
+        with open(session, "w") as fh:
+            json.dump({"at": "2030-01-01T00:00:00Z", "in_hand": []}, fh)
+        self.assertNotIn("report", progress.evidence(self.scratch, SID, None, None))
+        with open(session, "w") as fh:
+            json.dump({"at": "2030-01-02T04:00:00Z", "in_hand": []}, fh)
+        self.assertIn("written 2030-01-02T04:00:00Z, after the sitting opened",
                       progress.evidence(self.scratch, SID, None, None)["report"][1][0])
 
     def test_adopt_refuses_another_sitting_s_scratch(self):

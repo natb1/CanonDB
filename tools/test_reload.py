@@ -309,6 +309,30 @@ class KillTest(Base):
         self.assertEqual(reload.CLONE_TIMEOUT, 60)
 
 
+class HeadTest(Base):
+    def test_the_head_is_read_in_one_call_within_its_limit(self):
+        from unittest import mock
+        root = os.path.join(self.tmp, "checkout")
+        git(self.repo, "worktree", "add", "-q", "--detach", root, self.commits[1])
+        self.assertEqual(reload.head_of(root, reload.HOOK_TIMEOUT), self.commits[1])
+        self.assertLessEqual(reload.HOOK_TIMEOUT, 5)
+        self.assertIsNone(reload.head_of(os.path.join(root, "sub-not-there")))
+        self.assertIsNone(reload.head_of(self.elsewhere))
+        calls = []
+        real = subprocess.run
+
+        def counted(*args, **kw):
+            calls.append(kw.get("timeout"))
+            return real(*args, **kw)
+        with mock.patch.object(reload.subprocess, "run", counted):
+            reload.head_of(root, reload.HOOK_TIMEOUT)
+        self.assertEqual(calls, [reload.HOOK_TIMEOUT])
+        # a git that does not answer in time gives no head, and the hook still records
+        with mock.patch.object(reload.subprocess, "run",
+                               side_effect=subprocess.TimeoutExpired("git", 3)):
+            self.assertIsNone(reload.head_of(root, reload.HOOK_TIMEOUT))
+
+
 class StartRecordTest(Base):
     def test_the_session_start_hook_records_a_start_and_not_a_compaction(self):
         project = os.path.join(self.tmp, "project")
@@ -336,6 +360,19 @@ class StartRecordTest(Base):
         root = os.path.dirname(os.path.realpath(HERE))
         self.assertEqual((got["source"], got["root"]), ("resume", root))
         self.assertEqual(got.get("head"), reload.head_of(root))
+        # a git that cannot answer: the start is recorded all the same, with no head
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_dir)
+        with open(os.path.join(bin_dir, "git"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(bin_dir, "git"), 0o755)
+        self.env["PATH"] = bin_dir + os.pathsep + self.env.get("PATH", "")
+        os.remove(where)
+        start("startup")
+        with open(where) as fh:
+            got = json.load(fh)
+        self.assertEqual(got["source"], "startup")
+        self.assertNotIn("head", got)
         self.assertIsNotNone(reload._when(got["at"]))
 
 
