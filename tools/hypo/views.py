@@ -552,9 +552,17 @@ def join(first: dict, second: dict) -> dict:
     return out
 
 
-def lift(lines: Iterable[str], side_root: Optional[str] = None) -> Lifted:
+def lift(lines: Iterable[str], side_root: Optional[str] = None,
+         same: Optional[Dict[str, str]] = None) -> Lifted:
     """Every tab and tab list the transcript read, by its key; a side file
-    read only under ``side_root``, the session's tool-results directory."""
+    read only under ``side_root``, the session's tool-results directory.
+
+    ``same`` maps a tab's id to the node that is its body (``doc_bodies``):
+    a read of a node by an id it holds is a read of that body, keyed and
+    judged as one, so a tab named by its id is held exactly as one named
+    by its body, and a read of it refused before the body was read whole
+    is passed over as any refused read before a whole one is."""
+    same = same or {}
     saved: Dict[Key, dict] = {}
     errors: Dict[Key, str] = {}
     chains: Dict[Key, List[Tuple[Optional[str], dict]]] = {}
@@ -565,6 +573,8 @@ def lift(lines: Iterable[str], side_root: Optional[str] = None) -> Lifted:
         if read.object not in ("project", "node") or (
                 read.object == "node" and read.kind != "view"):
             continue
+        if read.object == "node" and read.id in same:
+            read = read._replace(id=same[read.id])
         key = (read.object, read.id)
         attempted.add(key)
         if found is not None and filed:
@@ -656,6 +666,44 @@ def doc_names(saved: dict) -> Dict[str, str]:
             meta = tabs.get(tab)
             out[body] = str(meta.get("name", tab)) if isinstance(meta, dict) else tab
     return out
+
+
+def doc_bodies(saved: dict) -> Dict[str, str]:
+    """tab id -> the node that is its body, from a saved read of the tab
+    list in the shape ``doc_names`` takes."""
+    out: Dict[str, str] = {}
+    for entry in saved.get("files", []) or []:
+        if not isinstance(entry, dict):
+            continue
+        tab = str(entry.get("id", ""))
+        content = entry.get("content")
+        body = str(content.get("id", "")) if isinstance(content, dict) else ""
+        if tab and body:
+            out[tab] = body
+    return out
+
+
+def body_ids(saved: dict, wanted: Iterable[str]) -> Tuple[List[str], List[str]]:
+    """The node that is the body of each tab named in ``wanted``, by its
+    name as ``doc_names`` gives it or by its tab id, in the order given;
+    and an error for each name the list does not hold, or holds twice."""
+    by_name: Dict[str, List[str]] = {}
+    for body, name in doc_names(saved).items():
+        by_name.setdefault(name, []).append(body)
+    bodies = doc_bodies(saved)
+    found: List[str] = []
+    errors: List[str] = []
+    for want in wanted:
+        if want in bodies:
+            found.append(bodies[want])
+        elif len(by_name.get(want, [])) == 1:
+            found.append(by_name[want][0])
+        elif by_name.get(want):
+            errors.append("%s: the tab list gives this name to %d tabs"
+                          % (want, len(by_name[want])))
+        else:
+            errors.append("%s: the tab list holds no tab of this name or id" % want)
+    return found, errors
 
 
 def names(path: str) -> Dict[str, str]:
