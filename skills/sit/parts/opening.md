@@ -72,7 +72,9 @@ launch, is put on the page, in the action context, with every line it printed. I
 nothing, but no `lead` job is drafted until the principal has looked at it: once the principal
 says so, and only at that word, the speaker records it, `tools/smoke.py seen --by <this sitting's
 id>`, which writes who and when beside the failed record, and `status` then says the failure was
-seen. `tools/lead.py record` still refuses, job by job, a launch it cannot tie.
+seen. Where `status` names an unseen failure of other code, under another harness or hook,
+the speaker puts it on the page once, as a note; it bars nothing, since it was of other code.
+`tools/lead.py record` still refuses, job by job, a launch it cannot tie.
 
 **The timed jobs.** The sitting has two timed jobs, the bell check and the evening seal
 (`bells.md` says what each does). They are jobs of the harness's scheduler, made with a scheduler

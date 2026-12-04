@@ -81,7 +81,7 @@ _COLLAPSE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 #: two-character escapes
 #: two-character escapes; an OSC is taken out whole only with its
 #: terminator, and an unterminated one loses its introducer alone
-_ANSI = re.compile(r"(\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(\x1b\]|\x9d)[^\x07\x1b\x9c]*"
+_ANSI = re.compile(r"(\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(\x1b\]|\x9d)[^\x07\x1b\x9c\x9d]*"
                    r"(\x07|\x1b\\|\x9c)|\x1b[@-Z\\-_]")
 #: the most lines the view gives, each, to other sessions' lists kept apart
 #: and to other sessions' stores it could not read, where its length is bounded

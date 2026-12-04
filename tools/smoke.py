@@ -130,6 +130,12 @@ def main(argv=None) -> int:
             return 0
         if args.mode == "status":
             got = smoke.standing(home, digest)
+            others = sorted(smoke.unseen_from(r) for k, r in smoke.load(home)["records"].items()
+                            if k != digest and smoke.unseen_from(r))
+            if others:
+                print("smoke: %d failure(s) of other code (another harness or hook) stand "
+                      "unseen, the earliest from %s: a note for the page, barring nothing"
+                      % (len(others), others[0]))
             if not known:
                 print("smoke: the harness's version could not be read (claude --version): no "
                       "record stands for an unknown harness (%s)" % said_key)
@@ -196,10 +202,9 @@ def main(argv=None) -> int:
         if not ok:
             # a failure keeps the earliest failure not yet seen
             unseen = min(t for t in (carried, begin or now) if t)
-        elif carried and not standing and (not begin or begin > carried):
-            unseen = carried
         else:
-            unseen = None
+            # only a pass that stands clears an unseen failure
+            unseen = None if standing else carried
         smoke.keep(home, digest, {
             "result": "ok" if ok else "failed", "standing": standing,
             "harness_known": known, "partial": bool(left_out), "left_out": left_out,

@@ -390,7 +390,10 @@ class CommandTest(unittest.TestCase):
         ih.returned(where, SESSION, "principal:fetcher", got["description"], "a9b8c7d6", T2,
                     "x" * 64)
         with open(os.path.join(ih.session_dir(where, SESSION), "launches.json")) as fh:
-            self.assertEqual(json.load(fh)[0]["hook"], "mixed")
+            self.assertEqual(json.load(fh)[0]["hook"], "unstamped")
+        ih.stopped(where, SESSION, "a9b8c7d6", T3, HOOK)
+        with open(os.path.join(ih.session_dir(where, SESSION), "launches.json")) as fh:
+            self.assertEqual(json.load(fh)[0]["hook"], "unstamped")
 
     def test_unstamped_rows_fail(self):
         self.rows(GOOD, stamp=False)
@@ -438,6 +441,29 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.run_tool("seen", "--by", "s1").returncode, 0)
         self.assertEqual(self.run_tool("check", "--since", T3).returncode, 0)
         self.assertEqual(self.run_tool("status").returncode, 0)
+
+    def test_a_partial_pass_never_clears_an_unseen_failure(self):
+        bad = row(4, "principal:grader", T2, "e5e5e5e5", "none")
+        self.rows(GOOD + [bad, row(5, "principal:grader", T3, "f6f6f6f6", "f6f6f6f6")])
+        self.assertEqual(self.run_tool("check", "--since", T0, "--until", T2).returncode, 1)
+        done = self.run_tool("check", "--since", T0, "--until", T1)
+        self.assertIn("partial:", done.stdout)
+        done = self.run_tool("check", "--since", T3)
+        self.assertIn("a failed check from %s stands for this key, not yet seen" % T0,
+                      done.stdout)
+        self.assertEqual(self.run_tool("status").returncode, 1)
+
+    def test_status_names_an_unseen_failure_of_other_code(self):
+        self.rows(GOOD + [row(4, "principal:grader", T2, "e5e5e5e5", "none")])
+        self.assertEqual(self.run_tool("check", "--since", T0).returncode, 1)
+        self.version("2.2.0 (Claude Code)")
+        self.rows(GOOD)
+        self.assertEqual(self.run_tool("check", "--since", T0).returncode, 0)
+        done = self.run_tool("status")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("1 failure(s) of other code (another harness or hook) stand unseen, the "
+                      "earliest from %s: a note for the page, barring nothing" % T0, done.stdout)
+        self.assertIn("a passing record stands for the current key", done.stdout)
 
     def test_a_partial_pass_does_not_stand(self):
         for args in (("--since", T0, "--until", T1), ("--job", "s1-b1-r1-seal",

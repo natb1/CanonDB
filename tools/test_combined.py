@@ -277,6 +277,12 @@ class FormatTest(Base):
                           ("a\x9dnot eaten", "a not eaten")):
             self.assertEqual(combined.clean(raw), want)
 
+    def test_a_run_of_osc_introducers_takes_linear_time(self):
+        import time
+        start = time.monotonic()
+        self.assertEqual(combined.clean("\x9d" * 200000, None), "")
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_other_sessions_unread_are_bounded_in_number(self):
         for n in range(40):
             where = inhand.session_dir(self.brief, "sess-x%d" % n)

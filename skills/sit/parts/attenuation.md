@@ -225,7 +225,9 @@ What no tool decides. Hold these by reading.
   sets them otherwise reads another's rows or hashes another copy. That the principal has looked
   at a failure is the speaker's record of the principal's word, `smoke.py seen`, and nothing
   checks it; until it is recorded, a later pass stands only over a window that begins at or
-  before the failed one. Every record `tools/lead.py record` writes
+  before the failed one. The hooks keep at most 50 rows of launches that ended, the oldest
+  dropped first, so a failing row can be trimmed away, after which a check over the same window
+  reads only later rows and passes. Every record `tools/lead.py record` writes
   names, as `tied_by`, the road that tied its launch to the helper, `agent-return` or
   `row-start`, so that the readings themselves carry the evidence. Where the return names no
   helper, and a launch stands open beside the reader's, no record is

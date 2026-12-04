@@ -399,8 +399,8 @@ def _stamp(row: dict, session, hook: Optional[str], new: bool = False) -> None:
     """Stamp a row the hook writes with the session of the hook's input and
     the SHA-256 of the hook's own file. A new row takes both; a row touched
     later keeps its stamp where the hash is the same, and reads `mixed`
-    where another hook's code wrote it, or `unstamped` where it was first
-    written with no stamp. Additive: nothing that reads a row before reads
+    where another hook's code wrote it, or `unstamped`, on every later
+    touch, where it was first written with no stamp. Additive: nothing that reads a row before reads
     these."""
     if new:
         if isinstance(session, str) and session:
@@ -408,7 +408,7 @@ def _stamp(row: dict, session, hook: Optional[str], new: bool = False) -> None:
         if hook:
             row["hook"] = hook
         return
-    if hook and row.get("hook") != hook:
+    if hook and row.get("hook") not in (hook, "unstamped"):
         row["hook"] = "mixed" if row.get("hook") else "unstamped"
 
 
