@@ -34,7 +34,11 @@ write: it prints the findings new since, each ERROR that stood before on a
 line of its own, and what of the earlier is gone, and exits 1 only on a new
 ERROR. A `reach` finding is compared by its key, which holds the block it
 stands in; every other by its check, question and message, counted, so a
-second finding alike to one that stood is new.
+second finding alike to one that stood is new. A new `reach` finding and a
+gone one of the same question, word and part are the same use re-keyed by
+an edit of its block: printed `stood (re-keyed)`, counted among those that
+stood, and no cause to fail; where the new outnumber the gone, the rest are
+new.
 
 Exit: 1 where an ERROR stands (with `--since`, a new one); else 3 where the
 graph, read without a scope, lacks tabs the document lists, so that the
@@ -199,9 +203,24 @@ def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
     hit, miss = _match(now, before)
     stood = [shown[i] for i in hit]
     new = [shown[i] for i in miss]
-    stood_errors = [f for f in stood if f.severity == spec.ERROR]
     _, lost = _match(before, now)
     gone = [earlier["findings"][i] for i in lost]
+    # a use whose block was edited is re-keyed: a new reach finding and a
+    # gone one of the same question, word as matched and part are one use,
+    # paired one to one; where the new outnumber the gone, the rest are new
+    rekeyed = []
+    for f in list(new):
+        if f.check != "reach" or not f.detail:
+            continue
+        mine = (f.question, f.detail.get("word"), f.detail.get("part"))
+        twin = next((g for g in gone if g.get("check") == "reach"
+                     and (g.get("question"), g.get("word"), g.get("part")) == mine), None)
+        if twin is not None:
+            gone.remove(twin)
+            new.remove(f)
+            rekeyed.append(f)
+    stood += rekeyed
+    stood_errors = [f for f in stood if f.severity == spec.ERROR]
     new_errors = [f for f in new if f.severity == spec.ERROR]
     if as_json:
         print(json.dumps({
@@ -211,6 +230,7 @@ def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
             "new_errors": len(new_errors),
             "stood": len(stood),
             "stood_errors": [f.as_dict() for f in stood_errors],
+            "rekeyed": [f.as_dict() for f in rekeyed],
             "gone": gone,
         }, indent=2, ensure_ascii=False))
     else:
@@ -219,7 +239,7 @@ def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
         for finding in new:
             print(finding.line())
         for finding in stood_errors:
-            print("stood " + finding.line())
+            print(("stood (re-keyed) " if any(finding is r for r in rekeyed) else "stood ") + finding.line())
         for f in gone:
             print("gone  %-21s %-14s %s" % (f.get("check"), f.get("question") or "-",
                                             f.get("message")))

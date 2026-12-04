@@ -367,10 +367,14 @@ def one_root(graph: Graph) -> Yield:
                 yield None, said
         else:
             said = "%d roots%s, expected one: %s" % (len(roots), where, ", ".join(roots))
-            # never owed: two roots are a fault whether or not one is answered
+            # owed only beneath a project's one root while it is unanswered:
+            # the unraised are the same fact as the owed lines on each; where
+            # two questions of kind root stand, it is a fault, answered or not
             explained = [r for r in roots if on_unread.get(r) and not graph.partial]
             if explained and len(roots) - len(explained) <= 1:
                 yield waiting(None, said, [u for r in explained for u in on_unread[r]])
+            elif unanswered.get(name) and not graph.partial:
+                yield None, said + _owed(unanswered[name]), OWED
             else:
                 yield None, said
 

@@ -169,23 +169,31 @@ class UnansweredRootTest(unittest.TestCase):
         self.assertEqual(len(owed), 1)
         self.assertIn("holds no answer of record yet", owed[0].message)
 
-    def test_what_stands_beneath_it_unraised_is_owed_and_the_roots_count_is_not(self):
+    def test_what_stands_beneath_its_one_root_unraised_is_owed_and_the_count_with_it(self):
         found = spec.run(rewrite("valid", self.unanswered("in thread")))
-        owed = [f for f in by(found, "one-root", spec.OWED)]
+        self.assertFalse(spec.errors(found), [f.line() for f in spec.errors(found)])
+        owed = [f for f in by(found, "one-root", spec.OWED) if f.question]
         self.assertEqual(sorted(f.question for f in owed), ["canon", "party"])
         counts = [f for f in by(found, "one-root") if f.question is None]
-        self.assertEqual([f.severity for f in counts], [spec.ERROR])
+        self.assertEqual([f.severity for f in counts], [spec.OWED])
 
     def test_two_roots_owe_nothing_whether_answered_or_not(self):
         """A second root-kind question with no answer excuses nothing."""
+        for state in ("in thread", "landed"):
+            with self.subTest(first_root=state):
+                self.two_roots(state)
+
+    def two_roots(self, state):
         def mutate(d):
-            self.unanswered("in thread")(d)
+            self.unanswered(state)(d)
             extra = json.loads(json.dumps(q(d, "attenuation")))
             extra.update(id="second-root", tab="tab-77", body="body-77", kind="root",
                          state="in thread", theses=[], definitions=[])
             d["questions"].append(extra)
         found = spec.run(rewrite("valid", mutate))
         self.assertFalse(by(found, "one-root", spec.OWED), [f.line() for f in found])
+        counts = [f for f in by(found, "one-root") if f.question is None]
+        self.assertEqual([f.severity for f in counts], [spec.ERROR])
         self.assertFalse(by(found, "end-stated", spec.OWED))
         self.assertTrue(by(found, "end-stated", spec.ERROR))
 
@@ -508,6 +516,32 @@ class ReviewTest(Scratch):
         done = run("check.py", after, "--since", saved, "--no-readings")
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("1 new (1 errors), 1 stood before (1 errors)", done.stdout)
+
+    def test_an_edit_of_a_block_holding_a_standing_use_re_keys_it_and_passes(self):
+        """N2: the use stood; its block was edited; it stands re-keyed, and a
+        second use beyond those that stood is new."""
+        def once(d):
+            q(d, "canon")["notes"] = [{"section": "thesis", "body": "A grade is said."}]
+        saved = os.path.join(self.dir, "before.json")
+        with open(saved, "w", encoding="utf-8") as fh:
+            fh.write(run("check.py", mutated(self.dir, "a.json", once, "valid"), "--json",
+                         "--no-readings").stdout)
+
+        def edited(d):
+            q(d, "canon")["notes"] = [{"section": "thesis", "body": "A grade is said, twice: grade."}]
+        done = run("check.py", mutated(self.dir, "b.json", edited, "valid"), "--since", saved,
+                   "--no-readings")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("stood (re-keyed) ERROR reach", done.stdout)
+        self.assertIn("0 new (0 errors), 1 stood before (1 errors), 0 gone", done.stdout)
+
+        def more(d):
+            edited(d)
+            q(d, "canon")["notes"].append({"section": "thesis", "body": "Another grade."})
+        done = run("check.py", mutated(self.dir, "c.json", more, "valid"), "--since", saved,
+                   "--no-readings")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("1 new (1 errors), 1 stood before (1 errors), 0 gone", done.stdout)
 
     def test_findings_of_other_checks_are_counted(self):
         """B1: two findings alike where one stood: one of them is new."""

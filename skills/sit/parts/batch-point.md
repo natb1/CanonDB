@@ -58,7 +58,9 @@ $SCRATCH/speaker/check-before/<record job id>.json`. Once the chain's `check` is
 the speaker compares, over the graph the checker wrote: `tools/check.py $SCRATCH/check/<check job
 id>/graph.json --since $SCRATCH/speaker/check-before/<record job id>.json >
 $SCRATCH/speaker/check-since/<record job id>.txt`, which prints the findings new since the write
-and each error that stood before on a line of its own, `stood`, and exits 1 on a new `ERROR`. Over
+and each error that stood before on a line of its own, `stood`, and exits 1 on a new `ERROR`; a
+`reach` use that stood and whose block the write edited is the same use re-keyed, printed `stood
+(re-keyed)` and no new error. Over
 the checker's graph, read for a scope, it exits 0 otherwise; the check exits 3 only over a graph
 read without a scope that lacks tabs the document lists, the notebook not read whole. A record chain whose check ends with an error that was not
 there before the write is not left standing: the speaker puts the mend, or the undoing of the
