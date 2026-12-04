@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""views.py <transcript.jsonl> <out dir> [--names FILE | --doc FILE | --list-only] — the whole-tab reads in a helper's transcript, one file each.
+"""views.py (<transcript.jsonl> | --helper ID) <out dir> [--names FILE | --doc FILE | --list-only] — the whole-tab reads in a helper's transcript, one file each.
+
+The transcript is a path, or, with ``--helper``, the helper's id the
+harness names in the Agent call's result: the file
+``agent-<id>.jsonl`` under this session's ``subagents`` directory of the
+project, found as ``hypo/views.py`` says. Where the id is not letters and
+digits, the session's id is not given, or no such file or more than one is
+found, the run is refused before anything is written, and exits 1.
+
+A read the harness saved to a file, being too large for the conversation,
+is read from that file only where it stands under the session's
+``tool-results`` directory (``hypo/views.py``), and is judged whole or not
+by what it holds: a tab whose read is not whole is refused by name, and the
+run exits 1.
 
 Each ``view`` of a node the transcript holds is written as ``<node id>.json``
 under the out dir, and each read of a project's tab list as
@@ -23,9 +36,9 @@ not given together. Prints one line: how many were saved, and their names.
 A node whose last piece is not complete, or whose pieces do not join, is
 refused by name, any file of its name in the out dir is removed, and the
 run exits 1; what was whole is still written. A name that is not a plain
-file name (letters, digits, ``.``, ``_`` and ``-``, opening with a letter
-or a digit) is refused by name before anything is written, and then
-nothing is.
+file name (letters, digits and marks of any script, ``.``, ``_`` and
+``-``, opening with a letter or a digit, at most 250 bytes) is refused by
+name before anything is written, and then nothing is.
 """
 
 from __future__ import annotations
@@ -46,7 +59,11 @@ def main(argv=None) -> int:
     if cli.mount_absent(argv):
         return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("transcript", help="a helper's transcript, one JSON message a line")
+    ap.add_argument("transcript", nargs="?",
+                    help="a helper's transcript, one JSON message a line")
+    ap.add_argument("--helper", metavar="ID",
+                    help="in place of the transcript: the helper's id, whose transcript "
+                         "the harness keeps under the session's subagents directory")
     ap.add_argument("out", help="where the files go")
     given = ap.add_mutually_exclusive_group()
     given.add_argument("--names", metavar="FILE",
@@ -57,6 +74,16 @@ def main(argv=None) -> int:
     given.add_argument("--list-only", action="store_true", dest="list_only",
                        help="write the tab lists and nothing else")
     args = ap.parse_args(argv)
+    if (args.transcript is None) == (args.helper is None):
+        print("ERROR transcript: give a transcript's path or --helper, one of the two",
+              file=sys.stderr)
+        return 1
+    if args.helper is not None:
+        try:
+            args.transcript = views.helper_transcript(args.helper, os.environ)
+        except ValueError as exc:
+            print("ERROR helper: %s; nothing was written" % exc, file=sys.stderr)
+            return 1
     called = {}
     try:
         if args.names:
@@ -73,7 +100,7 @@ def main(argv=None) -> int:
         return 1
     try:
         with open(args.transcript, encoding="utf-8") as fh:
-            lifted = views.lift(fh)
+            lifted = views.lift(fh, views.tool_results_of(args.transcript))
     except (OSError, ValueError) as exc:
         print("ERROR transcript: %s" % exc, file=sys.stderr)
         return 1

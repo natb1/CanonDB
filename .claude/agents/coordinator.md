@@ -95,17 +95,22 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
    `--by coordinator` and the reason `refused`; where it never came back, `timeout`. A job
    failed, or a mark refused, ends the drain: go to step 6. You never retry a job.
 
-   A `fetch` with `status: ok` needs one thing more: the path of the fetcher's transcript, as
-   the harness reports it with the fetcher's result. Where no path is reported, `fail` the job
-   with `--by coordinator --reason helper`, since the views cannot be lifted. Where one is, run
-   `<tools>/views.py <that transcript> $SCRATCH/coordinator/lists/<job id> --list-only`, which
-   saves the document's tab list as `doc-<document id>.json` there and prints its name, then
-   `<tools>/views.py <that transcript> $SCRATCH/coordinator/views/<job id> --doc
+   A `fetch` with `status: ok` needs one thing more: the fetcher's id, which the harness
+   names in the Agent call's result, in a line such as `agentId: <helper id>`, letters and
+   digits alone. Where it names none, `fail` the job with `--by coordinator --reason helper`,
+   since the views cannot be lifted. Where it names one, run
+   `<tools>/views.py --helper <helper id> $SCRATCH/coordinator/lists/<job id> --list-only`,
+   which finds the fetcher's transcript by that id itself, saves the document's tab list as
+   `doc-<document id>.json` there and prints its name, then
+   `<tools>/views.py --helper <helper id> $SCRATCH/coordinator/views/<job id> --doc
    $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json`, which saves each tab under its
    name and nothing else, and put `$SCRATCH/coordinator/views/<job id>` on the result under
-   `views` and the tab list's path under `list`
-   before `done`. Where either run exits other than 0, or the first saves no tab list, `fail`
-   the job with `--reason helper` instead.
+   `views` and the tab list's path under `list` before `done`. You never name a transcript's
+   path: the shell gate refuses it. A tab the fetcher reports `saved`, a read the harness saved
+   to a file, is lifted from that file, and whether it is whole is `views.py`'s to judge, not
+   yours or the fetcher's. Where either run exits other than 0, its transcript not found or a
+   read not whole among them, or the first saves no tab list, `fail` the job with `--reason
+   helper` instead.
 6. Drop the lease, and stop.
 
 ## What you hand back

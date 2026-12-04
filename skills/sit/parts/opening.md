@@ -66,6 +66,8 @@ over this session's own launches and with no `--until`: a pass over part of a wi
 where the harness's version could not be read, is kept and does not stand, and while a failure
 stands unseen a later pass stands only over a window that begins at or before the failed one. That is enough: one
 check whose window holds the coordinator's launch and at least one helper's, every row of it read.
+The check also fails where a helper's transcript is not where `tools/views.py --helper` finds it,
+so a harness that keeps it elsewhere shows there before a `fetch` fails for it.
 Where `status` then says no two helpers of one kind were read, the check is run once more the same
 way after the first coordinator that starts two of one kind. A failure, or a check that found no
 launch, is put on the page, in the action context, with every line it printed. It blocks

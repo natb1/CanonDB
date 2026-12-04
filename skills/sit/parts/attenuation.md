@@ -49,15 +49,31 @@ What no tool decides. Hold these by reading.
   `.principal` or `.claude` directory and a coordinator only to its scratch. The speaker is
   started in the project by ground rule 1's command line, and that is what holds it.
 - **The fetch stands on a transcript no tool promises.** The coordinator lifts the views from
-  the fetcher's transcript at the path the harness reports with the fetcher's result. Nothing
-  guarantees the harness reports one, and no live sitting has yet shown it does: this is
-  untested. Where no path is reported the `fetch` fails with the reason `helper`, and every
+  the fetcher's transcript, which `tools/views.py --helper` finds by the fetcher's id. The
+  harness names a helper in the Agent call's result by its id (`agentId: <id>`), not by a
+  path. The tool looks for `agent-<id>.jsonl` in `<config home>/projects/<the session's
+  project>/<session id>/subagents/`: the config home `$CLAUDE_CONFIG_DIR`, else `~/.claude`;
+  the project's directory named from `CLAUDE_PROJECT_DIR` with every character but a letter or
+  a digit read as `-`, and where that is not set, as a helper's shell is not given it, every
+  project's directory there; the session's id `$CLAUDE_CODE_SESSION_ID`, the main session's,
+  which a helper's shell is given too. That the harness keeps the file there, a helper's helper
+  among them, is what a live session has shown for one version of the harness, 2.1.335; nothing
+  promises it, and it may change with the harness. Where the result names no id, or the tool
+  finds no such file or more than one, the `fetch` fails with the reason `helper`, and every
   later link waits on it; the speaker says so to the principal on the page, in the action
-  context, and nothing of the notebook is
-  read by another road. The shell gate admits as a transcript only a `.jsonl` under
-  `~/.claude/projects/<the session's project>/`, that directory named from `CLAUDE_PROJECT_DIR`
-  with every character but a letter or a digit read as `-`; where the variable is not set, a
-  `.jsonl` under any project's there. A harness that keeps it anywhere else stops the fetch.
+  context, and nothing of the notebook is read by another road. The shell gate admits the
+  coordinator `views.py` by a helper's id alone, letters and digits, never a transcript's path.
+  `tools/smoke.py check` finds each helper's transcript it reads the same way, and fails where
+  one is not found, so a harness that keeps it elsewhere shows there before a fetch fails.
+  A read too large for the conversation the harness saves to a file, and the fetcher, which
+  cannot open a file, reports it `saved`; `tools/views.py` reads that file only under the
+  session's own `tool-results/` directory, a regular file, and judges from what it holds whether
+  the tab is whole. The fetcher cannot see a cursor in a saved read, so a tab whose saved read
+  is not whole is never read on from: the `fetch` fails, and no part of a tab is saved as the
+  whole. The connector gives no read of bounded size to page by; a tab whose first read is too
+  large and not whole cannot be fetched by this road. That the harness saves a read there, as a
+  list of text parts holding the result's object, is what a live session has shown for the same
+  harness version, and may change with it.
 - **A reply on disk is the coordinator's copy.** The coordinator writes a helper's reply with
   the Write tool, and the fingerprint sealed is of that copy; nothing checks the copy against
   what the helper handed back. The speaker reads a sealed reply as the coordinator wrote it.
@@ -210,10 +226,11 @@ What no tool decides. Hold these by reading.
   That the hooks' `tool_response` is the Agent result that names the helper's id is tested in a
   live sitting only by `tools/smoke.py check`, on demand (`opening.md`): a pass shows that, for
   the harness's version and the code its key is made of (`hooks/inhand-log.py`,
-  `hooks/briefing.py`, `hooks/hooks.json`, `tools/hypo/inhand.py` and `tools/hypo/atomic.py`,
-  read under `$CLAUDE_PLUGIN_ROOT` where it is set, else beside the tool, which may not be the
-  copy the hooks run), each return it read named a helper whose start the hooks recorded, its
-  own row's or, where starts crossed, another row's of its kind, each start once; and the result
+  `hooks/briefing.py`, `hooks/hooks.json`, `tools/hypo/inhand.py`, `tools/hypo/atomic.py` and
+  `tools/hypo/views.py`, read under `$CLAUDE_PLUGIN_ROOT` where it is set, else beside the
+  tool, which may not be the copy the hooks run), each return it read named a helper whose start
+  the hooks recorded, its own row's or, where starts crossed, another row's of its kind, each
+  start once, and whose transcript stood where `tools/views.py --helper` looks; and the result
   stands for that key alone, and only where the harness's version was read and the check read
   every launch of its session in its window. It does not show that every return will, nor
   anything of a launch outside its window, nor what a helper read or handed back; a return that

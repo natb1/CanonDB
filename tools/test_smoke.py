@@ -68,6 +68,28 @@ class VerdictTest(unittest.TestCase):
                 self.assertEqual(got, ok, lines)
                 self.assertIn(words, lines[0])
 
+    def test_a_tied_row_passes_only_where_its_transcript_is_found(self):
+        asked = []
+
+        def resolve(helper):
+            asked.append(helper)
+            if helper == "e5f6a7b8":
+                raise ValueError("no transcript of helper %s" % helper)
+            return "/x/agent-%s.jsonl" % helper
+        ok, lines, _ = smoke.check(list(GOOD), [], resolve)
+        self.assertFalse(ok)
+        self.assertEqual(asked, ["c0ffee01", "a1b2c3d4", "e5f6a7b8"])
+        self.assertTrue(lines[1].endswith(": found"))
+        self.assertIn("found, failed, its transcript is not found where the lift looks: no "
+                      "transcript of helper e5f6a7b8", lines[2])
+        self.assertTrue(smoke.check(list(GOOD), [], lambda helper: "/x")[0])
+        # a row that ran no helper of its own is asked nothing
+        asked.clear()
+        rows = [row(1, "principal:grader", T0, "a1a1a1a1"),
+                row(2, "principal:grader", T1, None, "a1a1a1a1")]
+        self.assertTrue(smoke.check(rows, [], lambda h: asked.append(h) or "/x")[0])
+        self.assertEqual(asked, ["a1a1a1a1"])
+
     def test_a_launch_still_running_is_not_yet_back_not_a_mismatch(self):
         got, lines, _ = judged(HELPER, row(4, "principal:fetcher", T2, "e5f6a7b8",
                                            returned=False))
@@ -275,6 +297,15 @@ class CommandTest(unittest.TestCase):
         self.brief = brief.brief_dir(os.path.realpath(self.h.project), self.h.env)
         self.rows(GOOD)
 
+    def transcript(self, helper):
+        """A helper's transcript where the harness keeps one for the session."""
+        slug = "".join(c if c.isalnum() else "-" for c in self.h.project)
+        where = os.path.join(self.h.home, ".claude", "projects", slug, SESSION, "subagents")
+        os.makedirs(where, exist_ok=True)
+        path = os.path.join(where, "agent-%s.jsonl" % helper)
+        open(path, "w").close()
+        return path
+
     def version(self, words):
         path = os.path.join(self.bin, "claude")
         with open(path, "w") as fh:
@@ -282,6 +313,9 @@ class CommandTest(unittest.TestCase):
         os.chmod(path, stat.S_IRWXU)
 
     def rows(self, rows, stamp=True):
+        for each in rows:
+            if str(each.get("returned_agent") or "").isalnum():
+                self.transcript(each["returned_agent"])
         if stamp:
             rows = [dict({"hook": HOOK, "session": SESSION}, **r) for r in rows]
         where = inhand.session_dir(self.brief, SESSION)
@@ -325,6 +359,16 @@ class CommandTest(unittest.TestCase):
         done = self.run_tool("status")
         self.assertEqual(done.returncode, 1)
         self.assertIn("no passing record stands", done.stdout)
+
+    def test_a_helper_s_transcript_not_found_fails_the_check(self):
+        os.unlink(self.transcript(GOOD[2]["returned_agent"]))
+        done = self.run_tool("check", "--since", T0)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("h3 principal:fetcher s1-b1-r3-fetch, launched %s: start gave e5f6a7b8, "
+                      "return named e5f6a7b8: found, failed, its transcript is not found where "
+                      "the lift looks: no transcript of helper e5f6a7b8 in session %s's "
+                      "subagents" % (T2, SESSION), done.stdout)
+        self.assertEqual(done.stdout.splitlines()[-1], "smoke: failed")
 
     def test_failures(self):
         for bad, words in (

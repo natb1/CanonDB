@@ -394,11 +394,15 @@ class BodyTest(unittest.TestCase):
 
     def test_the_coordinator_lifts_a_fetch_s_views_named_by_the_tab_list(self):
         body = flat(self.bodies["coordinator"])
-        self.assertIn("<tools>/views.py <that transcript> $SCRATCH/coordinator/lists/<job id> "
+        self.assertIn("<tools>/views.py --helper <helper id> $SCRATCH/coordinator/lists/<job id> "
                       "--list-only",
                       body)
-        self.assertIn("<tools>/views.py <that transcript> $SCRATCH/coordinator/views/<job id> "
+        self.assertIn("<tools>/views.py --helper <helper id> $SCRATCH/coordinator/views/<job id> "
                       "--doc $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json", body)
+        self.assertIn("the fetcher's id, which the harness names in the Agent call's result, in "
+                      "a line such as `agentId: <helper id>`, letters and digits alone", body)
+        self.assertIn("You never name a transcript's path: the shell gate refuses it.", body)
+        self.assertNotIn("<that transcript>", body)
         self.assertIn("put `$SCRATCH/coordinator/views/<job id>` on the result under `views` "
                       "and the tab "
                       "list's path under `list`", body)
@@ -417,8 +421,13 @@ class BodyTest(unittest.TestCase):
         self.assertIn("On `status: ok`, `done` the job", body)
         self.assertIn("On `status: failed`, or where the last line is neither, `fail` it with "
                       "`--by coordinator --reason helper`", body)
-        self.assertIn("Where no path is reported, `fail` the job with `--by coordinator "
+        self.assertIn("Where it names none, `fail` the job with `--by coordinator "
                       "--reason helper`", body)
+        self.assertIn("Where either run exits other than 0, its transcript not found or a read "
+                      "not whole among them, or the first saves no tab list, `fail` the job with "
+                      "`--reason helper` instead.", body)
+        self.assertIn("whether it is whole is `views.py`'s to judge, not yours or the "
+                      "fetcher's", body)
 
     def test_the_coordinator_starts_a_kind_by_the_plugin_s_name(self):
         self.assertIn("as `principal:<kind>`, the name the plugin gives it",
@@ -497,6 +506,16 @@ class BodyTest(unittest.TestCase):
             self.assertIn(rule, flat(self.bodies[kind]), kind)
         self.assertIn("or where `check.py` printed a line holding `ERROR`",
                       flat(self.bodies["checker"]))
+
+    def test_the_fetcher_reports_a_read_saved_to_a_file_and_judges_nothing_of_it(self):
+        body = flat(self.bodies["fetcher"])
+        for words in ("Such a read is `saved`: you cannot see whether it holds the whole tab or "
+                      "gives a cursor, so you read that tab no further",
+                      "You have no tool that opens a file, and you do not try.",
+                      "Whether a saved read holds the whole tab is judged by the script from what "
+                      "the file holds, never by you",
+                      "`status: ok` where every line says `complete` or `saved`."):
+            self.assertIn(words, body)
 
     def test_the_fetcher_reads_the_tab_list_first_by_the_bare_id(self):
         body = flat(self.bodies["fetcher"])

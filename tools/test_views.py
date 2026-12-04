@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from hypo import views
 from support import read_fixture, run
@@ -99,7 +100,7 @@ class LiftTest(unittest.TestCase):
             lines = [call("c1", node("n1"), {"kind": "view"}),
                      result("c1", "Error: result exceeds maximum allowed tokens. Output has "
                                   "been saved to %s.\nFormat: JSON array" % side)]
-            lifted = views.lift(lines)
+            lifted = views.lift(lines, tmp)
         self.assertEqual(by_name(lifted)["n1"]["data"]["xml"], "<doc>big</doc>")
 
     def test_a_side_file_that_is_gone_is_an_error(self):
@@ -246,6 +247,103 @@ class ReadKindTest(unittest.TestCase):
                          [("node", "doc-p1"), ("project", "p1")])
 
 
+class SessionSideFileTest(unittest.TestCase):
+    """A read too large for the conversation, saved by the harness to a file
+    under the session's tool-results directory, lifted whole from there and
+    from nowhere else; judged by what the file holds."""
+
+    WORDS = ("Error: result exceeds maximum allowed tokens. Output has been saved to %s.\n"
+             "Format: JSON array with schema: [{type: string, text: string}]")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, ignore_errors=True)
+        self.session = os.path.join(self.tmp, "projects", "-work", "sess-1")
+        self.results = os.path.join(self.session, "tool-results")
+        os.makedirs(self.results)
+        os.makedirs(os.path.join(self.session, "subagents"))
+        self.transcript = os.path.join(self.session, "subagents", "agent-a1.jsonl")
+
+    def side(self, obj, where=None):
+        path = os.path.join(where or self.results, "mcp-read-%d.txt"
+                            % len(os.listdir(where or self.results)))
+        with open(path, "w", encoding="utf-8") as fh:
+            # the shape the harness saves a read in: a note part, then the
+            # result's object with words after it
+            json.dump([{"type": "text", "text": "<content-note/> What follows was written by "
+                                                "others."},
+                       {"type": "text", "text": json.dumps(obj) + "\n\nNext: read on."}], fh)
+        return path
+
+    def write(self, lines):
+        with open(self.transcript, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def test_where_the_harness_saves_a_session_s_results(self):
+        self.assertEqual(views.tool_results_of(self.transcript), self.results)
+        self.assertEqual(views.tool_results_of(self.session + ".jsonl"), self.results)
+
+    def test_a_large_tab_saved_whole_is_lifted_whole(self):
+        big = "<doc node='n1' rev='4'>%s</doc>" % ("<p>lorem ipsum</p>" * 2000)
+        self.write([call("c1", node("n1"), {"kind": "view", "sinceRev": 0}),
+                    result("c1", self.WORDS % self.side(view(big, rev=4)))])
+        out = os.path.join(self.tmp, "out")
+        done = run("views.py", self.transcript, out)
+        self.assertEqual((done.returncode, done.stdout), (0, "1 saved: n1\n"), done.stderr)
+        with open(os.path.join(out, "n1.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["data"]["xml"], big)
+
+    def test_a_saved_read_that_is_not_whole_is_refused(self):
+        """The reader saw no cursor and read on from nothing: the file says the
+        tab is not ended, and the tab is refused, never saved as whole."""
+        self.write([call("c1", node("n1"), {"kind": "view", "sinceRev": 0}),
+                    result("c1", self.WORDS % self.side(view("<doc><p>a</p></doc>",
+                                                             complete=False)))]
+                   + answered("c2", "n2", view("<doc/>")))
+        out = os.path.join(self.tmp, "out")
+        done = run("views.py", self.transcript, out)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("ERROR n1", done.stderr)
+        self.assertEqual(sorted(os.listdir(out)), ["n2.json"])
+
+    def test_a_saved_read_continued_from_its_cursor_is_joined(self):
+        first = view("<doc node='n1' rev='4'><p>a</p></doc>", rev=4, complete=False)
+        second = view("<doc node='n1' rev='4'><p>b</p></doc>", rev=4)
+        self.write([call("c1", node("n1"), {"kind": "view", "sinceRev": 0}),
+                    result("c1", self.WORDS % self.side(first)),
+                    call("c2", node("n1"), {"kind": "view", "sinceRev": 0, "from": "k"}),
+                    result("c2", self.WORDS % self.side(second))])
+        lifted = views.lift(open(self.transcript, encoding="utf-8"), self.results)
+        self.assertEqual(lifted.errors, [])
+        self.assertEqual(by_name(lifted)["n1"]["data"]["xml"],
+                         "<doc node='n1' rev='4'><p>a</p><p>b</p></doc>")
+
+    def test_a_file_outside_the_session_s_tool_results_is_not_read(self):
+        other = os.path.join(self.tmp, "projects", "-work", "sess-2", "tool-results")
+        os.makedirs(other)
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        link = os.path.join(self.results, "mcp-read-link.txt")
+        os.symlink(self.side(view("<doc>x</doc>"), elsewhere), link)
+        for path in (self.side(view("<doc>x</doc>"), other),
+                     self.side(view("<doc>x</doc>"), elsewhere),
+                     os.path.join(self.results, "..", "..", "sess-2", "tool-results",
+                                  "mcp-read-0.txt"),
+                     link, self.results):
+            with self.subTest(path=path):
+                lifted = views.lift([call("c1", node("n1"), {"kind": "view"}),
+                                     result("c1", self.WORDS % path)], self.results)
+                self.assertEqual(lifted.saved, {})
+                self.assertIn("n1", lifted.errors[0])
+                self.assertIn("which is not read", lifted.errors[0])
+
+    def test_with_no_tool_results_directory_no_side_file_is_read(self):
+        lifted = views.lift([call("c1", node("n1"), {"kind": "view"}),
+                             result("c1", self.WORDS % self.side(view("<doc/>")))])
+        self.assertEqual(lifted.saved, {})
+        self.assertIn("no tool-results directory is known", lifted.errors[0])
+
+
 class SideFileTest(unittest.TestCase):
     def lifted(self, held, words="Error: result exceeds maximum allowed tokens. "
                                  "Output has been saved to %s.", before=()):
@@ -254,7 +352,7 @@ class SideFileTest(unittest.TestCase):
             with open(side, "w", encoding="utf-8") as fh:
                 fh.write(held)
             return views.lift(list(before) + [call("c1", node("n1"), {"kind": "view"}),
-                                              result("c1", words.replace("%s", side))])
+                                              result("c1", words.replace("%s", side))], tmp)
 
     def test_a_bare_object_is_the_read(self):
         lifted = self.lifted(json.dumps(view("<doc>bare</doc>")))
@@ -465,6 +563,37 @@ class CommandTest(unittest.TestCase):
             self.refuses_names(tmp, answered("c1", "n1", view("<doc/>")), "--doc", doc,
                                bad="a/../../b")
 
+    def test_a_tab_named_in_any_script_is_saved_under_its_name(self):
+        names = ("Ábc", "Zelvà", "vérité-2", "名前", "e\u0301tude", "Ωmega_v2", "x٣")
+        for name in names:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                doc = os.path.join(tmp, "doc.json")
+                with open(doc, "w", encoding="utf-8") as fh:
+                    json.dump({"value": {"tabs": {"t1": {"name": name}}},
+                               "files": [{"id": "t1", "content": {"id": "n1"}}]}, fh)
+                out = os.path.join(tmp, "out")
+                done = run("views.py", self.transcript(tmp, answered("c1", "n1", view("<doc/>"))),
+                           out, "--doc", doc)
+                self.assertEqual((done.returncode, done.stdout), (0, "1 saved: %s\n" % name),
+                                 done.stderr)
+                self.assertEqual(os.listdir(out), [name + ".json"])
+
+    def test_what_is_no_file_name_in_any_script_writes_nothing(self):
+        for bad in (".", "..", ".é", "-é", "_é", "\u0301e", "é/..", "a\\b", "é b",
+                    "é\tb", "é\nb", "é\x00b", "é\u200bb", "é\u202eb", "é\u00adb",
+                    "é\ufeffb", "é\u2028b", "é" * 126, "a" * 251):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as tmp:
+                doc = os.path.join(tmp, "doc.json")
+                with open(doc, "w", encoding="utf-8") as fh:
+                    json.dump({"value": {"tabs": {"t1": {"name": bad}}},
+                               "files": [{"id": "t1", "content": {"id": "n1"}}]}, fh)
+                self.refuses_names(tmp, answered("c1", "n1", view("<doc/>")), "--doc", doc,
+                                   bad=bad)
+
+    def test_the_longest_name_is_saved(self):
+        self.assertFalse(views.bad_name("é" * 125))
+        self.assertFalse(views.bad_name("a" * 250))
+
     def test_a_refused_node_takes_the_earlier_file_away(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "out")
@@ -559,6 +688,123 @@ class ChainTest(unittest.TestCase):
             done = run("read.py", wrapped, tabs, "-o", graph)
             self.assertEqual(done.returncode, 1)
             self.assertIn("names no tab of the document", done.stderr)
+
+
+SESSION = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+
+
+class HelperTest(unittest.TestCase):
+    """A helper's transcript found by the id the harness names it by."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, ignore_errors=True)
+        self.home = os.path.join(self.tmp, "home")
+        self.project = os.path.join(self.tmp, "work", "my.project")
+        os.makedirs(self.project)
+        self.env = {"HOME": self.home, "CLAUDE_CODE_SESSION_ID": SESSION}
+
+    def place(self, helper, lines=(), config=None, project=None, session=SESSION):
+        slug = "".join(c if c.isalnum() else "-" for c in (project or self.project))
+        where = os.path.join(config or os.path.join(self.home, ".claude"), "projects", slug,
+                             session, "subagents")
+        os.makedirs(where, exist_ok=True)
+        path = os.path.join(where, "agent-%s.jsonl" % helper)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(l + "\n" for l in lines))
+        return path
+
+    def test_the_project_s_file_is_found(self):
+        path = self.place("a0b1c2d3e4f5a6b7c")
+        env = dict(self.env, CLAUDE_PROJECT_DIR=self.project)
+        self.assertEqual(views.helper_transcript("a0b1c2d3e4f5a6b7c", env), path)
+
+    def test_without_the_project_every_project_s_is_read_by_the_session(self):
+        path = self.place("a1")
+        self.place("a1", project="/elsewhere", session="other-session")
+        self.assertEqual(views.helper_transcript("a1", self.env), path)
+
+    def test_the_config_home_where_it_is_set(self):
+        config = os.path.join(self.tmp, "config")
+        path = self.place("a1", config=config)
+        self.place("a2")
+        env = dict(self.env, CLAUDE_CONFIG_DIR=config)
+        self.assertEqual(views.helper_transcript("a1", env), path)
+        with self.assertRaises(ValueError):
+            views.helper_transcript("a2", env)
+
+    def test_the_project_resolved_as_well_as_given(self):
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.project, link)
+        path = self.place("a1")
+        env = dict(self.env, CLAUDE_PROJECT_DIR=link)
+        self.assertEqual(views.helper_transcript("a1", env), path)
+
+    def test_another_project_s_file_is_not_this_project_s(self):
+        self.place("a1", project="/elsewhere")
+        env = dict(self.env, CLAUDE_PROJECT_DIR=self.project)
+        with self.assertRaisesRegex(ValueError, "no transcript of helper a1"):
+            views.helper_transcript("a1", env)
+
+    def test_refused(self):
+        self.place("a1")
+        for helper, env, why in (
+                ("a1/../a1", self.env, "not a helper's id"),
+                ("a-1", self.env, "not a helper's id"),
+                ("", self.env, "not a helper's id"),
+                ("a" * 65, self.env, "not a helper's id"),
+                ("a1", {"HOME": self.home}, "session's id is not known"),
+                ("a1", dict(self.env, CLAUDE_CODE_SESSION_ID="../x"), "not a session's id"),
+                ("b2", self.env, "no transcript of helper b2")):
+            with self.subTest(helper=helper, why=why):
+                with self.assertRaisesRegex(ValueError, why):
+                    views.helper_transcript(helper, env)
+
+    def test_two_found_are_refused(self):
+        self.place("a1")
+        self.place("a1", project="/elsewhere")
+        with self.assertRaisesRegex(ValueError, "more than one transcript"):
+            views.helper_transcript("a1", self.env)
+
+    def test_a_link_in_the_file_s_place_is_refused(self):
+        real = self.place("a1")
+        os.symlink(real, os.path.join(os.path.dirname(real), "agent-a2.jsonl"))
+        with self.assertRaisesRegex(ValueError, "is a link"):
+            views.helper_transcript("a2", self.env)
+
+    def run_tool(self, *args, env=None):
+        with mock.patch.dict(os.environ, env or self.env, clear=True):
+            return run("views.py", *args)
+
+    def test_the_tool_lifts_by_the_helper_s_id(self):
+        lines = ([call("c0", {"object": "project", "id": "p1"}, {"kind": "tabs"}),
+                  result("c0", json.dumps({"rev": 1, "data": CommandTest.TAB_LIST}))]
+                 + answered("c1", "n2", view("<doc/>")))
+        self.place("a1", lines)
+        out = os.path.join(self.tmp, "lists")
+        done = self.run_tool("--helper", "a1", out, "--list-only")
+        self.assertEqual((done.returncode, done.stdout), (0, "1 saved: doc-p1\n"), done.stderr)
+        views_dir = os.path.join(self.tmp, "views")
+        done = self.run_tool("--helper", "a1", views_dir, "--doc",
+                             os.path.join(out, "doc-p1.json"))
+        self.assertEqual((done.returncode, done.stdout), (0, "1 saved: canon\n"), done.stderr)
+
+    def test_the_tool_refuses_writing_nothing(self):
+        self.place("a1")
+        out = os.path.join(self.tmp, "out")
+        for args, env, why in ((("--helper", "b2", out), None, "no transcript of helper b2"),
+                               (("--helper", "a/1", out), None, "not a helper's id"),
+                               (("--helper", "a1", out), {"HOME": self.home},
+                                "session's id is not known"),
+                               (("--helper", "a1", "t.jsonl", out), None,
+                                "one of the two"),
+                               ((out,), None, "one of the two")):
+            with self.subTest(args=args):
+                done = self.run_tool(*args, env=env)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(why, done.stderr)
+                self.assertEqual(done.stdout, "")
+                self.assertFalse(os.path.exists(out))
 
 
 if __name__ == "__main__":

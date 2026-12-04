@@ -6,7 +6,8 @@ shell as written: the coordinator's and the checker's first through the
 plugin's shell gate, as those kinds, and only on no opinion. They run
 against an invented store (a batch applied all or nothing, each write
 the board's file in an invented `$STATE`, which `tools/board.py` finds as
-`tools/state.py where` does, an invented fetcher transcript, and views of the
+`tools/state.py where` does, an invented fetcher transcript found by the
+fetcher's id, and views of the
 fixture graph. A placeholder left unfilled fails the test. Then the
 sentences that hold what no tool decides.
 """
@@ -20,12 +21,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import test_cli
 import test_inplace
 import test_views
-from hypo import page, render
-from support import load
+from hypo import model, page, render
+from support import fixture, load
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -227,9 +229,11 @@ class Walk(unittest.TestCase):
             json.dump(dict(reply=path, fingerprint=fingerprint, **result), fh)
         return text.rstrip("\n").rsplit("\n", 1)[-1]
 
-    def transcript(self, tabs, broken=False):
+    def transcript(self, tabs, broken=False, saved=()):
         """A fetcher's transcript where the harness keeps one: the document's
-        tab list read by its bare id, then a whole view of each tab."""
+        tab list read by its bare id, then a whole view of each tab; a tab
+        in ``saved`` read too large for the conversation, its result saved
+        to a file under the session's tool-results directory."""
         where = os.path.join(self.base, "fixture-%d" % len(os.listdir(self.base)))
         os.makedirs(where)
         with open(test_cli.document(where)[0], encoding="utf-8") as fh:
@@ -241,28 +245,48 @@ class Walk(unittest.TestCase):
             xml = labelled(test_inplace.view_of(self.graph, qid)[0], self.graph)
             if broken and qid == tabs[-1]:
                 xml = re.sub(r">question: [a-z ]+? ·", ">question: bogus ·", xml, count=1)
-            out += test_views.answered("c%d" % n, self.graph.get(qid).body,
-                                       {"verdict": "allow", "rev": 6,
-                                        "data": {"rev": 6, "xml": xml}},
+            # where the harness keeps it: the session's subagents directory, under
+            # the project's directory, the helper named by its id alone
+            session = self.env.setdefault("CLAUDE_CODE_SESSION_ID", "sess-walk")
+            where_session = os.path.join(self.home, ".claude", "projects",
+                                         re.sub(r"[^A-Za-z0-9]", "-", self.project), session)
+            read = {"verdict": "allow", "rev": 6, "data": {"rev": 6, "xml": xml}}
+            if qid in saved:
+                side = os.path.join(where_session, "tool-results", "read-%d.txt" % n)
+                os.makedirs(os.path.dirname(side), exist_ok=True)
+                with open(side, "w", encoding="utf-8") as fh:
+                    json.dump([{"type": "text", "text": "<content-note/>"},
+                               {"type": "text", "text": json.dumps(read)}], fh)
+                out += [test_views.call("c%d" % n, test_views.node(self.graph.get(qid).body),
+                                        {"kind": "view", "sinceRev": 0}),
+                        test_views.result("c%d" % n, "Error: result exceeds maximum allowed "
+                                          "tokens. Output has been saved to %s.\nFormat: JSON "
+                                          "array" % side)]
+                continue
+            out += test_views.answered("c%d" % n, self.graph.get(qid).body, read,
                                        payload={"kind": "view", "sinceRev": 0})
-        path = os.path.join(self.home, ".claude", "projects", "-p", "s2", "subagents",
-                            "agent-%d.jsonl" % len(os.listdir(self.base)))
+        session = self.env.setdefault("CLAUDE_CODE_SESSION_ID", "sess-walk")
+        helper = "a%dc0ffee" % len(os.listdir(self.base))
+        path = os.path.join(self.home, ".claude", "projects",
+                            re.sub(r"[^A-Za-z0-9]", "-", self.project), session, "subagents",
+                            "agent-%s.jsonl" % helper)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(out) + "\n")
-        return path
+        return helper
 
-    def lift(self, jid, transcript):
-        """The fetch's lift, by the coordinator's two views.py lines."""
-        values = {"<that transcript>": transcript, "<job id>": jid, "<document id>": DOC}
-        listed = self.sh(line(COORDINATOR, "views.py", "<that"), values, kind="coordinator")
+    def lift(self, jid, helper):
+        """The fetch's lift, by the coordinator's two views.py lines, the
+        fetcher named by the id the harness gave it."""
+        values = {"<helper id>": helper, "<job id>": jid, "<document id>": DOC}
+        listed = self.sh(line(COORDINATOR, "views.py", "--helper"), values, kind="coordinator")
         self.assertEqual(listed.stdout, "1 saved: doc-%s\n" % DOC)
         doc_line = [s for s in lines(COORDINATOR, "views.py") if "--doc" in s][0]
         return self.sh(doc_line, values, kind="coordinator")
 
-    def fetch(self, jid, tabs, broken=False):
+    def fetch(self, jid, tabs, broken=False, large=()):
         self.claim(jid)
-        saved = self.lift(jid, self.transcript(tabs, broken))
+        saved = self.lift(jid, self.transcript(tabs, broken, large))
         self.assertEqual(saved.stdout, "%d saved: %s\n" % (len(tabs), " ".join(sorted(tabs))))
         views = os.path.join(self.scratch, "coordinator", "views", jid)
         listed = os.path.join(self.scratch, "coordinator", "lists", jid, "doc-%s.json" % DOC)
@@ -434,6 +458,71 @@ class ChainTest(Walk):
         self.coordinate("lease", first=("drop",))
         self.speak("retry", check)
         self.assertEqual(self.job(check)["state"], "queued")
+
+
+class UnicodeNameTest(ChainTest):
+    """A tab whose name holds letters outside ASCII is fetched, lifted under
+    its own name, and checked, by the same lines: the views tool, `page.py`,
+    the checker's listing and `read.py` each take it as it stands. The name
+    is invented."""
+
+    NAME = "partí"
+
+    def setUp(self):
+        super().setUp()
+        with open(fixture("valid"), encoding="utf-8") as fh:
+            text = fh.read()
+        renamed = text.replace('"to": "party"', '"to": "%s"' % self.NAME).replace(
+            '"id": "party"', '"id": "%s"' % self.NAME)
+        self.assertNotEqual(renamed, text)
+        path = os.path.join(self.base, "renamed.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(renamed)
+        patched = mock.patch.object(test_cli, "fixture", lambda name: path)
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.graph = model.load(path)
+
+    def test_the_tab_is_saved_read_and_checked_under_its_name(self):
+        self.begin()
+        fetch, check = "s2-b3-2-fetch", "s2-b3-3-check"
+        self.add([
+            {"id": fetch, "sitting": "s2", "batch": "b3", "row": "2", "kind": "fetch",
+             "tier": "small", "inputs": {"notebook": "doc:abc"}},
+            {"id": check, "sitting": "s2", "batch": "b3", "row": "3", "kind": "check",
+             "tier": "small", "waits_on": [fetch],
+             "inputs": {"views": "%s/coordinator/views/%s" % (self.scratch, fetch),
+                        "list": "%s/coordinator/lists/%s/doc-%s.json"
+                                % (self.scratch, fetch, DOC)}},
+        ])
+        views, _ = self.fetch(fetch, [self.NAME, "ti-esti"])
+        self.assertEqual(sorted(os.listdir(views)), sorted([self.NAME + ".json",
+                                                            "ti-esti.json"]))
+        codes, status = self.check(check)
+        self.assertEqual((codes, status), ([0, 0, 0], "status: ok"))
+        work = os.path.join(self.scratch, "check", check)
+        with open(os.path.join(work, "graph.json"), encoding="utf-8") as fh:
+            self.assertEqual(sorted(q["id"] for q in json.load(fh)["questions"]),
+                             sorted([self.NAME, "ti-esti"]))
+
+    def test_a_tab_too_large_for_the_conversation_is_lifted_from_its_saved_file(self):
+        self.begin()
+        fetch, check = "s2-b4-2-fetch", "s2-b4-3-check"
+        self.add([
+            {"id": fetch, "sitting": "s2", "batch": "b4", "row": "2", "kind": "fetch",
+             "tier": "small", "inputs": {"notebook": "doc:abc"}},
+            {"id": check, "sitting": "s2", "batch": "b4", "row": "3", "kind": "check",
+             "tier": "small", "waits_on": [fetch],
+             "inputs": {"views": "%s/coordinator/views/%s" % (self.scratch, fetch),
+                        "list": "%s/coordinator/lists/%s/doc-%s.json"
+                                % (self.scratch, fetch, DOC)}},
+        ])
+        self.fetch(fetch, [self.NAME, "ti-esti"], large=("ti-esti",))
+        self.assertEqual(self.check(check), ([0, 0, 0], "status: ok"))
+
+    # the chain's own tests are not run again under the new name
+    test_b2_a_correct_scoped_page_passes_its_check = None
+    test_b2_a_broken_page_fails_it_and_the_link_is_retried = None
 
 
 class OpeningTest(Walk):
@@ -823,7 +912,22 @@ class SentenceTest(unittest.TestCase):
             self.assertIn(words, departs)
 
     def test_the_attenuation_names_what_is_untested_and_left(self):
-        for words in ("this is untested", "The guards have a blind spot outside the project",
+        for words in ("is what a live session has shown for one version of the harness, "
+                      "2.1.335; nothing promises it, and it may change with the harness",
+                      "The harness names a helper in the Agent call's result by its id "
+                      "(`agentId: <id>`), not by a path.",
+                      "The shell gate admits the coordinator `views.py` by a helper's id alone, "
+                      "letters and digits, never a transcript's path.",
+                      "`tools/smoke.py check` finds each helper's transcript it reads the same "
+                      "way, and fails where one is not found",
+                      "reads that file only under the session's own `tool-results/` directory, "
+                      "a regular file, and judges from what it holds whether the tab is whole.",
+                      "a tab whose first read is too large and not whole cannot be fetched by "
+                      "this road",
+                      "The check also fails where a helper's transcript is not where "
+                      "`tools/views.py --helper` finds it, so a harness that keeps it elsewhere "
+                      "shows there before a `fetch` fails for it.",
+                      "The guards have a blind spot outside the project",
                       "A reply on disk is the coordinator's copy",
                       "The shell and the files are bound for the helpers, not for the speaker"):
             self.assertIn(words, self.skill)

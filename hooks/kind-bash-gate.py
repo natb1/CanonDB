@@ -46,12 +46,12 @@ gate binds. So a kind that holds it is held here to its work:
   hexadecimal, and never `--if-rev`, `restamp`, `reconcile` or any other
   mode. A tool is named by the file itself, never by a link to it, in a
   directory that is the plugin's `tools/`, its links resolved;
-  `views.py`'s out dir, `--doc` and `--names`, and its
-  transcript, which may also be a `.jsonl` file under
-  `~/.claude/projects/<the session's project>/`, where the harness keeps a
-  helper's transcript, read and never written (the directory named from
-  `CLAUDE_PROJECT_DIR`, every character but a letter or a digit read as
-  `-`; where that is not set, under any project's directory there);
+  `views.py` in one shape, `--helper ID OUT` with at most one of
+  `--list-only`, `--doc FILE` and `--names FILE`, ID a helper's id of
+  letters and digits alone, which the tool resolves itself to the
+  transcript the harness keeps for that helper in the session's
+  `subagents` directory, read and never written, and OUT and FILE paths;
+  never a transcript's path;
   `jq` with none of `-n`, `-f`, `-L`, `--rawfile`, `--slurpfile`, `--args`
   or `--jsonargs`, and a program that names neither the environment
   (`env`, `$ENV`, `$JQ_BUILD_CONFIGURATION`) nor where it stands
@@ -163,6 +163,8 @@ JOB_ID = re.compile(r"[a-z0-9]+-[a-z0-9]+-[a-z0-9]+-[a-z]+")
 TOKEN = re.compile(r"[0-9a-f]{16,64}")
 VIEWS_PATHS = ("--doc", "--names")
 VIEWS_FLAGS = ("--list-only",)
+#: a helper's id, as `views.py --helper` takes it
+HELPER_ID = re.compile(r"[A-Za-z0-9]{1,64}")
 #: jq's options the coordinator may give, and what its program may not name
 JQ_FLAGS = set("rcesjaS")
 JQ_LONG = ("--raw-output", "--compact-output", "--exit-status", "--slurp", "--join-output",
@@ -401,44 +403,19 @@ def board(args: list, cwd, env) -> None:
             raise Refused("--lease other than a lease's token")
 
 
-def session_projects(env) -> list:
-    """Where the harness keeps this session's transcripts: under
-    `~/.claude/projects/` the directory named for the session's project,
-    `CLAUDE_PROJECT_DIR` with every character but a letter or a digit read as
-    `-`, as given and resolved; empty where the project is not known."""
-    project = env.get("CLAUDE_PROJECT_DIR")
-    if not isinstance(project, str) or not project:
-        return []
-    projects = os.path.join(KINDS.claude_home(env), "projects")
-    return [os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", p))
-            for p in {project, os.path.realpath(project)}]
-
-
-def transcript(path: str, cwd, env) -> None:
-    """A helper's transcript: in the coordinator's own scratch, or a
-    `.jsonl` file under `~/.claude/projects/<the session's project>/`, where
-    the harness keeps one; under any project's there where the session's
-    project is not known."""
-    try:
-        path_in(path, ("coordinator",), cwd, env)
-        return
-    except Refused:
-        pass
-    where = KINDS.resolved(path)
-    roots = session_projects(env) or [os.path.join(KINDS.claude_home(env), "projects")]
-    if not where or not where.endswith(".jsonl") \
-            or not any(KINDS.within(where, r) and where != r for r in roots):
-        raise Refused("a transcript that is not a helper's")
-
-
 def views(args: list, cwd, env) -> None:
-    positional, options = parse(args, paths=VIEWS_PATHS, flags=VIEWS_FLAGS)
-    if len(positional) != 2 or len(options) > 1:
-        raise Refused("views.py other than a transcript, an out dir and one of its options")
-    transcript(positional[0], cwd, env)
-    path_in(positional[1], ("coordinator",), cwd, env)
+    positional, options = parse(args, paths=VIEWS_PATHS, values=("--helper",),
+                                flags=VIEWS_FLAGS)
+    named = [o for o, _ in options]
+    if len(positional) != 1 or named.count("--helper") != 1 or len(named) > 2:
+        raise Refused("views.py other than --helper, an out dir and at most one of its "
+                      "options")
+    path_in(positional[0], ("coordinator",), cwd, env)
     for option, value in options:
-        if value is not None:
+        if option == "--helper":
+            if not HELPER_ID.fullmatch(value):
+                raise Refused("--helper other than a helper's id, letters and digits")
+        elif value is not None:
             path_in(value, ("coordinator",), cwd, env)
 
 

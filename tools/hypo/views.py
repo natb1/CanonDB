@@ -22,7 +22,16 @@ from its parts the same way, or it is the bare object itself. A result with
 no object and no such wording (a refusal, an error) saved nothing and is
 passed over, leaving any read before it; a side file that cannot be read,
 or that yields no object, is an error, since the read it held is then
-unknown.
+unknown. A side file is read only where it stands, its links resolved, as
+a regular file under the ``tool-results`` directory of the session the
+transcript is of (``tool_results_of``: ``<session>/tool-results/`` beside
+the ``subagents`` directory a helper's transcript stands in, or beside a
+session's own ``<session>.jsonl``), where the harness saves a result too
+large for the conversation; one named anywhere else is an error by the
+read's node, and nothing is read from it. A read saved to a file is judged
+whole or not by what the file holds, as a result in the conversation is:
+a view whose last piece says it is not complete is refused, so a tab the
+reader could not read on from is never saved as the whole tab.
 
 What is kept: a ``view`` of a node, under ``("node", <node id>)``; a read of
 a project (the tab list) that is not a search, under ``("project",
@@ -65,9 +74,29 @@ looks for them. ``doc_names`` reads that shape and no other.
 
 A file's name is the node id, ``doc-<project id>``, or a name given for
 the node; the project id is the trailing id of what the read was handed
-(a bare id, a link, or a titled link ``…/<title>-<id>``). Only a name of
-``NAME``'s letters is ever a file name, so that a name a transcript or a tab
-carries cannot reach outside the out dir.
+(a bare id, a link, or a titled link ``…/<title>-<id>``). Only a name
+``bad_name`` admits is ever a file name: letters, digits and marks of any
+script, ``.``, ``_`` and ``-``, opening with a letter or a digit, short
+enough for a file's name; so a tab named in any script is saved, and a name
+a transcript or a tab carries cannot reach outside the out dir (no
+separator, no ``.`` or ``..``, no control or invisible character).
+
+Where the transcript stands. The harness names a helper it ran by the
+helper's id in the Agent call's result (``agentId: <id>``), not by a path.
+It keeps the helper's transcript at
+``<config home>/projects/<project>/<session>/subagents/agent-<id>.jsonl``:
+the config home ``CLAUDE_CONFIG_DIR``, else ``~/.claude``; the project
+``CLAUDE_PROJECT_DIR`` with every character but a letter or a digit read as
+``-``, as given and resolved, and where that is not set (a helper's shell
+is not given it) every project's directory there; the session the main
+session's id, ``CLAUDE_CODE_SESSION_ID``, which a helper's shell is given
+too, and under which a helper a helper started is kept as well.
+``helper_transcript`` finds that one file. It refuses an id that is not
+``HELPER``'s letters, a session's id that is not given or not ``SESSION``'s
+letters, no file found, more than one (by its resolved path), and a link
+in the file's place. That the harness keeps it there is what a live
+session has shown for one version of the harness, 2.1.335, and nothing
+promises it.
 """
 
 from __future__ import annotations
@@ -75,6 +104,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
@@ -93,8 +123,12 @@ UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-
 TAIL = re.compile(r"(?:^|-)([0-9A-Za-z_]{16,})$")
 #: the payload keys a whole view carries that are no cursor
 PLAIN = ("kind", "sinceRev")
-#: what a file may be called: a name and no path
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+#: the longest name a file may have, in bytes, with ``.json`` after it
+NAME_BYTES = 255 - len(".json")
+#: a helper's id, as the harness names it: letters and digits only
+HELPER = re.compile(r"[A-Za-z0-9]{1,64}\Z")
+#: a session's id: a UUID, or letters, digits and hyphens
+SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
 BLOCKS = ("paragraph", "list", "listItem", "table", "blockquote")
 _DECODER = json.JSONDecoder()
 
@@ -147,9 +181,28 @@ def trailing_id(value: str) -> str:
     return found.group(1) if found else segment
 
 
+def _named(ch: str) -> bool:
+    """A character a name may hold: a letter, a digit or a mark of any
+    script (a mark only after another), and ``.``, ``_`` and ``-``."""
+    return ch in "._-" or unicodedata.category(ch)[0] in "LNM"
+
+
 def bad_name(name: str) -> bool:
-    """Whether a name cannot be a file's: anything but ``NAME``'s letters."""
-    return not NAME.match(name)
+    """Whether a name cannot be a file's: one that is empty, opens with
+    anything but a letter or a digit of any script (so never ``.``, ``..``
+    or a hidden file), holds anything but letters, digits and marks of any
+    script, ``.``, ``_`` and ``-`` (so no path separator, space, control or
+    invisible character), or is longer than a file's name may be."""
+    if not isinstance(name, str) or not name:
+        return True
+    if unicodedata.category(name[0])[0] not in "LN":
+        return True
+    if not all(_named(ch) for ch in name):
+        return True
+    try:
+        return len(name.encode("utf-8")) > NAME_BYTES
+    except UnicodeEncodeError:
+        return True
 
 
 def arguments(value) -> dict:
@@ -215,9 +268,38 @@ def side_file(texts: Iterable[str]) -> Optional[str]:
     return None
 
 
-def answer(content) -> Tuple[Optional[dict], Optional[str]]:
+def tool_results_of(transcript: str) -> str:
+    """Where the harness saves a result too large for the conversation, for
+    the session a transcript is of: ``<session>/tool-results``, the
+    session's directory being the one that holds the ``subagents``
+    directory a helper's transcript stands in, or, for a session's own
+    ``<session>.jsonl``, the directory of that name beside it."""
+    where = os.path.abspath(transcript)
+    parent = os.path.dirname(where)
+    if os.path.basename(parent) == "subagents":
+        return os.path.join(os.path.dirname(parent), "tool-results")
+    stem = where[:-len(".jsonl")] if where.endswith(".jsonl") else where
+    return os.path.join(stem, "tool-results")
+
+
+def admitted(path: str, root: Optional[str]) -> Optional[str]:
+    """Why a side file is not read, or None where it is a regular file, not
+    a link, under ``root`` with its links resolved."""
+    if not root:
+        return "no tool-results directory is known for this transcript"
+    if os.path.islink(path):
+        return "it is a link"
+    real, base = os.path.realpath(path), os.path.realpath(root)
+    if os.path.commonpath([real, base]) != base or real == base:
+        return "it is not under the session's tool-results directory, %s" % root
+    if os.path.exists(real) and not os.path.isfile(real):
+        return "it is not a regular file"
+    return None
+
+
+def answer(content, side_root: Optional[str] = None) -> Tuple[Optional[dict], Optional[str]]:
     """A result's object, and an error where the side file it names cannot
-    be read."""
+    be read, or is not one ``admitted`` under ``side_root``."""
     texts = texts_of(content)
     found = first_object(texts)
     if found is not None:
@@ -225,6 +307,9 @@ def answer(content) -> Tuple[Optional[dict], Optional[str]]:
     path = side_file(texts)
     if path is None:
         return None, None
+    why = admitted(path, side_root)
+    if why:
+        return None, "the result was saved to %s, which is not read: %s" % (path, why)
     try:
         with open(path, encoding="utf-8") as fh:
             parts = json.load(fh)
@@ -239,7 +324,8 @@ def answer(content) -> Tuple[Optional[dict], Optional[str]]:
     return found, None
 
 
-def reads(lines: Iterable[str]) -> Iterator[Tuple[Read, Optional[dict], Optional[str]]]:
+def reads(lines: Iterable[str], side_root: Optional[str] = None
+          ) -> Iterator[Tuple[Read, Optional[dict], Optional[str]]]:
     """Each read the transcript answers, in its order, with its object and
     any error; a line that is not JSON is skipped."""
     calls: Dict[str, Read] = {}
@@ -259,7 +345,7 @@ def reads(lines: Iterable[str]) -> Iterator[Tuple[Read, Optional[dict], Optional
                 if read is not None and part.get("id"):
                     calls[part["id"]] = read
             elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
-                found, error = answer(part.get("content"))
+                found, error = answer(part.get("content"), side_root)
                 yield calls[part["tool_use_id"]], found, error
 
 
@@ -330,12 +416,13 @@ def join(first: dict, second: dict) -> dict:
     return out
 
 
-def lift(lines: Iterable[str]) -> Lifted:
-    """Every tab and tab list the transcript read, by its key."""
+def lift(lines: Iterable[str], side_root: Optional[str] = None) -> Lifted:
+    """Every tab and tab list the transcript read, by its key; a side file
+    read only under ``side_root``, the session's tool-results directory."""
     saved: Dict[Key, dict] = {}
     errors: Dict[Key, str] = {}
     chains: Dict[Key, List[Tuple[Optional[str], dict]]] = {}
-    for read, found, error in reads(lines):
+    for read, found, error in reads(lines, side_root):
         if read.kind == "search":
             continue
         if read.object not in ("project", "node") or (
@@ -435,3 +522,52 @@ def names(path: str) -> Dict[str, str]:
             if len(cols) >= 5 and cols[1].strip() and cols[4].strip():
                 out[cols[4].strip()] = cols[1].strip()
     return out
+
+
+def config_home(env) -> str:
+    """``CLAUDE_CONFIG_DIR`` where set, else ``~/.claude`` by ``HOME``."""
+    base = env.get("CLAUDE_CONFIG_DIR")
+    if isinstance(base, str) and base:
+        return base
+    home = env.get("HOME")
+    if not isinstance(home, str) or not home:
+        home = os.path.expanduser("~")
+    return os.path.join(home, ".claude")
+
+
+def helper_transcript(helper: str, env) -> str:
+    """The path of the transcript of the helper ``helper`` names, in this
+    session's ``subagents`` directory of the project (the module's text says
+    where), or ValueError saying why it is not found."""
+    if not isinstance(helper, str) or not HELPER.match(helper):
+        raise ValueError("%r is not a helper's id (letters and digits only)" % (helper,))
+    session = env.get("CLAUDE_CODE_SESSION_ID")
+    if not isinstance(session, str) or not session:
+        raise ValueError("the session's id is not known (CLAUDE_CODE_SESSION_ID)")
+    if not SESSION.match(session):
+        raise ValueError("%r is not a session's id" % (session,))
+    projects = os.path.join(config_home(env), "projects")
+    project = env.get("CLAUDE_PROJECT_DIR")
+    if isinstance(project, str) and project:
+        dirs = sorted({re.sub(r"[^A-Za-z0-9]", "-", p)
+                       for p in (project, os.path.realpath(project))})
+    else:
+        try:
+            dirs = sorted(os.listdir(projects))
+        except OSError:
+            dirs = []
+    leaf = "agent-%s.jsonl" % helper
+    found: Dict[str, str] = {}
+    for each in dirs:
+        path = os.path.join(projects, each, session, "subagents", leaf)
+        if os.path.islink(path):
+            raise ValueError("%s is a link, not the harness's file" % path)
+        if os.path.isfile(path):
+            found.setdefault(os.path.realpath(path), path)
+    if not found:
+        raise ValueError("no transcript of helper %s in session %s's subagents under %s"
+                         % (helper, session, projects))
+    if len(found) > 1:
+        raise ValueError("more than one transcript of helper %s: %s"
+                         % (helper, ", ".join(sorted(found.values()))))
+    return next(iter(found.values()))
