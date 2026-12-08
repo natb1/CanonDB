@@ -44,8 +44,9 @@ What no tool decides. Hold these by reading.
   doc.
 - **The check after a record is scoped.** The checker runs `/principal:dictate`'s check after a
   write in place, `check.py` over the tabs read and their ancestors, and not `verify.py`. A link
-  the page lost or carries astray, and a fault between a tab the rows touched and one the fetch
-  did not read, are not seen by it; a write that could make one goes by `/principal:dictate`,
+  to a block that no longer stands is seen by it (`link-target`), and one to a tab not read waits
+  on that tab; a link the page lost, one that leads to the wrong block that stands, and a fault
+  between a tab the rows touched and one the fetch did not read, are not seen by it; a write that could make one goes by `/principal:dictate`,
   which checks over the whole graph, and the `review` reads the rows against what they were to
   carry.
 - **What the check throws is held by tool, what a word means by reading.** `tools/check.py` decides

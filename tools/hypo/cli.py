@@ -127,6 +127,21 @@ def revs(directory: str) -> Dict[str, int]:
     return found
 
 
+def links(directory: str) -> Dict[str, dict]:
+    """question id -> what ``page.py`` kept of its tab beside the markdown,
+    ``{"blocks": [...], "links": [...]}``, from the ``<question
+    id>.links.json`` files; a directory of exports holds none."""
+    import json
+    found: Dict[str, dict] = {}
+    for entry in sorted(os.listdir(directory)):
+        if entry.endswith(".links.json"):
+            with open(os.path.join(directory, entry), encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                found[entry[:-len(".links.json")]] = data
+    return found
+
+
 def outlines(graph: model.Graph, directory: str,
              questions: Optional[Iterable[str]] = None) -> Dict[str, List[apply.Block]]:
     """tab id -> its parsed outline, from the ``<question id>.xml`` files in

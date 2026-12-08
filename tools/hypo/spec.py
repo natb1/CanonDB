@@ -275,6 +275,64 @@ def _missing(qid: str, said: str, target: str, unread: Set[str]) -> tuple:
     return qid, "%s, which is no question" % said
 
 
+#: a link's target that is a place in the document: a bare fragment, or a
+#: notebook's URL with one
+_IN_DOCUMENT = re.compile(r"^(?P<base>https?://[^#\s]*/artifact/[^#\s]*)?#(?P<at>\S+)$")
+
+
+def _link_place(graph: Graph, own_tab: str, href: str) -> Optional[Tuple[str, str]]:
+    """(tab id, block id) a link leads to, or None for one that leaves the
+    notebook: a bare fragment is a block of the tab it stands on, and the
+    notebook's URL with ``#<tab>.<block>`` a block of that tab."""
+    found = _IN_DOCUMENT.match(href or "")
+    if not found:
+        return None
+    base, at = found.group("base"), found.group("at")
+    if not base:
+        return own_tab, at
+    if graph.artifact and base.rstrip("/") != graph.artifact.rstrip("/"):
+        return None  # another document's, which is content
+    tab, _, block = at.partition(".")
+    return (tab, block) if block else None
+
+
+@check("link-target", "every link to a place in the notebook leads to a block that stands")
+def link_target(graph: Graph) -> Yield:
+    """A link carries a block's id, and a block deleted or moved to another
+    tab leaves every link to it pointing nowhere — a glossary entry moved
+    upward leaves the links from its word on the tab it left. The graph
+    holds no link of its own, so this reads the links and the blocks a read
+    of each tab kept (``page.py``'s, carried by ``read.py``): a link within
+    a tab to a block that tab does not hold, and one to another tab that
+    was read and does not hold it, are errors; one to a tab not read waits
+    on it. A tab read without its blocks is not judged, nor is a link to
+    one."""
+    by_tab = {q.tab: q for q in graph.questions}
+    for q in graph.questions:
+        if q.blocks is None:
+            continue
+        for link in q.links:
+            place = _link_place(graph, q.tab, link.href)
+            if place is None:
+                continue
+            tab, block = place
+            said = "the link on %r leads to %s" % (_clip(link.words, 40), link.href)
+            if tab == q.tab:
+                if block not in q.blocks:
+                    yield q.id, "%s, a block this tab does not hold" % said
+                continue
+            target = by_tab.get(tab)
+            if target is None:
+                if graph.incomplete:
+                    yield waiting(q.id, said, [tab], "a tab that was not read")
+                else:
+                    yield q.id, "%s, on a tab the document does not list" % said
+            elif target.blocks is None:
+                yield waiting(q.id, said, [target.id], "whose blocks were not read")
+            elif block not in target.blocks:
+                yield q.id, "%s, a block %s does not hold" % (said, target.id)
+
+
 @check("tradition-target", "every tradition edge names a question that is a tradition")
 def tradition_target(graph: Graph) -> Yield:
     """Nothing validated these at all, so a citation could name a tradition

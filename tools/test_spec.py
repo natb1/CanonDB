@@ -1071,3 +1071,62 @@ class CaseTest(unittest.TestCase):
         findings = spec.run(self.graph, only=["reach"])
         self.assertEqual([f.question for f in findings], ["canon"])
         self.assertIn("the case 'The vote taken on the day'", findings[0].message)
+
+
+class LinkTargetTest(unittest.TestCase):
+    """A link to a place in the notebook leads to a block a read of its tab
+    found; one to a tab not read waits on it."""
+
+    def graph(self, links, others=None, unread=False):
+        graph = load("valid")
+        canon = graph.get("canon")
+        canon.blocks = ["s.1", "s.2"]
+        canon.links = [model.Link(block="s.2", href=h, words="assent") for h in links]
+        for qid, blocks in (others or {}).items():
+            graph.get(qid).blocks = blocks
+        if unread:
+            graph.unread = [model.Unread(name="elsewhere")]
+        return graph
+
+    def found(self, graph):
+        return [(f.severity, f.message) for f in spec.run(graph, only=["link-target"])]
+
+    def test_a_link_within_the_tab_to_a_block_it_holds_passes(self):
+        self.assertEqual(self.found(self.graph(["#s.1"])), [])
+
+    def test_a_link_within_the_tab_to_a_block_it_lost_is_an_error(self):
+        got = self.found(self.graph(["#s.9"]))
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], spec.ERROR)
+        self.assertIn("a block this tab does not hold", got[0][1])
+
+    def test_a_link_to_another_tab_read_is_held_against_its_blocks(self):
+        graph = load("valid")
+        url = graph.artifact + "#tab-01.t.4"
+        self.assertEqual(self.found(self.graph([url], {"ti-esti": ["t.4"]})), [])
+        got = self.found(self.graph([url], {"ti-esti": ["t.5"]}))
+        self.assertEqual(got[0][0], spec.ERROR)
+        self.assertIn("a block ti-esti does not hold", got[0][1])
+
+    def test_a_link_to_a_tab_not_read_waits(self):
+        graph = load("valid")
+        got = self.found(self.graph([graph.artifact + "#tab-09.t.4"], unread=True))
+        self.assertEqual(got[0][0], spec.WAIT)
+        got = self.found(self.graph([graph.artifact + "#tab-01.t.4"]))
+        self.assertEqual(got[0][0], spec.WAIT)
+        self.assertIn("whose blocks were not read", got[0][1])
+
+    def test_a_link_to_a_tab_the_document_does_not_list_is_an_error(self):
+        graph = load("valid")
+        got = self.found(self.graph([graph.artifact + "#tab-09.t.4"]))
+        self.assertEqual(got[0][0], spec.ERROR)
+
+    def test_a_link_out_of_the_notebook_is_content(self):
+        self.assertEqual(self.found(self.graph([
+            "https://example.org/page#part", "https://claude.ai/artifact/other#tab-01.t.4"])),
+            [])
+
+    def test_a_tab_read_without_its_blocks_is_not_judged(self):
+        graph = self.graph(["#s.9"])
+        graph.get("canon").blocks = None
+        self.assertEqual(self.found(graph), [])

@@ -12,7 +12,7 @@ from support import FIXTURES, chip_ids, load
 #: ``party`` is derived from the tab order; a definition's tradition is on the page,
 #: as the chip that closes it, so it is compared like everything else.
 UNCARRIED = {
-    "Question": ("tab", "body", "party", "project", "rev"),
+    "Question": ("tab", "body", "party", "project", "rev", "blocks", "links"),
     "Graph": ("path", "questions", "artifact", "mode", "state_enum", "scope", "projects"),
 }
 

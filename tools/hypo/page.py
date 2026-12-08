@@ -333,6 +333,50 @@ def blocks(source) -> List[Tuple[str, str]]:
     return out
 
 
+#: a link's target that is a place in the document: a bare fragment, or a
+#: notebook's URL with one, as ``read.IN_PAGE_LINK`` reads one
+IN_DOCUMENT = re.compile(r"^(?:https?://[^#\s]*/artifact/[^#\s]*)?#\S+$")
+
+
+def anchors(source) -> dict:
+    """What the export lost and a link's check needs, from a whole view:
+    ``blocks``, the id of every block and every part of one the tab holds,
+    a retired one not among them; and ``links``, each link to a place in
+    the document, with the block it stands in (the paragraph), its target
+    and its words."""
+    root = ET.fromstring(view_xml(source))
+    _whole(root)
+    full = full_ids(root)
+    gone = {node for g in root.iter("gone") for node in g.iter()}
+    held: List[str] = []
+    links: List[dict] = []
+    for node in root.iter():
+        if node in gone or node is root:
+            continue
+        bid = full.get(node, "")
+        if bid and bid not in held:
+            held.append(bid)
+        if node.tag != "paragraph":
+            continue
+        # the paragraph's own runs, a link split across two runs one link
+        runs = _runs(node)
+        i = 0
+        while i < len(runs):
+            hrefs = [arg for kind, arg in runs[i][0] if kind == LINK]
+            if not hrefs:
+                i += 1
+                continue
+            href = hrefs[0]
+            j = i
+            while j < len(runs) and (LINK, href) in runs[j][0]:
+                j += 1
+            if IN_DOCUMENT.match(href):
+                words = text.canonical("".join(t for _, t in runs[i:j]))
+                links.append({"block": bid, "href": href, "words": words})
+            i = j
+    return {"blocks": held, "links": links}
+
+
 def rev(source) -> Optional[int]:
     """The rev the read answered with: the bookmark a freshness check reads
     the tab again from. None where the read printed none."""

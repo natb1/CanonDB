@@ -58,7 +58,7 @@ class Stray(Exception):
 
 
 def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
-             revs: Optional[dict] = None) -> dict:
+             revs: Optional[dict] = None, links: Optional[dict] = None) -> dict:
     """The graph file, from a document read and a question id to markdown map.
 
     ``scope`` names the questions a partial read is for; every one of them,
@@ -66,6 +66,9 @@ def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
     ``bodies``, or ``OutOfScope`` says which is not. ``revs`` gives the rev
     each tab answered with when it was read, where the reads gave one, and
     the graph keeps it as the bookmark a freshness check reads against.
+    ``links`` gives what ``page.py`` kept of a tab beside its markdown, its
+    blocks' ids and its links to places in the document, and the question
+    carries both, for ``link-target``; a tab without it carries neither.
 
     A notebook of several projects records each question's project and the
     projects in the order their roots stand; a reserved tab is no question
@@ -81,6 +84,7 @@ def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
     reserved = {names[t] for t in read.reserved(tabs)}
     bodies = {k: v for k, v in bodies.items() if k not in reserved}
     revs = revs or {}
+    links = links or {}
 
     missing = [qid for qid in scope if qid not in bodies]
     if missing:
@@ -119,6 +123,10 @@ def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
             q["project"] = project_of[tab_id]
         if revs.get(name):
             q["rev"] = int(revs[name])
+        held = links.get(name)
+        if held:
+            q["blocks"] = list(held.get("blocks") or [])
+            q["links"] = list(held.get("links") or [])
         questions.append(q)
 
     graph = {"artifact": manifest.get("frame", {}).get("artifactUrl", "")}
@@ -215,6 +223,12 @@ def main(argv=None) -> int:
         print("ERROR no .md exports in %s" % args.tabs, file=sys.stderr)
         return 1
 
+    try:
+        held = cli.links(args.tabs)
+    except (OSError, ValueError) as exc:
+        print("ERROR links: %s" % exc, file=sys.stderr)
+        return 1
+
     scope = list(args.scope)
     if args.project:
         tabs = manifest.get("value", manifest).get("tabs", {})
@@ -227,7 +241,7 @@ def main(argv=None) -> int:
         scope = sorted(set(scope) | set(mine))
 
     try:
-        graph = assemble(manifest, bodies, scope, cli.revs(args.tabs))
+        graph = assemble(manifest, bodies, scope, cli.revs(args.tabs), held)
     except read.ParseError as exc:
         print("ERROR parse: %s" % exc, file=sys.stderr)
         return 1

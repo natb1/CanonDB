@@ -612,6 +612,24 @@ class Hinge:
 
 
 @dataclass
+class Link:
+    """A link on a tab to a place in the document, as the tab's read held
+    it: the block it stands in, its target, and the words it is on. Never an
+    edge of the graph: what ``link-target`` holds against the blocks a
+    read of the target's tab found."""
+
+    block: str
+    href: str
+    words: str = ""
+
+    @staticmethod
+    def read(r: _Reader, data: Any, where: str) -> "Link":
+        d = r.obj(data, where)
+        return Link(block=r.text(d, "block", where), href=r.text(d, "href", where),
+                    words=r.text(d, "words", where, required=False))
+
+
+@dataclass
 class Question:
     """The unit of address; one document tab each."""
 
@@ -647,6 +665,12 @@ class Question:
     #: answers are placed (``hinges.rows``); every other tab holds them as
     #: prose
     fenced: bool = False
+    #: the id of every block the tab's read held, where the read was a view
+    #: and ``page.py`` kept them; None where the graph was read without them
+    blocks: Optional[List[str]] = None
+    #: the links the tab's read held to a place in the document, where
+    #: ``page.py`` kept them
+    links: List[Link] = field(default_factory=list)
 
     @property
     def claude(self) -> bool:
@@ -735,6 +759,10 @@ class Question:
             cases=[Case.read(r, v, "%s.cases[%d]" % (here, i))
                    for i, v in enumerate(r.seq(d, "cases", here))],
             fenced=_flag(r, d, "fenced", here),
+            blocks=(r.strings(d, "blocks", here) if d.get("blocks") is not None
+                    else None),
+            links=[Link.read(r, v, "%s.links[%d]" % (here, i))
+                   for i, v in enumerate(r.seq(d, "links", here))],
         )
 
 
