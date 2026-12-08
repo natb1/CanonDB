@@ -164,6 +164,41 @@ class DanglingTest(unittest.TestCase):
             {"op": "format", "target": found, "remove": [{"type": "link"}]},
             {"op": "format", "target": found, "add": [{"type": "link", "href": href}]}]})
 
+    def test_a_retired_block_in_a_saved_view_is_not_held(self):
+        """A fetch's view prints the entry that went as <gone> with its id;
+        that is no block that stands, as the check holds it too."""
+        view = self.view.replace(">", "><gone id='mq2x81a0kfd.999' rev='6'/>", 1)
+        out, left = relink.dangling_links(self.graph, {"attenuation": view}, self.canon)
+        self.assertEqual(left, [])
+        self.assertEqual([list(op)[-1] for op in out["attenuation"]], ["remove", "add"])
+
+    def test_two_links_to_one_gone_block_that_lead_apart_are_left(self):
+        from hypo import model
+        self.graph.get("canon").definitions.append(
+            model.Definition(word="grant", body="Invented, a word to tell apart."))
+        view = self.view.replace("It needs ", "It needs <link href='%s'>grant</link> and "
+                                 % self.GONE, 1)
+        self.assertNotEqual(view, self.view)
+        canon = {self.graph.get("canon").tab: apply.parse_outline(
+            test_apply.outline_of(self.graph, "canon", "new"))}
+        out, left = relink.dangling_links(self.graph, {"attenuation": view}, canon)
+        self.assertEqual(out, {})
+        self.assertIn("more than one entry", left[0])
+
+    def test_the_cli_says_a_file_that_is_no_view(self):
+        import os
+        import shutil
+        import tempfile
+        from support import run
+        where = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, where)
+        with open(os.path.join(where, "attenuation.xml"), "w") as fh:
+            fh.write("<doc><paragraph>")
+        done = run("relink.py", self.graph.path, "--outlines", where, "--dangling")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("ERROR outline", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
     def test_a_link_that_stands_is_left_alone(self):
         bid = test_inplace_block(self.by_id, "## Thesis")
         view = self.view.replace(self.GONE, "#" + bid)
@@ -210,6 +245,7 @@ class DanglingTest(unittest.TestCase):
         import json
         got = json.loads(done.stdout)
         self.assertEqual([list(op)[-1] for op in got["attenuation"]], ["remove", "add"])
+        self.assertIn("1 tab(s), 1 link(s)", done.stderr)
 
 
 def test_inplace_block(by_id, starts):

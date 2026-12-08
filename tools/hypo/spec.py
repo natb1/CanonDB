@@ -280,20 +280,35 @@ def _missing(qid: str, said: str, target: str, unread: Set[str]) -> tuple:
 _IN_DOCUMENT = re.compile(r"^(?P<base>https?://[^#\s]*/artifact/[^#\s]*)?#(?P<at>\S+)$")
 
 
-def _link_place(graph: Graph, own_tab: str, href: str) -> Optional[Tuple[str, str]]:
+def notebook_tabs(graph: Graph) -> Set[str]:
+    """The ids of the tabs the document lists, read or not, as far as the
+    graph records them."""
+    return {q.tab for q in graph.questions} | {u.tab for u in graph.unread if u.tab}
+
+
+def _link_place(graph: Graph, own_tab: str, href: str,
+                tabs: Optional[Set[str]] = None) -> Optional[Tuple[str, str]]:
     """(tab id, block id) a link leads to, or None for one that leaves the
-    notebook: a bare fragment is a block of the tab it stands on, and the
-    notebook's URL with ``#<tab>.<block>`` a block of that tab."""
+    notebook: a bare fragment is a block of the tab it stands on, and an
+    artifact's URL with ``#<tab>.<block>`` a block of that tab where the URL
+    is the notebook's address or the tab is one the document lists. The
+    notebook has more than one address (``/artifact/<id>`` and
+    ``/code/artifact/<document id>``), and a tab's id is the notebook's
+    whichever is spelled; a URL that is neither leads to another document,
+    whose links are content."""
     found = _IN_DOCUMENT.match(href or "")
     if not found:
         return None
     base, at = found.group("base"), found.group("at")
     if not base:
         return own_tab, at
-    if graph.artifact and base.rstrip("/") != graph.artifact.rstrip("/"):
-        return None  # another document's, which is content
     tab, _, block = at.partition(".")
-    return (tab, block) if block else None
+    if not block:
+        return None
+    ours = bool(graph.artifact) and base.rstrip("/") == graph.artifact.rstrip("/")
+    if not ours and tab not in (notebook_tabs(graph) if tabs is None else tabs):
+        return None  # another document's, which is content
+    return tab, block
 
 
 @check("link-target", "every link to a place in the notebook leads to a block that stands")
@@ -308,11 +323,12 @@ def link_target(graph: Graph) -> Yield:
     on it. A tab read without its blocks is not judged, nor is a link to
     one."""
     by_tab = {q.tab: q for q in graph.questions}
+    tabs = notebook_tabs(graph)
     for q in graph.questions:
         if q.blocks is None:
             continue
         for link in q.links:
-            place = _link_place(graph, q.tab, link.href)
+            place = _link_place(graph, q.tab, link.href, tabs)
             if place is None:
                 continue
             tab, block = place
@@ -323,7 +339,11 @@ def link_target(graph: Graph) -> Yield:
                 continue
             target = by_tab.get(tab)
             if target is None:
-                if graph.incomplete:
+                named = [u.name for u in graph.unread if u.tab == tab]
+                if named:
+                    yield waiting(q.id, said, named)
+                elif graph.incomplete and any(not u.tab for u in graph.unread):
+                    # a graph that recorded no tab ids for what it did not read
                     yield waiting(q.id, said, [tab], "a tab that was not read")
                 else:
                     yield q.id, "%s, on a tab the document does not list" % said

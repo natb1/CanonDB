@@ -1112,6 +1112,11 @@ class LinkTargetTest(unittest.TestCase):
         graph = load("valid")
         got = self.found(self.graph([graph.artifact + "#tab-09.t.4"], unread=True))
         self.assertEqual(got[0][0], spec.WAIT)
+        g = self.graph(["https://claude.ai/code/artifact/0000-doc#tab-09.t.4"])
+        g.unread = [model.Unread(name="elsewhere", tab="tab-09")]
+        got = self.found(g)
+        self.assertEqual(got[0][0], spec.WAIT)
+        self.assertIn("'elsewhere'", got[0][1])
         got = self.found(self.graph([graph.artifact + "#tab-01.t.4"]))
         self.assertEqual(got[0][0], spec.WAIT)
         self.assertIn("whose blocks were not read", got[0][1])
@@ -1121,9 +1126,31 @@ class LinkTargetTest(unittest.TestCase):
         got = self.found(self.graph([graph.artifact + "#tab-09.t.4"]))
         self.assertEqual(got[0][0], spec.ERROR)
 
+    def test_the_notebook_s_other_address_is_the_notebook(self):
+        """A link spelled with the document's address, /code/artifact/<id>,
+        and one with the short /artifact/<id> the graph does not record, are
+        both into this notebook where the tab is one it lists."""
+        for base in ("https://claude.ai/code/artifact/0000-doc",
+                     "https://claude.ai/artifact/AbCdEf"):
+            with self.subTest(base=base):
+                url = base + "#tab-01.t.4"
+                self.assertEqual(self.found(self.graph([url], {"ti-esti": ["t.4"]})), [])
+                got = self.found(self.graph([url], {"ti-esti": ["t.5"]}))
+                self.assertEqual(got[0][0], spec.ERROR)
+                self.assertIn("a block ti-esti does not hold", got[0][1])
+
+    def test_without_an_address_a_tab_the_notebook_lists_alone_is_judged(self):
+        graph = self.graph(["https://claude.ai/artifact/other#tab-99.t.4",
+                            "https://claude.ai/artifact/other#tab-01.t.4"],
+                           {"ti-esti": ["t.5"]})
+        graph.artifact = ""
+        got = self.found(graph)
+        self.assertEqual(len(got), 1)
+        self.assertIn("a block ti-esti does not hold", got[0][1])
+
     def test_a_link_out_of_the_notebook_is_content(self):
         self.assertEqual(self.found(self.graph([
-            "https://example.org/page#part", "https://claude.ai/artifact/other#tab-01.t.4"])),
+            "https://example.org/page#part", "https://claude.ai/artifact/other#tab-77.t.4"])),
             [])
 
     def test_a_tab_read_without_its_blocks_is_not_judged(self):

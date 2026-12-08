@@ -545,6 +545,28 @@ class CloseTest(Base):
         self.assertIn("the records do not check", got)
         self.assertNotIn("neither the user's sentence", got)
 
+    def test_two_lines_closed_bare_are_mended_one_after_the_other(self):
+        records = self.bare()
+        for each in records:
+            if each["id"] == "a":
+                each.update(kind="work", state="closed", rank=None)
+        found = self.given(records)
+        for lid in ("a", "b"):
+            writes = lines.close(found, lid, None, None, T, evidence="Merged.")
+            self.assertEqual(writes[0]["data"]["closed_by"], {"evidence": "Merged."})
+        records[2]["parent"] = "b"  # a fault of another kind still refuses
+        self.assertIn("the records do not check",
+                      self.refused(lines.close, self.given(records), "a", None, None, T,
+                                   evidence="Merged."))
+
+    def test_the_mend_keeps_a_close_not_reopenable(self):
+        records = self.bare()
+        for each in records:
+            if each["id"] == "b":
+                each["reopenable"] = False
+        writes = lines.close(self.given(records), "b", None, None, T, evidence="Merged.")
+        self.assertIs(writes[0]["data"]["reopenable"], False)
+
     def test_another_line_closed_bare_still_refuses_a_close(self):
         records = self.bare()
         self.assertIn("the records do not check",

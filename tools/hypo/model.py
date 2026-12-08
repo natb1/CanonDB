@@ -777,11 +777,15 @@ class Unread:
     project: str = ""
     party: str = AUTHOR
     raises: List[str] = field(default_factory=list)
+    #: its tab's id, where ``read.py`` recorded it: what tells a link to it
+    #: for one into this notebook, by whichever address the link spells
+    tab: str = ""
 
     @staticmethod
     def read(r: _Reader, data: Any, where: str) -> "Unread":
         d = r.obj(data, where)
         return Unread(name=r.text(d, "name", where),
+                      tab=r.text(d, "tab", where, required=False),
                       project=r.text(d, "project", where, required=False),
                       party=r.text(d, "party", where, required=False, default=AUTHOR) or AUTHOR,
                       raises=r.strings(d, "raises", where))

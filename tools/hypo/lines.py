@@ -718,13 +718,16 @@ def close(lines: Lines, lid: str, sentence: Optional[str], answer: Optional[str]
     on a prediction.
 
     A line already in state closed that carries nothing that closed it is
-    the one fault of the records this runs over, since what it writes is
-    that line's mending: the sentence or the evidence added to it. Any
-    other fault of the records still refuses."""
+    mended here: the sentence or the evidence added to it, its
+    ``reopenable`` kept as it stood. Such a close is the one fault of the
+    records a mend runs over, this line's and every other line's alike, so
+    that two lines closed bare are mended one after the other. Any other
+    fault of the records still refuses."""
     mending = lid in lines.records and bare_close(lines.records[lid])
     if mending:
-        own = "%s: state %s" % (lid, BARE_CLOSE)
-        bad = [p for p in lines.problems if p != own]
+        bare = {"%s: state %s" % (other, BARE_CLOSE) for other, r in lines.records.items()
+                if bare_close(r)}
+        bad = [p for p in lines.problems if p not in bare]
         if bad:
             raise Refused(["the records do not check: %s" % p for p in bad])
     else:
@@ -760,8 +763,9 @@ def close(lines: Lines, lid: str, sentence: Optional[str], answer: Optional[str]
         raise Refused(reasons)
     closed_by = ({"evidence": evidence} if evidence is not None
                  else {"sentence": sentence, "answer": answer})
+    reopenable = rec.get("reopenable") if mending and rec.get("reopenable") is False else True
     return [write(lines, lid, at, state=CLOSED, closed_by=closed_by,
-                  answered_by=answer, reopenable=True, proposed=None, rank=None)]
+                  answered_by=answer, reopenable=reopenable, proposed=None, rank=None)]
 
 
 def reopen(lines: Lines, lid: str, at: str) -> List[dict]:

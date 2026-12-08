@@ -84,7 +84,8 @@ What this entry point says now that reverses what it said before:
 - A different choice is also an override, an observation and never a verdict, where before it
   was called a failed prediction alone.
 - The rows of a batch point are put as reviews, one at a time on the page as a question is,
-  where before they were shown in words whole.
+  where before they were shown in words whole; a move in the notebook is the one exception,
+  below.
 - Every ask of the principal is an action on the page, the pending ones a queue the principal
   sees, where before the speaker put its acts in the session's text.
 - An office item the Rule gives the session to run is run by the speaker itself and is not put

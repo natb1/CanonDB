@@ -14,7 +14,8 @@ of text replaces its href, so the operations are sent as they stand. Ids and
 counts on stderr; the operations are the only text printed.
 
 With `--dangling`, each tab whose outline stands in `--outlines` (a whole
-view, as `page.py --outlines` writes it) is read for a link within it,
+view: a fetch's saved view, or `page.py --outlines` output; a retired
+block is not held in either, as `check.py`'s `link-target` holds it) is read for a link within it,
 `#<block id>`, to a block it no longer holds: what a glossary entry moved
 to another tab leaves behind, since the link from the word to its entry
 names the block the entry stood in. Where exactly one tab the linking tab
@@ -24,7 +25,10 @@ entry's heading, `#<block id>` on its own tab and `<the notebook's
 URL>#<tab id>.<block id>` on another, whose outline must stand in the same
 directory; the operations are `inplace.py link repoint`'s, a `format` off
 and one on, each found by its words counted over the tab. A link no tab
-defines its words for, or several do, is said on stderr and left. Then
+defines its words for, or several do, is said on stderr and left, and so
+are the links of one block to one gone block where they would lead to
+different entries. The target is decided by the link's words alone, so
+each repoint is reported and read at the next batch point's review. Then
 the questions are optional, and `--tabs` is needed only with them.
 """
 
@@ -98,6 +102,23 @@ def _defines(graph: model.Graph, qid: str, words: str) -> list:
             if folded in {text.fold(f) for f in text.forms(d.word)}]
 
 
+def _resolved(graph: model.Graph, q, said: str, by_tab: dict):
+    """(href, None) of the one glossary entry of ``said`` that ``q``
+    reaches, or (None, why not)."""
+    found = _defines(graph, q.id, said)
+    if len(found) != 1:
+        return None, ("no tab it reaches defines the word" if not found else
+                      "%d tabs it reaches define it (%s)"
+                      % (len(found), ", ".join(x for x, _ in found)))
+    there, word = found[0]
+    href = apply.resolve(graph, "#%s.%s" % (graph.by_id()[there].tab,
+                                            render.glossary_heading(word)),
+                         by_tab, graph.artifact, q.tab)
+    if href is None:
+        return None, "the entry for %r on %s is not found in an outline given" % (word, there)
+    return href, None
+
+
 def dangling_links(graph: model.Graph, sources: dict, by_tab: dict):
     """({question id: [format ops]}, [what was left, said]) for every link
     within a tab, ``#<block id>``, whose block the tab's outline no longer
@@ -114,42 +135,38 @@ def dangling_links(graph: model.Graph, sources: dict, by_tab: dict):
             left.append("%s: an outline of no question of the graph" % qid)
             continue
         source = sources[qid]
-        root = ET.fromstring(page.view_xml(source))
-        held = {bid for bid in page.full_ids(root).values() if bid}
-        done = set()
+        # the blocks that stand, as ``page.anchors`` gives them to the check:
+        # an id on a retired block (``<gone>``) is not held, so a saved view
+        # and ``page.py --outlines`` output are read alike
+        held = set(page.anchors(source)["blocks"])
         for pid, para in appline.blocks(source).items():
-            if para.tag != "paragraph":
+            if para.tag != "paragraph" or pid not in held:
                 continue
             runs = inplace.pieces(para)
             words = inplace.letters(runs)
+            # every link of the paragraph to one gone block is repointed by
+            # one write, so all of them are resolved first, and repointed
+            # only where they resolve alike
+            gone: dict = {}
             for mark in inplace.marks_of(runs):
-                if mark.kind != page.LINK or not mark.arg.startswith("#"):
+                if mark.kind == page.LINK and mark.arg.startswith("#") \
+                        and mark.arg[1:] not in held:
+                    gone.setdefault(mark.arg, []).append(words[mark.start:mark.end].strip())
+            for target, said_all in gone.items():
+                hrefs, why = set(), []
+                for said in said_all:
+                    href, reason = _resolved(graph, q, said, by_tab)
+                    if href is None:
+                        why.append("%s: the link on %r to %s, a block the tab no longer "
+                                   "holds: %s" % (qid, said, target, reason))
+                    hrefs.add(href)
+                if why or len(hrefs) != 1:
+                    left.extend(why or ["%s: the links to %s in block %s lead to more than "
+                                        "one entry (%s)" % (qid, target, pid,
+                                                            ", ".join(sorted(hrefs)))])
                     continue
-                if mark.arg[1:] in held or (pid, mark.arg) in done:
-                    continue
-                said = words[mark.start:mark.end].strip()
-                found = _defines(graph, qid, said)
-                if len(found) != 1:
-                    left.append("%s: the link on %r to %s, a block the tab no longer "
-                                "holds: %s" % (qid, said, mark.arg,
-                                               "no tab it reaches defines the word"
-                                               if not found else
-                                               "%d tabs it reaches define it (%s)"
-                                               % (len(found), ", ".join(
-                                                   x for x, _ in found))))
-                    continue
-                there, word = found[0]
-                href = apply.resolve(graph, "#%s.%s" % (by_id[there].tab,
-                                                        render.glossary_heading(word)),
-                                     by_tab, graph.artifact, q.tab)
-                if href is None:
-                    left.append("%s: the link on %r to %s: the entry for %r on %s is not "
-                                "found in an outline given" % (qid, said, mark.arg, word,
-                                                               there))
-                    continue
-                ops, _ = inplace.link_repoint(source, pid, mark.arg, href)
+                ops, _ = inplace.link_repoint(source, pid, target, hrefs.pop())
                 out.setdefault(qid, []).extend(ops)
-                done.add((pid, mark.arg))
     return out, left
 
 
@@ -207,7 +224,7 @@ def main(argv=None) -> int:
     except OSError as exc:
         print("ERROR outline: %s" % exc, file=sys.stderr)
         return 1
-    except appline.Refused as exc:
+    except (appline.Refused, ValueError, ET.ParseError) as exc:
         print("ERROR outline: %s" % exc, file=sys.stderr)
         return 1
     except apply.Unresolved as refusal:
@@ -219,9 +236,13 @@ def main(argv=None) -> int:
             print("  " + target, file=sys.stderr)
         return 1
     print(json.dumps(out, indent=1, ensure_ascii=False))
+    # a link is counted by the op that puts its new target on: a repoint of
+    # --dangling is two ops, the link off and on again
+    def count(ops):
+        return sum(1 for op in ops if "add" in op)
     for qid, ops in sorted(out.items()):
-        print("%s: %d link(s) to repoint" % (qid, len(ops)), file=sys.stderr)
-    print("%d tab(s), %d link(s)" % (len(out), sum(len(v) for v in out.values())),
+        print("%s: %d link(s) to repoint" % (qid, count(ops)), file=sys.stderr)
+    print("%d tab(s), %d link(s)" % (len(out), sum(count(v) for v in out.values())),
           file=sys.stderr)
     return 0
 

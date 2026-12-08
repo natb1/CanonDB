@@ -144,7 +144,7 @@ def assemble(manifest: dict, bodies: dict, scope: Sequence[str] = (),
         name = str(meta.get("name", tab_id))
         if name in bodies or name in reserved:
             continue
-        entry = {"name": name, "party": party.get(tab_id, model.AUTHOR)}
+        entry = {"name": name, "tab": tab_id, "party": party.get(tab_id, model.AUTHOR)}
         if project_of.get(tab_id):
             entry["project"] = project_of[tab_id]
         if raised_by.get(name):

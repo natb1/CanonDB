@@ -49,6 +49,11 @@ What no tool decides. Hold these by reading.
   between a tab the rows touched and one the fetch did not read, are not seen by it; a write that could make one goes by `/principal:dictate`,
   which checks over the whole graph, and the `review` reads the rows against what they were to
   carry.
+- **A move in the notebook is held by reading.** A move goes to the notebook without a review
+  of the principal's (`batch-point.md`, **Moves without review**). That it changed no word, and
+  that a link `tools/relink.py --dangling` repointed by its words alone leads where it should,
+  no tool holds: the check sees a link that leads nowhere and not one that leads astray, and the
+  batch point's `review` reads what the move wrote.
 - **What the check throws is held by tool, what a word means by reading.** `tools/check.py` decides
   by script which findings are errors and which are said below them: a finding whose cause is a
   tab the read did not take, which `tools/read.py` records by name, waits on it; a root in thread

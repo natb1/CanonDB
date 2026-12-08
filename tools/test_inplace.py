@@ -1225,3 +1225,30 @@ class LinkRepointTest(unittest.TestCase):
                    "--from", "#nowhere", "--to", self.NEW, stdin=self.view)
         self.assertEqual((done.returncode, done.stdout), (1, ""))
         self.assertIn("REFUSED", done.stderr)
+
+
+class LinkRepointCountTest(unittest.TestCase):
+    """A link on words the tab says before it is found by the number the
+    document counts to, and a second link in the block, to another
+    target, is left as it stands."""
+
+    OLD = "#%s.40" % SESSION
+    OTHER = "#%s.41" % SESSION
+
+    def test_the_count_is_over_the_tab_and_the_other_link_stays(self):
+        graph = load()
+        view, by_id = view_of(
+            graph, "canon",
+            edit=lambda md: md.replace("An entry is a file", "An [entry](%s) is a [file](%s)"
+                                       % (self.OLD, self.OTHER)))
+        bid = block_of(by_id, "An [entry]")
+        ops, said = inplace.link_repoint(view, bid, self.OLD, "#elsewhere")
+        self.assertEqual(said, ["entry"])
+        whole = "\n".join(words for _, words in inplace.tab_letters(view))
+        at = whole.index("An entry is a file") + len("An ")
+        from hypo import text
+        nth = next(r.nth for r in text.occurrences(whole, "entry") if r.at == at)
+        self.assertGreater(nth, 1)
+        self.assertEqual([op["target"] for op in ops],
+                         [{"kind": "find", "text": "entry", "nth": nth}] * 2)
+        self.assertNotIn("file", json.dumps(ops))
