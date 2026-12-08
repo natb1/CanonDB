@@ -240,5 +240,139 @@ class QuestionReaderGateTest(unittest.TestCase):
         self.assertNotIn('"allow"', body)
 
 
+class SavedReadTest(unittest.TestCase):
+    """A read of the notebook too large for the conversation, which the
+    harness saved to a file of the session's tool-results directory: each
+    reader reads the files saved from its own reads of the connector, and
+    no other file of that directory."""
+
+    READERS = ("principal:clean-reader", "principal:question-reader")
+    SESSION = "5e55a0c1-0000-4000-8000-00000000abcd"
+
+    def setUp(self):
+        ReaderGateTest.setUp(self)
+        self.project = os.path.join(self.home, ".claude", "projects", "-work-proj")
+        self.main = os.path.join(self.project, self.SESSION + ".jsonl")
+        self.results = os.path.join(self.project, self.SESSION, "tool-results")
+        os.makedirs(os.path.join(self.project, self.SESSION, "subagents"))
+        os.makedirs(self.results)
+        self.own = self.saved("mcp-claude_ai_Claude_Docs-read-1800000000001-aaaaaa.txt")
+        self.own_json = self.saved("toolu_01Own.json")
+        self.theirs = self.saved("mcp-claude_ai_Claude_Docs-read-1800000000002-bbbbbb.txt")
+        self.mains = self.saved("mcp-claude_ai_Claude_Docs-read-1800000000003-cccccc.txt")
+        self.fetched = self.saved("webfetch-1800000000004-dddddd.txt")
+        self.bashed = self.saved("toolu_01Bash.json")
+        self.stray = self.saved("mcp-claude_ai_Claude_Docs-read-1800000000005-eeeeee.txt")
+        self.outside = os.path.join(self.base, "mcp-claude_ai_Claude_Docs-read-1800000000006-f.txt")
+        with open(self.outside, "w") as fh:
+            fh.write("{}")
+        self.link = os.path.join(self.results,
+                                 "mcp-claude_ai_Claude_Docs-read-1800000000007-gggggg.txt")
+        os.symlink(os.path.join(self.scratch, "answers", "3.md"), self.link)
+        docs = "mcp__claude_ai_Claude_Docs__read"
+        self.transcript("subagents/agent-a1.jsonl", [
+            (docs, "toolu_01A", self.first(self.own)),
+            ("mcp__Claude_Docs__read", "toolu_01Own", self.second(self.own_json)),
+            ("Bash", "toolu_01Bash", self.second(self.bashed)),
+            ("WebFetch", "toolu_01Web", self.first(self.fetched)),
+            (docs, "toolu_01Out", self.first(self.outside)),
+            (docs, "toolu_01Link", self.first(self.link))])
+        self.transcript("subagents/agent-b2.jsonl", [(docs, "toolu_01B", self.first(self.theirs))])
+        with open(self.main, "w") as fh:
+            fh.write(self.rows([(docs, "toolu_01M", self.first(self.mains))]))
+
+    def saved(self, name):
+        path = os.path.join(self.results, name)
+        with open(path, "w") as fh:
+            fh.write('[{"type": "text", "text": "{}"}]')
+        return path
+
+    @staticmethod
+    def first(path):
+        return ("Error: result (70,001 characters across 1 line) exceeds maximum allowed "
+                "tokens. Output has been saved to %s.\nRead it in parts." % path)
+
+    @staticmethod
+    def second(path):
+        return "<persisted-output>\nOutput too large (68.4KB). Full output saved to: %s\n{" % path
+
+    @staticmethod
+    def rows(calls):
+        out = []
+        for name, call_id, text in calls:
+            out.append(json.dumps({"message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": call_id, "name": name,
+                 "input": {"ref": {"object": "project", "id": "doc1"}}}]}}))
+            out.append(json.dumps({"message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call_id,
+                 "content": [{"type": "text", "text": text}]}]}}))
+        return "\n".join(out) + "\n"
+
+    def transcript(self, leaf, calls):
+        with open(os.path.join(self.project, self.SESSION, leaf), "w") as fh:
+            fh.write(self.rows(calls))
+
+    def run_hook(self, agent, path, agent_id="a1", transcript=None, session=None):
+        c = {"cwd": self.checkout, "tool_name": "Read", "tool_input": {"file_path": path},
+             "agent_type": agent, "session_id": session or self.SESSION,
+             "transcript_path": transcript or self.main}
+        if agent_id is not None:
+            c["agent_id"] = agent_id
+        done = subprocess.run([sys.executable, "-B", GATE], input=json.dumps(c).encode(),
+                              capture_output=True, timeout=60, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, b"")
+        return json.loads(done.stdout)
+
+    def test_its_own_saved_read_gets_no_opinion_and_never_an_allow(self):
+        own = os.path.join(self.project, self.SESSION, "subagents", "agent-a1.jsonl")
+        for agent in self.READERS:
+            for path in (self.own, self.own_json):
+                for transcript in (self.main, own):
+                    with self.subTest(agent=agent, path=path, transcript=transcript):
+                        self.assertEqual(self.run_hook(agent, path, transcript=transcript), {})
+
+    def test_every_other_saved_file_is_refused(self):
+        r = self.results
+        for agent in self.READERS:
+            for path in (self.theirs, self.mains, self.fetched, self.bashed, self.stray,
+                         self.outside, self.link,
+                         r + "/../tool-results/" + os.path.basename(self.own),
+                         r + "/../../" + self.SESSION + "/tool-results/"
+                         + os.path.basename(self.own),
+                         os.path.relpath(self.own, self.checkout), r, self.main):
+                with self.subTest(agent=agent, path=path):
+                    got = self.run_hook(agent, path)
+                    self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_link_to_its_own_saved_read_is_refused(self):
+        elsewhere = os.path.join(self.base, "own.txt")
+        os.symlink(self.own, elsewhere)
+        for agent in self.READERS:
+            got = self.run_hook(agent, elsewhere)
+            self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_call_that_names_no_agent_or_another_session_is_refused(self):
+        for agent in self.READERS:
+            for kw in ({"agent_id": None}, {"agent_id": "b2"}, {"agent_id": "a1/../b2"},
+                       {"session": "5e55a0c1-0000-4000-8000-00000000ffff"},
+                       {"transcript": os.path.join(self.base, "other.jsonl")}):
+                with self.subTest(agent=agent, kw=kw):
+                    got = self.run_hook(agent, self.own, **kw)
+                    self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_linked_transcript_is_refused(self):
+        real = os.path.join(self.project, self.SESSION, "subagents", "agent-a1.jsonl")
+        os.rename(real, real + ".kept")
+        os.symlink(real + ".kept", real)
+        for agent in self.READERS:
+            got = self.run_hook(agent, self.own)
+            self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_every_other_kind_gets_no_opinion(self):
+        for agent in ("principal:grader", "general-purpose"):
+            self.assertEqual(self.run_hook(agent, self.theirs), {})
+
+
 if __name__ == "__main__":
     unittest.main()

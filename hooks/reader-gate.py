@@ -47,6 +47,25 @@ notebook (a differing copy there is confined all the same); and where
 the plugin's manifest cannot be read, by any name ending `:clean-reader` (or
 `:question-reader`).
 
+Either reader may also read one thing more: a read of the notebook too
+large for the conversation, which the harness saves to a file and tells
+the reader to Read. The file stands in the session's `tool-results`
+directory, `<projects>/<project>/<session>/tool-results/`, which the main
+session and every helper of it share; so what admits it is not where it
+stands but the reader's own transcript. It is admitted, with no opinion,
+never an allow, only where the call names its session and its agent (the
+hook input's `session_id`, `agent_id` and `transcript_path`); the agent's
+transcript is `<session>/subagents/agent-<agent id>.jsonl` beside the
+session's own `<session>.jsonl`, no step of it a link; and that transcript
+holds a call of the connector's read (`mcp__…Claude_Docs__read`) whose
+result is the harness's line naming that very file, read as
+`tools/hypo/views.py` reads it, at its fixed place and in one of its two
+shapes. The path is absolute, holds no `..`, is not a link, and stands,
+resolved, directly in that session's `tool-results` directory under the
+shape's name: `mcp-…Claude_Docs-read-<id>.txt`, or `<call id>.json`. A file
+saved from another agent's read, the main session's, or any other tool's,
+and any other file of that directory, is refused.
+
 A guarded turn fails closed: a call the gate cannot make sense of is
 refused, input that does not parse among them where it names the clean
 reader by any name. A refusal is one line and names no file.
@@ -99,10 +118,11 @@ QUESTIONS = "questions"
 FORBIDDEN = ("answers", "replies", "results", "sealed", "rows", "check", "coordinator")
 
 REFUSED = ("a clean reader reads the question file it was handed, in the "
-           "sitting's questions directory, and the notebook, and nothing else")
+           "sitting's questions directory, and the notebook, its own saved reads of it "
+           "among it, and nothing else")
 REFUSED_QUESTION = ("a question reader reads the question file it was handed, a question's "
                     "question.md in a line's directory of the sitting's scratch, and the "
-                    "notebook, and nothing else")
+                    "notebook, its own saved reads of it among it, and nothing else")
 
 
 def guarded(call: dict, env, plugin: str, own: str = AGENTS) -> bool:
@@ -153,6 +173,91 @@ def is_question(path: str, cwd, env) -> str:
     return "scratch" if KINDS.under(where, QUESTIONS, env) else "elsewhere"
 
 
+#: a helper's id and a session's id, as `tools/hypo/views.py` holds them
+HELPER_ID = re.compile(r"[A-Za-z0-9]{1,64}\Z")
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
+
+
+def _views():
+    """`tools/hypo/views.py`, which reads the harness's lines for a saved read."""
+    tools = os.path.join(os.path.dirname(HERE), "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    from hypo import views
+    return views
+
+
+def own_transcript(call: dict) -> str:
+    """The transcript of the agent making the call, from the hook input:
+    `<dir>/<session>/subagents/agent-<agent id>.jsonl`, `<dir>` the directory
+    of the session's own `<session>.jsonl` the input names (or the input
+    names the agent's transcript itself); '' where the input names no agent,
+    no session, or a transcript of another shape, or a step of the path is a
+    link or the transcript is no regular file."""
+    agent, session = call.get("agent_id"), call.get("session_id")
+    named = call.get("transcript_path")
+    if not (isinstance(agent, str) and HELPER_ID.match(agent)
+            and isinstance(session, str) and SESSION_ID.match(session)
+            and isinstance(named, str) and os.path.isabs(named)
+            and ".." not in named.split("/") and "\0" not in named):
+        return ""
+    leaf = "agent-%s.jsonl" % agent
+    if os.path.basename(named) == leaf:
+        base = os.path.dirname(os.path.dirname(os.path.dirname(named)))
+        if os.path.dirname(named) != os.path.join(base, session, "subagents"):
+            return ""
+    elif os.path.basename(named) == session + ".jsonl":
+        base = os.path.dirname(named)
+    else:
+        return ""
+    steps = [os.path.join(base, session)]
+    steps.append(os.path.join(steps[-1], "subagents"))
+    steps.append(os.path.join(steps[-1], leaf))
+    if any(os.path.islink(p) for p in steps) or not os.path.isfile(steps[-1]):
+        return ""
+    return steps[-1]
+
+
+def is_own_saved_read(path: str, call: dict) -> bool:
+    """Whether a path is a file the harness saved from a read of the
+    notebook's connector made by the agent making the call: named, at its
+    fixed place, by a result to such a read in that agent's own transcript,
+    and standing, no link, directly in its session's `tool-results`."""
+    if not os.path.isabs(path) or ".." in path.split("/") or "\0" in path:
+        return False
+    transcript = own_transcript(call)
+    if not transcript or os.path.islink(path) or not os.path.isfile(path):
+        return False
+    views = _views()
+    root = views.tool_results_of(transcript)
+    if os.path.islink(root):
+        return False
+    real = os.path.realpath(path)
+    calls = {}
+    with open(transcript, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            message = row.get("message") if isinstance(row, dict) else None
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                continue
+            for part in message["content"]:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "tool_use" and message.get("role") == "assistant":
+                    if views.asked(part) is not None and isinstance(part.get("id"), str):
+                        calls[part["id"]] = True
+                elif part.get("type") == "tool_result" and part.get("tool_use_id") in calls:
+                    saved, named = views.side_file(part.get("content"), part["tool_use_id"])
+                    if saved is None or not os.path.isabs(saved):
+                        continue
+                    if os.path.realpath(saved) == real and not views.admitted(saved, root, named):
+                        return True
+    return False
+
+
 def _answer(decision: str, reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                    "permissionDecision": decision,
@@ -173,8 +278,9 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
     if question_reader(call, env, plugin, own):
         try:
             admitted = tool == "Read" and isinstance(path, str) and bool(path) \
-                and is_line_question(path, call.get("cwd"), env)
-        except (TypeError, ValueError, OSError):
+                and (is_line_question(path, call.get("cwd"), env)
+                     or is_own_saved_read(path, call))
+        except (TypeError, ValueError, OSError, ImportError):
             admitted = False
         # admitted is no opinion, never an allow: the harness's permissions decide it
         return {} if admitted else _answer("deny", REFUSED_QUESTION)
@@ -189,7 +295,13 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
         return _answer("allow", "the question")
     if admitted == "elsewhere":
         return {}
-    return _answer("deny", REFUSED)
+    try:
+        saved = tool == "Read" and isinstance(path, str) and bool(path) \
+            and is_own_saved_read(path, call)
+    except (TypeError, ValueError, OSError, ImportError):
+        saved = False
+    # a saved read of its own is no opinion, never an allow
+    return {} if saved else _answer("deny", REFUSED)
 
 
 def _refusal(agent: str) -> str:

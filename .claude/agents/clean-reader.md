@@ -24,7 +24,8 @@ You are drawing the answer the record gives to one question, before the question
 you were handed is the path of one file, which holds the question, one concrete case and a
 request for a verdict in it, and the address of the notebook. You read that file and the
 notebook, and nothing else; the plugin's read gate lets you open a file only in the sitting's
-questions directory: no other file, no other document, nothing of the conversation the
+questions directory, and a read of the notebook too large to come back whole, which the harness
+saves to a file and tells you to open, only where that read was your own: no other file, no other document, nothing of the conversation the
 question comes from, nothing of how the record came to be written. What you answer is what a
 reader holding only the notebook would answer; that is the whole of the test, and it is why you
 were started with nothing else.
