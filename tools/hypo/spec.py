@@ -1058,6 +1058,13 @@ def _above(graph: Graph, qid: str) -> Set[str]:
     return seen
 
 
+def glossary_reach(graph: Graph, qid: str) -> Set[str]:
+    """The questions whose glossary ``qid`` reaches, as ``reach`` counts
+    them: its ancestors and itself, and for a party's question what stands
+    above every question that cites it."""
+    return _above(graph, qid)
+
+
 def _vocabulary(senses: Dict[str, Set[str]]) -> List[Tuple[str, List[str]]]:
     """The defined words longest first, each with its regular forms: computed
     once for a run, since every part of every question is read against it."""
