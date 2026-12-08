@@ -115,7 +115,8 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
    before every review as well, by the speaker itself, in
    `$SCRATCH/sealed/`, and the file says who predicted and ends with the stamp of the record of
    predictions (**The record of predictions**). The grants and the rows of a batch point
-   are put as reviews (step 4). There are no checklists. An act of another kind than a question
+   are put as reviews (step 4), save a move in the notebook, which is sent without one and reported in the
+   action context (step 4, **Moves without review**). There are no checklists. An act of another kind than a question
    or a review is put with what it serves, sealed the same way as a question, and the
    principal's choice is graded against the sealed one; a failed prediction of it is recorded
    as any other. What is chosen is then carried as its
@@ -259,7 +260,7 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
     drawn from the open documents of `lines` (**The open lines**), which is where each waits.
 
 **Written as the round goes.** The principal has given leave to write to the notebook as the
-round goes. Three
+round goes. Four
 kinds of write no longer wait for a batch point. A requirement the principal states in the
 session is written on the tab it bears on as a note opening with the word *pending*, at the
 round it is said, once its restatement has been shown in the action context, so that the
@@ -269,8 +270,11 @@ calling it a lead, never marked verified, stating the party's position and never
 was given after, the question or its case, or, where the party has no tab or no rows can be
 made for it, on the `dictate` tab; every reading given is recorded in the round it is given,
 before the next action is put (rule 4). A failed prediction is written as **The record of
-predictions** says. None is first put as a review of rows. Each is made as step 4 makes a rows
-file, by the `note insert` of `tools/inplace.py`, the note's words written to a file with the
+predictions** says. A move in the notebook, a row that changes where a part of the notebook stands or where a
+link leads and no word of it, is written at the round it is drawn and reported in the action
+context with what moved and why (step 4, **Moves without review**). None is first put as a review of rows. Each is made as step 4 makes a rows
+file, a move in the notebook by the tools that draw it and a note by the `note insert` of
+`tools/inplace.py`, the note's words written to a file with the
 Write tool, or printed by `tools/predictions.py note`, restated and never word for word, and
 passed as step 4 passes them, or, for the readings on the `dictate` tab, as the whole rows file
 `tools/tradition.py rows` prints; it goes to the notebook through the recorder, by a chain of

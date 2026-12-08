@@ -121,6 +121,10 @@ What this entry point says now that reverses what it said before:
 - A requirement the principal states is recorded on the notebook as a *pending* note at the
   round it is said, through the recorder, without first being put as a review of rows, where
   before every write to the notebook waited for the batch point's reviews.
+- A move in the notebook, a row that changes where a part of the notebook stands or where a link leads and no
+  word of it, is written through the recorder and reported
+  in the action context, without being put as a review, where before every row of a batch point
+  was put to the principal as a review.
 - In the open way the speaker may merge the pull request of a build it briefed once its checks
   pass and the full tier's review is resolved, unless the principal said otherwise, and then
   puts the reload of the plugin as a `work` action, where before nothing was said of merging

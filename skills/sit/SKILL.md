@@ -168,7 +168,7 @@ the work in hand, the timed jobs and the backup's time, under a served root wher
 6. The next action is a `question`, an `office`, a `work` or a `review`. A review is put as a
    question is; one of mechanism carries the speaker's recommendation in `next.recommendation`,
    one that states or changes a principle carries none. A prediction is sealed before every
-   review by the speaker itself (**The record of predictions**). Where a build is owed and one of
+   review by the speaker itself (**The record of predictions**). The rows of a batch point are put as reviews, save a move in the notebook, which is sent without one and reported in the action context (**Moves without review**). Where a build is owed and one of
    the three cases of **The line in the AI's graph**, rule 1, holds, the speaker puts the request
    for a bootstrap unasked, in its turn, as a review that asks for a grant, with no
    recommendation; outside the three it asks for none under any name.
@@ -199,9 +199,7 @@ the action context; a reading of tradition, as a note opening with the word *pen
 it a lead, never marked verified, stating the party's position and never the answer it was given
 after, the question or its case, on the `dictate` tab by `tools/tradition.py rows` where its
 party has no tab or no rows can be made for its tab; and a failed prediction, naming who predicted, the kind of
-action, the grade and the direction, and never the sealed text, the answer or the case. Each is
-made as step 4 makes a rows file (`batch-point.md`). Everything else waits for the batch point's
-reviews.
+action, the grade and the direction, and never the sealed text, the answer or the case. A move in the notebook, a row that changes where a part of the notebook stands or where a link leads and no word of it, goes the same way, with no review, and is reported in the action context with what moved and why (**Moves without review**). Each is made as step 4 makes a rows file (`batch-point.md`). Everything else, and any row that changes the words of an answer, a case, a principle or a requirement, waits for the batch point's reviews.
 
 **The brief and the work in hand** (`brief.md`). The brief is the aid and not the notebook:
 before a seal, a row or a note the tabs are still read where they stand. Every act begun and not
@@ -244,7 +242,7 @@ skill's text runs:
 | `board.md` | **Which kind runs which job**; the procedure's step 1, the board read, begun or imported, a restore reconciled, and step 6, how jobs reach the board and the coordinator's drain | at the opening; before the board is written; before the coordinator is started |
 | `opening.md` | Step 1's read of the notebook, and step 2, the brief; what a session resuming reads, an absent mount, the timed jobs and the page's comments | at the opening, after the board is read; whenever a session resumes a sitting |
 | `round.md` | Step 3, the round's ten rules in full, and **Written as the round goes** | at the opening; before putting each next action; when an answer comes in; when the principal overrides or defers; when a bell rings; before writing a note at the round; before briefing a build or merging; when a build's pull request is merged |
-| `batch-point.md` | Step 4, the batch point and its chain, the check of continuity, the backup where one is run, an absent mount, and step 7, closing | at each batch point; before a note's rows file is made at the round; when a link of a chain fails; at the close; before a sitting is handed over to another session |
+| `batch-point.md` | Step 4, the batch point and its chain, the check of continuity, the backup where one is run, an absent mount, step 7, closing, and **Moves without review** | at each batch point; before a note's rows file is made at the round; before a move in the notebook is drawn; when a link of a chain fails; at the close; before a sitting is handed over to another session |
 | `ai-line.md` | Step 5, the AI's own turns, and **The line in the AI's graph** | before a question for the AI's record is drafted or put; before a clean turn or a `lead`, `turn`, `compare` or `place` job; when a build is first owed; before briefing any build; before a constraint is treated as binding |
 | `attenuation.md` | **Attenuation**: what no tool decides | at the opening; before relying on a tool, gate or helper's reply to hold a rule; when a gate gives no opinion, a permission check refuses a write or a fetch finds no transcript |
 | `departures.md` | **Where this entry point departs from the others**, and what it says now that reverses what it said before | when another entry point says otherwise than this one; when a rule here seems to reverse what it said before |
