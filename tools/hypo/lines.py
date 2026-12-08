@@ -340,8 +340,8 @@ def shape(rec: dict) -> List[str]:
         bad("closed_by", "states evidence on a line that is not work: a %s closes only by "
                          "the user's sentence" % rec.get("kind"))
     state = rec.get("state")
-    if state == CLOSED and closed_by is None and not _str(rec.get("answered_by")):
-        bad("state", "is closed with neither the user's sentence, evidence nor an answer")
+    if bare_close(rec):
+        bad("state", BARE_CLOSE)
     if state in LIVE and closed_by is not None:
         bad("state", "is %s and the line still carries closed_by" % state)
     if state == MERGED and not _str(rec.get("answered_by")):
@@ -352,6 +352,18 @@ def shape(rec: dict) -> List[str]:
     if rec.get("proposed") and state not in LIVE:
         bad("proposed", "stands on a line that is %s" % state)
     return out
+
+
+#: what ``shape`` says of a line closed with nothing that closed it: the one
+#: fault ``close`` runs over, since adding what closed it is its mending
+BARE_CLOSE = "is closed with neither the user's sentence, evidence nor an answer"
+
+
+def bare_close(rec: dict) -> bool:
+    """A line in state closed that carries no ``closed_by`` and no
+    ``answered_by``: closed with nothing that closed it."""
+    return (rec.get("state") == CLOSED and rec.get("closed_by") is None
+            and not _str(rec.get("answered_by")))
 
 
 def check(records: Dict[str, dict]) -> Found:
@@ -703,8 +715,20 @@ def close(lines: Lines, lid: str, sentence: Optional[str], answer: Optional[str]
     or, for an open line of work, by evidence, the fact that settles it
     stated in words. Refused without one of the two, or with both, and
     evidence on a line that is not work or that is put: no line is closed
-    on a prediction."""
-    sound(lines)
+    on a prediction.
+
+    A line already in state closed that carries nothing that closed it is
+    the one fault of the records this runs over, since what it writes is
+    that line's mending: the sentence or the evidence added to it. Any
+    other fault of the records still refuses."""
+    mending = lid in lines.records and bare_close(lines.records[lid])
+    if mending:
+        own = "%s: state %s" % (lid, BARE_CLOSE)
+        bad = [p for p in lines.problems if p != own]
+        if bad:
+            raise Refused(["the records do not check: %s" % p for p in bad])
+    else:
+        sound(lines)
     reasons = []
     if sentence is not None and evidence is not None:
         reasons.append("a line is closed by the user's sentence or by evidence, not both")
@@ -723,7 +747,7 @@ def close(lines: Lines, lid: str, sentence: Optional[str], answer: Optional[str]
             reasons.append("name the answer the sentence was given in: give --by-answer")
     _time(at)
     rec = lines.get(lid)
-    if not live(rec):
+    if not live(rec) and not mending:
         reasons.append("%s is %s, not open" % (lid, rec.get("state")))
     elif evidence is not None:
         if rec.get("kind") != "work":

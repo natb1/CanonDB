@@ -56,7 +56,11 @@ and exits 1; a rank held twice and a parent that is no line are faults
 is a ``WARN`` and refuses nothing. A refusal is one ``REFUSED:`` line per reason on standard error and
 exits 1. No line is merged or dropped without the user's words, and no
 line is closed without them, except an open line of work, which ``close
---evidence`` closes on the fact that settles it, stated in words. ``--shares`` takes ``tools/shares.py``'s listing, or a JSON
+--evidence`` closes on the fact that settles it, stated in words. A line
+already in state closed that carries nothing that closed it is a fault of
+the records, and ``close`` mends it: the one line it takes that is not
+open, and the one fault it runs over, printing the write that adds the
+sentence or the evidence; any other fault still refuses it. ``--shares`` takes ``tools/shares.py``'s listing, or a JSON
 object of ``tab`` or ``tab/block`` to a share; ``--graph`` computes the
 shares from a graph of every tab, and each project's root's share with
 them; with neither, no share is known, every line weighs a share of one and
