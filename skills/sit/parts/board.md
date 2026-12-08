@@ -131,7 +131,10 @@ helpers another session started and did not see end), and puts one back by `rele
 claimant is read as gone: each one still `queued` or `waiting` is failed
 at once, `tools/board.py fail <id> --by <this sitting's id> --reason superseded`, which needs no
 claim and leaves its attempts as they were; each one still `claimed` is first put back by
-`release`, below, once its claimant is read as gone, and then failed the same way.
+`release`, below, once its claimant is read as gone, and then failed the same way. A job already
+`failed` with attempts left whose purpose is outlived, of this sitting or an earlier one, is
+failed `superseded` by the same line: no retry of it is offered, and the board's `status` and
+`next` and the brief's view of the jobs not done leave it out.
 
 `tools/board.py release --older-than N` puts back every claimed job quiet for more than N
 seconds, and `tools/board.py release <id> --older-than N` that one job alone; either also takes

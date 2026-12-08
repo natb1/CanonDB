@@ -31,7 +31,9 @@ convention the kinds keep, and this enforces its letter.
 A job moves ``queued`` to ``claimed`` to ``done`` or ``failed``; a failed
 job may be queued again, and a claimed one whose helper went quiet is
 released, each time with one more attempt, up to the board's
-``max_attempts``. ``waiting`` is a job held for the principal. A job is
+``max_attempts``. A job queued, waiting, or failed with attempts left
+whose purpose is outlived is failed ``superseded``: it is never retried,
+and no view of the jobs not done shows it. ``waiting`` is a job held for the principal. A job is
 runnable when it is queued and every job it waits on is done, and no more
 than ``cap_full`` jobs of the full tier are claimed at once.
 
@@ -728,9 +730,15 @@ def claimed_full(board: Board) -> int:
                if j.get("state") == CLAIMED and j.get("tier") == FULL)
 
 
-def blocked(board: Board) -> List[str]:
-    """The queued jobs that cannot run until a failed job is queued again:
-    each waits, directly or through jobs not yet done, on one that failed."""
+def superseded(job: dict) -> bool:
+    """A job failed ``superseded``: closed, never retried, and not among the
+    jobs not done."""
+    return job.get("state") == FAILED and job.get("reason") == SUPERSEDED
+
+
+def _behind(board: Board, failed) -> List[str]:
+    """The queued jobs that wait, directly or through jobs not yet done, on
+    a job ``failed`` says yes of."""
     memo: Dict[str, bool] = {}
 
     def stuck(jid: str) -> bool:
@@ -743,7 +751,7 @@ def blocked(board: Board) -> List[str]:
             dep = board.jobs.get(w)
             if dep is None or dep["state"] == DONE:
                 continue
-            if dep["state"] == FAILED or stuck(w):
+            if (dep["state"] == FAILED and failed(dep)) or stuck(w):
                 found = True
                 break
         memo[jid] = found
@@ -751,6 +759,28 @@ def blocked(board: Board) -> List[str]:
 
     return [jid for jid in sorted(board.jobs)
             if board.jobs[jid]["state"] == QUEUED and stuck(jid)]
+
+
+def blocked(board: Board) -> List[str]:
+    """The queued jobs that cannot run until a failed job is queued again:
+    each waits, directly or through jobs not yet done, on one that failed
+    and was not superseded, which a retry may still run."""
+    return _behind(board, lambda dep: not superseded(dep))
+
+
+def behind_superseded(board: Board) -> List[str]:
+    """The queued jobs that wait, directly or through jobs not yet done, on
+    a job failed ``superseded``: none of them can run, and each is itself
+    superseded or added anew."""
+    return _behind(board, superseded)
+
+
+def retryable(board: Board) -> List[str]:
+    """The failed jobs a retry may still queue: attempts left, and not
+    superseded."""
+    return [jid for jid in sorted(board.jobs)
+            if board.jobs[jid]["state"] == FAILED and not superseded(board.jobs[jid])
+            and board.jobs[jid]["attempts"] < board.meta["max_attempts"]]
 
 
 def _oldest(job: dict):
@@ -859,14 +889,19 @@ def fail(board: Board, jid: str, by, reason: str, now: str,
     A job ``queued`` or ``waiting`` is failed ``superseded`` with no claim,
     its attempts unchanged, since a job that waits on one not done can never
     be claimed and a sitting that ended left its jobs to no one; every other
-    reason needs the claim."""
+    reason needs the claim. A job already ``failed`` with attempts left
+    whose purpose is outlived is failed ``superseded`` the same way, so
+    that no retry is offered of it; one failed ``superseded`` already is
+    refused, since the change would change nothing."""
     _sound(board)
     _time(board, now)
     job = _job(board, jid)
     reasons: List[str] = []
     if not is_address(by):
         reasons.append("the claimant %r is not an address" % by)
-    if not (reason == SUPERSEDED and job["state"] in (QUEUED, WAITING)):
+    if reason == SUPERSEDED and job["state"] == FAILED and job.get("reason") == SUPERSEDED:
+        reasons.append("job %s is failed superseded already" % jid)
+    elif not (reason == SUPERSEDED and job["state"] in (QUEUED, WAITING, FAILED)):
         _held_by(job, by, reasons)
     _holder(board, by, token, reasons)
     _under(job, by, token, reasons)
@@ -887,6 +922,9 @@ def retry(board: Board, jid: str, now: str) -> Board:
     reasons: List[str] = []
     if job["state"] != FAILED:
         reasons.append("job %s is %s, not failed" % (jid, job["state"]))
+    elif job.get("reason") == SUPERSEDED:
+        reasons.append("job %s was failed superseded: its purpose is outlived, and it is "
+                       "not run again; a job still wanted is added anew" % jid)
     if job["attempts"] >= board.meta["max_attempts"]:
         reasons.append("job %s is at the limit of %d attempts"
                        % (jid, board.meta["max_attempts"]))
@@ -1070,7 +1108,9 @@ def status(board: Board) -> dict:
     its work; with the rev, the last write's time and the lease. A job
     failed ``superseded`` is counted by state and kind and not in the fit,
     failed or retried: it was closed with its sitting, and says nothing of
-    the helper."""
+    the helper. Nor is it among the jobs not done: not among the failed
+    jobs a retry may queue (``retryable``), and a queued job behind it is
+    not blocked, which a retry could mend, but ``behind_superseded``."""
     _sound(board)
     jobs = [board.jobs[j] for j in sorted(board.jobs)]
     states = {s: sum(1 for j in jobs if j["state"] == s) for s in STATES}
@@ -1086,7 +1126,9 @@ def status(board: Board) -> dict:
     return {"rev": board.rev, "stamp": board.meta["stamp"], "lease": lease,
             "states": states, "kinds": kinds,
             "waiting": [j["id"] for j in jobs if j["state"] == WAITING],
-            "blocked": blocked(board), "fit": fit}
+            "retryable": retryable(board),
+            "blocked": blocked(board), "behind_superseded": behind_superseded(board),
+            "fit": fit}
 
 
 def status_lines(found: dict) -> List[str]:
@@ -1100,7 +1142,10 @@ def status_lines(found: dict) -> List[str]:
     out.append("kinds: " + (", ".join("%s %d" % (k, n) for k, n in found["kinds"].items())
                             or "none"))
     out.append("waiting on the principal: " + (", ".join(found["waiting"]) or "none"))
+    out.append("failed with attempts left: " + (", ".join(found["retryable"]) or "none"))
     out.append("blocked by a failed job: " + (", ".join(found["blocked"]) or "none"))
+    if found["behind_superseded"]:
+        out.append("behind a superseded job: " + ", ".join(found["behind_superseded"]))
     for kind, f in found["fit"].items():
         out.append("fit %s: failed %d, retried %d" % (kind, f["failed"], f["retried"]))
     return out

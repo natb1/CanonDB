@@ -15,9 +15,11 @@ prints one `REFUSED:` line and reads and writes nothing.
     claim ID --by ADDR                   queued to claimed
     done ID --by ADDR --result FILE      claimed to done, by its claimant
     fail ID --by ADDR --reason CODE      claimed to failed, by its claimant;
-                                         queued or waiting to failed, with
-                                         --reason superseded only
-    retry ID                             failed to queued, one more attempt
+                                         queued, waiting or failed to failed
+                                         superseded, with --reason
+                                         superseded only, and never retried
+    retry ID                             failed to queued, one more attempt;
+                                         never a job failed superseded
     release [ID] --older-than SECONDS    claimed and quiet, back to queued;
                                          a lease as quiet taken off
     wait ID / resume ID                  queued to waiting and back
@@ -37,7 +39,8 @@ prints one `REFUSED:` line and reads and writes nothing.
                                          clock, at the principal's word only
     import DIR --versions FILE           take an export of the board's old
                                          artifact store, where no board stands
-    status [--json]                      rev, lease, counts, waits, blocks, fit
+    status [--json]                      rev, lease, counts, waits, the failed
+                                         jobs a retry may queue, blocks, fit
     show ID                              one job, as JSON
     verify                               every problem of the board
     repair                               remove a temporary file a write cut
@@ -314,6 +317,9 @@ def _read(path: str, args) -> int:
         for jid in board.blocked(found):
             if among is None or jid in among:
                 print("blocked by a failed job: %s" % jid, file=sys.stderr)
+        for jid in board.behind_superseded(found):
+            if among is None or jid in among:
+                print("behind a superseded job: %s" % jid, file=sys.stderr)
         if args.only and found.jobs[args.only]["state"] != board.QUEUED:
             print("job %s is %s" % (args.only, found.jobs[args.only]["state"]), file=sys.stderr)
         return 0

@@ -385,6 +385,27 @@ class WriteTest(Refusals, unittest.TestCase):
                                "superseded").returncode, 0)
         self.assertEqual(h.data()["jobs"][a["id"]]["reason"], "superseded")
 
+    def test_superseded_takes_a_failed_job_by_the_cli_under_the_lock(self):
+        a = job(state="failed", reason="error", attempts=1)
+        b = job(row="r2", waits_on=[a["id"]])
+        h = Home(self).begun([a, b])
+        lines = h.run("status").stdout.splitlines()
+        self.assertIn("failed with attempts left: %s" % a["id"], lines)
+        self.assertEqual(h.run("fail", a["id"], "--by", "s2", "--reason", "superseded",
+                               "--if-rev", "0").returncode, 1)
+        rev = h.data()["rev"]
+        self.assertEqual(h.run("fail", a["id"], "--by", "s2", "--reason", "superseded",
+                               "--if-rev", str(rev)).returncode, 0)
+        self.assertEqual(h.data()["jobs"][a["id"]]["reason"], "superseded")
+        lines = h.run("status").stdout.splitlines()
+        self.assertIn("failed with attempts left: none", lines)
+        self.assertIn("blocked by a failed job: none", lines)
+        self.assertIn("behind a superseded job: %s" % b["id"], lines)
+        done = h.run("next")
+        self.assertNotIn("blocked by a failed job", done.stderr)
+        self.assertIn("behind a superseded job: %s" % b["id"], done.stderr)
+        self.refused(h.run("retry", a["id"]), "its purpose is outlived")
+
     def test_a_board_that_does_not_verify_takes_nothing(self):
         h = Home(self)
         h.put(content([job()], meta=dict(META, cap_full=0)))
@@ -928,6 +949,28 @@ class RefusalsTest(Refusals, unittest.TestCase):
         full = job(row="r9", tier="full")
         got = board.fail(made(held + [full]), full["id"], "s2", "superseded", T1)
         self.assertEqual(board.claimed_full(got), 2)
+
+    def test_superseded_takes_a_failed_job_and_no_retry_is_offered(self):
+        failed = job(row="r1", state="failed", reason="error", attempts=1)
+        after = job(row="r2", waits_on=[failed["id"]])
+        found = made([failed, after])
+        self.assertEqual(board.retryable(found), [failed["id"]])
+        self.assertEqual(board.blocked(found), [after["id"]])
+        got = board.fail(found, failed["id"], "s2", "superseded", T1)
+        self.assertEqual((got.jobs[failed["id"]]["state"], got.jobs[failed["id"]]["reason"],
+                          got.jobs[failed["id"]]["attempts"]), ("failed", "superseded", 1))
+        self.assertEqual(board.retryable(got), [])
+        self.assertEqual(board.blocked(got), [])
+        self.assertEqual(board.behind_superseded(got), [after["id"]])
+        with self.assertRaisesRegex(board.Refused, "its purpose is outlived"):
+            board.retry(got, failed["id"], T1)
+        with self.assertRaisesRegex(board.Refused, "failed superseded already"):
+            board.fail(got, failed["id"], "s2", "superseded", T1)
+        with self.assertRaisesRegex(board.Refused, "is failed, not claimed"):
+            board.fail(found, failed["id"], "s2", "error", T1)
+        found_status = board.status(got)
+        self.assertEqual(found_status["retryable"], [])
+        self.assertEqual(found_status["behind_superseded"], [after["id"]])
 
     def test_add_twice_in_one_file_a_skip_and_a_cycle(self):
         a = job()
