@@ -16,7 +16,13 @@ What no tool decides. Hold these by reading.
   bound by the plugin's read gate to `$SCRATCH/questions/`, so it cannot open an answer, a
   sealed reply, a grade or a rows file; it can open another question of the same sitting,
   which holds no answer. A file in a `questions` directory outside a scratch root the gates
-  recognise gets no opinion from the gate, and the harness's own permissions decide it.
+  recognise gets no opinion from the gate, and the harness's own permissions decide it. A read of
+  the notebook too large for the conversation, which the harness saves to the session's
+  `tool-results/` directory, the reader opens there with no opinion from the gate, never an
+  allow, only where its own transcript holds the connector's read whose result names that very
+  file at the harness's fixed place; that directory is shared by the speaker and every helper of
+  the session, so every other file in it, another helper's saved read, the speaker's, another
+  tool's, is refused.
 - **The shell and the files are bound for the helpers, not for the speaker.** The plugin's
   shell gate lets the checker run its three tools and its one listing, writing only under a
   `check` directory, and the coordinator the board's tool in the shapes its definition gives,
@@ -312,7 +318,8 @@ What no tool decides. Hold these by reading.
   hundred characters, and that it neither quotes nor paraphrases the notebook, and proposes no
   rewording, is held by its definition alone. Its read gate holds its `Read` to a question's
   `question.md` in a line's directory, with no opinion there and never an allow, so it could open
-  another question of a line, which holds no answer. Whether a redraft made from the reason
+  another question of a line, which holds no answer; and to its own saved reads of the notebook,
+  as the clean reader's. Whether a redraft made from the reason
   carries the record in by another road is read by the next reading, and by nothing else; after
   three drafts read as leading the question goes to the principal. A drawer's question is not
   read, being the AI's own words. A question found to have led after it was answered cuts the

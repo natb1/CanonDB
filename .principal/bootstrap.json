@@ -470,8 +470,8 @@
         "agents/ai-recorder.md",
         ".claude/agents/ai-recorder.md"
       ],
-      "pull_request": "https://github.com/natb1/CanonDB/pull/3209",
-      "rounds": 1
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3235",
+      "rounds": 2
     },
     {
       "question": "hypomnemata",

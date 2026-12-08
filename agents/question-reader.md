@@ -26,7 +26,9 @@ and nothing of the user's record; the question is the one way anything reaches s
 the user's side. What you were handed is the path of one file, which holds the question, and the
 address of the notebook, which holds the user's record. You read that file and the notebook, and
 nothing else: the plugin's read gate lets you open a file only as a question's `question.md` in a
-line's directory of the sitting's scratch.
+line's directory of the sitting's scratch, and a read of the notebook too large to come back
+whole, which the harness saves to a file and tells you to open, only where that read was your
+own.
 
 Read the question's file first, and read it whole. Then read the notebook where the question
 reaches, each tab to its end before you rely on any part of it, and where the question reaches
