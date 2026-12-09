@@ -146,7 +146,14 @@ nothing not so resolved or carried. Then the line doc is emptied of what is now 
 **Continuity at a batch point.** At each batch point, after the line doc is emptied, and before a
 sitting is closed or handed over, nothing is left for the next session to clean up by hand. The
 hand-over is rewritten whole, `tools/inhand.py handover`, and the work in hand exported and sent
-if this round changed it (**The brief and the neighbourhood**);
+if this round changed it (**The brief and the neighbourhood**). Where the hand-over names as the
+next step a `lead` job a tool adds, it passes the step's fields, `tools/inhand.py handover $STATE
+"<words>" --next-lead --question $SCRATCH/lines/<line>/<n>/question.md --id <job id> --notebook
+<the notebook's address>`: the tool runs that job's dry run first (`lead.py job --dry-run`) and
+stores the step with the hand-over only where it passes, which says the job could be added then,
+not later; nothing runs it after. Where it refuses, nothing is written and the hand-over standing
+before stands: the hand-over is written again without the step, its words naming the refusal as
+the next thing owed;
 then the backup, `tools/persist.py backup > $SCRATCH/speaker/backup.txt`, run where no served root
 is set, while `$STATE` or the open `$SCRATCH` stands outside the served root, and where its config
 names other sources. Where no served root is set, it mirrors `$STATE`,

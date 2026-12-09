@@ -2624,8 +2624,42 @@ class BriefLinesTest(unittest.TestCase):
                        "schedule": [], "next": 2}, fh)
         self.assertIn("1 entry(ies) taken in", self.run_line("inhand.py", "import", values={
             "<that list>": os.path.join(old, "inhand.json"), "$STATE": state}))
-        self.run_line("inhand.py", "timed", values={"$STATE": state})
+        self.run_line("inhand.py", values={"$STATE": state}, having="--no-scheduler")
         self.run_line("state.py", "set", "--default")
+
+    def test_the_timed_jobs_planned_and_their_next_runs_checked(self):
+        """bells.md's plan line over an invented Rule, and its job line with the next run."""
+        state = os.path.join(self.base, "durable", "state")
+        self.run_line("state.py", "set", values={"<an absolute directory>": state})
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
+        with open(os.path.join(self.scratch, "speaker", "ordo", "rule.json"), "w") as fh:
+            json.dump({"data": {"bells": [{"time": "08:00"},
+                                          {"time": "21:00", "time_by_day": {"sat": "22:30"}}]}},
+                      fh)
+        said = self.run_line("inhand.py", "timed", "--plan").splitlines()
+        self.assertTrue(said[0].startswith("# assumed:"))
+        self.assertIn("evening-seal\t23 20 * * 0-5\tbefore the 21:00 bell: seal only where "
+                      "the clock reads before 21:00", said)
+        self.assertIn("evening-seal\t53 21 * * 6\tbefore the 22:30 bell: seal only where "
+                      "the clock reads before 22:30", said)
+        self.assertEqual(os.listdir(os.path.join(self.scratch, "speaker", "ordo")),
+                         ["rule.json"])
+        self.assertIn("evening-seal: made", self.run_line("inhand.py", values={
+            "<bell-check or evening-seal>": "evening-seal", "$STATE": state,
+            "<the next run>": "2030-01-02T20:47:00", "<HH:MM of the bell it serves>": "21:00"},
+            having="--next-run"))
+
+    def test_the_hand_over_s_next_step_is_checked(self):
+        skill = flat(SKILL)
+        self.assertIn("`tools/inhand.py handover $STATE \"<words>\" --next-lead --question "
+                      "$SCRATCH/lines/<line>/<n>/question.md --id <job id> --notebook <the "
+                      "notebook's address>`", skill)
+        self.assertIn("Where it refuses, nothing is written and the hand-over standing before "
+                      "stands: the hand-over is written again without the step, its words "
+                      "naming the refusal as the next thing owed", skill)
+        self.assertIn("nor one whose reply read nothing: at most two lines, the last "
+                      "`status: failed`, naming no verdict", skill)
 
     def test_the_sitting_s_scratch_recorded_resumed_and_restored(self):
         state = os.path.join(self.base, "durable", "state")
