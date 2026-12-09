@@ -48,7 +48,11 @@ The speaker changes it by one small data write to the document `ordo/current`, w
 it), when the action changes, so that nothing of the last one lingers, `next.deferred` aside
 (rule 5); an `update` when one field alone changes, nested objects merging and lists replaced
 whole. Each write sets `updated`, and the clock is read before it is stamped (procedure 3, rule
-8). Before every write of `ordo/current`, whole or an `update`, the object to be written is
+8). No time is typed: the file holds the word `now` in each time field the write puts new, a new
+action's `next.put_at` or a `next.resolved_at`, and `tools/card.py check <that file> --stamp`
+writes the clock there and into `updated`, checks, and saves the file only where the check
+passes; a time kept from the stored document, a rewritten action's `put_at`, is left as it
+stands. Before every write of `ordo/current`, whole or an `update`, the object to be written is
 written to a file with the Write tool and checked with `tools/card.py check <that file>`; it is
 sent only once the check prints `ok`, and a refusal is mended in the file and checked again,
 never sent as it stands. The check refuses the shapes the page would draw wrong or blank,
@@ -61,7 +65,11 @@ a string or a list of strings; a `next.deferred` without its `prompt`; an `offic
 whose `since` is not a time or whose `bell` is not `HHMM`; a `next.reload` that is not a
 commit's whole id or stands on any kind but `work`; and a `question` carrying a
 recommendation, or a `question` or
-`review` carrying a `how`. It refuses one thing more, which is not a shape: a `review` that
+`review` carrying a `how`. It reads the clock and refuses any time the write puts, `updated`,
+`next.put_at`, `next.resolved_at`, `context.at`, a log record's `at` or
+`office_deferred.since`, more than sixty seconds after it: a time typed ahead of the clock bars
+the next session's `resolved_at` until the clock passes it. It refuses one thing more, which is
+not a shape: a `review` that
 shows a question for the AI's own record names the question's `lead.json` as `next.reading`,
 and is refused unless that record was written by `lead.py record`, is of the `question.md`
 beside it, says `does not lead`, and that question is the prompt word for word (**The line in
@@ -175,7 +183,13 @@ context among them, and there are no bells.
   `false` on an action that asks nothing of the principal, a `work` placeholder for one, of any
   kind, and left out otherwise. These three tell the page whether the action holds the card
   through a bell (rule 7): a `next` put before the latest bell rang, not resolved, and not
-  `asks: false`, is the pending action, and holds it.
+  `asks: false`, is the pending action, and holds it. That is read, never reasoned by hand:
+  `tools/card.py holds $SCRATCH/speaker/ordo/current.json --rule
+  $SCRATCH/speaker/ordo/rule.json --ticks $SCRATCH/speaker/ordo/ticks-<the Rule day>.json`,
+  over the three saved by a `get`, prints, writing and refusing nothing, what the card puts now,
+  the bells the action carries with the items of the principal's each leaves, the next bell and
+  when it rings, and whether the action holds the card through it; an action put just before a
+  bell holds the card through it, the office after it, as the Rule gives.
   There is no checklist: a review is a `prompt` like a question's, answered in the
   session.
 - `queue`, the actions after `next`, in order (rule 10), a projection of the open documents of

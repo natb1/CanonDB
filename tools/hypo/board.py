@@ -1105,7 +1105,8 @@ def status(board: Board) -> dict:
     """Counts by state and by kind, the ids waiting on the principal, the
     queued ids a failure blocks, and per kind how many jobs failed and how
     many took more than one attempt: the measure of how well a helper fits
-    its work; with the rev, the last write's time and the lease. A job
+    its work; with the rev, the last write's time, the lease, and the line
+    doc the last `probe` done names (``last_probe``), which a resume reads. A job
     failed ``superseded`` is counted by state and kind and not in the fit,
     failed or retried: it was closed with its sitting, and says nothing of
     the helper. Nor is it among the jobs not done: not among the failed
@@ -1123,8 +1124,13 @@ def status(board: Board) -> dict:
     lease = board.meta.get("lease")
     if lease:
         lease = {k: v for k, v in lease.items() if k != "token"}
+    probes = [j for j in jobs if j["kind"] == "probe" and j["state"] == DONE
+              and isinstance(j.get("result"), dict) and j["result"].get("line_doc")]
+    probes.sort(key=lambda j: (str(j.get("updated") or ""), j["id"]))
+    probe = ({"id": probes[-1]["id"], "line_doc": probes[-1]["result"]["line_doc"],
+              "updated": probes[-1].get("updated")} if probes else None)
     return {"rev": board.rev, "stamp": board.meta["stamp"], "lease": lease,
-            "states": states, "kinds": kinds,
+            "states": states, "kinds": kinds, "last_probe": probe,
             "waiting": [j["id"] for j in jobs if j["state"] == WAITING],
             "retryable": retryable(board),
             "blocked": blocked(board), "behind_superseded": behind_superseded(board),
@@ -1148,6 +1154,9 @@ def status_lines(found: dict) -> List[str]:
         out.append("behind a superseded job: " + ", ".join(found["behind_superseded"]))
     for kind, f in found["fit"].items():
         out.append("fit %s: failed %d, retried %d" % (kind, f["failed"], f["retried"]))
+    probe = found.get("last_probe")
+    out.append("line doc of the last probe: " + ("%s (%s, done %s)" % (
+        probe["line_doc"], probe["id"], probe["updated"]) if probe else "none"))
     return out
 
 

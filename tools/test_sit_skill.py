@@ -1235,8 +1235,30 @@ class ResumeTest(unittest.TestCase):
                       "taking the commit and the action's `put_at` from the card",
                       "the commit asked of is the `HEAD` the session-start hook recorded when "
                       "this session started or resumed, and only where that was after the "
-                      "action was put"):
+                      "action was put",
+                      "The two writes are made ready by the check itself",
+                      "The speaker sends `resolve.json` first and `clear.json` second, "
+                      "`clear.json` only where nothing is put as `next` in the same round",
+                      "the tool writes no `clear.json` while an office the action carried has "
+                      "an item of the principal's unresolved (rule 7)"):
             self.assertIn(words, self.skill)
+
+    def test_the_resume_is_run_by_a_tool_and_the_times_by_the_clock(self):
+        for words in ("the mechanical steps run by `tools/resume.py`",
+                      "It marks done only the steps whose whole is its own, `agents`, `board` "
+                      "and `smoke`, and the stamp marks `predictions`",
+                      "the next step a hand-over named, as handed over and not run",
+                      "The steps this part gives stay the procedure, and the tool only runs "
+                      "them: where it stops, or a step's tool fails, the speaker does that step "
+                      "by hand as given here.",
+                      "The lines are never reckoned by hand: `tools/inhand.py timed --plan "
+                      "$SCRATCH/speaker/ordo/rule.json`",
+                      "No time is typed",
+                      "more than sixty seconds after it",
+                      "That is read, never reasoned by hand: `tools/card.py holds"):
+            self.assertIn(words, self.skill)
+        self.assertIn("--next-run <the next run> --bell <HH:MM of the bell it serves>",
+                      flat(os.path.join(PARTS, "opening.md")))
 
     def test_one_hand_over(self):
         for words in ("One entry is the hand-over, `tools/inhand.py handover`, shown first: "
@@ -2768,6 +2790,33 @@ class BriefLinesTest(unittest.TestCase):
         self.assertIn("--current $SCRATCH/speaker/ordo/current.json", text)
         said = self.run_line("reload.py", "check", having="--current")
         self.assertTrue(said.startswith("yes\n"), said)
+
+    def test_a_time_is_stamped_and_the_hold_read_by_the_skill_s_lines(self):
+        import datetime
+        os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
+        path = os.path.join(self.scratch, "speaker", "next.json")
+        with open(path, "w") as fh:
+            json.dump({"next": {"kind": "work", "prompt": "Water the plants.", "put_at": "now"}},
+                      fh)
+        text = [s for s in lines(SKILL, "card.py") if "--stamp" in s][0]
+        self.assertEqual(self.run_line("card.py", values={"<that file>": path},
+                                       having="--stamp"), "ok\n", text)
+        with open(path) as fh:
+            got = json.load(fh)
+        self.assertEqual(got["next"]["put_at"], got["updated"])
+        put = datetime.datetime(2030, 1, 2, 8, 50).astimezone().isoformat()
+        # the Rule's day begins at midnight: today's date, read from the clock as the tool reads it
+        today = datetime.date.today().isoformat()
+        for name, body in (("current", {"next": {"kind": "question", "prompt": "Which room?",
+                                                 "put_at": put}, "updated": put}),
+                           ("rule", {"data": {"bells": [{"time": "09:00",
+                                                         "office": ["Stretch"]}]}}),
+                           ("ticks-" + today, {"data": {}})):
+            with open(os.path.join(self.scratch, "speaker", "ordo", name + ".json"), "w") as fh:
+                json.dump(body, fh)
+        said = self.run_line("card.py", "holds", values={"<the Rule day>": today})
+        self.assertIn("holds through the next bell: ", said)
+        self.assertIn("rule day ", said)
 
     def test_the_continuity_check_and_the_backup(self):
         state = os.path.join(self.base, "durable", "state")
