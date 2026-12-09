@@ -558,6 +558,32 @@ class CommandTest(Base):
         self.assertEqual(done.stdout, "")
         self.assertEqual(lead.pending(q2), before)
 
+    def test_a_dry_run_refuses_as_job_does_and_writes_nothing(self):
+        n2 = os.path.join(self.tmp, "lines", "l1", "2")
+        os.makedirs(n2)
+        q2 = os.path.join(n2, "question.md")
+        with open(q2, "w") as fh:
+            fh.write("A fresh draft?\n")
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-1-lead",
+                             "--notebook", "doc1", "--dry-run")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("dry run", done.stdout)
+        self.assertNotIn("{", done.stdout)
+        self.assertEqual(lead.pending(q2), [])
+        self.assertFalse(os.path.exists(os.path.join(n2, lead.PENDING)))
+        # the text on the board already: refused, as job is
+        done = self.run_tool("job", "--question", self.question, "--id", "s1-b9-2-lead",
+                             "--notebook", "doc1", "--dry-run")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("on the board already", done.stderr)
+        # the restore's mark: refused
+        board.mark_restored(self.store.dir, None, "2099-01-01T00:00:00Z")
+        done = self.run_tool("job", "--question", q2, "--id", "s1-b9-3-lead",
+                             "--notebook", "doc1", "--dry-run")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("not reconciled", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(n2, lead.PENDING)))
+
     def test_a_reading_lost_with_a_copy_that_held_no_board_still_bars(self):
         """The copy held no board: reconcile takes off the mark and writes no
         board, init begins an empty one, and the RESTORED file persist.py
@@ -1061,6 +1087,68 @@ class BoardReadingTest(Base):
             lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
         os.unlink(self.reply)
         lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
+
+    NOTHING = "Could not read the notebook.\nstatus: failed\n"
+
+    def test_a_failed_reply_that_read_nothing_does_not_bar(self):
+        self.write_reply(self.NOTHING)
+        self.fail()
+        lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
+
+    def test_a_failed_reply_that_holds_a_reading_in_any_form_bars(self):
+        self.fail()
+        for text in ("verdict: leads\nstatus: failed\n",
+                     "verdict: perhaps\nreason: Unsure.\nstatus: failed\n",
+                     "Verdict: leads\nstatus: failed\n",
+                     "**verdict:** leads\nstatus: failed\n",
+                     "  verdict: leads\nstatus: failed\n",
+                     "This question leads the answerer by its list.\n",
+                     "It does not lead.\nstatus: failed\n",
+                     "Could not read the notebook.\nAnd more.\nstatus: failed\n",
+                     "Could not read the notebook.\nstatus: failed.\n",
+                     "Could not read the notebook.\n",
+                     ""):
+            self.write_reply(text)
+            with self.assertRaisesRegex(lead.Refused, "on the board already", msg=text):
+                lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
+
+    def test_a_failed_reply_that_says_it_does_not_lead_is_clear(self):
+        self.write_reply("verdict: does not lead\nreason: Fine.\nstatus: ok\n")
+        self.fail()
+        lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
+
+    def reply_of(self, jid, text):
+        with open(os.path.join(self.tmp, "coordinator", "replies", jid), "w") as fh:
+            fh.write(text)
+
+    def test_failed_replies_that_read_nothing_are_no_drafts(self):
+        self.write_reply(self.NOTHING)
+        self.fail()
+        for k in (2, 3, 4):
+            self.other_text("Draft %d?\n" % k)
+            jid = "s1-b1-%d-lead" % k
+            self.add(jid=jid)
+            self.reply_of(jid, self.NOTHING)
+            self.fail(jid=jid)
+        self.other_text("Draft 5?\n")
+        lead.job(self.question, "s1-b1-6-lead", "doc1", self.store.load())
+        for k in (2, 3, 4):
+            self.reply_of("s1-b1-%d-lead" % k, "Verdict: leads\nstatus: failed\n")
+        with self.assertRaisesRegex(lead.Refused, "could not be drafted without leading"):
+            lead.job(self.question, "s1-b1-6-lead", "doc1", self.store.load())
+
+    def test_a_second_job_of_a_text_whose_first_read_nothing_is_recorded(self):
+        self.write_reply(self.NOTHING)
+        self.fail()
+        second = "s1-b1-2-lead"
+        self.add(jid=second)
+        self.reply = os.path.join(self.tmp, "coordinator", "replies", second)
+        self.write_reply(REPLY)
+        self.finish(jid=second)
+        launches = [dict(self.launches[0], description=second)]
+        made = lead.record(self.question, self.store.load(), second, launches, "principal",
+                           CLOCK)
+        self.assertEqual(made["verdict"], lead.CLEAR)
 
     def test_a_job_of_another_kind_naming_the_text_does_not_bar(self):
         board_ = self.store.load()
