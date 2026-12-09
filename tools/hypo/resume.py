@@ -25,8 +25,10 @@ has one:
   check --current … --write $SCRATCH/speaker --rule …`, printed whole, its
   files named as store writes. Not marked: the writes are the speaker's.
 - `open-lines`: the export's files counted; reading them is the speaker's.
-- `board`: `board.py status`, printed whole; marked done where it ran
-  clean. `line-doc-read`: the line doc the last probe names, which the
+- `board`: `board.py status` and `board.py verify`, each printed whole;
+  marked done where both exit 0 and no restore's mark stands, and owed
+  otherwise (a restore reconciled, or each problem `verify` prints put on
+  the page). `line-doc-read`: the line doc the last probe names, which the
   speaker reads.
 - `session`: the list in `$STATE` against the session record by their
   times and content, as the continuity check reads them; where the list is
@@ -40,11 +42,13 @@ has one:
   speaker's to make and record.
 - `predictions`: `predictions.py stamp` over `$SCRATCH/graph.json` where it
   stands, its print saved to `$SCRATCH/speaker/stamp.txt` and printed
-  whole; the tool marks the step itself.
+  whole; the tool marks the step itself, and it is listed as marked only
+  where its stderr says the step "is marked done".
 - `comments`: owed; the comments are read with ArtifactComments.
 
 A step is marked done only where the whole of it was this tool's own
-(`agents`, `board`, `smoke`; `predictions` by the stamp). Every sub-tool
+(`agents`, `board` where status and verify run clean, `smoke`;
+`predictions` by the stamp, where it says so). Every sub-tool
 that exits other than as expected, and every line of its output that opens
 `FAULT`, `REFUSED` or `ERROR`, is a failure, said word for word under what
 needs judgment; the run then exits 1.
@@ -289,7 +293,7 @@ def resume(tools: str, cwd: str, env: Dict[str, str], now: datetime.datetime,
                     args += ["--now", at]
                 code, out, err = step("reload", "reload.py", args, ok=(0, 1),
                                       title="reload.py check --write")
-                if code == 1:
+                if code == 1 and out.lstrip().startswith("no"):
                     rep.judgment.append("reload: the copy running is not at the card's commit: "
                                         "the action stands (opening.md)")
                 for name in ("resolve.json", "clear.json"):
@@ -312,10 +316,21 @@ def resume(tools: str, cwd: str, env: Dict[str, str], now: datetime.datetime,
     # board
     code, out, err = step("board", "board.py", ["status"])
     probe = [line for line in out.splitlines() if line.startswith("line doc of the last probe:")]
-    if code == 0 and "refuse" not in out:
+    restored = code == 0 and "refuse" in out
+    vcode, vout, verr = step("verify", "board.py", ["verify"], ok=(0, 1),
+                             title="board.py verify")
+    if code == 0 and vcode == 0 and not restored:
         mark("board")
-    elif code == 0:
-        rep.judgment.append("board: a restore is not reconciled (board.md)")
+    else:
+        if restored:
+            rep.judgment.append("board: a restore is not reconciled (board.md)")
+        elif vcode == 1:
+            rep.failed = True
+            rep.judgment.append("board: board.py verify found problems, each printed above: "
+                                "put each on the page (board.md)")
+        rep.owed.append("board: reconcile a restore and put every problem board.py verify "
+                        "prints on the page, until status and verify run clean (board.md); "
+                        "then tools/progress.py done board")
     doc = probe[0].split(":", 1)[1].strip() if probe else "none"
     rep.owed.append("line-doc-read: read the line doc the last probe names, %s, whose head "
                     "holds the questions set and spent; then tools/progress.py done "
@@ -382,8 +397,8 @@ def resume(tools: str, cwd: str, env: Dict[str, str], now: datetime.datetime,
                                  if line.strip() and not line.startswith("#"))
     rep.owed.append("timed: list the scheduler's jobs, end those of an earlier sitting, make "
                     "each line above that is absent, record each with tools/inhand.py job %s "
-                    "<bell-check or evening-seal> --next-run <the next run> --bell <HH:MM>, and "
-                    "export; then tools/progress.py done timed" % state_dir)
+                    "<bell-check or evening-seal> --next-run <the next run> --bell <HH:MM, the bell "
+                    "its next run follows (bell check) or precedes (seal)>, and export; then tools/progress.py done timed" % state_dir)
     rep.owed.append("comments: read the page's comment threads with ArtifactComments, "
                     "tools/inhand.py comments %s --read <time>; then tools/progress.py done "
                     "comments" % state_dir)
@@ -399,7 +414,12 @@ def resume(tools: str, cwd: str, env: Dict[str, str], now: datetime.datetime,
         if code == 0:
             with open(os.path.join(speaker, "stamp.txt"), "w", encoding="utf-8") as fh:
                 fh.write(out)
+        if code == 0 and "is marked done" in err:
             rep.marked.append("predictions (by the stamp itself)")
+        elif code == 0:
+            rep.owed.append("predictions: the stamp did not mark the step (%s); once its "
+                            "evidence stands, tools/progress.py done predictions"
+                            % ((err.strip().splitlines() or ["it said nothing"])[-1]))
     else:
         rep.judgment.append("predictions: no %s, so no stamp: the sitting's graph is read first "
                             "(procedure 1)" % graph)

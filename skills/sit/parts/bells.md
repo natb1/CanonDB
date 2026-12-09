@@ -179,7 +179,8 @@ and a line of what it assumes. Each job name is one record for all its lines, an
 where any of its lines is. The seal's prompt carries its line's words, the bell's time and that
 it seals only where the clock reads before it. Each job made is recorded with the next run the
 scheduler reports for it, `tools/inhand.py job $STATE <bell-check or evening-seal> --next-run
-<the next run> --bell <HH:MM of the bell it serves>`, which refuses a seal whose next run is not
+<the next run> --bell <HH:MM>`, where `HH:MM` is the bell its next run follows (a bell check) or
+precedes (a seal); the tool refuses a seal whose next run is not
 before its bell and a bell check whose next run is before its bell: that job is ended and made
 again. A session that ends, or hands the sitting over, says on the page, in the action
 context, that its timed jobs end with it, so that the next session takes them.

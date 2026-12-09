@@ -69,8 +69,8 @@ and no part of one: what you hold is the record, and a reader that holds it must
 channel for it. The question is drafted again by the speaking session, without you, and read
 again. Then one last line, exactly `status: ok`, and nothing after it: you end with it once the
 verdict and the reason are written, whatever the verdict. Where you could not read the
-question's file or the notebook, say so in one line, give no verdict, and end with `status:
-failed`.
+question's file or the notebook, write exactly two lines and nothing else: `could not read:
+<the question's file or the notebook>`, then `status: failed`.
 
 ## What you refuse
 

@@ -88,7 +88,7 @@ class ResumeTest(unittest.TestCase):
         out = done.stdout
         self.assertIn("resume of the sitting %s" % SID, out)
         for title in ("== progress.py status ==", "== card.py holds ==",
-                      "== board.py status ==", "== inhand.py list ==",
+                      "== board.py status ==", "== board.py verify ==", "== inhand.py list ==",
                       "== smoke.py status ==", "== inhand.py timed --plan =="):
             self.assertIn(title, out)
         # what the card holds, read whole
@@ -104,7 +104,8 @@ class ResumeTest(unittest.TestCase):
         lines = self.section(out, "SCHEDULER LINES TO MAKE")
         self.assertTrue(any(s.startswith("- bell-check\t") for s in lines), lines)
         self.assertTrue(any(s.startswith("- evening-seal\t") for s in lines), lines)
-        # the steps it completed itself, and none the speaker owes
+        # the steps it completed itself, and none the speaker owes: board, as status
+        # and verify both ran clean over a board with no restore's mark
         marked = self.section(out, "MARKED DONE BY resume.py")
         self.assertEqual(marked, ["- agents", "- board", "- smoke"])
         status = self.tool("progress.py", "status").stdout
@@ -122,7 +123,7 @@ class ResumeTest(unittest.TestCase):
         # the hold taken, and every output kept
         self.assertEqual(self.tool("inhand.py", "holds", self.state).stdout.strip(), "yes")
         kept = sorted(os.listdir(os.path.join(self.speaker, "resume")))
-        for step in ("board", "card", "export", "hold", "list", "progress", "smoke", "timed"):
+        for step in ("board", "verify", "card", "export", "hold", "list", "progress", "smoke", "timed"):
             self.assertIn(step + ".txt", kept)
 
     def test_the_stamp_is_made_saved_and_printed_whole(self):
@@ -177,6 +178,58 @@ class ResumeTest(unittest.TestCase):
         # a sub-tool's refusal is a failure, word for word
         self.assertTrue(rep.failed)
         self.assertIn("inhand.py: REFUSED: no Rule", rep.judgment)
+
+    def fake_of(self, board=None, stamp_err=""):
+        def fake(tool, args):
+            if tool == "state.py":
+                return (0, "%s\n%s\n1 hour\n" % (SID, self.scratch), "") \
+                    if args == ["scratch"] else (0, self.state + "\n", "")
+            if tool == "board.py" and board and args[:1] == [board[0]]:
+                return board[1]
+            if tool == "predictions.py":
+                return 0, "predictions-read: 0\n", stamp_err
+            return 0, "", ""
+        return fake
+
+    def test_board_is_owed_where_verify_finds_a_problem_or_a_restore_stands(self):
+        for board, said in (
+                (("verify", (1, "job j1 names no kind\n", "")), "board.py verify found problems"),
+                (("status", (0, "jobs: 0\nthe board was restored; until then add, claim, init "
+                                "and import refuse\n", "")), "a restore is not reconciled")):
+            rep = resume.resume(HERE, self.project, self.env, NOW, run=self.fake_of(board))
+            self.assertNotIn("board", rep.marked, board)
+            self.assertTrue(any(o.startswith("board: ") for o in rep.owed), rep.owed)
+            self.assertTrue(any(said in j for j in rep.judgment), rep.judgment)
+        rep = resume.resume(HERE, self.project, self.env, NOW, run=self.fake_of())
+        self.assertIn("board", rep.marked)
+        self.assertFalse(any(o.startswith("board: ") for o in rep.owed), rep.owed)
+
+    def test_predictions_listed_as_marked_only_where_the_stamp_says_so(self):
+        shutil.copyfile(os.path.join(HERE, "fixtures", "brief.json"),
+                        os.path.join(self.scratch, "graph.json"))
+        rep = resume.resume(HERE, self.project, self.env, NOW, run=self.fake_of(
+            stamp_err="the opening's step predictions is not marked: no session's id is "
+                      "known\n"))
+        self.assertNotIn("predictions (by the stamp itself)", rep.marked)
+        self.assertTrue(any(o.startswith("predictions: ") for o in rep.owed), rep.owed)
+        rep = resume.resume(HERE, self.project, self.env, NOW, run=self.fake_of(
+            stamp_err="the opening's step predictions is marked done\n"))
+        self.assertIn("predictions (by the stamp itself)", rep.marked)
+
+    def test_a_reload_refused_is_not_said_to_be_another_commit(self):
+        self.save("current", {"next": {"kind": "work", "prompt": "Reload the plugin.",
+                                       "reload": "a" * 40,
+                                       "put_at": local(2030, 1, 2, 8, 50).isoformat()},
+                              "updated": local(2030, 1, 2, 8, 50).isoformat()})
+        words = "reload: the copy running is not at the card's commit"
+        for result, said in (((1, "no\nthe copy runs b\n", ""), True),
+                             ((1, "", "REFUSED: --rule: x\n"), False)):
+            base = self.fake_of()
+
+            def fake(tool, args, result=result, base=base):
+                return result if tool == "reload.py" else base(tool, args)
+            rep = resume.resume(HERE, self.project, self.env, NOW, run=fake)
+            self.assertEqual(any(j.startswith(words) for j in rep.judgment), said, rep.judgment)
 
     def test_a_hand_over_s_next_step_is_printed_and_never_run(self):
         from hypo import inhand

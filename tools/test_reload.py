@@ -475,6 +475,40 @@ class WriteTest(Base):
                    code=2)
         self.assertEqual(os.listdir(out), [])
 
+    def test_marks_of_another_day_and_a_clock_without_offset_are_refused(self):
+        root = self.cached(self.commits[1], clone=None)
+        out = os.path.join(self.tmp, "speaker")
+        os.makedirs(out)
+        put, now = local(2030, 1, 2, 8, 30), local(2030, 1, 2, 8, 40)
+        card_path, rule_path = os.path.join(self.tmp, "current.json"), \
+            os.path.join(self.tmp, "rule.json")
+        with open(card_path, "w") as fh:
+            json.dump({"data": reload_card(put, self.commits[1])}, fh)
+        with open(rule_path, "w") as fh:
+            json.dump({"data": RULE}, fh)
+        paths = {}
+        for day in ("2030-01-01", "2030-01-02"):
+            paths[day] = os.path.join(self.tmp, "ticks-%s.json" % day)
+            with open(paths[day], "w") as fh:
+                json.dump({"data": {}}, fh)
+        base = ["--current", card_path, "--root", root, "--write", out, "--no-fetch"]
+        said = self.check(*base, "--rule", rule_path, "--ticks", paths["2030-01-01"],
+                          "--now", now.isoformat(), code=2)
+        self.assertIn("are the marks of 2030-01-01, and the Rule day at the clock is "
+                      "2030-01-02", said.stderr)
+        self.assertEqual(os.listdir(out), [])
+        said = self.check(*base, "--ticks", paths["2030-01-02"], "--now", now.isoformat(),
+                          code=2)
+        self.assertIn("--ticks needs --rule", said.stderr)
+        said = self.check(*base, "--rule", rule_path, "--now", "2030-01-02T08:40:00", code=2)
+        self.assertIn("REFUSED: --now: 2030-01-02T08:40:00 is not an ISO time with its offset",
+                      said.stderr)
+        self.assertNotIn("Traceback", said.stderr)
+        # the marks of the Rule day at the clock are taken
+        said = self.check(*base, "--rule", rule_path, "--ticks", paths["2030-01-02"],
+                          "--now", now.isoformat())
+        self.assertIn("written: resolve.json", said.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

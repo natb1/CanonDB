@@ -347,20 +347,23 @@ def _verdict_of(j: dict) -> Optional[str]:
 
 
 FAILED_STATUS = "status: failed"
-READ_WORDS = ("verdict", "leads", "does not lead")
+#: a word of a reading: ``verdict``, or any word on the stem ``lead``
+#: (``leads``, ``leading``, ``does not lead``), without case
+READ_WORDS = re.compile(r"verdict|\blead", re.IGNORECASE)
 
 
 def read_nothing(text: str) -> bool:
     """Whether a failed job's reply says the reader read nothing: at most two
     non-empty lines, the last exactly ``status: failed``, and nowhere in it,
-    compared without case, ``verdict``, ``leads`` or ``does not lead`` (the
-    form the question-reader's definition gives for a question's file or
-    notebook it could not read). Any other reply may hold a reading made."""
+    compared without case, ``verdict`` or a word on the stem ``lead``
+    (``leads``, ``leading``, ``does not lead``). The question-reader's
+    definition gives the form for a question's file or notebook it could not
+    read: one line ``could not read: <what>``, then ``status: failed``. Any
+    other reply may hold a reading made."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines or len(lines) > 2 or lines[-1] != FAILED_STATUS:
         return False
-    low = text.lower()
-    return not any(w in low for w in READ_WORDS)
+    return READ_WORDS.search(text) is None
 
 
 def _failed_verdict(jid: str, question) -> Optional[str]:

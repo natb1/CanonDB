@@ -36,7 +36,9 @@ first; and `DIR/clear.json`, what `card.py clear` prints for the card once
 resolved, with the same `updated`, sent second, made only where `--rule`
 (`ordo/rule` as `get` saves it) and `--ticks` (the Rule day's
 `ordo/ticks-<day>`, every item read as open without it) show no office the
-action carried unresolved. Nothing is written where `resolved_at` already
+action carried unresolved. A `--ticks` file named `ticks-<date>` whose
+date is not the Rule day at the clock is refused, as `card.py holds`
+refuses it, and `--ticks` needs `--rule`. Nothing is written where `resolved_at` already
 stands, nor where the clock is before the action's `put_at`. Any
 `resolve.json` or `clear.json` standing in DIR is removed first, so that
 none from an earlier run is sent. On `no` or a refusal nothing is written.
@@ -48,11 +50,12 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import atomic, brief, cli, reload  # noqa: E402
+from hypo import atomic, brief, card as cards, cli, reload  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -85,6 +88,15 @@ def main(argv=None) -> int:
             raise reload.Refused("--write needs the card, --current: a bare commit has none")
         if (args.rule or args.ticks) and not args.write:
             raise reload.Refused("--rule and --ticks go with --write")
+        if args.ticks and not args.rule:
+            raise reload.Refused("--ticks needs --rule: the Rule day of its marks is read "
+                                 "from the Rule")
+        if args.now is None:
+            now = datetime.datetime.now().astimezone()
+        else:
+            now = cards._when(args.now) if cards._time(args.now) else None
+            if now is None:
+                raise reload.Refused("--now: %s is not an ISO time with its offset" % args.now)
         extra = {}
         for key, path in (("rule", args.rule), ("ticks", args.ticks)):
             if path:
@@ -95,6 +107,15 @@ def main(argv=None) -> int:
                     raise reload.Refused("%s cannot be read as JSON: %s" % (path, exc))
                 if isinstance(extra[key], dict) and isinstance(extra[key].get("data"), dict):
                     extra[key] = extra[key]["data"]
+        named = re.search(r"ticks-(\d{4}-\d{2}-\d{2})", os.path.basename(args.ticks or ""))
+        if named:
+            if not isinstance(extra.get("rule"), dict):
+                raise reload.Refused("%s holds no Rule: the Rule day of %s cannot be read"
+                                     % (args.rule, args.ticks))
+            day = cards.rules.rule_day(extra["rule"], now)
+            if named.group(1) != day.name:
+                raise reload.Refused("%s are the marks of %s, and the Rule day at the clock "
+                                     "is %s" % (args.ticks, named.group(1), day.name))
         if args.write:
             if not os.path.isdir(args.write):
                 raise reload.Refused("--write %s is no directory" % args.write)
@@ -125,10 +146,6 @@ def main(argv=None) -> int:
     for line in said:
         print(line)
     if yes and args.write:
-        if args.now:
-            now = datetime.datetime.fromisoformat(args.now.replace("Z", "+00:00"))
-        else:
-            now = datetime.datetime.now().astimezone()
         files, words = reload.resolution(card, now, extra.get("rule"), extra.get("ticks"))
         for name in (reload.RESOLVE, reload.CLEAR):
             if name in files:

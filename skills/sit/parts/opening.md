@@ -67,11 +67,13 @@ and exported the open documents of `lines` to `$SCRATCH/speaker/lines`, the spea
 part, in their order, each by a fixed command and none from a stored string: `tools/state.py
 scratch` and `where`, `tools/progress.py status`, the project's agents compared (`agents`),
 `tools/card.py holds` and, where the card asks for a reload not resolved, `tools/reload.py check
---write` (`card`), `tools/board.py status` and the line doc the last `probe` names (`board`,
+--write` (`card`), `tools/board.py status` and `verify` and the line doc the last `probe` names (`board`,
 `line-doc-read`), the work in hand set against the session record and its export where the list
 is the newer (`session`), `tools/smoke.py status` (`smoke`), the hold of the timed jobs and their
 plan (`timed`) and the stamp of predictions (`predictions`). It marks done only the steps
-whose whole is its own, `agents`, `board` and `smoke`, and the stamp marks `predictions`; it
+whose whole is its own, `agents`, `board` (only where `status` and `verify` both exit 0 and no
+restore's mark stands; otherwise it is owed) and `smoke`, and the stamp marks `predictions`,
+listed as marked only where the stamp says it marked it; it
 prints, whole, what each tool the speaker reads printed, the stamp among them, which the speaker
 reads before the next step; the next step a hand-over named, as handed over and not run; the
 store writes to send, by path, in order, sent as written; the scheduler lines to make; what
@@ -186,7 +188,8 @@ clock giving its time, so that the session record carries its time and its sessi
 are never reckoned by hand: `tools/inhand.py timed --plan $SCRATCH/speaker/ordo/rule.json`
 prints them from the Rule, writing nothing, and each job made is recorded with the next run the
 scheduler reports for it, `tools/inhand.py job $STATE <bell-check or evening-seal> --next-run
-<the next run> --bell <HH:MM of the bell it serves>`, which refuses a seal whose next run is not
+<the next run> --bell <HH:MM>`, where `HH:MM` is the bell its next run follows (a bell check) or
+precedes (a seal); the tool refuses a seal whose next run is not
 before its bell and a bell check whose next run is before its bell: that job is ended and made
 again (`bells.md`). Where it
 holds none, the speaker says so once on the page, in the action context, and records it,

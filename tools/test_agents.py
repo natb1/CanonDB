@@ -592,6 +592,12 @@ class SidedTest(unittest.TestCase):
             self.assertIn(words, body)
         # the reply is the three lines lead.py takes, in that order
         self.assertIn("```\nverdict: leads\nreason: <one sentence>\nstatus: ok\n```", raw)
+        # what it writes where it could not read is the fixed line lead.py reads as nothing
+        self.assertIn("write exactly two lines and nothing else: `could not read: <the "
+                      "question's file or the notebook>`, then `status: failed`.", body)
+        from hypo import lead
+        self.assertTrue(lead.read_nothing("could not read: the question's file or the "
+                                          "notebook\nstatus: failed\n"))
 
     def test_the_question_reader_s_bound_on_a_reason_is_lead_py_s(self):
         from hypo import lead

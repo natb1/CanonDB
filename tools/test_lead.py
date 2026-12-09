@@ -1104,6 +1104,9 @@ class BoardReadingTest(Base):
                      "  verdict: leads\nstatus: failed\n",
                      "This question leads the answerer by its list.\n",
                      "It does not lead.\nstatus: failed\n",
+                     "The question is leading.\nstatus: failed\n",
+                     "LEADING, plainly.\nstatus: failed\n",
+                     "no verdict: could not read\nstatus: failed\n",
                      "Could not read the notebook.\nAnd more.\nstatus: failed\n",
                      "Could not read the notebook.\nstatus: failed.\n",
                      "Could not read the notebook.\n",
@@ -1111,6 +1114,17 @@ class BoardReadingTest(Base):
             self.write_reply(text)
             with self.assertRaisesRegex(lead.Refused, "on the board already", msg=text):
                 lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
+
+    def test_the_reader_s_fixed_line_reads_nothing(self):
+        for text in ("could not read: the notebook\nstatus: failed\n",
+                     "could not read: the question's file\nstatus: failed\n"):
+            self.assertTrue(lead.read_nothing(text), text)
+        for text in ("The question is leading.\nstatus: failed\n",
+                     "no verdict: could not read\nstatus: failed\n"):
+            self.assertFalse(lead.read_nothing(text), text)
+        self.write_reply("could not read: the notebook\nstatus: failed\n")
+        self.fail()
+        lead.job(self.question, "s1-b1-5-lead", "doc1", self.store.load())
 
     def test_a_failed_reply_that_says_it_does_not_lead_is_clear(self):
         self.write_reply("verdict: does not lead\nreason: Fine.\nstatus: ok\n")

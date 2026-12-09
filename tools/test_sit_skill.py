@@ -1246,7 +1246,9 @@ class ResumeTest(unittest.TestCase):
     def test_the_resume_is_run_by_a_tool_and_the_times_by_the_clock(self):
         for words in ("the mechanical steps run by `tools/resume.py`",
                       "It marks done only the steps whose whole is its own, `agents`, `board` "
-                      "and `smoke`, and the stamp marks `predictions`",
+                      "(only where `status` and `verify` both exit 0 and no restore's mark "
+                      "stands; otherwise it is owed) and `smoke`, and the stamp marks "
+                      "`predictions`, listed as marked only where the stamp says it marked it",
                       "the next step a hand-over named, as handed over and not run",
                       "The steps this part gives stay the procedure, and the tool only runs "
                       "them: where it stops, or a step's tool fails, the speaker does that step "
@@ -1257,7 +1259,8 @@ class ResumeTest(unittest.TestCase):
                       "more than sixty seconds after it",
                       "That is read, never reasoned by hand: `tools/card.py holds"):
             self.assertIn(words, self.skill)
-        self.assertIn("--next-run <the next run> --bell <HH:MM of the bell it serves>",
+        self.assertIn("--next-run <the next run> --bell <HH:MM>`, where `HH:MM` is the bell its "
+                      "next run follows (a bell check) or precedes (a seal)",
                       flat(os.path.join(PARTS, "opening.md")))
 
     def test_one_hand_over(self):
@@ -2669,7 +2672,7 @@ class BriefLinesTest(unittest.TestCase):
                          ["rule.json"])
         self.assertIn("evening-seal: made", self.run_line("inhand.py", values={
             "<bell-check or evening-seal>": "evening-seal", "$STATE": state,
-            "<the next run>": "2030-01-02T20:47:00", "<HH:MM of the bell it serves>": "21:00"},
+            "<the next run>": "2030-01-02T20:47:00", "<HH:MM>": "21:00"},
             having="--next-run"))
 
     def test_the_hand_over_s_next_step_is_checked(self):
