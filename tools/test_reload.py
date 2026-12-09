@@ -376,5 +376,105 @@ class StartRecordTest(Base):
         self.assertIsNotNone(reload._when(got["at"]))
 
 
+def local(*parts):
+    """An invented moment of this machine's local time, aware."""
+    import datetime
+    return datetime.datetime(*parts).astimezone()
+
+
+#: an invented Rule: a morning bell with one item of the principal's and one
+#: the session runs, and an evening bell
+RULE = {"day_start": "04:00", "bells": [
+    {"time": "09:00", "name": "Morning",
+     "office": ["Stretch", {"label": "Plan", "by": "session"}]},
+    {"time": "18:00", "name": "Evening", "office": ["Review the day"]}]}
+
+
+def reload_card(put, commit="a" * 40):
+    return {"next": {"kind": "work", "prompt": "Reload the plugin.", "reload": commit,
+                     "put_at": put.isoformat()}, "updated": put.isoformat()}
+
+
+class ResolutionTest(unittest.TestCase):
+    """On a yes, the writes the reload owes: resolved_at the clock only,
+    clear.json only where no office the action carried is unresolved."""
+
+    def test_resolve_then_clear_where_no_office_is_carried(self):
+        from hypo import card
+        now = local(2030, 1, 2, 8, 40)
+        files, said = reload.resolution(reload_card(local(2030, 1, 2, 8, 30)), now, RULE, {})
+        at = card.clock_text(now)
+        self.assertEqual(files[reload.RESOLVE], {"next": {"resolved_at": at}, "updated": at})
+        self.assertEqual(files[reload.CLEAR]["updated"], at)
+        self.assertEqual(set(files[reload.CLEAR]["next"]), {"kind", "prompt", "reload"})
+        for write in files.values():
+            self.assertEqual(card.check(write, now), [])
+        self.assertTrue(said[0].startswith("written: resolve.json"), said)
+        self.assertTrue(said[1].startswith("written: clear.json"), said)
+
+    def test_no_clear_while_a_carried_office_is_unresolved(self):
+        now = local(2030, 1, 2, 9, 20)
+        put = local(2030, 1, 2, 8, 50)
+        files, said = reload.resolution(reload_card(put), now, RULE, {})
+        self.assertEqual(list(files), [reload.RESOLVE])
+        self.assertIn("not written: clear.json: the action carried the 09:00 bell, with 1 "
+                      "item(s)", said[1])
+        # the item done: the office it carried is resolved, and the clear is made
+        files, said = reload.resolution(reload_card(put), now, RULE,
+                                        {"bell-0900-stretch": now.isoformat()})
+        self.assertIn(reload.CLEAR, files)
+        # no Rule given: no clear, and why
+        files, said = reload.resolution(reload_card(put), now)
+        self.assertEqual(list(files), [reload.RESOLVE])
+        self.assertIn("no Rule was given", said[1])
+
+    def test_nothing_where_the_clock_is_before_put_at_or_resolved_at_stands(self):
+        now = local(2030, 1, 2, 8, 40)
+        files, said = reload.resolution(reload_card(local(2030, 1, 2, 8, 45)), now, RULE)
+        self.assertEqual(files, {})
+        self.assertIn("is before the action's put_at", said[0])
+        c = reload_card(local(2030, 1, 2, 8, 30))
+        c["next"]["resolved_at"] = local(2030, 1, 2, 8, 35).isoformat()
+        files, said = reload.resolution(c, now, RULE)
+        self.assertEqual(files, {})
+        self.assertIn("already stands", said[0])
+
+
+class WriteTest(Base):
+    def test_a_yes_writes_the_two_files_and_a_no_none(self):
+        root = self.cached(self.commits[1], clone=None)
+        out = os.path.join(self.tmp, "speaker")
+        os.makedirs(out)
+        put, now = local(2030, 1, 2, 8, 30), local(2030, 1, 2, 8, 40)
+        card_path, rule_path = os.path.join(self.tmp, "current.json"), \
+            os.path.join(self.tmp, "rule.json")
+        with open(card_path, "w") as fh:
+            json.dump({"data": reload_card(put, self.commits[1])}, fh)
+        with open(rule_path, "w") as fh:
+            json.dump({"data": RULE}, fh)
+        with open(os.path.join(out, reload.CLEAR), "w") as fh:
+            fh.write("{}")
+        said = self.check("--current", card_path, "--root", root, "--write", out,
+                          "--rule", rule_path, "--now", now.isoformat())
+        self.assertIn("removed: ", said.stderr)
+        self.assertIn("written: resolve.json", said.stdout)
+        for name in (reload.RESOLVE, reload.CLEAR):
+            with open(os.path.join(out, name)) as fh:
+                self.assertEqual(json.load(fh)["updated"], now.replace(microsecond=0)
+                                 .isoformat())
+        # --write needs the card
+        self.assertIn("--write needs the card", self.check(
+            self.commits[1], "--root", root, "--write", out, code=2).stderr)
+        # a no writes nothing
+        os.remove(os.path.join(out, reload.RESOLVE))
+        os.remove(os.path.join(out, reload.CLEAR))
+        with open(card_path, "w") as fh:
+            json.dump(reload_card(put, self.commits[2]), fh)
+        root0 = self.cached(self.commits[0], clone=None)
+        self.check("--current", card_path, "--root", root0, "--write", out, "--no-fetch",
+                   code=2)
+        self.assertEqual(os.listdir(out), [])
+
+
 if __name__ == "__main__":
     unittest.main()
