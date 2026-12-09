@@ -2684,7 +2684,9 @@ class BriefLinesTest(unittest.TestCase):
                       "stands: the hand-over is written again without the step, its words "
                       "naming the refusal as the next thing owed", skill)
         self.assertIn("nor one whose reply read nothing: at most two lines, the last "
-                      "`status: failed`, naming no verdict", skill)
+                      "`status: failed`, with no word on the stem `lead` and no `verdict`, "
+                      "without case, as the question-reader's fixed line, `could not read: "
+                      "<what>` then `status: failed`, says it could not read", skill)
 
     def test_the_sitting_s_scratch_recorded_resumed_and_restored(self):
         state = os.path.join(self.base, "durable", "state")
