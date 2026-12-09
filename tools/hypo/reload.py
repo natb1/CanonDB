@@ -374,3 +374,75 @@ def of_card(current) -> Tuple[str, Optional[str]]:
         raise Refused("the card's next carries no reload: it asks for no reload of the plugin")
     put = nxt.get("put_at")
     return got.strip(), put if isinstance(put, str) else None
+
+
+# --- the writes a yes owes, made ready -------------------------------------
+
+#: the files `check --write` makes, in the order the speaker sends them
+RESOLVE, CLEAR = "resolve.json", "clear.json"
+
+
+def resolution(current, now: datetime.datetime, rule_doc=None, ticks=None
+               ) -> Tuple[dict, List[str]]:
+    """On a `yes`, the writes of `ordo/current` the reload owes, each
+    passing `card.check` at ``now``: ``resolve.json``, `next.resolved_at`
+    and `updated` the clock; and ``clear.json``, what `card.clear` prints
+    for the card once resolved, with the same `updated`, only where no
+    office the action carried is unresolved by the Rule and the day's
+    marks. Returns ({file name: write}, what was said). Writes nothing
+    where `resolved_at` already stands, nor where the clock is before the
+    action's `put_at`: that card was written ahead of the clock."""
+    from . import card
+    said: List[str] = []
+    stored = current
+    if isinstance(stored, dict) and isinstance(stored.get("data"), dict) \
+            and "next" not in stored:
+        stored = stored["data"]
+    nxt = stored.get("next") if isinstance(stored, dict) else None
+    if not isinstance(nxt, dict):
+        return {}, ["written: nothing: the card has no next"]
+    at = card.clock_text(now)
+    put = _when(nxt.get("put_at"))
+    res = _when(nxt.get("resolved_at"))
+    if res is not None and (put is None or res >= put):
+        return {}, ["written: nothing: next.resolved_at %s already stands; where the action "
+                    "still shows, card.py clear writes it clear (page.md)" % nxt["resolved_at"]]
+    if put is not None and now < put:
+        return {}, ["written: nothing: the clock, %s, is before the action's put_at, %s, so "
+                    "resolved_at cannot be written yet; that card was written ahead of the "
+                    "clock, and the write can be made from %s on" % (at, nxt["put_at"],
+                                                                     nxt["put_at"])]
+    out = {}
+    resolve = {"next": {"resolved_at": at}, "updated": at}
+    findings = card.check(resolve, now)
+    if findings:
+        return {}, ["written: nothing: %s would be refused: %s" % (RESOLVE, "; ".join(findings))]
+    out[RESOLVE] = resolve
+    said.append("written: %s, next.resolved_at %s: send it first, as an update of ordo/current"
+                % (RESOLVE, at))
+    if rule_doc is None:
+        said.append("not written: %s: no Rule was given (--rule), so whether an office the "
+                    "action carried is unresolved cannot be read; clear it once none is "
+                    "(page.md)" % CLEAR)
+        return out, said
+    resolved = json.loads(json.dumps(stored))
+    resolved["next"]["resolved_at"] = at
+    got = card.carried(resolved, rule_doc, ticks, now)
+    left = [(b, items) for b, items in got["carry"] if items]
+    if left:
+        said.append("not written: %s: the action carried %s, with %d item(s) of the "
+                    "principal's unresolved; the office comes next, and the action is written "
+                    "clear once none is (page.md)" % (
+                        CLEAR, " and ".join("the %s bell" % b.at for b, _ in left),
+                        sum(len(items) for _, items in left)))
+        return out, said
+    write, findings = card.clear(resolved, at)
+    if not findings:
+        findings = card.check(write, now)
+    if findings:
+        said.append("not written: %s: %s" % (CLEAR, "; ".join(findings)))
+        return out, said
+    out[CLEAR] = write
+    said.append("written: %s: send it second, where nothing is put as next in the same round "
+                "(page.md)" % CLEAR)
+    return out, said

@@ -3,16 +3,21 @@
 
     inhand.py add DIR WORDS [--at T] [--schedule]  add an entry; prints its id
     inhand.py handover DIR WORDS [--at T]          write the project's one hand-over,
-                                                   replacing any standing; prints its
-                                                   id and the ids it replaced
+              [--next-lead --question FILE         replacing any standing; prints its
+               --id ID --notebook ADDR]            id and the ids it replaced; with
+                                                   its next step, a lead job, checked
     inhand.py done DIR ID                          take an entry off
     inhand.py list DIR                             print the combined view
     inhand.py export DIR [--at T] [--if-version N] [--out OUT]
                                                    the write of ordo/session
     inhand.py seed DIR FILE [--at T]               take a stored ordo/session back
-    inhand.py job DIR NAME [--made T | --gone]     record a timed job made or ended
+    inhand.py job DIR NAME [--made T | --gone]     record a timed job made or ended;
+              [--next-run T --bell HH:MM]          with its next run, checked
     inhand.py timed DIR --no-scheduler [--at T]    record that this session holds no
                                                    scheduler tool
+    inhand.py timed --plan RULE.json [--max-delay MINUTES]
+                                                   print the timed jobs' scheduler
+                                                   lines; writes nothing
     inhand.py hold DIR                             this session takes the timed jobs
     inhand.py holds DIR                            print yes (exit 0) where this
                                                    session holds them, else no (exit 1)
@@ -62,11 +67,39 @@ document to `OUT/session.json` and the batch naming it by `file_path` to
 batch's path. `seed` reads such a document back (as `get` saves it) where
 it is the newer, the list becoming the record's, and refuses where the list
 changed after the record was written.
+`handover --next-lead --question FILE --id ID --notebook ADDR` names
+the hand-over's next step, a `lead` job of that question: before anything
+is written it runs `lead.py job --dry-run` with those fields, from this
+tool's own directory by a fixed argument list and no shell, and where that
+exits non-zero it prints what it printed and refuses, writing nothing, so
+that the hand-over standing before stands (write it again without the step,
+its words naming the refusal as the next thing owed). Where the dry run
+passes the step is stored with the hand-over as an object, `next: {tool:
+"lead.job", checked_at, question, id, notebook}`, exported, seeded and
+reconciled with it, validated on every load (one that does not validate is
+kept only as `dropped`), and printed by `list` and the hooks as words
+rebuilt from its fields. Nothing runs it: a dry run passing says the job
+could be added then, not later.
 `job` records one of the sitting's timed jobs, `bell-check` or
 `evening-seal`, made at `--made` (the clock by default, never ahead of it)
 by this session, which then holds them (refused while another holds
-them), or with `--gone` no longer standing; `hold` makes this session the holder and drops the record of the
+them), or with `--gone` no longer standing; with `--next-run T`, the job's
+next run as the scheduler reported it on making it, and `--bell HH:MM`, the
+bell it serves, it refuses, recording nothing, an `evening-seal` whose next
+run is not before the nearest occurrence of that bell and a `bell-check`
+whose next run is before it, and records both where it does not; `hold` makes this session the holder and drops the record of the
 jobs another made, so that each of those, reading `holds`, does nothing.
+`timed --plan RULE.json` reads a saved `ordo/rule` (as `get` saves it) and
+prints, writing nothing and taking no DIR, a line of what it assumes (the
+scheduler delays a recurring job by at most `--max-delay` minutes, 30 by
+default; cron runs in this machine's local time, taken to be the Rule's),
+then one line a scheduler job, `<job name>\t<cron line>\t<words>`: the bell
+check 7 minutes after each bell, the evening seal 7 + the delay minutes
+before each Rule day's last bell, on the calendar weekday each falls on;
+lines of one job that share a minute and weekdays share a cron line. The
+seal's words, `before the HH:MM bell: seal only where the clock reads
+before HH:MM`, go into its prompt. A job name is one record for all its
+lines, and absent where any line of its plan is.
 After `persist.py restore state` the list carries the mark of a restore not
 yet reconciled (`DIR/UNRECONCILED`): every writing mode still works and
 keeps the mark, `export` and `seed` refuse, and only `reconcile` clears it,
@@ -83,6 +116,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from typing import Optional
 
@@ -145,6 +179,72 @@ WRITING = ("add", "handover", "done", "job", "timed", "hold", "comments", "impor
            "reconcile")
 
 
+#: what a refused hand-over prints last
+OLD_STANDS = ("the hand-over is not written, and the one standing before stands: write the "
+              "hand-over again without --next-lead, its words naming this refusal as the next "
+              "thing owed")
+#: the most of a dry run's output a refusal prints
+SHOWN_RUN = 4000
+
+
+def _next_lead(args):
+    """The next step a hand-over names with --next-lead, checked by the dry
+    run of `lead.py job`, run from this tool's own directory by a fixed
+    argument list, no shell, before the list's lock is taken (lead.py takes
+    none of the list's files). Returns (step or None, exit code)."""
+    given = [args.question, args.jid, args.notebook]
+    if not args.next_lead:
+        if any(given):
+            print("REFUSED: --question, --id and --notebook go with --next-lead; %s"
+                  % OLD_STANDS, file=sys.stderr)
+            return None, 1
+        return None, 0
+    if not all(given):
+        print("REFUSED: --next-lead takes --question, --id and --notebook; %s" % OLD_STANDS,
+              file=sys.stderr)
+        return None, 1
+    question = os.path.abspath(args.question)
+    argv = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lead.py"),
+            "job", "--dry-run", "--question", question, "--id", args.jid,
+            "--notebook", args.notebook]
+    try:
+        done = subprocess.run(argv, cwd=os.getcwd(), capture_output=True, text=True,
+                              timeout=120)
+        code, said = done.returncode, (done.stdout + done.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        code, said = 1, "the dry run could not be run: %s" % exc
+    if code != 0:
+        print("REFUSED: the next step's dry run (lead.py job --dry-run) exited %d:\n%s\n%s"
+              % (code, said[:SHOWN_RUN], OLD_STANDS), file=sys.stderr)
+        return None, 1
+    step = {"tool": "lead.job", "checked_at": inhand.now(), "question": question,
+            "id": args.jid, "notebook": args.notebook}
+    if not isinstance(inhand.next_step(step), dict):
+        print("REFUSED: the next step's fields are not each a line of text; %s" % OLD_STANDS,
+              file=sys.stderr)
+        return None, 1
+    return step, 0
+
+
+def _plan(path: str, max_delay: int) -> int:
+    """`timed --plan`: the scheduler lines of the timed jobs from a saved
+    `ordo/rule`, writing nothing."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+        got = inhand.stored(got)
+        if not got:
+            raise inhand.Refused("%s holds no Rule" % path)
+        lines = inhand.plan_lines(got, max_delay)
+    except (OSError, ValueError, inhand.Refused) as exc:
+        print("REFUSED: %s" % exc, file=sys.stderr)
+        return 1
+    print("\n".join(lines))
+    if len(lines) == 1:
+        print("# the Rule rings no bell: no timed job to make")
+    return 0
+
+
 def main(argv=None) -> int:
     if cli.mount_absent(argv):
         return 1
@@ -159,6 +259,10 @@ def main(argv=None) -> int:
     p.add_argument("dir")
     p.add_argument("words")
     p.add_argument("--at")
+    p.add_argument("--next-lead", action="store_true")
+    p.add_argument("--question")
+    p.add_argument("--id", dest="jid", metavar="ID")
+    p.add_argument("--notebook", metavar="ADDR")
     p = sub.add_parser("done")
     p.add_argument("dir")
     p.add_argument("id")
@@ -175,9 +279,14 @@ def main(argv=None) -> int:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--made")
     g.add_argument("--gone", action="store_true")
+    p.add_argument("--next-run", metavar="T")
+    p.add_argument("--bell", metavar="HH:MM")
     p = sub.add_parser("timed")
-    p.add_argument("dir")
-    p.add_argument("--no-scheduler", action="store_true", required=True)
+    p.add_argument("dir", nargs="?")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--no-scheduler", action="store_true")
+    g.add_argument("--plan", metavar="RULE.json")
+    p.add_argument("--max-delay", type=int, default=inhand.MAX_DELAY, metavar="MINUTES")
     p.add_argument("--at")
     p = sub.add_parser("hold")
     p.add_argument("dir")
@@ -202,9 +311,19 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if hasattr(args, "at") and not args.at:
         args.at = inhand.now()
-    if not os.path.isabs(args.dir):
+    if args.mode == "timed" and args.plan:
+        return _plan(args.plan, args.max_delay)
+    if not args.dir or not os.path.isabs(args.dir):
         print("REFUSED: the directory is named by an absolute path", file=sys.stderr)
         return 1
+    if args.mode == "job" and args.gone and (args.next_run or args.bell):
+        print("REFUSED: --next-run and --bell go with a job made, not --gone", file=sys.stderr)
+        return 1
+    step = None
+    if args.mode == "handover":
+        step, code = _next_lead(args)
+        if code:
+            return code
     try:
         lost = _lost(args.dir)
         if lost:
@@ -245,14 +364,16 @@ def main(argv=None) -> int:
             if args.mode == "add":
                 print(inhand.add(data, args.words, args.at, args.schedule, args.session))
             elif args.mode == "handover":
-                eid, gone = inhand.handover(data, args.words, args.at, args.session)
+                eid, gone = inhand.handover(data, args.words, args.at, args.session, step)
                 print("%s%s" % (eid, ", replacing " + " ".join(gone) if gone else ""))
             elif args.mode == "done":
                 print("done: %s" % inhand.done(data, args.id)["id"])
             elif args.mode == "job":
                 made = None if args.gone else (args.made or inhand.now())
-                inhand.job(data, args.name, made, args.session)
-                print("%s: %s" % (args.name, "gone" if args.gone else "made " + made))
+                inhand.job(data, args.name, made, args.session, args.next_run, args.bell)
+                print("%s: %s%s" % (args.name, "gone" if args.gone else "made " + made,
+                                    "; next run %s, the %s bell" % (args.next_run, args.bell)
+                                    if args.next_run or args.bell else ""))
             elif args.mode == "timed":
                 inhand.no_scheduler(data, args.session, args.at)
                 print("no scheduler: the timed jobs are not kept by session %s" % args.session)

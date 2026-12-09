@@ -1235,8 +1235,33 @@ class ResumeTest(unittest.TestCase):
                       "taking the commit and the action's `put_at` from the card",
                       "the commit asked of is the `HEAD` the session-start hook recorded when "
                       "this session started or resumed, and only where that was after the "
-                      "action was put"):
+                      "action was put",
+                      "The two writes are made ready by the check itself",
+                      "The speaker sends `resolve.json` first and `clear.json` second, "
+                      "`clear.json` only where nothing is put as `next` in the same round",
+                      "the tool writes no `clear.json` while an office the action carried has "
+                      "an item of the principal's unresolved (rule 7)"):
             self.assertIn(words, self.skill)
+
+    def test_the_resume_is_run_by_a_tool_and_the_times_by_the_clock(self):
+        for words in ("the mechanical steps run by `tools/resume.py`",
+                      "It marks done only the steps whose whole is its own, `agents`, `board` "
+                      "(only where `status` and `verify` both exit 0 and no restore's mark "
+                      "stands; otherwise it is owed) and `smoke`, and the stamp marks "
+                      "`predictions`, listed as marked only where the stamp says it marked it",
+                      "the next step a hand-over named, as handed over and not run",
+                      "The steps this part gives stay the procedure, and the tool only runs "
+                      "them: where it stops, or a step's tool fails, the speaker does that step "
+                      "by hand as given here.",
+                      "The lines are never reckoned by hand: `tools/inhand.py timed --plan "
+                      "$SCRATCH/speaker/ordo/rule.json`",
+                      "No time is typed",
+                      "more than sixty seconds after it",
+                      "That is read, never reasoned by hand: `tools/card.py holds"):
+            self.assertIn(words, self.skill)
+        self.assertIn("--next-run <the next run> --bell <HH:MM>`, where `HH:MM` is the bell its "
+                      "next run follows (a bell check) or precedes (a seal)",
+                      flat(os.path.join(PARTS, "opening.md")))
 
     def test_one_hand_over(self):
         for words in ("One entry is the hand-over, `tools/inhand.py handover`, shown first: "
@@ -2624,8 +2649,44 @@ class BriefLinesTest(unittest.TestCase):
                        "schedule": [], "next": 2}, fh)
         self.assertIn("1 entry(ies) taken in", self.run_line("inhand.py", "import", values={
             "<that list>": os.path.join(old, "inhand.json"), "$STATE": state}))
-        self.run_line("inhand.py", "timed", values={"$STATE": state})
+        self.run_line("inhand.py", values={"$STATE": state}, having="--no-scheduler")
         self.run_line("state.py", "set", "--default")
+
+    def test_the_timed_jobs_planned_and_their_next_runs_checked(self):
+        """bells.md's plan line over an invented Rule, and its job line with the next run."""
+        state = os.path.join(self.base, "durable", "state")
+        self.run_line("state.py", "set", values={"<an absolute directory>": state})
+        self.env = dict(self.env, CLAUDE_CODE_SESSION_ID="s1")
+        os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
+        with open(os.path.join(self.scratch, "speaker", "ordo", "rule.json"), "w") as fh:
+            json.dump({"data": {"bells": [{"time": "08:00"},
+                                          {"time": "21:00", "time_by_day": {"sat": "22:30"}}]}},
+                      fh)
+        said = self.run_line("inhand.py", "timed", "--plan").splitlines()
+        self.assertTrue(said[0].startswith("# assumed:"))
+        self.assertIn("evening-seal\t23 20 * * 0-5\tbefore the 21:00 bell: seal only where "
+                      "the clock reads before 21:00", said)
+        self.assertIn("evening-seal\t53 21 * * 6\tbefore the 22:30 bell: seal only where "
+                      "the clock reads before 22:30", said)
+        self.assertEqual(os.listdir(os.path.join(self.scratch, "speaker", "ordo")),
+                         ["rule.json"])
+        self.assertIn("evening-seal: made", self.run_line("inhand.py", values={
+            "<bell-check or evening-seal>": "evening-seal", "$STATE": state,
+            "<the next run>": "2030-01-02T20:47:00", "<HH:MM>": "21:00"},
+            having="--next-run"))
+
+    def test_the_hand_over_s_next_step_is_checked(self):
+        skill = flat(SKILL)
+        self.assertIn("`tools/inhand.py handover $STATE \"<words>\" --next-lead --question "
+                      "$SCRATCH/lines/<line>/<n>/question.md --id <job id> --notebook <the "
+                      "notebook's address>`", skill)
+        self.assertIn("Where it refuses, nothing is written and the hand-over standing before "
+                      "stands: the hand-over is written again without the step, its words "
+                      "naming the refusal as the next thing owed", skill)
+        self.assertIn("nor one whose reply read nothing: at most two lines, the last "
+                      "`status: failed`, with no word on the stem `lead` and no `verdict`, "
+                      "without case, as the question-reader's fixed line, `could not read: "
+                      "<what>` then `status: failed`, says it could not read", skill)
 
     def test_the_sitting_s_scratch_recorded_resumed_and_restored(self):
         state = os.path.join(self.base, "durable", "state")
@@ -2734,6 +2795,33 @@ class BriefLinesTest(unittest.TestCase):
         self.assertIn("--current $SCRATCH/speaker/ordo/current.json", text)
         said = self.run_line("reload.py", "check", having="--current")
         self.assertTrue(said.startswith("yes\n"), said)
+
+    def test_a_time_is_stamped_and_the_hold_read_by_the_skill_s_lines(self):
+        import datetime
+        os.makedirs(os.path.join(self.scratch, "speaker", "ordo"))
+        path = os.path.join(self.scratch, "speaker", "next.json")
+        with open(path, "w") as fh:
+            json.dump({"next": {"kind": "work", "prompt": "Water the plants.", "put_at": "now"}},
+                      fh)
+        text = [s for s in lines(SKILL, "card.py") if "--stamp" in s][0]
+        self.assertEqual(self.run_line("card.py", values={"<that file>": path},
+                                       having="--stamp"), "ok\n", text)
+        with open(path) as fh:
+            got = json.load(fh)
+        self.assertEqual(got["next"]["put_at"], got["updated"])
+        put = datetime.datetime(2030, 1, 2, 8, 50).astimezone().isoformat()
+        # the Rule's day begins at midnight: today's date, read from the clock as the tool reads it
+        today = datetime.date.today().isoformat()
+        for name, body in (("current", {"next": {"kind": "question", "prompt": "Which room?",
+                                                 "put_at": put}, "updated": put}),
+                           ("rule", {"data": {"bells": [{"time": "09:00",
+                                                         "office": ["Stretch"]}]}}),
+                           ("ticks-" + today, {"data": {}})):
+            with open(os.path.join(self.scratch, "speaker", "ordo", name + ".json"), "w") as fh:
+                json.dump(body, fh)
+        said = self.run_line("card.py", "holds", values={"<the Rule day>": today})
+        self.assertIn("holds through the next bell: ", said)
+        self.assertIn("rule day ", said)
 
     def test_the_continuity_check_and_the_backup(self):
         state = os.path.join(self.base, "durable", "state")

@@ -14,6 +14,15 @@ can draw.
 A field may be removed by the deletion marker ``{"__delete__": true}``,
 which is taken wherever a field may stand.
 
+Given the clock (``now``), the check also refuses a time the write puts
+more than ``AHEAD`` seconds after it: a time is read from the clock as it
+is written, and one typed ahead of it bars the next session's
+`resolved_at` until the clock passes it. ``stamp`` writes the clock into
+the write, so that no time is typed. ``holding`` reads, for the card as
+stored, the Rule and the day's marks, what the card puts now and whether
+its pending action holds the card through the next bell; it refuses
+nothing.
+
 Nothing here reaches the network or writes the page.
 """
 
@@ -24,7 +33,9 @@ import hashlib
 import json
 import os
 import re
-from typing import List
+from typing import List, Optional, Tuple
+
+from . import rule as rules
 
 #: the parts of a prediction the page draws
 PREDICTION = ("predicted", "diverged", "addressed")
@@ -327,11 +338,89 @@ def _queue(value) -> List[str]:
     return out
 
 
-def check(update) -> List[str]:
-    """The findings on an object about to be written to ``ordo/current``."""
+#: how many seconds after the clock a time written may stand
+AHEAD = 60
+
+#: the word that stands for the clock in a time field until ``stamp`` writes it
+NOW = "now"
+
+
+def _time_fields(update) -> List[Tuple[str, dict, object]]:
+    """Every time field the write holds: (where, its holder, its key)."""
+    out: List[Tuple[str, dict, object]] = []
+    if not isinstance(update, dict):
+        return out
+    if "updated" in update:
+        out.append(("updated", update, "updated"))
+    nxt = update.get("next")
+    if isinstance(nxt, dict):
+        for key in ("put_at", "resolved_at"):
+            if key in nxt:
+                out.append(("next." + key, nxt, key))
+    ctx = update.get("context")
+    if isinstance(ctx, dict):
+        if "at" in ctx:
+            out.append(("context.at", ctx, "at"))
+        if isinstance(ctx.get("log"), list):
+            for n, record in enumerate(ctx["log"]):
+                if isinstance(record, dict) and "at" in record:
+                    out.append(("context.log[%d].at" % n, record, "at"))
+    od = update.get("office_deferred")
+    if isinstance(od, dict) and "since" in od:
+        out.append(("office_deferred.since", od, "since"))
+    return out
+
+
+def _ahead(update, now: datetime.datetime) -> List[str]:
+    """The times the write puts more than AHEAD seconds after the clock."""
+    out = []
+    for where, holder, key in _time_fields(update):
+        value = holder[key]
+        if not _time(value):
+            continue
+        late = (_when(value) - now).total_seconds()
+        if late > AHEAD:
+            out.append("%s %s is %d seconds after the clock (%s); a time is read from the "
+                       "clock as it is written, never typed ahead (card.py check --stamp)"
+                       % (where, value, late, now.isoformat(timespec="seconds")))
+    return out
+
+
+def clock_text(now: Optional[datetime.datetime] = None) -> str:
+    """The clock as every stamp is written: local, to the second, with its
+    offset."""
+    now = now or datetime.datetime.now().astimezone()
+    return now.astimezone().replace(microsecond=0).isoformat()
+
+
+def stamp(update, at: str) -> List[str]:
+    """Write ``at``, the clock, into the write in place: into `updated`,
+    which every write sets, and into every time field that holds the word
+    NOW, which stands for a time the write puts new. Returns where it
+    wrote."""
+    if not isinstance(update, dict):
+        return []
+    done = []
+    for where, holder, key in _time_fields(update):
+        if holder[key] == NOW:
+            holder[key] = at
+            done.append(where)
+    if update.get("updated") != at:
+        update["updated"] = at
+        if "updated" not in done:
+            done.insert(0, "updated")
+    return done
+
+
+def check(update, now: Optional[datetime.datetime] = None) -> List[str]:
+    """The findings on an object about to be written to ``ordo/current``;
+    given the clock, ``now`` (aware), a time more than AHEAD seconds after
+    it among them."""
     if not isinstance(update, dict):
         return ["the write is not a JSON object"]
     out = []
+    if now is not None:
+        out.extend(_ahead(update, now))
     if "context" in update:
         out.extend(_context(update["context"]))
     if "next" in update:
@@ -389,3 +478,154 @@ def clear(current, updated: str):
     if not gone:
         return None, ["next is already clear"]
     return {"next": gone, "updated": updated}, []
+
+
+# --- what the card puts, read: the pending action and the bells -------------
+
+def _stored(current) -> dict:
+    if isinstance(current, dict) and isinstance(current.get("data"), dict) \
+            and "next" not in current:
+        return current["data"]
+    return current if isinstance(current, dict) else {}
+
+
+def _local(value) -> Optional[datetime.datetime]:
+    got = _when(value) if _time(value) else None
+    return rules.local(got) if got is not None else None
+
+
+def _pending(nxt) -> Optional[dict]:
+    """``next`` where it is an action put and not resolved, that asks
+    something of the principal: its put_at as a local time."""
+    if not isinstance(nxt, dict) or not _filled(nxt.get("prompt")):
+        return None
+    put = _local(nxt.get("put_at"))
+    if put is None:
+        return None
+    res = _local(nxt.get("resolved_at"))
+    return {"put": put, "resolved": res if res is not None and res >= put else None,
+            "asks": nxt.get("asks") is not False}
+
+
+def carried(current, rule_doc, ticks, at: datetime.datetime) -> dict:
+    """The page's reading of the card at ``at``, as `web/ordo.html`'s
+    officeNow reads it: the Rule day, the latest bell rung and the next, the
+    office set aside or not, and the bells the action in `next` carries
+    (put before the latest bell rang, asking something, the office not set
+    aside: every bell of the day rung after it was put), each with the
+    principal's items it leaves unresolved by ``ticks``, the marks of that
+    Rule day; ``hold`` where the action is unresolved and holds the card."""
+    current = _stored(current)
+    day = rules.rule_day(rule_doc, at)
+    rung, coming = rules.latest_rung(rule_doc, day)
+    nxt = current.get("next")
+    pend = _pending(nxt)
+    unres = rules.unresolved(rule_doc, ticks, rung, day) if rung else []
+    od = current.get("office_deferred")
+    since = _local(od.get("since")) if isinstance(od, dict) else None
+    aside = bool(rung and unres and since is not None
+                 and isinstance(od.get("bell"), str)
+                 and od["bell"] == rung.time.replace(":", "", 1)
+                 and rules.ring_at(day, rung.m) <= since)
+    carry = []
+    if rung and not aside and pend and pend["asks"] and pend["put"] < rules.ring_at(day, rung.m):
+        for b in rules.bells(rule_doc, day):
+            if b.m <= day.mins and rules.ring_at(day, b.m) > pend["put"]:
+                carry.append((b, rules.unresolved(rule_doc, ticks, b, day)))
+    left = [it for _, items in carry for it in items]
+    hold = bool(carry and left and pend and pend["resolved"] is None
+                and not any(it["state"] == "taken" for it in left))
+    return {"day": day, "rung": rung, "next_bell": coming, "unresolved": unres,
+            "aside": aside, "pending": pend, "carry": carry, "hold": hold}
+
+
+def _bell_words(b, day) -> str:
+    name = b.bell.get("name") if isinstance(b.bell.get("name"), str) else ""
+    return "the %s bell%s of %s" % (b.at, " (%s)" % name if name else "", day.name)
+
+
+def _next_bell(rule_doc, day) -> Tuple[Optional[object], Optional[object]]:
+    """The next bell to ring after ``day.mins``: on the Rule day, else the
+    first of the next Rule day that rings one, within a week."""
+    _, coming = rules.latest_rung(rule_doc, day)
+    if coming is not None:
+        return coming, day
+    for n in range(1, 8):
+        other = rules.day_of(rule_doc, day.date + datetime.timedelta(days=n))
+        got = rules.bells(rule_doc, other)
+        if got:
+            return got[0], other
+    return None, None
+
+
+def holding(current, rule_doc, ticks, at: datetime.datetime) -> List[str]:
+    """In words: what the card puts at ``at``, and whether the action in
+    `next` holds the card through the next bell and when that bell rings.
+    A statement, never a refusal."""
+    got = carried(current, rule_doc, ticks, at)
+    day, rung, pend = got["day"], got["rung"], got["pending"]
+    out = ["rule day %s, read at %s" % (day.name, rules.local(at).strftime("%H:%M"))]
+    if rung is None:
+        out.append("latest bell: none rung yet this Rule day")
+    else:
+        out.append("latest bell: %s, %d item(s) of the principal's unresolved%s"
+                   % (_bell_words(rung, day), len(got["unresolved"]),
+                      ", set aside" if got["aside"] else ""))
+    nxt = _stored(current).get("next")
+    if pend is None:
+        out.append("action: none pending (no next with a prompt and a put_at that parses)"
+                   if not (isinstance(nxt, dict) and _filled(nxt.get("prompt")))
+                   else "action: its put_at does not parse; it carries nothing")
+    else:
+        out.append("action: put %s, %s, %s" % (
+            pend["put"].strftime("%Y-%m-%d %H:%M"),
+            "resolved %s" % pend["resolved"].strftime("%Y-%m-%d %H:%M")
+            if pend["resolved"] else "unresolved",
+            "asks something of the principal" if pend["asks"] else "asks nothing (asks false)"))
+    for b, items in got["carry"]:
+        out.append("carried: %s, %d item(s) of the principal's unresolved%s"
+                   % (_bell_words(b, day), len(items),
+                      ": " + "; ".join(it["label"] for it in items) if items else ""))
+    if got["hold"]:
+        now = "the action, the carried office after it"
+    elif got["carry"] and any(items for _, items in got["carry"]):
+        now = "the carried office first (the action is resolved, or an item of it is taken)"
+    elif rung is not None and got["unresolved"] and not got["aside"]:
+        now = "the office of %s" % _bell_words(rung, day)
+    elif pend is not None:
+        now = "the action"
+    else:
+        now = "no action"
+    out.append("the card puts now: " + now)
+    bell, bday = _next_bell(rule_doc, day)
+    if bell is None:
+        out.append("next bell: none within a week")
+        return out
+    mine = [it for it in rules.office_items(bell, bday) if not it["session"]]
+    if bday.date != day.date:
+        ticks_then = None
+        marks = "no marks of that day read"
+    else:
+        ticks_then = ticks
+        marks = "by this day's marks" if isinstance(ticks, dict) else "no marks read"
+    left = rules.unresolved(rule_doc, ticks_then, bell, bday) if mine else []
+    words = "next bell: %s, rings %s, %d item(s) of the principal's unresolved (%s)" % (
+        _bell_words(bell, bday), rules.ring_at(bday, bell.m).strftime("%Y-%m-%d %H:%M"),
+        len(left), marks)
+    out.append(words)
+    through = bool(pend and pend["resolved"] is None and pend["asks"] and left
+                   and pend["put"] < rules.ring_at(bday, bell.m))
+    if through:
+        out.append("holds through the next bell: yes: the action, unresolved, was put before "
+                   "the %s bell rings, so its office waits behind it until it is resolved"
+                   % bell.at)
+    elif pend is None:
+        out.append("holds through the next bell: no: no action is pending")
+    elif pend["resolved"] is not None:
+        out.append("holds through the next bell: no: the action is resolved")
+    elif not pend["asks"]:
+        out.append("holds through the next bell: no: the action asks nothing")
+    else:
+        out.append("holds through the next bell: no: that bell leaves no item of the "
+                   "principal's unresolved")
+    return out

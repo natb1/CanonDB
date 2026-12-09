@@ -6,7 +6,8 @@ scratch`: where it prints a sitting's id, its `$SCRATCH` and how old the sitting
 resumes that sitting, under that id, in that `$SCRATCH`, however old it is, and says on the page,
 in the action context, how old it is; its jobs on the board stand; and it reads the opening's
 progress, `tools/progress.py status`, and resumes the opening at the first step it names not done
-(**The opening's progress**, below). Where it refuses because a
+(**The opening's progress**, below), the mechanical steps run by `tools/resume.py` (**The
+resume, run by a tool**, below). Where it refuses because a
 restore of the record recorded the sitting open and it is not confirmed, the speaker says on the
 page that sitting's id and age, and confirms it, `tools/state.py confirm`, only where it is the
 sitting under way; one closed since is closed with `tools/state.py close`. Where it refuses because that
@@ -57,6 +58,30 @@ list reconciled with it, `tools/inhand.py reconcile $STATE $SCRATCH/speaker/ordo
 entry by entry (what the record holds is in hand, what the copy held and the record does not was
 finished and stays finished, what was written after the restore is kept); until it is, the export
 refuses, and nothing writes over the record.
+
+**The resume, run by a tool.** At every resume, once `tools/state.py scratch` names the sitting
+and the speaker has saved, with `ArtifactData` `get` and `out_dir` set to `$SCRATCH/speaker`,
+`ordo/current`, `ordo/session`, `ordo/rule` and, where it stands, `ordo/ticks-<the Rule day>`,
+and exported the open documents of `lines` to `$SCRATCH/speaker/lines`, the speaker runs
+`${CLAUDE_PLUGIN_ROOT}/tools/resume.py`, from the project. It runs the mechanical steps of this
+part, in their order, each by a fixed command and none from a stored string: `tools/state.py
+scratch` and `where`, `tools/progress.py status`, the project's agents compared (`agents`),
+`tools/card.py holds` and, where the card asks for a reload not resolved, `tools/reload.py check
+--write` (`card`), `tools/board.py status` and `verify` and the line doc the last `probe` names (`board`,
+`line-doc-read`), the work in hand set against the session record and its export where the list
+is the newer (`session`), `tools/smoke.py status` (`smoke`), the hold of the timed jobs and their
+plan (`timed`) and the stamp of predictions (`predictions`). It marks done only the steps
+whose whole is its own, `agents`, `board` (only where `status` and `verify` both exit 0 and no
+restore's mark stands; otherwise it is owed) and `smoke`, and the stamp marks `predictions`,
+listed as marked only where the stamp says it marked it; it
+prints, whole, what each tool the speaker reads printed, the stamp among them, which the speaker
+reads before the next step; the next step a hand-over named, as handed over and not run; the
+store writes to send, by path, in order, sent as written; the scheduler lines to make; what
+needs judgment, every failure of a tool word for word among it; and each step the speaker still
+owes, `card`, `open-lines`, `line-doc-read`, `session`, `timed` and `comments`, with the mark to
+run once it is done. Each tool's whole output is kept in `$SCRATCH/speaker/resume/`. The steps
+this part gives stay the procedure, and the tool only runs them: where it stops, or a step's tool
+fails, the speaker does that step by hand as given here.
 
 **The opening's progress.** Which steps of the opening are done is kept as data, never only in
 the session's words: a record in the sitting's `$SCRATCH`, written and read only by
@@ -115,7 +140,17 @@ started or resumed, and only where that was after the action was put. Where the 
 with whole history and, where none settles it, a temporary clone of the marketplace's remote,
 which needs the network. On `yes` the reload was made: the speaker writes the action's
 `resolved_at` and then writes it clear (`page.md`), and says so in the action context with the
-commit the check found running. On `no` the action stands. Where it refuses, the action stands,
+commit the check found running. The two writes are made ready by the check itself, run as
+`tools/reload.py check --current $SCRATCH/speaker/ordo/current.json --write $SCRATCH/speaker
+--rule $SCRATCH/speaker/ordo/rule.json --ticks $SCRATCH/speaker/ordo/ticks-<the Rule day>.json`
+(`--ticks` left out where no marks of the day stand): on `yes` it writes `resolve.json`, the
+update of `next.resolved_at` and `updated` from the clock, and `clear.json`, what `tools/card.py
+clear` prints for the card once resolved, with the same `updated`, each already passing
+`tools/card.py check`, and prints which it wrote and, for one it did not, why. The speaker sends
+`resolve.json` first and `clear.json` second, `clear.json` only where nothing is put as `next` in
+the same round; the tool writes no `clear.json` while an office the action carried has an item of
+the principal's unresolved (rule 7), and nothing at all where `resolved_at` already stands or the
+clock reads before the action's `put_at`, saying so. On `no` the action stands. Where it refuses, the action stands,
 and the speaker says in the action context why the check could not tell.
 
 **The smoke check.** `tools/lead.py record` ties a `lead` job's launch to its helper by the
@@ -149,7 +184,14 @@ which drops the record of the jobs another session made, so that those, where th
 runs, find it holds them no longer and do nothing. Where the session holds a scheduler tool, the
 speaker lists the scheduler's jobs, ends those of an earlier sitting, makes each of the two that is
 absent, and records its making, `tools/inhand.py job $STATE <bell-check or evening-seal>`, the
-clock giving its time, so that the session record carries its time and its session. Where it
+clock giving its time, so that the session record carries its time and its session. The lines
+are never reckoned by hand: `tools/inhand.py timed --plan $SCRATCH/speaker/ordo/rule.json`
+prints them from the Rule, writing nothing, and each job made is recorded with the next run the
+scheduler reports for it, `tools/inhand.py job $STATE <bell-check or evening-seal> --next-run
+<the next run> --bell <HH:MM>`, where `HH:MM` is the bell its next run follows (a bell check) or
+precedes (a seal); the tool refuses a seal whose next run is not
+before its bell and a bell check whose next run is before its bell: that job is ended and made
+again (`bells.md`). Where it
 holds none, the speaker says so once on the page, in the action context, and records it,
 `tools/inhand.py timed $STATE --no-scheduler`; the bells are then read only when a turn comes, and
 the continuity check reports it as a standing note and not as a fault. Each job's prompt opens by

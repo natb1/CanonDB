@@ -43,8 +43,9 @@ record ``clean_turn.py answer --lead`` demands only where:
   never reached the board read nothing, and its entry is dropped at the
   next ``job``), or by another
   ``lead`` job the board holds of it (one done and clear does not bar, nor
-  one that failed with no reply written; one that failed after its reply
-  was written bars by that reply); its number holds no record that says it leads; and fewer than
+  one that failed with no reply written or with a reply that read nothing,
+  at most two lines ending ``status: failed`` that name no verdict; one that
+  failed with any other reply bars by that reply); its number holds no record that says it leads; and fewer than
   ``DRAFTS`` other texts of its number were read as leading or are not known
   clear, counted from the records set aside and from the board.
 
@@ -345,11 +346,32 @@ def _verdict_of(j: dict) -> Optional[str]:
         return None
 
 
+FAILED_STATUS = "status: failed"
+#: a word of a reading: ``verdict``, or any word on the stem ``lead``
+#: (``leads``, ``leading``, ``does not lead``), without case
+READ_WORDS = re.compile(r"verdict|\blead", re.IGNORECASE)
+
+
+def read_nothing(text: str) -> bool:
+    """Whether a failed job's reply says the reader read nothing: at most two
+    non-empty lines, the last exactly ``status: failed``, and nowhere in it,
+    compared without case, ``verdict`` or a word on the stem ``lead``
+    (``leads``, ``leading``, ``does not lead``). The question-reader's
+    definition gives the form for a question's file or notebook it could not
+    read: one line ``could not read: <what>``, then ``status: failed``. Any
+    other reply may hold a reading made."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines or len(lines) > 2 or lines[-1] != FAILED_STATUS:
+        return False
+    return READ_WORDS.search(text) is None
+
+
 def _failed_verdict(jid: str, question) -> Optional[str]:
     """The verdict of a reply the coordinator wrote for a job that then
     failed, at ``$SCRATCH/coordinator/replies/<job id>``, ``$SCRATCH`` the
-    directory the question's ``lines/`` stands in; None where there is none,
-    and a reply that is not the three lines counts as leading."""
+    directory the question's ``lines/`` stands in; None where there is none
+    or where the reply read nothing (``read_nothing``), and any other reply
+    that is not the three lines counts as leading."""
     if not isinstance(question, str):
         return None
     parts = os.path.normpath(os.path.abspath(question)).split(os.sep)
@@ -363,8 +385,14 @@ def _failed_verdict(jid: str, question) -> Optional[str]:
     except OSError:
         return None
     try:
-        return reply(body.decode("utf-8"))[0]
-    except (UnicodeDecodeError, Refused):
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return LEADS
+    if read_nothing(text):
+        return None
+    try:
+        return reply(text)[0]
+    except Refused:
         return LEADS
 
 
@@ -379,7 +407,8 @@ def board_readings(export: Optional[board.Board], question: str, qsha: str,
     ids of the ``lead`` jobs of this very text that bar another (one queued,
     claimed, waiting, or done with any verdict but ``does not lead``, or failed
     after the coordinator wrote a reply that says anything else; a failed job
-    with no reply read nothing, and a clear one that was not recorded gains a
+    with no reply, or with a reply that read nothing (``read_nothing``), read
+    nothing, and a clear one that was not recorded gains a
     speaker nothing by being read again), and the fingerprints of the other
     texts of this question's number not known to be clear, each a draft that
     counts toward the bound. ``but`` is the job being recorded."""

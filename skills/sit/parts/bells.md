@@ -169,5 +169,18 @@ each that is absent where the session holds a scheduler tool, or records that it
 $STATE`, and makes both again once either is four days old, so that neither reaches five days:
 it ends the old, makes the new, and records it with `tools/inhand.py job $STATE <bell-check or
 evening-seal>`, the clock giving its time, the session record exported after (**The brief and the
-neighbourhood**). A session that ends, or hands the sitting over, says on the page, in the action
+neighbourhood**). The scheduler delays a recurring job by up to half its period, at most thirty
+minutes, by an offset fixed when the job is made, so the lines are not reckoned by hand:
+`tools/inhand.py timed --plan $SCRATCH/speaker/ordo/rule.json`, over `ordo/rule` saved by a
+`get`, prints them, writing nothing: the bell check seven minutes after each bell and the evening
+seal thirty-seven minutes before each Rule day's last bell, each on the weekday it falls on, past
+midnight included, a line for each weekday pattern where `time_by_day` or `days` moves a bell,
+and a line of what it assumes. Each job name is one record for all its lines, and is absent
+where any of its lines is. The seal's prompt carries its line's words, the bell's time and that
+it seals only where the clock reads before it. Each job made is recorded with the next run the
+scheduler reports for it, `tools/inhand.py job $STATE <bell-check or evening-seal> --next-run
+<the next run> --bell <HH:MM>`, where `HH:MM` is the bell its next run follows (a bell check) or
+precedes (a seal); the tool refuses a seal whose next run is not
+before its bell and a bell check whose next run is before its bell: that job is ended and made
+again. A session that ends, or hands the sitting over, says on the page, in the action
 context, that its timed jobs end with it, so that the next session takes them.

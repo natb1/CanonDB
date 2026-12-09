@@ -161,6 +161,9 @@ def entry_lines(data, clock: Optional[str]) -> List[Line]:
                 clean(e.get("id")), clean(e.get("session") or "-"),
                 "written %s" % _ago(e.get("at"), clock) if e.get("at")
                 else "carrying no time", clean(e.get("text"), None)), cap=None))
+            if inhand.NEXT in e:
+                out.append(Line("  %s" % clean(inhand.next_words(e[inhand.NEXT]), None),
+                                cap=None))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
         out.append(Line("%s:" % title))
         rows = [e for e in data[kind] if isinstance(e, dict) and not inhand.is_handover(e)]

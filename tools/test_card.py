@@ -17,6 +17,8 @@ from support import run
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE_MD = os.path.join(HERE, "..", "skills", "sit", "parts", "page.md")
 T = "2030-01-02T03:04:05Z"
+#: the clock the CLI tests read, after every time page.md's example writes
+NOW = "2030-01-03T00:00:00Z"
 DELETE = {"__delete__": True}
 
 
@@ -242,7 +244,7 @@ class CliTest(unittest.TestCase):
         return path
 
     def test_ok_and_exit_zero(self):
-        done = run("card.py", "check", self.file(whole()))
+        done = run("card.py", "check", self.file(whole()), "--now", NOW)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.strip(), "ok")
         self.assertEqual(done.stderr, "")
@@ -251,7 +253,7 @@ class CliTest(unittest.TestCase):
         u = whole()
         u["context"]["for"] = ["a", "b"]
         u["next"]["recommendation"] = "Say yes."
-        done = run("card.py", "check", self.file(u))
+        done = run("card.py", "check", self.file(u), "--now", NOW)
         self.assertEqual(done.returncode, 1)
         self.assertEqual(done.stdout, "")
         lines = done.stderr.strip().splitlines()
@@ -259,7 +261,7 @@ class CliTest(unittest.TestCase):
         self.assertTrue(all(line.startswith("REFUSED: ") for line in lines), lines)
 
     def test_from_stdin_and_a_file_that_is_no_json(self):
-        done = run("card.py", "check", "-", stdin=json.dumps({"updated": T}))
+        done = run("card.py", "check", "-", "--now", NOW, stdin=json.dumps({"updated": T}))
         self.assertEqual(done.returncode, 0, done.stderr)
         done = run("card.py", "check", self.file("{not json"))
         self.assertEqual(done.returncode, 1)
@@ -318,6 +320,164 @@ class ReadingTest(unittest.TestCase):
         self.assertTrue(card.check(self.card(kind="question")))
         found = card.check(self.card(reading="lines/l1/1/lead.json"))
         self.assertTrue(any("absolute path" in f for f in found), found)
+
+
+def local(*parts):
+    """An invented moment of this machine's local time, aware."""
+    import datetime
+    return datetime.datetime(*parts).astimezone()
+
+
+class ClockTest(unittest.TestCase):
+    """A time written is read from the clock: one more than a minute ahead
+    of it is refused, and --stamp writes it so that none is typed."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+
+    def test_a_time_more_than_a_minute_ahead_is_refused_and_none_behind(self):
+        import datetime
+        now = local(2030, 1, 2, 9, 0)
+        ahead = (now + datetime.timedelta(seconds=card.AHEAD + 1)).isoformat()
+        within = (now + datetime.timedelta(seconds=card.AHEAD)).isoformat()
+        old = (now - datetime.timedelta(days=3)).isoformat()
+        for where, write in (
+                ("updated", {"updated": ahead}),
+                ("next.put_at", {"next": {"kind": "work", "prompt": "Water.", "put_at": ahead},
+                                 "updated": within}),
+                ("next.resolved_at", {"next": {"resolved_at": ahead}, "updated": within}),
+                ("context.at", {"context": {"at": ahead}, "updated": within}),
+                ("context.log[0].at", {"context": {"log": [{"at": ahead}]}, "updated": within}),
+                ("office_deferred.since", {"office_deferred": {"since": ahead, "bell": "0900"},
+                                           "updated": within})):
+            found = card.check(write, now)
+            self.assertEqual(len(found), 1, (where, found))
+            self.assertTrue(found[0].startswith(where + " "), found)
+            self.assertIn("seconds after the clock", found[0])
+        # a put_at kept from long ago, as a rewrite keeps it, passes
+        self.assertEqual(card.check({"next": {"kind": "work", "prompt": "Water.",
+                                              "put_at": old}, "updated": within}, now), [])
+        # without the clock the bound is not read
+        self.assertEqual(card.check({"updated": ahead}), [])
+
+    def test_stamp_writes_the_clock_where_now_stands_and_into_updated(self):
+        write = {"next": {"kind": "work", "prompt": "Water.", "put_at": "now"},
+                 "context": {"log": [{"at": "2030-01-01T00:00:00Z"}, {"at": "now"}]},
+                 "updated": "x"}
+        at = "2030-01-02T09:00:00+00:00"
+        self.assertEqual(card.stamp(write, at),
+                         ["updated", "next.put_at", "context.log[1].at"])
+        self.assertEqual(write["next"]["put_at"], at)
+        self.assertEqual(write["context"]["log"][0]["at"], "2030-01-01T00:00:00Z")
+        # the word left unstamped is no time
+        self.assertTrue(card.check({"next": {"resolved_at": "now"}, "updated": at}))
+
+    def test_the_cli_stamps_the_file_and_saves_it_only_on_ok(self):
+        path = os.path.join(self.dir, "u.json")
+        with open(path, "w") as fh:
+            json.dump({"next": {"kind": "work", "prompt": "Water.", "put_at": "now"}}, fh)
+        done = run("card.py", "check", path, "--stamp")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, "ok\n")
+        with open(path) as fh:
+            got = json.load(fh)
+        self.assertEqual(got["next"]["put_at"], got["updated"])
+        self.assertIsNotNone(card._when(got["updated"]))
+        bad = {"next": {"kind": "chore", "prompt": "Water.", "put_at": "now"}}
+        with open(path, "w") as fh:
+            json.dump(bad, fh)
+        done = run("card.py", "check", path, "--stamp")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("left as it was", done.stderr)
+        with open(path) as fh:
+            self.assertEqual(json.load(fh), bad)
+        self.assertEqual(run("card.py", "check", "-", "--stamp", stdin="{}").returncode, 1)
+        # the clock is read on every check: a time typed ahead is refused
+        with open(path, "w") as fh:
+            json.dump({"updated": "2999-01-01T00:00:00Z"}, fh)
+        done = run("card.py", "check", path)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("seconds after the clock", done.stderr)
+
+
+#: an invented Rule: a morning bell with one item of the principal's and one
+#: the session runs, and an evening bell
+RULE = {"day_start": "04:00", "bells": [
+    {"time": "09:00", "name": "Morning",
+     "office": ["Stretch", {"label": "Plan", "by": "session"}]},
+    {"time": "18:00", "name": "Evening", "office": ["Review the day"]}]}
+
+
+class HoldsTest(unittest.TestCase):
+    """What the card puts, read and not refused: the action put before a
+    bell, unresolved, holds the card through it, the office after it."""
+
+    def current(self, put, **more):
+        nxt = {"kind": "question", "prompt": "Which room first?", "put_at": put.isoformat()}
+        nxt.update(more)
+        return {"next": nxt, "updated": put.isoformat()}
+
+    def said(self, current, at, ticks=None):
+        return card.holding(current, RULE, ticks, at)
+
+    def test_an_action_put_before_the_bell_holds_through_it(self):
+        said = self.said(self.current(local(2030, 1, 2, 8, 50)), local(2030, 1, 2, 8, 55))
+        self.assertEqual(said[-1][:34], "holds through the next bell: yes: ")
+        self.assertIn("the 09:00 bell (Morning) of 2030-01-02, rings 2030-01-02 09:00, 1 item",
+                      said[-2])
+        self.assertIn("the card puts now: the action", said)
+
+    def test_after_the_bell_the_action_holds_and_the_office_follows(self):
+        at = local(2030, 1, 2, 9, 30)
+        said = self.said(self.current(local(2030, 1, 2, 8, 50)), at)
+        self.assertIn("carried: the 09:00 bell (Morning) of 2030-01-02, 1 item(s) of the "
+                      "principal's unresolved: Stretch", said)
+        self.assertIn("the card puts now: the action, the carried office after it", said)
+        got = card.carried(self.current(local(2030, 1, 2, 8, 50)), RULE, None, at)
+        self.assertTrue(got["hold"])
+        # resolved: the office shows first; a taken item likewise
+        res = self.current(local(2030, 1, 2, 8, 50), resolved_at=at.isoformat())
+        self.assertFalse(card.carried(res, RULE, None, at)["hold"])
+        self.assertIn("holds through the next bell: no: the action is resolved",
+                      self.said(res, at))
+        self.assertFalse(card.carried(self.current(local(2030, 1, 2, 8, 50)), RULE,
+                                      {"bell-0900-stretch": "taken"}, at)["hold"])
+
+    def test_put_after_the_bell_or_asking_nothing_carries_nothing(self):
+        at = local(2030, 1, 2, 9, 30)
+        said = self.said(self.current(local(2030, 1, 2, 9, 10)), at)
+        self.assertFalse(any(s.startswith("carried:") for s in said), said)
+        self.assertIn("the card puts now: the office of the 09:00 bell (Morning) of "
+                      "2030-01-02", said)
+        said = self.said(self.current(local(2030, 1, 2, 8, 50), asks=False), at)
+        self.assertIn("holds through the next bell: no: the action asks nothing", said)
+
+    def test_after_the_last_bell_the_next_is_the_next_day_s_first(self):
+        said = self.said(self.current(local(2030, 1, 2, 17, 0)), local(2030, 1, 2, 19, 0))
+        self.assertIn("the 09:00 bell (Morning) of 2030-01-03", said[-2])
+        self.assertIn("no marks of that day read", said[-2])
+        self.assertTrue(said[-1].startswith("holds through the next bell: yes"))
+
+    def test_the_cli_reads_the_saved_documents_and_refuses_marks_of_another_day(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        paths = {}
+        for name, body in (("current", self.current(local(2030, 1, 2, 8, 50))),
+                           ("rule", {"data": RULE}),
+                           ("ticks-2030-01-02", {"data": {"bell-0900-stretch": "notdue"}})):
+            paths[name] = os.path.join(d, name + ".json")
+            with open(paths[name], "w") as fh:
+                json.dump(body, fh)
+        done = run("card.py", "holds", paths["current"], "--rule", paths["rule"], "--ticks",
+                   paths["ticks-2030-01-02"], "--at", local(2030, 1, 2, 9, 30).isoformat())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("latest bell: the 09:00 bell (Morning) of 2030-01-02, 0 item(s)",
+                      done.stdout)
+        done = run("card.py", "holds", paths["current"], "--rule", paths["rule"], "--ticks",
+                   paths["ticks-2030-01-02"], "--at", local(2030, 1, 3, 9, 30).isoformat())
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("are the marks of 2030-01-02", done.stderr)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """lead.py job | record | led | aside | carry — the reading of whether a question drafted on the user's side leads, and its record.
 
-    job --question FILE --id ID --notebook ADDR
+    job --question FILE --id ID --notebook ADDR [--dry-run]
         The jobs file of one `lead` job, for `board.py add`: the job ID,
         tier full, its inputs the notebook's address, the question's path
         and the SHA-256 of the question as it stands. Refused for a text
@@ -15,8 +15,11 @@
         restore by any other road, writes and nothing removes), or by a
         `lead` job of it on the board (one done with a
         reply that says `does not lead` does not bar, nor one that failed
-        before the coordinator wrote its reply; one that failed after bars
-        by what `coordinator/replies/<job id>` says); for a text
+        before the coordinator wrote its reply, nor one whose reply read
+        nothing: at most two lines, the last `status: failed`, naming no
+        verdict and neither `leads` nor `does not lead`; one that failed
+        with any other reply bars by what `coordinator/replies/<job id>`
+        says); for a text
         set aside as not leading, whose reading is carried over by `carry`;
         for a question whose record says it leads (final for that number:
         set it aside first); and once three other texts of the question's
@@ -29,6 +32,11 @@
         `$STATE/RESTORED` stands and does not read `<the copy's time> <the
         restore's time>` (an empty file among them), since the time of the
         last restore is then not known; either is put to the principal.
+        With `--dry-run`, every refusal as above and nothing written: no
+        jobs file is printed (one line says the job could be added) and no
+        mark is left in `lead-pending.json`; what `inhand.py handover
+        --next-lead` runs. A dry run passing says the job could be added
+        then, not later.
 
     record --question FILE --job ID -o FILE [--session ID]
         The record of one `lead` job's reading of the question's file, which
@@ -167,6 +175,7 @@ def main(argv=None) -> int:
     p.add_argument("--question", required=True)
     p.add_argument("--id", required=True, dest="jid", metavar="ID")
     p.add_argument("--notebook", required=True, metavar="ADDR")
+    p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("record")
     p.add_argument("--question", required=True)
     p.add_argument("--job", required=True, metavar="ID")
@@ -186,6 +195,10 @@ def main(argv=None) -> int:
         if args.mode == "job":
             found, restored_at = _board(with_mark=True)
             made_job = lead.job(args.question, args.jid, args.notebook, found, restored_at)
+            if args.dry_run:
+                print("dry run: the lead job %s could be added for %s; nothing written"
+                      % (args.jid, args.question))
+                return 0
             lead.mark_pending(args.question, made_job[0]["inputs"]["question_fingerprint"],
                               args.jid, lead.now(), found, restored_at)
             print(json.dumps(made_job, indent=1))

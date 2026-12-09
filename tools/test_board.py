@@ -406,6 +406,19 @@ class WriteTest(Refusals, unittest.TestCase):
         self.assertIn("behind a superseded job: %s" % b["id"], done.stderr)
         self.refused(h.run("retry", a["id"]), "its purpose is outlived")
 
+    def test_status_names_the_line_doc_of_the_last_probe_done(self):
+        h = Home(self).begun([job(sitting="s1", kind="probe", tier="mid")])
+        self.assertIn("line doc of the last probe: none", h.run("status").stdout.splitlines())
+        old = job(sitting="s1", kind="probe", tier="mid", state="done",
+                  result={"line_doc": "doc-old"}, updated=T0)
+        new = job(sitting="s2", kind="probe", tier="mid", state="done",
+                  result={"line_doc": "doc-new"}, updated=T1)
+        h = Home(self).begun([new, old])
+        self.assertIn("line doc of the last probe: doc-new (%s, done %s)" % (new["id"], T1),
+                      h.run("status").stdout.splitlines())
+        self.assertEqual(json.loads(h.run("status", "--json").stdout)["last_probe"]["line_doc"],
+                         "doc-new")
+
     def test_a_board_that_does_not_verify_takes_nothing(self):
         h = Home(self)
         h.put(content([job()], meta=dict(META, cap_full=0)))

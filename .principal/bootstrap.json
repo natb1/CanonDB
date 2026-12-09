@@ -1053,6 +1053,12 @@
         "tools/reload.py",
         "tools/test_progress.py",
         "tools/test_reload.py",
+        "tools/hypo/rule.py",
+        "tools/test_rule.py",
+        "tools/test_inhand.py",
+        "tools/hypo/resume.py",
+        "tools/resume.py",
+        "tools/test_resume.py",
         ".principal/bootstrap.json"
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3231",

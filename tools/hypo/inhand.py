@@ -12,7 +12,11 @@ added it. One entry in hand may be the hand-over (`handover`, marked
 `"handover": true`): the project's single note from a session to the next
 of what is not finished, the order of what comes next and what not to do,
 written whole and replacing any hand-over standing, and printed first.
-Done is taken off, by any session. The list is the project's and
+The hand-over may carry its next step (`next`), an object of fields whose
+dry run passed when it was written (`next_step`): printed in words rebuilt
+from the fields, never a stored command line, and never run by any reader
+of the list; one that comes back from the store and does not validate is
+kept only as `dropped`. Done is taken off, by any session. The list is the project's and
 not one session's: a new session sees the entries of the one before. The
 file also holds `rev`, a count raised by every change, `changed`, the time of
 the last; `jobs`, the sitting's timed jobs by name, each with the time
@@ -46,10 +50,11 @@ import datetime
 import json
 import os
 import re
+import shlex
 from contextlib import contextmanager
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
-from . import atomic
+from . import atomic, rule
 
 NAME = "inhand.json"
 KINDS = {"in_hand": "w", "schedule": "s"}
@@ -93,6 +98,14 @@ def checked(data, path: str) -> Dict[str, object]:
         data["rev"] = 0
     if not isinstance(data.get("jobs"), dict):
         data["jobs"] = {}
+    for kind in KINDS:
+        for e in data[kind]:
+            if not isinstance(e, dict) or NEXT not in e:
+                continue
+            if is_handover(e):
+                e[NEXT] = _next_of(e)
+            else:
+                e.pop(NEXT)
     return data
 
 
@@ -142,12 +155,71 @@ def add(data, words: str, at: str, schedule: bool = False, session=None) -> str:
 #: the mark of the hand-over entry, the one entry in hand that is a
 #: session's note to the next
 HANDOVER = "handover"
-#: what of an entry is kept, the hand-over's mark among it
-FIELDS = ("id", "text", "at", "session", HANDOVER)
+#: the hand-over's next step, as handed over: an object of fields, never a
+#: command line, rebuilt into words by ``next_words`` and never run by any
+#: reader of the list
+NEXT = "next"
+#: what of an entry is kept, the hand-over's mark and next step among it
+FIELDS = ("id", "text", "at", "session", HANDOVER, NEXT)
+#: the steps a hand-over may name, each with the fields it holds besides
+#: ``tool`` and ``checked_at``
+NEXT_TOOLS = {"lead.job": ("question", "id", "notebook")}
+#: what stands for a next step that came back and did not validate
+DROPPED = "dropped"
+#: the longest field of a next step
+NEXT_FIELD = 1024
 
 
 def is_handover(entry) -> bool:
     return isinstance(entry, dict) and entry.get(HANDOVER) is True
+
+
+def next_step(value):
+    """``value`` as a hand-over's next step: an object ``{tool, checked_at,
+    <the tool's fields>}``, its tool one of NEXT_TOOLS and every field a
+    string of one line, returned as a fresh copy; DROPPED where it is
+    DROPPED; None where it is neither, so that what comes back from a store
+    becomes nothing else."""
+    if value == DROPPED:
+        return DROPPED
+    if not isinstance(value, dict):
+        return None
+    tool = value.get("tool")
+    if not isinstance(tool, str) or tool not in NEXT_TOOLS:
+        return None
+    keys = ("tool", "checked_at") + NEXT_TOOLS[tool]
+    if set(value) != set(keys):
+        return None
+    for k in keys:
+        v = value[k]
+        if not (isinstance(v, str) and v.strip() and len(v) <= NEXT_FIELD
+                and v.isprintable()):
+            return None
+    if when(value["checked_at"]) is None:
+        return None
+    return {k: value[k] for k in keys}
+
+
+def _next_of(item) -> Optional[object]:
+    """The next step a stored or loaded hand-over carries, validated: None
+    where it carries none, DROPPED where what it carries does not validate."""
+    if not isinstance(item, dict) or NEXT not in item:
+        return None
+    return next_step(item[NEXT]) or DROPPED
+
+
+def next_words(step) -> str:
+    """A hand-over's next step in words, rebuilt from its fields: what was
+    handed over, never run by the list or by a resume."""
+    step = next_step(step)
+    if step is None or step == DROPPED:
+        return ("next step dropped: what came back did not validate as a step the plugin's "
+                "tools build; read the hand-over's words")
+    if step["tool"] == "lead.job":
+        cmd = "lead.py job --question %s --id %s --notebook %s" % tuple(
+            shlex.quote(step[k]) for k in ("question", "id", "notebook"))
+    return "next step, as handed over, not run: %s (its dry run passed at %s)" % (
+        cmd, step["checked_at"])
 
 
 #: the words a hand-over demoted to an ordinary entry opens with, so that no
@@ -164,17 +236,24 @@ def utc(at: str) -> str:
     return got.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def handover(data, words: str, at: str, session=None) -> tuple:
+def handover(data, words: str, at: str, session=None, step=None) -> tuple:
     """Write the project's hand-over: a new entry in hand, marked so and put
-    first, its time in UTC, replacing every hand-over standing. Returns its
-    id and the ids it replaced."""
+    first, its time in UTC, replacing every hand-over standing; with
+    ``step``, a next step (``next_step``) whose dry run the caller ran and
+    saw pass, stored with it. Returns its id and the ids it replaced."""
     text = _one_line(words)
     at = utc(at)
+    if step is not None:
+        step = next_step(step)
+        if not isinstance(step, dict):
+            raise Refused("the next step is not one the plugin's tools build")
     gone = [e.get("id") for e in data["in_hand"] if is_handover(e)]
     data["in_hand"] = [e for e in data["in_hand"] if not is_handover(e)]
     eid = add(data, text, at, False, session)
     entry = data["in_hand"].pop()
     entry[HANDOVER] = True
+    if step is not None:
+        entry[NEXT] = step
     data["in_hand"].insert(0, entry)
     return eid, gone
 
@@ -194,6 +273,7 @@ def single_handover(data) -> None:
     for e in marked:
         if e is not keep:
             e.pop(HANDOVER, None)
+            e.pop(NEXT, None)
             if not str(e.get("text") or "").startswith(SUPERSEDED):
                 e["text"] = SUPERSEDED + str(e.get("text") or "")
     data["in_hand"] = [keep] + [e for e in data["in_hand"] if e is not keep]
@@ -222,9 +302,13 @@ def _not_ahead(at: str, what: str) -> None:
         raise Refused("%s %s is later than the clock" % (what, at))
 
 
-def job(data, name: str, made_at: Optional[str], session=None) -> None:
+def job(data, name: str, made_at: Optional[str], session=None,
+        next_run: Optional[str] = None, bell: Optional[str] = None) -> None:
     """Record a timed job's making, by this session, which then holds the
-    sitting's timed jobs; or with ``made_at`` None its end."""
+    sitting's timed jobs; or with ``made_at`` None its end. With
+    ``next_run``, the job's next run as the scheduler reported it, and
+    ``bell``, the `HH:MM` of the bell it serves, refused where the run falls
+    on the wrong side of that bell (``check_next_run``); both are recorded."""
     if name not in JOBS:
         raise Refused("no timed job is named %r; the names are %s" % (name, ", ".join(JOBS)))
     if made_at is None:
@@ -236,8 +320,140 @@ def job(data, name: str, made_at: Optional[str], session=None) -> None:
     if not session:
         raise Refused("the session's id is not known (--session)")
     _held_by_another(data, session)
-    data["jobs"][name] = {"made_at": made_at, "session": session}
+    made = {"made_at": made_at, "session": session}
+    if next_run is not None or bell is not None:
+        made["bell"], made["next_run"] = bell, check_next_run(name, next_run, bell)
+    data["jobs"][name] = made
     data["holder"], data["scheduler"] = session, True
+
+
+#: how long after each bell its check runs, in minutes
+CHECK_AFTER = 7
+#: the most the harness's scheduler delays a recurring job, in minutes,
+#: assumed (half its period, at most thirty)
+MAX_DELAY = 30
+_NAIVE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?")
+
+
+def _run_time(value) -> Optional[datetime.datetime]:
+    """A next run as a scheduler reports it, as a naive local time: an ISO
+    time with its offset taken to this machine's local time, or one without
+    an offset read as local already."""
+    got = when(value)
+    if got is not None:
+        return rule.local(got)
+    if isinstance(value, str) and _NAIVE.fullmatch(value.strip()):
+        return datetime.datetime.fromisoformat(value.strip())
+    return None
+
+
+def check_next_run(name: str, next_run, bell) -> str:
+    """The next run of a timed job against the bell it serves, the
+    occurrence of ``bell`` (`HH:MM`, local) nearest the run: an evening seal
+    must run before it, a bell check at or after it. Returns the run as
+    given; Refused where it falls on the wrong side, or where either is not
+    read."""
+    if name not in JOBS:
+        raise Refused("no timed job is named %r" % name)
+    run = _run_time(next_run)
+    if run is None:
+        raise Refused("the next run %r is not a time (ISO 8601, as the scheduler reports it)"
+                      % (next_run,))
+    m = rule.to_min(bell)
+    if m is None:
+        raise Refused("the bell %r is not HH:MM (--bell)" % (bell,))
+    base = datetime.datetime.combine(run.date(), datetime.time())
+    rang = min((base + datetime.timedelta(days=k, minutes=m) for k in (-1, 0, 1)),
+               key=lambda t: abs(t - run))
+    if name == "evening-seal" and run >= rang:
+        raise Refused("the evening seal's next run, %s, is not before the %s bell it seals "
+                      "for (%s): end it and make it again earlier, or as a one-shot job"
+                      % (run.isoformat(sep=" "), bell, rang.isoformat(sep=" ")))
+    if name == "bell-check" and run < rang:
+        raise Refused("the bell check's next run, %s, is before the %s bell it checks (%s): "
+                      "end it and make it again" % (run.isoformat(sep=" "), bell,
+                                                    rang.isoformat(sep=" ")))
+    return next_run
+
+
+def _cron_days(wds) -> str:
+    """Weekdays (Sunday 0) as a cron day-of-week field: `*` for all seven,
+    runs of three or more as ranges."""
+    wds = sorted(set(wds))
+    if len(wds) == 7:
+        return "*"
+    parts, i = [], 0
+    while i < len(wds):
+        j = i
+        while j + 1 < len(wds) and wds[j + 1] == wds[j] + 1:
+            j += 1
+        parts.append("%d-%d" % (wds[i], wds[j]) if j - i >= 2 else
+                     ",".join(str(w) for w in wds[i:j + 1]))
+        i = j + 1
+    return ",".join(parts)
+
+
+def plan(rule_doc, max_delay: int = MAX_DELAY) -> List[Dict[str, object]]:
+    """The scheduler lines of the two timed jobs from the Rule: the bell
+    check CHECK_AFTER minutes after each bell, the evening seal
+    ``max_delay`` + CHECK_AFTER minutes before each Rule day's last bell,
+    each on the calendar weekday it falls on (a time past midnight on the
+    next, one before midnight of a bell after it on the one before). Lines
+    of a job that share a minute and weekdays share one cron line. Each
+    {job, cron, bells}: ``bells`` the `HH:MM` of the bells it serves."""
+    if not isinstance(max_delay, int) or isinstance(max_delay, bool) or max_delay < 0:
+        raise Refused("the maximum delay is a whole number of minutes, not below 0")
+    # (minute of the calendar day, calendar weekday) -> the bells checked then
+    served: Dict[Tuple[int, int], set] = {}
+    # (minute of the calendar day, the bell sealed for) -> calendar weekdays
+    seals: Dict[Tuple[int, str], set] = {}
+    sunday = datetime.date(2000, 1, 2)
+    for wd in range(7):
+        day = rule.day_of(rule_doc, sunday + datetime.timedelta(days=wd))
+        rung = rule.bells(rule_doc, day)
+        for b in rung:
+            at = b.m + CHECK_AFTER
+            served.setdefault((at % rule.DAY, (wd + at // rule.DAY) % 7), set()).add(b.at)
+        if rung:
+            last = rung[-1]
+            at = last.m - max_delay - CHECK_AFTER
+            seals.setdefault((at % rule.DAY, last.at), set()).add((wd + at // rule.DAY) % 7)
+    # bell checks: minute of the day -> weekdays, then lines of one minute
+    # field and one weekday set
+    by_minute: Dict[int, set] = {}
+    for (minute, wd) in served:
+        by_minute.setdefault(minute, set()).add(wd)
+    groups: Dict[Tuple[int, Tuple[int, ...]], List[int]] = {}
+    for minute, wds in by_minute.items():
+        groups.setdefault((minute % 60, tuple(sorted(wds))), []).append(minute // 60)
+    out = []
+    for (mi, wds), hours in sorted(groups.items(), key=lambda g: (min(g[1]), g[0])):
+        bells_ = sorted({t for (minute, wd), ts in served.items()
+                         if minute % 60 == mi and minute // 60 in hours and wd in wds
+                         for t in ts})
+        out.append({"job": "bell-check", "cron": "%d %s * * %s" % (
+            mi, ",".join(str(h) for h in sorted(hours)), _cron_days(wds)), "bells": bells_})
+    for (minute, bell_at), wds in sorted(seals.items(), key=lambda s: (min(s[1]), s[0])):
+        out.append({"job": "evening-seal", "cron": "%d %d * * %s" % (
+            minute % 60, minute // 60, _cron_days(wds)), "bells": [bell_at]})
+    return out
+
+
+def plan_lines(rule_doc, max_delay: int = MAX_DELAY) -> List[str]:
+    """``plan`` as `timed --plan` prints it: a line of what is assumed, then
+    one line a scheduler job, `<job>\\t<cron>\\t<words>`; the seal's words
+    are its prompt's bell and condition."""
+    out = ["# assumed: the scheduler delays a recurring job by at most %d minutes; cron in "
+           "this machine's local time, taken to be the Rule's; one record a job name for all "
+           "its lines, and a name is absent where any of its lines is" % max_delay]
+    for line in plan(rule_doc, max_delay):
+        if line["job"] == "bell-check":
+            words = "after the bell(s) %s" % ", ".join(line["bells"])
+        else:
+            words = ("before the %s bell: seal only where the clock reads before %s"
+                     % (line["bells"][0], line["bells"][0]))
+        out.append("%s\t%s\t%s" % (line["job"], line["cron"], words))
+    return out
 
 
 def no_scheduler(data, session, at: str) -> None:
@@ -339,6 +555,8 @@ def listing(data, where: str = "", session: str = "", launches=None,
             entry.get("id"), entry.get("session") or "-",
             "written %s (%s ago)" % (entry["at"], age(entry["at"], clock))
             if entry.get("at") else "carrying no time", entry.get("text")))
+        if NEXT in entry:
+            out.append("  %s" % next_words(entry[NEXT]))
     for kind, title in (("in_hand", "In hand"), ("schedule", "Schedule")):
         out.append("%s:" % title)
         rows = [e for e in (data or empty())[kind] if not is_handover(e)]
@@ -620,10 +838,11 @@ CARRIED = ("holder", "scheduler", "comments_read")
 
 def content(doc) -> dict:
     """What a list and its session record must agree on: the entries, by
-    id, words, session and the hand-over's mark; the timed jobs; who holds
+    id, words, session, the hand-over's mark and its next step; the timed jobs; who holds
     them; and when the comments were last read."""
     doc = doc if isinstance(doc, dict) else {}
-    out = {kind: sorted((e.get("id"), e.get("text"), e.get("session"), is_handover(e))
+    out = {kind: sorted((e.get("id"), e.get("text"), e.get("session"), is_handover(e),
+                         json.dumps(e.get(NEXT), sort_keys=True) if NEXT in e else "")
                         for e in doc.get(kind) or [] if isinstance(e, dict))
            for kind in KINDS}
     out["jobs"] = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
@@ -722,6 +941,8 @@ def reconcile(data, stored_doc: dict, mark: dict, at: str, session=None) -> List
                     # undated: it loses to any dated hand-over, never wins by
                     # the time of the seed
                     entry["at"] = ""
+                if _next_of(item) is not None:
+                    entry[NEXT] = _next_of(item)
             eid = item.get("id") if isinstance(item, dict) else None
             if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid[0] == KINDS[kind] \
                     and eid not in used:
@@ -796,6 +1017,8 @@ def seed(data, stored_doc: dict, at: str, session=None) -> List[str]:
                     # undated: it loses to any dated hand-over, never wins by
                     # the time of the seed
                     entry["at"] = ""
+                if _next_of(item) is not None:
+                    entry[NEXT] = _next_of(item)
             if isinstance(eid, str) and re.match(r"^[ws]\d+$", eid) and eid not in used \
                     and eid[0] == KINDS[kind]:
                 entry["id"] = eid
