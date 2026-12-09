@@ -147,6 +147,28 @@ class ReadCliTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.manifest, self.tabs = document(self.dir)
 
+    def test_the_blocks_and_links_page_py_kept_are_carried_onto_the_question(self):
+        held = {"blocks": ["s.1", "s.2"],
+                "links": [{"block": "s.2", "href": "#s.9", "words": "assent"}]}
+        with open(os.path.join(self.tabs, "canon.links.json"), "w", encoding="utf-8") as fh:
+            json.dump(held, fh)
+        out = os.path.join(self.dir, "graph.json")
+        done = run("read.py", self.manifest, self.tabs, "-o", out, cwd=self.dir)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(out, encoding="utf-8") as fh:
+            data = json.load(fh)
+        by_id = {q["id"]: q for q in data["questions"]}
+        self.assertEqual((by_id["canon"]["blocks"], by_id["canon"]["links"]),
+                         (held["blocks"], held["links"]))
+        self.assertNotIn("blocks", by_id["ti-esti"])
+        self.assertNotIn("links", by_id["ti-esti"])
+        graph = model.load(out)
+        self.assertEqual(graph.get("canon").links[0].href, "#s.9")
+        self.assertIsNone(graph.get("ti-esti").blocks)
+        checked = run("check.py", out, "--only", "link-target", cwd=self.dir)
+        self.assertEqual(checked.returncode, 1)
+        self.assertIn("link-target", checked.stdout)
+
     def test_the_enum_the_states_point_at_is_kept_across_a_rebuild(self):
         """The document read names the tabs and the exports carry the words;
         the enum is in neither, so a rebuild that took only those rendered

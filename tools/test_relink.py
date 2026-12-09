@@ -94,10 +94,6 @@ class UnresolvedTest(unittest.TestCase):
             relink.stale_links(graph, ["canon"], pages, drifted)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SectionRewriteTest(unittest.TestCase):
     """A write of one section mints new ids for that section's blocks alone,
     so the only links other tabs must repoint are the ones into it."""
@@ -132,3 +128,129 @@ class SectionRewriteTest(unittest.TestCase):
                 self.assertIn(op["add"][0]["href"].rpartition(".")[2]
                               if "#" in op["add"][0]["href"] else "",
                               {bid.rpartition(".")[2] for bid in minted})
+
+
+class DanglingTest(unittest.TestCase):
+    """A glossary entry moved to another tab leaves the link from its word
+    pointing at a block its tab no longer holds; the one entry of that word
+    the tab reaches is where it now points."""
+
+    GONE = "#mq2x81a0kfd.999"
+
+    def setUp(self):
+        import test_inplace
+        self.graph = load("valid")
+        self.said = "A settled entry acts silently."
+        self.view, self.by_id = test_inplace.view_of(
+            self.graph, "attenuation",
+            edit=lambda md: md.replace(self.said, self.said + " It needs [assent](%s)."
+                                       % self.GONE))
+        self.canon = {self.graph.get("canon").tab: apply.parse_outline(
+            test_apply.outline_of(self.graph, "canon", "new"))}
+
+    def test_the_link_goes_to_the_one_entry_the_tab_reaches(self):
+        out, left = relink.dangling_links(self.graph, {"attenuation": self.view}, self.canon)
+        self.assertEqual(left, [])
+        href = "%s#%s.new.10" % (self.graph.artifact, self.graph.get("canon").tab)
+        # counted over the tab as the document counts: the run before the
+        # link's own, among them the metadata line's, come first
+        from hypo import inplace, text
+        whole = "\n".join(words for _, words in inplace.tab_letters(self.view))
+        at = whole.index(self.said + " It needs assent") + len(self.said + " It needs ")
+        nth = next(r.nth for r in text.occurrences(whole, "assent") if r.at == at)
+        self.assertGreater(nth, 1)
+        found = {"kind": "find", "text": "assent", "nth": nth}
+        self.assertEqual(out, {"attenuation": [
+            {"op": "format", "target": found, "remove": [{"type": "link"}]},
+            {"op": "format", "target": found, "add": [{"type": "link", "href": href}]}]})
+
+    def test_a_retired_block_in_a_saved_view_is_not_held(self):
+        """A fetch's view prints the entry that went as <gone> with its id;
+        that is no block that stands, as the check holds it too."""
+        view = self.view.replace(">", "><gone id='mq2x81a0kfd.999' rev='6'/>", 1)
+        out, left = relink.dangling_links(self.graph, {"attenuation": view}, self.canon)
+        self.assertEqual(left, [])
+        self.assertEqual([list(op)[-1] for op in out["attenuation"]], ["remove", "add"])
+
+    def test_two_links_to_one_gone_block_that_lead_apart_are_left(self):
+        from hypo import model
+        self.graph.get("canon").definitions.append(
+            model.Definition(word="grant", body="Invented, a word to tell apart."))
+        view = self.view.replace("It needs ", "It needs <link href='%s'>grant</link> and "
+                                 % self.GONE, 1)
+        self.assertNotEqual(view, self.view)
+        canon = {self.graph.get("canon").tab: apply.parse_outline(
+            test_apply.outline_of(self.graph, "canon", "new"))}
+        out, left = relink.dangling_links(self.graph, {"attenuation": view}, canon)
+        self.assertEqual(out, {})
+        self.assertIn("more than one entry", left[0])
+
+    def test_the_cli_says_a_file_that_is_no_view(self):
+        import os
+        import shutil
+        import tempfile
+        from support import run
+        where = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, where)
+        with open(os.path.join(where, "attenuation.xml"), "w") as fh:
+            fh.write("<doc><paragraph>")
+        done = run("relink.py", self.graph.path, "--outlines", where, "--dangling")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("ERROR outline", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_link_that_stands_is_left_alone(self):
+        bid = test_inplace_block(self.by_id, "## Thesis")
+        view = self.view.replace(self.GONE, "#" + bid)
+        self.assertEqual(relink.dangling_links(self.graph, {"attenuation": view},
+                                               self.canon), ({}, []))
+
+    def test_a_word_no_tab_it_reaches_defines_is_left_and_said(self):
+        view = self.view.replace(">assent<", ">elsewhere<")
+        out, left = relink.dangling_links(self.graph, {"attenuation": view}, self.canon)
+        self.assertEqual(out, {})
+        self.assertIn("no tab it reaches defines the word", left[0])
+
+    def test_a_word_two_tabs_it_reaches_define_is_left_and_said(self):
+        from hypo import model
+        self.graph.get("ti-esti").definitions.append(
+            model.Definition(word="assent", body="Invented, a second sense."))
+        out, left = relink.dangling_links(self.graph, {"attenuation": self.view}, self.canon)
+        self.assertEqual(out, {})
+        self.assertIn("2 tabs it reaches define it (canon, ti-esti)", left[0])
+
+    def test_a_tab_that_cannot_reach_the_entry_is_left(self):
+        import test_inplace
+        view, _ = test_inplace.view_of(
+            self.graph, "plato",
+            edit=lambda md: md + " [assent](%s)" % self.GONE if md.startswith("question:")
+            else md)
+        out, left = relink.dangling_links(self.graph, {"plato": view}, self.canon)
+        self.assertEqual(out, {})
+        self.assertTrue(left)
+
+    def test_the_cli_prints_the_repoint(self):
+        import os
+        import shutil
+        import tempfile
+        from support import run
+        where = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, where)
+        with open(os.path.join(where, "attenuation.xml"), "w") as fh:
+            fh.write(self.view)
+        with open(os.path.join(where, "canon.xml"), "w") as fh:
+            fh.write(test_apply.outline_of(self.graph, "canon", "new"))
+        done = run("relink.py", self.graph.path, "--outlines", where, "--dangling")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        import json
+        got = json.loads(done.stdout)
+        self.assertEqual([list(op)[-1] for op in got["attenuation"]], ["remove", "add"])
+        self.assertIn("1 tab(s), 1 link(s)", done.stderr)
+
+
+def test_inplace_block(by_id, starts):
+    return next(bid for bid, md in by_id.items() if md.startswith(starts))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,8 +4,13 @@
 Each file is a `view` read of one tab's body (the tool's JSON result, or its
 xml alone), named `<question id>.<anything>`; `<question id>.md` is written
 under DIR in the export's spelling, with `<question id>.rev` beside it holding the
-rev the read answered with, so `read.py`, `verify.py` and `relink.py`
-take the directory as they took a directory of exports. Nothing is exported.
+rev the read answered with, and `<question id>.links.json` holding what the
+export lost and a link's check needs: the id of every block the tab holds,
+and each link to a place in the document with the block it stands in, its
+target and its words (`read.py` carries both onto the question, and
+`check.py`'s `link-target` holds the links against them). So `read.py`,
+`verify.py` and `relink.py` take the directory as they took a directory of
+exports. Nothing is exported.
 
 With `--outlines DIR`, each read is also written there as `<question id>.xml`,
 the outline `apply.py --outlines` takes: every id whole and the retired
@@ -16,6 +21,7 @@ the reader and the writer.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
@@ -46,6 +52,7 @@ def main(argv=None) -> int:
                 source = fh.read()
             text = page.markdown(source)
             stamp = page.rev(source)
+            held = page.anchors(source)
             shape = page.outline(source) if args.outlines else None
         except Exception as exc:  # a view that is not one is said, not skipped
             print("ERROR %s: %s" % (path, exc), file=sys.stderr)
@@ -58,6 +65,9 @@ def main(argv=None) -> int:
             # the bookmark read.py keeps on the question, for the freshness check
             with open(os.path.join(args.out, qid + ".rev"), "w", encoding="utf-8") as fh:
                 fh.write("%d\n" % stamp)
+        with open(os.path.join(args.out, qid + ".links.json"), "w", encoding="utf-8") as fh:
+            json.dump(held, fh, indent=1, ensure_ascii=False)
+            fh.write("\n")
         if shape is not None:
             with open(os.path.join(args.outlines, qid + ".xml"), "w", encoding="utf-8") as fh:
                 fh.write(shape)

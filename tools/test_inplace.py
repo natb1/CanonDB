@@ -1174,3 +1174,81 @@ class WorkJoinTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LinkRepointTest(unittest.TestCase):
+    """A link's target changed alone: the letters and every other mark stay,
+    and the link goes off its words and on again with the new target."""
+
+    OLD = "#%s.40" % SESSION
+    NEW = "https://claude.ai/artifact/x#tab-01.%s.7" % SESSION
+
+    def setUp(self):
+        self.graph = load()
+        self.view, self.by_id = view_of(
+            self.graph, "canon",
+            edit=lambda md: md.replace("held down, never removed.",
+                                       "[held down, never removed.](%s)" % self.OLD))
+        self.bid = block_of(self.by_id, "An entry is a file")
+
+    def test_the_link_goes_off_and_on_again_with_the_new_target(self):
+        ops, said = inplace.link_repoint(self.view, self.bid, self.OLD, self.NEW)
+        self.assertEqual(said, ["held down, never removed."])
+        found = {"kind": "find", "text": "held down, never removed.", "nth": 1}
+        self.assertEqual(ops, [
+            {"op": "format", "target": found, "remove": [{"type": "link"}]},
+            {"op": "format", "target": found,
+             "add": [{"type": "link", "href": self.NEW}]}])
+        # what a words replace refuses is what this writes
+        with self.assertRaises(appline.Refused):
+            inplace.words_markdown(self.view, self.bid, self.by_id[self.bid])
+
+    def test_a_block_with_no_such_link_is_refused(self):
+        with self.assertRaisesRegex(appline.Refused, "holds no link to #elsewhere"):
+            inplace.link_repoint(self.view, self.bid, "#elsewhere", self.NEW)
+        other = block_of(self.by_id, "## Glossary")
+        with self.assertRaisesRegex(appline.Refused, "holds no link"):
+            inplace.link_repoint(self.view, other, self.OLD, self.NEW)
+
+    def test_the_same_target_is_refused(self):
+        with self.assertRaisesRegex(appline.Refused, "the new target is the old one"):
+            inplace.link_repoint(self.view, self.bid, self.OLD, self.OLD)
+
+    def test_the_cli_prints_the_ops(self):
+        done = run("inplace.py", "link", "repoint", "-", "--block", self.bid,
+                   "--from", self.OLD, "--to", self.NEW, stdin=self.view)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        ops = json.loads(done.stdout)["ops"]
+        self.assertEqual([list(op)[-1] for op in ops], ["remove", "add"])
+        self.assertIn("repointed: the link on 'held down, never removed.'", done.stderr)
+        done = run("inplace.py", "link", "repoint", "-", "--block", self.bid,
+                   "--from", "#nowhere", "--to", self.NEW, stdin=self.view)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("REFUSED", done.stderr)
+
+
+class LinkRepointCountTest(unittest.TestCase):
+    """A link on words the tab says before it is found by the number the
+    document counts to, and a second link in the block, to another
+    target, is left as it stands."""
+
+    OLD = "#%s.40" % SESSION
+    OTHER = "#%s.41" % SESSION
+
+    def test_the_count_is_over_the_tab_and_the_other_link_stays(self):
+        graph = load()
+        view, by_id = view_of(
+            graph, "canon",
+            edit=lambda md: md.replace("An entry is a file", "An [entry](%s) is a [file](%s)"
+                                       % (self.OLD, self.OTHER)))
+        bid = block_of(by_id, "An [entry]")
+        ops, said = inplace.link_repoint(view, bid, self.OLD, "#elsewhere")
+        self.assertEqual(said, ["entry"])
+        whole = "\n".join(words for _, words in inplace.tab_letters(view))
+        at = whole.index("An entry is a file") + len("An ")
+        from hypo import text
+        nth = next(r.nth for r in text.occurrences(whole, "entry") if r.at == at)
+        self.assertGreater(nth, 1)
+        self.assertEqual([op["target"] for op in ops],
+                         [{"kind": "find", "text": "entry", "nth": nth}] * 2)
+        self.assertNotIn("file", json.dumps(ops))

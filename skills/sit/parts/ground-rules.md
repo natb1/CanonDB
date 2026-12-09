@@ -84,7 +84,9 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    position and never the answer it was given after, the question or its case; and a failed
    prediction, which names who predicted, the kind of action, the grade and the direction, and
    never the sealed text, the answer or the case (**Written as the round goes**, **The record of
-   predictions**).
+   predictions**). A move in the notebook, where a part of the notebook stands or a link leads and no word of
+   it, is written at the round too, with no review, and reported in the action context (**Moves
+   without review**).
 9. **What the principal reports of the principal's own life is sensitive, and goes nowhere a
    stranger can read.** What the principal reports of the principal's own state, health, habits,
    relations or circumstances is sensitive by its nature. Where the speaker records such a fact,

@@ -92,7 +92,9 @@ confirmed, a build merged, a fault mended), is closed on that fact stated in wor
 `tools/lines.py close $SCRATCH/speaker/lines <work line> --evidence "<the fact>" --versions
 $SCRATCH/speaker/lines-versions.json --at <time>`, kept as `closed_by: {evidence}` and, like a
 close by a sentence, listed in the action context so that the principal can reopen it; a
-question, a review or a line put to the principal is never closed on evidence. The
+question, a review or a line put to the principal is never closed on evidence. A line found
+in state `closed` with nothing that closed it fails the records' check, and a close with
+`--evidence` or `--sentence` mends it, the one fault a close runs over. The
 collection is the principal's private data, like `ordo/rule`: it is never written into this
 repository, a line doc's words, the board or anything published. No tool reads, orders or
 sweeps it but `tools/lines.py`, which reads an export of it and prints the writes it needs, and

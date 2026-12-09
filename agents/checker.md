@@ -43,8 +43,10 @@ touched tabs and their ancestors read back, and `check.py` over that graph, whic
 scope and runs every rule over it; a rule that needs a tab outside the scope says nothing there,
 and a missing ancestor is an error. It does not run `verify.py`, which `/principal:dictate` runs
 after a body write and not after a write in place: over a scoped graph the counts on a question
-line are of the tabs read, and it would fail a correct page. So a link the page lost or carries astray, and
-a fault between a tab read and one not read, are not seen by this check.
+line are of the tabs read, and it would fail a correct page. A link to a block that no longer stands
+is seen (`link-target`, from the blocks and links `page.py` keeps beside each tab); a link the page
+lost, one that leads to the wrong block that stands, and a fault between a tab read and one not
+read, are not seen by this check.
 
 Keep what each printed and the code it exited with. Where one exits other than 0, run nothing
 after it. They read what they are given and write only under `<work>`; you run nothing else,

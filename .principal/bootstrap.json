@@ -180,6 +180,7 @@
         "tools/fixtures/invalid-headline-not-identifier.json",
         "tools/fixtures/invalid-hinge-present.json",
         "tools/fixtures/invalid-import-defined.json",
+        "tools/fixtures/invalid-link-target.json",
         "tools/fixtures/invalid-mention-justified.json",
         "tools/fixtures/invalid-no-restatement.json",
         "tools/fixtures/invalid-note-unstopped.json",

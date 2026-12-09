@@ -936,6 +936,58 @@ def _mark_ops(source, bid: str, node: ET.Element, runs: Sequence[Piece], new_md:
     return ops, said_off, said_on
 
 
+# -- a link's target --------------------------------------------------------
+
+def link_repoint(source, bid: str, old: str, new: str
+                 ) -> Tuple[List[dict], List[str]]:
+    """Every link to ``old`` in block ``bid`` (a paragraph, or each
+    paragraph of a list, an item or a note) pointed at ``new``, and nothing
+    else changed: no letter, no other mark. A ``text`` write cannot say
+    it, since the letters are the block as it stands, so it goes as
+    ``format`` operations alone, as ``thesis_markdown`` sends a mark: the
+    link taken off its words, then put on them again with the new target,
+    each found by its words counted over the whole tab. Refused where the
+    block holds no link to ``old``, or where ``new`` is ``old``. Returned
+    with the ops: the words each link stands on."""
+    _whole(source)
+    if not new or new == old:
+        raise Refused("the new target is the old one: %r" % old)
+    parsed = blocks(source)
+    node = block(source, bid, parsed)
+    inside = set(node.iter("paragraph"))
+    tab: List[Tuple[str, str]] = []
+    mine: List[Tuple[str, List[Piece]]] = []
+    for pid, para in parsed.items():
+        if para.tag != "paragraph":
+            continue
+        runs = pieces(para)
+        tab.append((pid, letters(runs)))
+        if para in inside:
+            mine.append((pid, runs))
+    offsets: Dict[str, int] = {}
+    at = 0
+    for pid, words in tab:
+        offsets[pid] = at
+        at += len(words) + 1  # the separator the page puts between two blocks
+    whole = "\n".join(words for _, words in tab)
+    ops: List[dict] = []
+    said: List[str] = []
+    for pid, runs in mine:
+        words = letters(runs)
+        for mark in marks_of(runs):
+            if mark.kind != page.LINK or mark.arg != old:
+                continue
+            off = _format_op(whole, offsets[pid], mark, words, "remove")
+            on = _format_op(whole, offsets[pid], mark._replace(arg=new), words, "add")
+            if off is None or on is None:
+                continue
+            ops.extend([off, on])
+            said.append(off["target"]["text"])
+    if not ops:
+        raise Refused("block %s holds no link to %s" % (bid, old))
+    return ops, said
+
+
 # -- any block of words -----------------------------------------------------
 
 def _flatten(value, path: str = "", out: Optional[Dict[str, object]] = None

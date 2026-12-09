@@ -16,6 +16,7 @@
     inplace.py thesis headline READ --heading ID --title T
     inplace.py hinge amend READ --block ID --date YYYY-MM-DD --by WHO --from WHAT
     inplace.py words replace READ --block ID --text T [--markdown]
+    inplace.py link repoint READ --block ID --from HREF --to HREF
     inplace.py note insert READ --after ID --text T
     inplace.py note delete READ --block ID
     inplace.py work join READ --heading ID
@@ -47,7 +48,15 @@ its end or its method, a
 note, a paragraph no mode above names — and is decided by its read-back and
 not by which part the block is: READ must be the tab's whole view, the tab
 is read before and after, and the write is refused unless one field alone
-differs; ``--markdown`` is as for ``thesis replace``. ``note insert`` puts a
+differs; ``--markdown`` is as for ``thesis replace``. ``link repoint`` points every link to one target in one block at
+another, and changes nothing else: the change a ``words replace`` refuses,
+since the letters are the block as it stands. What is printed is, per
+link, a ``format`` that takes the link off its words and one that puts it
+on them again with the new target, each found by its words counted over
+the tab, as ``relink.py`` finds a link; READ must be the tab's whole view.
+It is refused where the block holds no link with that target. A link
+within the tab is ``#<block id>``; one to another tab of the notebook is
+``<the notebook's URL>#<tab id>.<block id>``. ``note insert`` puts a
 note after the last block of its section, which is where the renderer
 writes one; a clause a dictation cannot apply goes there, opening with the
 word *pending*, and ``check.py`` reports it until a run takes it in; what a
@@ -192,6 +201,13 @@ def _parser() -> argparse.ArgumentParser:
                    help="--text is the whole block as markdown, links and chips "
                         "spelled out")
 
+    link = parts.add_parser("link").add_subparsers(dest="mode", required=True)
+    p = link.add_parser("repoint")
+    p.add_argument("read")
+    p.add_argument("--block", required=True, help="the block the link stands in")
+    p.add_argument("--from", required=True, dest="old", help="the link's target now")
+    p.add_argument("--to", required=True, dest="new", help="the target it is to take")
+
     note = parts.add_parser("note").add_subparsers(dest="mode", required=True)
     p = note.add_parser("insert")
     p.add_argument("read")
@@ -325,6 +341,12 @@ def _ops(args) -> list:
         ops, old, new, field = inplace.words_replace(cli.source(args.read), args.block,
                                                      args.text)
         say("old: %s\nnew: %s\nfield: %s" % (old, new, field))
+        return ops
+    if part == "link" and mode == "repoint":
+        ops, words = inplace.link_repoint(cli.source(args.read), args.block, args.old,
+                                          args.new)
+        for each in words:
+            say("repointed: the link on %r, %s to %s" % (each, args.old, args.new))
         return ops
     if part == "note" and mode == "insert":
         ops, section, content = inplace.note_insert(cli.source(args.read), args.after,

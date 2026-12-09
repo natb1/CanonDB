@@ -159,6 +159,44 @@ class OutlineTest(unittest.TestCase):
         self.assertEqual(page.outline({"data": {"xml": self.VIEW}}), page.outline(self.VIEW))
 
 
+class AnchorsTest(unittest.TestCase):
+    """What the export lost and a link's check needs: the blocks' ids, and
+    each link to a place in the document with its block, target and words."""
+
+    VIEW = ("<doc node='n' rev='3' sinceRev='0'>"
+            "<gone id='mq2x81a0kfd.0' rev='2'/>"
+            "<paragraph id='.1' h='aa' heading='1'><text id='.2'>canon</text></paragraph>"
+            "<paragraph id='.3' h='bb'><text id='.4'>see <link href='#mq2x81a0kfd.1'>the "
+            "</link></text><text id='.5'><link href='#mq2x81a0kfd.1'>top</link> and "
+            "<link href='https://claude.ai/artifact/x#tab-02.s.7'>there</link> and "
+            "<link href='https://example.org/page'>out</link></text></paragraph>"
+            "<list id='.6' kind='bullet'><listItem id='.7'><paragraph id='.8' h='cc'>"
+            "<text id='.9'><link href='#gone.1'>item</link></text></paragraph></listItem>"
+            "</list></doc>")
+
+    def test_the_blocks_and_the_links_in_the_document(self):
+        got = page.anchors(self.VIEW)
+        self.assertNotIn("mq2x81a0kfd.0", got["blocks"])
+        for bid in ("mq2x81a0kfd.1", "mq2x81a0kfd.3", "mq2x81a0kfd.6", "mq2x81a0kfd.8"):
+            self.assertIn(bid, got["blocks"])
+        self.assertEqual(got["links"], [
+            {"block": "mq2x81a0kfd.3", "href": "#mq2x81a0kfd.1", "words": "the top"},
+            {"block": "mq2x81a0kfd.3", "href": "https://claude.ai/artifact/x#tab-02.s.7",
+             "words": "there"},
+            {"block": "mq2x81a0kfd.8", "href": "#gone.1", "words": "item"}])
+
+    def test_the_cli_writes_them_beside_the_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "canon.xml")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write(self.VIEW)
+            out = os.path.join(tmp, "tabs")
+            proc = run("page.py", src, "-o", out)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(os.path.join(out, "canon.links.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), page.anchors(self.VIEW))
+
+
 class WalkTest(unittest.TestCase):
     def test_the_letters_of_an_element_the_walker_does_not_know_are_kept(self):
         import xml.etree.ElementTree as ET

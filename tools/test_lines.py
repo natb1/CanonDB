@@ -506,6 +506,80 @@ class CloseTest(Base):
                    "--sentence", "Yes.", "--at", T, "--versions", self.d.versions)
         self.assertEqual((both.returncode, both.stdout), (2, ""))
 
+    def bare(self, kind="work"):
+        """The standard export with b closed with nothing that closed it."""
+        records = standard()
+        for each in records:
+            if each["id"] == "b":
+                each.update(kind=kind, state="closed", rank=None)
+        return records
+
+    def test_a_line_closed_bare_is_mended_on_evidence(self):
+        records = self.bare()
+        self.assertTrue(lines.check({r["id"]: r for r in records}).faults)
+        writes = lines.close(self.given(records), "b", None, None, T,
+                             evidence="The build was merged.")
+        self.assertEqual(writes[0]["data"]["closed_by"], {"evidence": "The build was merged."})
+        self.assertEqual(writes[0]["data"]["state"], "closed")
+        for each in records:
+            if each["id"] == "b":
+                each.update(writes[0]["data"])
+        self.assertEqual(lines.check({r["id"]: r for r in records}).faults, [])
+
+    def test_a_line_closed_bare_is_mended_by_the_sentence(self):
+        writes = lines.close(self.given(self.bare("question")), "b", "That is settled.",
+                             "answers/4.md", T)
+        self.assertEqual(writes[0]["data"]["closed_by"],
+                         {"sentence": "That is settled.", "answer": "answers/4.md"})
+
+    def test_a_bare_close_still_refuses_evidence_on_a_line_not_work(self):
+        self.assertIn("only a line of work closes on evidence",
+                      self.refused(lines.close, self.given(self.bare("question")), "b",
+                                   None, None, T, evidence="Merged."))
+
+    def test_any_other_fault_still_refuses_the_mending(self):
+        records = self.bare()
+        records[2]["parent"] = "b"  # c names b as parent, b does not list it
+        got = self.refused(lines.close, self.given(records), "b", None, None, T,
+                           evidence="Merged.")
+        self.assertIn("the records do not check", got)
+        self.assertNotIn("neither the user's sentence", got)
+
+    def test_two_lines_closed_bare_are_mended_one_after_the_other(self):
+        records = self.bare()
+        for each in records:
+            if each["id"] == "a":
+                each.update(kind="work", state="closed", rank=None)
+        found = self.given(records)
+        for lid in ("a", "b"):
+            writes = lines.close(found, lid, None, None, T, evidence="Merged.")
+            self.assertEqual(writes[0]["data"]["closed_by"], {"evidence": "Merged."})
+        records[2]["parent"] = "b"  # a fault of another kind still refuses
+        self.assertIn("the records do not check",
+                      self.refused(lines.close, self.given(records), "a", None, None, T,
+                                   evidence="Merged."))
+
+    def test_the_mend_keeps_a_close_not_reopenable(self):
+        records = self.bare()
+        for each in records:
+            if each["id"] == "b":
+                each["reopenable"] = False
+        writes = lines.close(self.given(records), "b", None, None, T, evidence="Merged.")
+        self.assertIs(writes[0]["data"]["reopenable"], False)
+
+    def test_another_line_closed_bare_still_refuses_a_close(self):
+        records = self.bare()
+        self.assertIn("the records do not check",
+                      self.refused(lines.close, self.given(records), "a", "Yes.", "a.md", T))
+
+    def test_the_cli_mends_a_line_closed_bare(self):
+        self.given(self.bare())
+        done = run("lines.py", "close", self.d.root, "b", "--evidence", "The fault was mended.",
+                   "--at", T, "--versions", self.d.versions)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)[0]["data"]["closed_by"],
+                         {"evidence": "The fault was mended."})
+
     def test_a_line_not_open_is_not_closed(self):
         self.assertIn("e is closed, not open",
                       self.refused(lines.close, self.given(), "e", "Yes.", "a.md", T))

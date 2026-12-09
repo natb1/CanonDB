@@ -1,11 +1,11 @@
-Read this part at each batch point, before a note's rows file is made at the round, when a link of a chain fails, at the close, and before a sitting is handed over to another session.
+Read this part at each batch point, before a note's rows file is made at the round, before a move in the notebook is drawn, when a link of a chain fails, at the close, and before a sitting is handed over to another session.
 
 **4 — The batch point.** The rows are shown to the principal in words first, put as reviews
 (rule 6 of procedure 3), one at a time: the sentences for
 the tabs, the cases, what is expected to generalize, the questions for the AI's own record, the
 open notes to add, the open notes to take off because what they held now stands on the tab, and
 the lessons of the record of predictions that recur (**The record of predictions**); what was
-written as the round goes is not put again. What the principal approves is then made into a **rows file**, `$SCRATCH/rows/<job id>.json` for
+written as the round goes is not put again, and neither is a move in the notebook (below). What the principal approves is then made into a **rows file**, `$SCRATCH/rows/<job id>.json` for
 the `record` job that carries it: a JSON list with one entry per run of a tool, in the order the
 tools were run, a tab standing in as many entries as tools were run over it. Each entry holds
 the node id of the tab the run was over under `node`; what the tool printed under `payload`,
@@ -29,6 +29,34 @@ outside a sitting: it goes by `/principal:dictate`, and the sitting leaves it as
 kind `change`. A new tab of the AI's own record is not of these: the `ai-recorder` makes it in a
 `place` job, its root among them (`ai-line.md`, **The line in the AI's graph**).
 
+**Moves without review.** A move in the notebook is a row that changes where a part of the
+notebook stands or where a link leads, and no word of the notebook: not a word of an answer, a
+case, a principle, a requirement, a definition's body, a hinge, a note or a headline. A move is
+not put to the principal as a review. Moves, and the tools that print each:
+- a glossary entry moved from one tab to another, a definition moved up the lineage so that more
+  tabs reach it among them, its word and its body as they stood: `tools/inplace.py glossary
+  delete` on the one tab and `glossary insert` on the other. An entry whose body carries a chip,
+  a link or more than one paragraph, which `glossary insert` refuses, is no move a sitting's
+  tools can print: it is carried as an open note of kind `change` for `/principal:dictate`;
+- a link pointed at where its target now stands, its words as they stood: `tools/inplace.py link
+  repoint READ --block ID --from HREF --to HREF`, or `tools/relink.py <the graph> --outlines
+  <dir> --dangling` for the links a moved entry left behind;
+- an edge moved, one of its ends changed and its title, anchors and cue as they stood: no tool
+  prints it whole yet, since the chip beside each anchor is not a sitting's tool's to write, so
+  it is carried as an open note of kind `change` for `/principal:dictate`. An edge added or
+  taken away, a citation of a tradition among them, is no move: it changes what the notebook
+  claims, and goes as any other row does.
+
+The speaker draws a move with the tools over saved reads, as any rows, sends it through the
+recorder by a chain of `record`, `fetch` and `check` added at that round, as a note written as
+the round goes is sent (`round.md`), and reports it in the action context: what moved, from
+where to where, and why. It passes the check as any write does, a link to a block that no longer
+stands among what the check reports (`link-target`). That a move changed no word, and that a link
+`--dangling` repointed by its words alone leads where it should, are held by reading, not by a
+tool: the `review` of what the chain wrote is added at the next batch point, whose `owed` file
+names the move. A row that changes any word of the notebook, even one that moves something as
+well, is put to the principal as a review as before.
+
 The approved rows become four jobs in a chain, each waiting on the one before: `record`;
 `fetch` of the tabs the rows touched and their ancestors; `check`, its `views` and `list` that
 fetch's `$SCRATCH/coordinator/views/<job id>` and `$SCRATCH/coordinator/lists/<job
@@ -38,8 +66,9 @@ runs its one fixed sequence, `tools/page.py`, `tools/read.py` scoped to the tabs
 command. It does not run `tools/verify.py`, which `/principal:dictate` runs after a body write:
 over a scoped graph the counts on a question line are of the tabs read, and it would fail a
 correct page. So the check sees every rule over the tabs read, a missing ancestor among them,
-and does not see a link the page lost or carries astray, or a fault between a tab read and one
-not read (**Attenuation**); and `review`, handed the
+and a link to a block that no longer stands (`link-target`), and does not see a link the page
+lost or one that leads to the wrong block that stands, or a fault between a tab read and one not
+read (**Attenuation**); and `review`, handed the
 rows file and a file of what the rows were drawn to carry from the line doc. The coordinator
 runs each of them.
 
