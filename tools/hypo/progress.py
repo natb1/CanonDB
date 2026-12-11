@@ -1,8 +1,8 @@
 """progress: which steps of a sitting's opening are done, kept as data.
 
 A session that resumes a sitting resumes from durable state alone, and the
-opening's procedure (`skills/sit/parts/board.md`, procedure 1, and
-`skills/sit/parts/opening.md`) is long: what of it a session before this one
+opening's procedure (`skills/office-hours/parts/board.md`, procedure 1, and
+`skills/office-hours/parts/opening.md`) is long: what of it a session before this one
 finished was said before only in free text. This module keeps it as a small
 record in the open sitting's scratch, `$SCRATCH/speaker/progress.json`,
 written and read only through `tools/progress.py` and the tools that mark a

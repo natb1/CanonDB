@@ -6,7 +6,7 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    started in the background by name as the interviewer kind, and the principal attaches to it:
 
    ```
-   claude --bg --name <name> --agent principal:interviewer -- "/principal:sit"
+   claude --bg --name <name> --agent principal:interviewer -- "/principal:office-hours"
    claude attach <name>
    ```
 

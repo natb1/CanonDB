@@ -1,7 +1,7 @@
 """resume — the mechanical steps of resuming a sitting, run in order.
 
 A session that resumes a sitting reads durable state and the page's store
-again (`skills/sit/parts/opening.md`). Most of that is mechanical: tools
+again (`skills/office-hours/parts/opening.md`). Most of that is mechanical: tools
 the speaker runs and reads. `tools/resume.py` runs them, once the speaker
 has saved, with ArtifactData `get` and `out_dir` set to
 `$SCRATCH/speaker`, the documents `ordo/current`, `ordo/session`,

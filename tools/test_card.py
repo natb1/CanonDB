@@ -15,7 +15,7 @@ from hypo import card
 from support import run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PAGE_MD = os.path.join(HERE, "..", "skills", "sit", "parts", "page.md")
+PAGE_MD = os.path.join(HERE, "..", "skills", "office-hours", "parts", "page.md")
 T = "2030-01-02T03:04:05Z"
 #: the clock the CLI tests read, after every time page.md's example writes
 NOW = "2030-01-03T00:00:00Z"

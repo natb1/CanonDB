@@ -1,6 +1,6 @@
 """rule — the principal's Rule, `ordo/rule`, read in Python as the page reads it.
 
-The shape is the one `skills/sit/parts/bells.md` gives near its top:
+The shape is the one `skills/office-hours/parts/bells.md` gives near its top:
 `day_start`, `days`, and `bells`, each with `time`, `time_by_day`, `name`
 and `office`, an item a label or an object with `label`, `days`,
 `except_days`, `off_from` and `off_to`, `ask` and `by`. Every function here

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-import test_sit_skill as sit
+import test_page_html as sit
 
 PUT = "2030-01-02T07:50:00Z"
 RESOLVED = "2030-01-02T08:30:00Z"

@@ -223,7 +223,7 @@ across blocks, and `tools/inplace.py work join` for a work's note written as two
 against `main`. There is one standing branch, `main`, and every other is a pull request's, so
 nothing waits on a branch that is not going to be merged. What the principal reports of the
 principal's own state, health, habits, relations or circumstances is sensitive: it is kept only
-in the private places ground rule 9 of `/principal:sit` names (the notebook, the page and its
+in the private places ground rule 9 of `/principal:office-hours` names (the notebook, the page and its
 store, the line doc, the sitting's scratch, the brief's directory, and a private repository only
 where a standing rule puts such a record), and never enters a commit, the pull request's text, a comment, a test, a
 fixture or a file; the rationale cites the rule or the mechanism, and an example is invented
@@ -398,7 +398,7 @@ them; what the principal is expected to add; and, apart, what you remember of th
 line that the notebook does not carry. The sealed text is kept in the sitting's `$SCRATCH`, the
 speaker's own in `$SCRATCH/sealed/` and a clean reader's as its seal job's reply; where the
 prediction fails, it may also stand in its divergence note, marked as Claude's and cut from every
-view a clean reader, question reader or comparer holds (`/principal:sit`, **The record of
+view a clean reader, question reader or comparer holds (`/principal:office-hours`, **The record of
 predictions**). Only the item's number and the file's fingerprint go
 in the line doc, in a section named Fidelity rounds: `- F1. Sealed <fingerprint>.`
 
@@ -465,7 +465,7 @@ for is given as a draft for correction with the readings you chose marked, each 
 principal's only once confirmed.
 
 **Where the line is shared.** One procedure with two parameters, who answers and whether the
-questioner holds the notebook, is run by four entry points: `/principal:sit`'s line in the AI's graph, where the AI
+questioner holds the notebook, is run by four entry points: `/principal:office-hours`'s line in the AI's graph, where the AI
 answers in a clean turn that holds the AI's own answers alone; `/principal:interview`, where the principal
 answers to a questioner that holds nothing, and a comparing run that holds the notebook reads
 the draw afterwards; this skill, where the principal answers to a questioner that holds the
@@ -663,7 +663,7 @@ a procedure rather than a script.
   recorded, and a turn carrying an answer from another open thread, or missing one it needs,
   is yours to see.
 - **The clean-context rule.** Nothing of the notebook may reach a turn that answers for the
-  AI's own record. The guard is built: `/principal:sit` puts such a question in a clean turn, a
+  AI's own record. The guard is built: `/principal:office-hours` puts such a question in a clean turn, a
   run of the harness of its own that `tools/clean_turn.py` starts in an empty directory with no
   tools, settings, memory or rules file, its whole system prompt a spec under the plugin's
   `clean/`, its context the AI's own answers, each under the question it was given to, as
@@ -870,7 +870,7 @@ where one of them runs out of coverage — that is where the answerer moves unde
 If selection cannot reach a point, the point is a dictate, and knowing that is worth as much as
 reaching it. Two grains run at once: the target picks the admission, the admission picks the
 question. Which drawn question is put next is not drafting and is not steering:
-`/principal:sit` holds it as an open line in the order it keeps there, and puts it in a clean
+`/principal:office-hours` holds it as an open line in the order it keeps there, and puts it in a clean
 turn.
 
 **What ranks.** Four factors, ordered and not weighted. Step size is a **gate**, not a rank.
@@ -903,7 +903,7 @@ compaction too, taken before the collision. It reaches past the thread: an answe
 is withdrawn the same way, and gives way at the merge that replaces it. What compaction is
 not for is a conflict with the notebook alone. That is no aporia of the AI's; it is the
 principal's, suspended, and every line and thread that could reach the point is drawn before
-it is conceded as a dissent. `/principal:sit`'s comparing run looks for the collision after
+it is conceded as a dissent. `/principal:office-hours`'s comparing run looks for the collision after
 the answer comes; which line it is, and what question would carry the
 admission, is drafted here.
 

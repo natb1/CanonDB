@@ -16,7 +16,7 @@ from hypo import hinges, model, text
 from support import fixture, run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SKILL = os.path.join(HERE, "..", "skills", "sit", "SKILL.md")
+SKILL = os.path.join(HERE, "..", "skills", "office-hours", "SKILL.md")
 ANSWER = ("The morning is for the plants, before anything is sent.\n\n"
           "Rests on:\n- nothing earlier\n"
           "Presupposes:\n- that the plants need water every morning\n"
@@ -158,7 +158,7 @@ class PlaceCliTest(unittest.TestCase):
         self.assertIn("no line opening", done.stderr)
 
     def test_the_skill_s_place_line_runs(self):
-        import test_sit_skill as walk
+        import test_office_hours_skill as walk
         (each,) = [s for s in walk.lines(SKILL, "hinges.py") if s.split()[1] == "place"]
         command = each.replace("tools/", HERE + "/", 1)
         for key, value in {"$SCRATCH": self.dir, "<line>": "l1", "<n>": "1",
@@ -549,7 +549,7 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(reason(decide(listed, "principal:comparer")), gate.USER_SIDE)
 
     def test_the_skill_s_rows_line_runs(self):
-        import test_sit_skill as walk
+        import test_office_hours_skill as walk
         place = os.path.join(self.line, "1", "place.json")
         shutil.copy(self.placed(), place)
         os.makedirs(os.path.join(self.dir, "rows"))
@@ -615,7 +615,7 @@ class UnjustifiedTest(unittest.TestCase):
         self.assertIsNone(found[0]["came_in_by"])
 
     def test_the_skill_s_unjustified_line_runs(self):
-        import test_sit_skill as walk
+        import test_office_hours_skill as walk
         (each,) = [s for s in walk.lines(SKILL, "hinges.py")
                    if s.split()[1] == "unjustified" and "$SCRATCH" in s]
         d = tempfile.mkdtemp()
