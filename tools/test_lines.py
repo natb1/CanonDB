@@ -14,7 +14,7 @@ from hypo import lines
 from support import fixture, run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SKILL = os.path.join(HERE, "..", "skills", "sit", "SKILL.md")
+SKILL = os.path.join(HERE, "..", "skills", "office-hours", "SKILL.md")
 
 #: an outline as ``page.py --outlines`` writes one: the tab's blocks, each
 #: with its fingerprint, every id whole
@@ -1477,7 +1477,7 @@ class SkillLinesTest(Base):
     export."""
 
     def test_every_line_runs(self):
-        import test_sit_skill as walk
+        import test_office_hours_skill as walk
         found = walk.lines(SKILL, "lines.py")
         modes = {each.split()[1] for each in found}
         self.assertEqual(modes, {"check", "moved", "sweep", "close", "touch-flag", "order",

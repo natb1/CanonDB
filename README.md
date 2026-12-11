@@ -38,7 +38,7 @@ words and returns the clauses and cases that bear on it, reading only and drawin
 quoted, for the user to confirm or correct. `/principal:interview` puts a question the principal
 answers, or the project's end, to the user through a questioner that has read nothing of the
 notebook, keeps a line doc of admissions, and hands over to a comparing run the user runs.
-`/principal:sit` is the one session that speaks with the principal. It states no goal of its
+`/principal:office-hours` is the one session that speaks with the principal. It states no goal of its
 own: it serves that portion of the principal's rule of life that can be delegated to the AI, and
 is meant to be a projection of the AI's graph, which a line of questions builds; most of it is a
 stopgap built from the principal's words until that graph covers it. It puts questions to the
@@ -267,7 +267,7 @@ is read and written through these entry points.
      repository keeps, and, where that root was renamed after its canon landed,
      `"canon": {"<question id>": "<canon file name>"}`. Such a document keeps a `lease` tab at
      the top level, ordered last, with `## Leases` and `## Tooling` sections, which the skills
-     read and write and the reader never takes for a question. For `/principal:sit`, add
+     read and write and the reader never takes for a question. For `/principal:office-hours`, add
      `"page": "<artifact address>"`: publish `web/ordo.html` once as a private artifact with
      the db and user capabilities and rules that let only its owner read and write, and put
      its address in this key. Without a `page` a sitting runs with no page and says so. The
@@ -287,7 +287,7 @@ is read and written through these entry points.
    lists it; a clean turn reads none of it, only the packet it is handed.
 
 4. Open a session and run `/principal:dictate` with the first dictation. The skills call the
-   plugin's tools by `${CLAUDE_PLUGIN_ROOT}/tools/…`; Python 3 is the requirement, and `/principal:sit` needs `jq`
+   plugin's tools by `${CLAUDE_PLUGIN_ROOT}/tools/…`; Python 3 is the requirement, and `/principal:office-hours` needs `jq`
    as well.
 
 ## Tests

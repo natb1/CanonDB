@@ -1008,7 +1008,7 @@ class ManifestTest(unittest.TestCase):
                  if a["application"] == "state served from a backed-up location"]
         self.assertEqual(len(entry), 1)
         for f in ("tools/hypo/state.py", "hooks/kinds.py", "tools/test_served.py",
-                  "skills/sit/parts/ground-rules.md"):
+                  "skills/office-hours/parts/ground-rules.md"):
             self.assertIn(f, entry[0]["files"])
         for f in entry[0]["files"]:
             self.assertTrue(os.path.exists(os.path.join(ROOT, f)), f)

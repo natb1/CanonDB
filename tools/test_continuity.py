@@ -1693,19 +1693,20 @@ class ManifestTest(unittest.TestCase):
     FILES = {
         ".principal/bootstrap.json", "README.md", "agents/interviewer.md",
         ".claude/agents/interviewer.md", "hooks/brief-session.py", "hooks/hooks.json",
-        "hooks/inhand-precompact.py", "skills/sit/SKILL.md", "skills/sit/parts/ai-line.md",
-        "skills/sit/parts/arrangement.md", "skills/sit/parts/attenuation.md",
-        "skills/sit/parts/batch-point.md", "skills/sit/parts/bells.md",
-        "skills/sit/parts/board.md", "skills/sit/parts/brief.md",
-        "skills/sit/parts/departures.md", "skills/sit/parts/ground-rules.md",
-        "skills/sit/parts/open-lines.md", "skills/sit/parts/opening.md",
-        "skills/sit/parts/page.md", "skills/sit/parts/predictions.md",
-        "skills/sit/parts/round.md", "tools/card.py", "tools/continuity.py",
+        "hooks/inhand-precompact.py", "skills/sit/SKILL.md", "skills/office-hours/SKILL.md",
+        "skills/office-hours/parts/ai-line.md",
+        "skills/office-hours/parts/arrangement.md", "skills/office-hours/parts/attenuation.md",
+        "skills/office-hours/parts/batch-point.md", "skills/office-hours/parts/bells.md",
+        "skills/office-hours/parts/board.md", "skills/office-hours/parts/brief.md",
+        "skills/office-hours/parts/departures.md", "skills/office-hours/parts/ground-rules.md",
+        "skills/office-hours/parts/open-lines.md", "skills/office-hours/parts/opening.md",
+        "skills/office-hours/parts/page.md", "skills/office-hours/parts/predictions.md",
+        "skills/office-hours/parts/round.md", "tools/card.py", "tools/continuity.py",
         "tools/inhand.py", "tools/persist.py", "tools/state.py", "tools/hypo/atomic.py",
         "tools/hypo/board.py", "tools/hypo/card.py", "tools/hypo/continuity.py",
         "tools/hypo/inhand.py", "tools/hypo/lines.py", "tools/hypo/persist.py",
         "tools/hypo/state.py", "tools/test_agents.py", "tools/test_brief.py",
-        "tools/test_cli.py", "tools/test_continuity.py", "tools/test_sit_skill.py"}
+        "tools/test_cli.py", "tools/test_continuity.py", "tools/test_office_hours_skill.py"}
 
     def test_the_manifest_lists_the_files(self):
         with open(os.path.join(ROOT, ".principal", "bootstrap.json"), encoding="utf-8") as fh:

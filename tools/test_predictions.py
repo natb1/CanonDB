@@ -14,7 +14,7 @@ from hypo import predictions
 from support import fixture, run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SKILL = os.path.join(HERE, "..", "skills", "sit", "SKILL.md")
+SKILL = os.path.join(HERE, "..", "skills", "office-hours", "SKILL.md")
 T = "2030-01-02T03:04:05Z"
 LESSON = "A rule about days is asked about weather too."
 
@@ -400,7 +400,7 @@ class SkillLinesTest(Base):
     no hand copy between."""
 
     def test_the_lines_run_in_order(self):
-        import test_sit_skill as walk
+        import test_office_hours_skill as walk
         found = walk.lines(SKILL, "predictions.py")
         self.assertEqual({each.split()[1] for each in found}, {"stamp", "check-seal", "note"})
         tail = walk.lines(SKILL, "tail")

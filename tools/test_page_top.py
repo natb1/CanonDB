@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-import test_sit_skill as sit
+import test_page_html as sit
 
 HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
