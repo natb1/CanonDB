@@ -1098,6 +1098,24 @@
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3232",
       "rounds": 2
+    },
+    {
+      "question": "context",
+      "application": "a failed prediction's note on the tab of the question it predicted: no tab of predictions of its own, a review's on the tab it bears on, an office's on its Rule item's tab or the Rule's, the tab named by the speaker; the sealed text carried only marked as Claude's prediction and never as the user's position; a recurring lesson on the tab where it last failed; the tally and stamp read every tab",
+      "files": [
+        "skills/sit/SKILL.md",
+        "skills/sit/parts/attenuation.md",
+        "skills/sit/parts/departures.md",
+        "skills/sit/parts/ground-rules.md",
+        "skills/sit/parts/predictions.md",
+        "tools/hypo/predictions.py",
+        "tools/predictions.py",
+        "tools/test_predictions.py",
+        "tools/test_sit_skill.py",
+        ".principal/bootstrap.json"
+      ],
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3237",
+      "rounds": 1
     }
   ]
 }
