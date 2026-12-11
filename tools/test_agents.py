@@ -30,12 +30,14 @@ def spawns(*kinds):
 READS = docs("read", "guide")
 WRITES = docs("update", "batch", "create", "delete")
 EVERY = docs("read", "update", "batch", "create", "delete", "export", "query", "guide")
+#: what the three guarded kinds are denied: every read of the notebook live
+LIVE = docs("read", "query", "export")
 LEAVES = ("clean-reader", "grader", "recorder", "fetcher", "checker", "reviewer", "comparer",
           "ai-recorder", "question-reader")
 
 #: the frontmatter of each kind, field for field
 KINDS = {
-    "clean-reader": {"tools": READS + ["Read"], "disallowedTools": WRITES + ["Agent"],
+    "clean-reader": {"tools": ["Read"], "disallowedTools": LIVE + WRITES + ["Agent"],
                      "model": "fable"},
     "fetcher": {"tools": READS, "disallowedTools": WRITES + ["Agent"],
                 "model": "haiku"},
@@ -54,13 +56,13 @@ KINDS = {
                     "disallowedTools": docs("delete"), "model": "fable"},
     "grader": {"tools": ["Read"], "disallowedTools": EVERY + ["Agent"],
                "model": "opus"},
-    "comparer": {"tools": docs("read", "guide", "update") + ["Read"],
-                 "disallowedTools": docs("batch", "create", "delete") + ["Agent"],
+    "comparer": {"tools": docs("guide", "update") + ["Read"],
+                 "disallowedTools": LIVE + docs("batch", "create", "delete") + ["Agent"],
                  "model": "fable"},
     "ai-recorder": {"tools": docs("read", "guide", "update", "batch") + ["Read"],
                     "disallowedTools": docs("create", "delete") + ["Agent"],
                     "model": "sonnet"},
-    "question-reader": {"tools": READS + ["Read"], "disallowedTools": WRITES + ["Agent"],
+    "question-reader": {"tools": ["Read"], "disallowedTools": LIVE + WRITES + ["Agent"],
                         "model": "fable"},
 }
 
@@ -324,6 +326,21 @@ class BodyTest(unittest.TestCase):
         self.assertNotIn("given, what the principal has admitted", body)
         self.assertIn("the prediction is that the principal declines to pick and says what is "
                       "missing", body)
+
+    def test_the_guarded_kinds_read_the_notebook_from_its_filtered_views_alone(self):
+        # a sealed prediction stays out of their context: no tool reads the
+        # connector live, and each body sends them to the filtered views
+        for kind in ("clean-reader", "question-reader", "comparer"):
+            got = dict(split(os.path.join(PLUGIN, kind + ".md"))[0])
+            self.assertEqual(set(listed(got["tools"])) & set(LIVE), set(), kind)
+            self.assertLessEqual(set(LIVE), set(listed(got["disallowedTools"])), kind)
+            body = flat(self.bodies[kind])
+            self.assertIn("you read the notebook only through its filtered views",
+                          body.replace("You read the notebook only", "you read the notebook only"),
+                          kind)
+            self.assertIn("which stands beside the manifest", body, kind)
+            self.assertNotIn("saves to a file", body, kind)
+            self.assertNotIn("as it stands now", body, kind)
 
     def test_the_interviewer_puts_every_ask_on_the_page_and_builds_nothing(self):
         body = flat(self.bodies["interviewer"])
