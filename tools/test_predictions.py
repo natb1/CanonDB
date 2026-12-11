@@ -35,8 +35,9 @@ class Base(unittest.TestCase):
         self.added = os.path.join(self.dir, "predictions")
         os.makedirs(self.added)
 
-    def graph(self, *bodies, recurring=()):
-        """The fixture graph with these notes on one tab of the author's."""
+    def graph(self, *bodies, recurring=(), elsewhere=()):
+        """The fixture graph with these notes on one tab of the author's, and
+        those ``elsewhere`` on another tab."""
         with open(fixture("valid"), encoding="utf-8") as fh:
             data = json.load(fh)
         q = next(x for x in data["questions"] if x["id"] == "canon")
@@ -44,6 +45,10 @@ class Base(unittest.TestCase):
             {"section": "hinge", "body": "divergence: a lesson recurs across two predictions "
                                          "· action: %s · whose: ai · price: none" % r}
             for r in recurring]
+        if elsewhere:
+            other = next(x for x in data["questions"] if x["id"] == "party")
+            other["notes"] = list(other.get("notes") or []) + [
+                {"section": "hinge", "body": b} for b in elsewhere]
         path = os.path.join(self.dir, "graph-%d.json" % len(os.listdir(self.dir)))
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
@@ -132,7 +137,87 @@ class NoteTest(Base):
                       note(by="clean-reader", kind="act"))
 
 
+class SealedTest(Base):
+    """A note may carry the sealed prediction's text, marked as Claude's and
+    never as the user's position, its stamp line left out."""
+
+    def sealed(self, text):
+        path = os.path.join(self.dir, "review-1.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    BASE = ["note", "--seal", "s1-review-1", "--by", "speaker", "--kind", "review",
+            "--grade", "diverges", "--direction", "expected-more-limits", "--lesson", LESSON,
+            "--price", "one more read"]
+
+    def test_the_sealed_text_is_a_last_part_marked_as_claude_s(self):
+        path = self.sealed("by: speaker\nThe ferns are watered\nbefore the post.\n"
+                           "predictions-read: %s %s\n" % ("a" * 64, T))
+        done = run("predictions.py", *self.BASE, "--sealed", path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        plain = run("predictions.py", *self.BASE).stdout.strip()
+        self.assertEqual(done.stdout.strip(),
+                         plain + " · sealed prediction (Claude's, not the user's position): "
+                                 "by: speaker The ferns are watered before the post.")
+        self.assertNotIn("predictions-read", done.stdout)
+        p = predictions.parse(done.stdout, "x")
+        self.assertEqual((p.seal, p.lesson), ("s1-review-1", LESSON))
+
+    def test_the_note_without_sealed_is_as_it_was(self):
+        done = run("predictions.py", *self.BASE)
+        self.assertNotIn("sealed prediction", done.stdout)
+
+    def test_a_note_carrying_its_sealed_text_is_tallied_as_any(self):
+        words = predictions.compose("s1-review-9", "speaker", "review", "diverges", LESSON,
+                                    "p", "expected-more-limits", None,
+                                    "The ferns first.\n")
+        self.assertTrue(words.endswith(predictions.SEALED + ": The ferns first."))
+        done = run("predictions.py", "tally", self.graph(words))
+        self.assertEqual(json.loads(done.stdout)["failed"], 1)
+
+    def test_an_empty_sealed_file_is_refused(self):
+        for text in ("", "\n\n", "predictions-read: %s %s\n" % ("b" * 64, T)):
+            done = run("predictions.py", *self.BASE, "--sealed", self.sealed(text))
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertEqual(done.stdout, "")
+            self.assertIn("the sealed file is empty", done.stderr)
+
+    def test_a_sealed_text_that_would_part_the_note_is_refused(self):
+        done = run("predictions.py", *self.BASE, "--sealed",
+                   self.sealed("The ferns · the post.\n"))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("which parts a note", done.stderr)
+
+    def test_a_sealed_file_that_is_not_there_is_refused(self):
+        done = run("predictions.py", *self.BASE, "--sealed",
+                   os.path.join(self.dir, "missing.md"))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("the sealed file cannot be read", done.stderr)
+
+
 class TallyTest(Base):
+    def test_notes_on_two_tabs_are_all_read(self):
+        """Each note stands on the tab of the question it predicted: the
+        tally and the stamp read them on every tab, and a lesson recurring
+        is known written on whichever tab it stands."""
+        graph = self.graph(note(seal="s1-review-1"),
+                           elsewhere=(note(seal="s1-review-2", kind="act"),
+                                      "divergence: a lesson recurs across two predictions "
+                                      "· action: %s · whose: ai · price: none" % LESSON))
+        done = run("predictions.py", "tally", graph)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        t = json.loads(done.stdout)
+        self.assertEqual(t["failed"], 2)
+        self.assertEqual(t["by_kind"], {"question": 0, "review": 1, "act": 1})
+        self.assertEqual(t["lessons"][0]["count"], 2)
+        self.assertTrue(t["lessons"][0]["written"])
+        one = run("predictions.py", "stamp", self.graph(note(seal="s1-review-1")), "--at", T)
+        both = run("predictions.py", "stamp", graph, "--at", T)
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertIn("failed predictions recorded: 2", both.stdout.splitlines())
+        self.assertNotEqual(one.stdout.splitlines()[-1], both.stdout.splitlines()[-1])
+
     def test_the_graph_and_the_notes_graded_since(self):
         graph = self.graph(note(seal="s1-review-1"), note(kind="question", by="clean-reader",
                                         grade="verdict only",

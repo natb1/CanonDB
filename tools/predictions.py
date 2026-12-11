@@ -8,10 +8,16 @@ wait as note words, one ``*.txt`` file each, in a directory passed as
 ``--added``, so that the next stamp holds them.
 
     note --seal ID --by WHO --kind KIND --grade GRADE --lesson L --price P
-         [--direction D [--text T]]
+         [--direction D [--text T]] [--sealed FILE]
                                     print a failed prediction's note words, for
-                                    ``inplace.py note insert``
-    tally GRAPH [--added DIR]       counts by kind, by who predicted, by grade
+                                    ``inplace.py note insert``, on the tab of
+                                    the question whose answer it predicted;
+                                    with ``--sealed``, the sealed file's text,
+                                    its stamp line left out, as a last part
+                                    marked ``sealed prediction (Claude's, not
+                                    the user's position):``
+    tally GRAPH [--added DIR]       over the notes on every tab of GRAPH:
+                                    counts by kind, by who predicted, by grade
                                     and by direction, and the lessons two or
                                     more predictions carry, as JSON
     stamp GRAPH --at T [--added DIR]
@@ -33,7 +39,8 @@ wait as note words, one ``*.txt`` file each, in a directory passed as
 ``note`` refuses a grade that is not a failure (``diverges in part``,
 ``diverges``, ``verdict only``, ``short of the edge``), a direction outside
 its list, and a grade of ``diverges in part``, ``diverges`` or ``verdict
-only`` without one; ``agrees`` is refused, nothing having diverged. A refusal is one ``REFUSED:``
+only`` without one, and a sealed file that is empty or holds the parting
+`` · ``; ``agrees`` is refused, nothing having diverged. A refusal is one ``REFUSED:``
 line per reason on standard error and exits 1. ``T`` is an ISO 8601 UTC time
 such as ``2030-01-02T03:04:05Z``. Nothing here reaches the network or reads
 a clock.
@@ -67,6 +74,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--price", required=True)
     p.add_argument("--direction")
     p.add_argument("--text")
+    p.add_argument("--sealed", metavar="FILE",
+                   help="the sealed file, whose text the note carries as Claude's prediction")
     for name in ("tally", "stamp"):
         p = sub.add_parser(name)
         p.add_argument("graph", help="the opening's graph")
@@ -96,8 +105,9 @@ def main(argv=None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.mode == "note":
+            sealed = None if args.sealed is None else _read(args.sealed, "sealed")
             print(predictions.compose(args.seal, args.by, args.kind, args.grade, args.lesson,
-                                      args.price, args.direction, args.text))
+                                      args.price, args.direction, args.text, sealed))
             return 0
         graph = cli.load_graph(args.graph)
         if graph is None:

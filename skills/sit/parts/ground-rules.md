@@ -77,13 +77,16 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    proposed again. No reading of the speaker's that awaits confirmation, and no predicted answer,
    is ever written as such a note, since a clean reader reads those tabs; `residue.py note
    --read` is passed only a reading the principal has confirmed. A reading that is set down is
-   set down as the question it answers, and a prediction's sealed text is not kept. Three notes
+   set down as the question it answers, and a prediction's sealed text is not kept but as a
+   failed prediction's note may carry it, marked as Claude's prediction. Three notes
    are written at the round without a review of rows, and each is held off what a clean reader
    could draw an answer from: a requirement the principal states, shown restated in the action
    context before it is written; a reading of a party's tradition, which states the party's
    position and never the answer it was given after, the question or its case; and a failed
-   prediction, which names who predicted, the kind of action, the grade and the direction, and
-   never the sealed text, the answer or the case (**Written as the round goes**, **The record of
+   prediction, on the tab of the question whose answer it predicted, which names who predicted,
+   the kind of action, the grade and the direction, and never the answer or the case, and carries
+   the sealed text only marked as Claude's prediction and never as the principal's position
+   (**Written as the round goes**, **The record of
    predictions**). A move in the notebook, where a part of the notebook stands or a link leads and no word of
    it, is written at the round too, with no review, and reported in the action context (**Moves
    without review**).

@@ -104,9 +104,11 @@ What this entry point says now that reverses what it said before:
 - Every open line waits as one document of the page's collection `lines`, and the queue is drawn
   from it, where before a line at rest waited in the line doc's *Opened* section and in an open
   note on its tab.
-- A failed prediction is recorded on the notebook at the round, as a divergence on the tab the
-  notebook keeps for how the record predicts the user, where before a prediction was not kept;
-  a sealed text still lives for the sitting, and what was sealed is never on the notebook.
+- A failed prediction is recorded on the notebook at the round, as a divergence on the tab of
+  the question whose answer it predicted, where before a prediction was not kept, and after that
+  on a tab of predictions of its own; a sealed text still lives for the sitting, and the note may
+  carry its words only marked as Claude's prediction, where before what was sealed was never on
+  the notebook.
 - A review of mechanism is followed by tradition for and against its answer, where before a
   review carried none. This one is the speaker's reading of the principal's word that the
   readings given after two reviews of mechanism were good, and not a rule the principal

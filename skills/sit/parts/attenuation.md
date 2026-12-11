@@ -373,8 +373,9 @@ What no tool decides. Hold these by reading.
   stamp of the record as it stands, or whose stamp file is not what `stamp` prints. The stamp
   binds a seal to the graph and the notes graded since, and not to a reading: one written by
   hand with the right hash passes. That the speaker read the tally, that every failed grade's
-  note was written to `$SCRATCH/predictions/`, that a note holds nothing of the sealed text,
-  the answer or the case, and that the grade and the direction are the right ones, are read.
+  note was written to `$SCRATCH/predictions/`, that it stands on the tab of the question it
+  predicted, that a note holds nothing of the answer or the case and carries the sealed text only
+  under its mark as Claude's prediction, and that the grade and the direction are the right ones, are read.
   Two lessons count as one only where their words agree, case, spacing and a closing stop
   aside.
 - **The card's check and the readings' rows hold shapes, not sense.** `tools/card.py check`

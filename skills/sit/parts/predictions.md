@@ -11,28 +11,35 @@ kept for recovery, and nothing is read from it.
 **A failed prediction is a divergence.** A prediction the grader grades `verdict only`, `short of
 the edge`, `diverges in part` or `diverges`, the speaker's or a clean reader's, is recorded at the round as the
 notebook records any divergence (`/principal:dictate`, `tools/divergence.py`): a note opening
-with the word *divergence*, on the tab the notebook keeps for how the record predicts the user,
-whose data names the seal graded by its id, who predicted, the kind of action, the grade and
-the direction, and never the sealed text, the answer or the case, and whose `action` is the
-lesson, what would have kept the prediction from failing. The seal's id is the `seal` job's id
+with the word *divergence*, in the graph's divergence-note form, on the tab of the question whose
+answer it predicted, whose data names the seal graded by its id, who predicted, the kind of
+action, the grade and the direction, and never the answer or the case, and whose `action` is the
+lesson, what would have kept the prediction from failing. There is no tab of predictions of its
+own. A prediction made before a review goes on the tab the review bears on; a prediction of an
+office (kind `act`) goes on the tab of the Rule item it predicted, or on the Rule's own tab where
+the item has none. The speaker names the tab; no tool guesses it. The note may carry the sealed
+prediction's text, and where it does the text is marked as Claude's prediction and never as the
+principal's position, in a last part `sealed prediction (Claude's, not the user's position): …`;
+the principal's answer and the question's case never go in it. The seal's id is the `seal` job's id
 for a clean reader's, and `<sitting>-<seal>` for the speaker's, so that two failures in the same
 words are two notes and a lesson that recurs word for word is counted twice. Its words are
 printed by `tools/predictions.py note --seal <seal id> --by <who> --kind <question|review|act>
 --grade "<the grader's grade>" --direction <direction> --lesson "<the lesson>" --price "<what
-applying it costs>" > $SCRATCH/predictions/<seal id>.txt`, one file a seal, a regrade of the
+applying it costs>" > $SCRATCH/predictions/<seal id>.txt`, and with `--sealed
+$SCRATCH/sealed/<seal>.md` added the words carry the sealed file's text so marked, its
+`predictions-read:` line left out, a sealed file that is empty refused; one file a seal, a regrade of the
 same seal written over it; the direction
 one of `expected-more-limits`, `expected-fewer-limits`, `expected-less-change`,
 `expected-more-change`, `missed-recorded-sentence` and `other`, with `--text` where it is
 `other`, and needed for `verdict only`, `diverges in part` and `diverges`; and the note goes to the notebook through
 the recorder, as **Written as the round goes** says. A lesson two or more failed predictions
-carry, which the tally marks as not yet on the notebook, is written once more on that tab at
-the next batch point, as a divergence whose data opens with `a lesson recurs` and whose `action`
+carry, which the tally marks as not yet on the notebook, is written once more, on the tab where
+it last failed, at the next batch point, as a divergence whose data opens with `a lesson recurs` and whose `action`
 is the lesson, put as a review like any row. An agreeing prediction, graded `agrees` or `silent`,
 is counted where every grade already is, in the line doc's Fidelity rounds section (`- F1,
 stated at S2. …` with its grade), which needs no new form; it is not written as a divergence,
-since nothing diverged. Where the notebook has no tab for how the record predicts the user, the
-speaker puts the making of one to the principal as an action on the page, and until it is made
-the notes wait in `$SCRATCH/predictions/` and in the line doc.
+since nothing diverged. The tally and the stamp read the prediction notes on every tab of the
+graph, wherever they stand.
 
 **The lessons are record.** A clean reader reads the notebook, and so reads these notes and the
 lessons in them: what is learned reaches its prediction by the notebook alone. It is never
