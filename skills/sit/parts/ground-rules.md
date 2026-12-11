@@ -86,7 +86,7 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    prediction, on the tab of the question whose answer it predicted, which names who predicted,
    the kind of action, the grade and the direction, and never the answer or the case, and carries
    the sealed text only marked as Claude's prediction and never as the principal's position, a
-   part a clean reader reads and never rests an answer on
+   part cut from every view a clean reader, a question reader or a comparer holds
    (**Written as the round goes**, **The record of
    predictions**). A move in the notebook, where a part of the notebook stands or a link leads and no word of
    it, is written at the round too, with no review, and reported in the action context (**Moves

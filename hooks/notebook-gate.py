@@ -31,7 +31,7 @@ record and the comparer the user's side, each only by one `update` of the
 notebook addressed by its container, by a `ref` to one node given as a
 plain id (letters, digits, `_` and `-`, nothing the gate would fold), whose
 call holds no key but the container, the ref, the payload, an operation id,
-`verbose` and the prose engine (no `answering`), whose payload holds only
+`verbose` (the AI's recorder alone) and the prose engine (no `answering`), whose payload holds only
 `ops` and `ifRev`, and whose operations are all inserts of markdown beside
 one block named by id, `before` or `after` it, or at the end of the tab's
 root, with no `each`: no replace, delete, change of format, `find` target
@@ -560,6 +560,9 @@ def _ops(payload) -> list:
 PLAIN_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 #: what a sided writer's call and payload may hold, and no other key
 SIDED_CALL = ("container", "ref", "payload", "opId", "verbose", "engine")
+#: the comparer's call holds no `verbose`: what it adds to an ack is not known,
+#: and the comparer reads the notebook only from its filtered views
+COMPARER_CALL = tuple(k for k in SIDED_CALL if k != "verbose")
 SIDED_PAYLOAD = ("ops", "ifRev")
 #: the one engine a sided writer's call may name, where it names one
 ENGINE = "prose"
@@ -767,7 +770,8 @@ def sided(kind: str, tool, tool_input, cwd, env) -> dict:
         if (container is None or container.get("kind") != "project"
                 or "create" in container or not _aimed(container.get("id"), notebook)):
             return _answer("deny", refusal)
-        if any(key not in SIDED_CALL for key in tool_input):
+        if any(key not in (COMPARER_CALL if kind == COMPARER else SIDED_CALL)
+               for key in tool_input):
             # an `answering` naming a comment thread among them
             return _answer("deny", refusal)
         if tool_input.get("engine") not in (None, ENGINE):

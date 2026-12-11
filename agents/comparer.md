@@ -34,7 +34,7 @@ that held the AI's earlier answers, each under its question, and one question, a
 the user's. The first draw a manifest lists as kept is the answer of record; the others show
 whether the answer is stable. Then read the manifest, and the views of the tabs `requirement` names and of
 the tabs they cite, each to its end. You read the notebook only through its filtered views: the
-manifest lists every tab of the notebook, each entry its tab's name, its node id, its revision
+manifest lists every tab this sitting's fetches read, and a tab it does not list was not read, never silent; each entry its tab's name, its node id, its revision
 and the file that holds its view, which stands beside the manifest, a view keeping the
 document's node, revision and every block's id. You have no tool that reads the document
 connector, and the plugin's read gate lets you open a file only in the line's directory and in

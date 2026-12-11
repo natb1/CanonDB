@@ -803,8 +803,9 @@ def helper_transcript(helper: str, env) -> str:
 # value and the raw text with its entities decoded, and where the mark
 # survives anywhere the view is refused and nothing is written of it.
 
-#: the mark, folded
-MARK = "sealedprediction"
+#: the mark, folded: the opening of the part, ``sealed prediction (``, as
+#: ``predictions.SEALED`` writes it; the bare phrase in prose is no mark
+MARK = "sealedprediction("
 #: the blocks whose items are cut one at a time, not the block whole
 PARTED = ("list", "table")
 #: the attribute a cut block carries, and its value
@@ -977,6 +978,19 @@ def survivors(view: dict) -> List[str]:
     return found
 
 
+#: the keys a filtered view keeps, and the keys of its ``data``: a new field
+#: of the connector's never reaches a reader unread
+KEPT = ("verdict", "rev", "data")
+KEPT_DATA = ("rev", "xml", "complete")
+
+
+def kept(view: dict) -> dict:
+    """The view with only the keys ``KEPT`` and ``KEPT_DATA`` name."""
+    out = {k: v for k, v in view.items() if k in KEPT and k != "data"}
+    out["data"] = {k: v for k, v in data_of(view).items() if k in KEPT_DATA}
+    return out
+
+
 def strip(view: dict) -> Tuple[dict, List[str]]:
     """The view with every sealed prediction's text cut, and the ids of the
     blocks cut; ValueError where its xml does not parse or the mark
@@ -1009,6 +1023,7 @@ def strip(view: dict) -> Tuple[dict, List[str]]:
             text = text[:start] + words + text[end:]
         out = dict(view)
         out["data"] = dict(data_of(view), xml=text)
+    out = kept(out)
     left = survivors(out)
     if left:
         raise ValueError("a sealed prediction's mark survives the cut: %s" % "; ".join(left))

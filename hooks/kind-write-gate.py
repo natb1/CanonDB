@@ -18,7 +18,9 @@ never an allow: the harness's permissions still apply to it.
   held as `kinds.py` holds a path:
   absolute, no `..`, outside the project, the plugin's root and `~/.claude`
   (a session's `~/.claude/jobs/<id>/tmp` aside), its links resolved. That is
-  `$SCRATCH/coordinator/`, where its definition keeps everything it writes.
+  `$SCRATCH/coordinator/`, where its definition keeps everything it writes;
+  never under `coordinator/filtered/`, which a guarded reader reads and
+  `tools/views.py filter` alone writes.
 - The interviewer's Write and Edit are refused, by an absolute path with no
   `..`, its links resolved and its case folded, the project's `.principal/`
   and `.claude/`, any directory named `.principal` or `.claude` wherever it
@@ -100,7 +102,7 @@ WRITERS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 SAYS = {
     COORDINATOR: "a coordinator writes only under its own coordinator directory in the "
-                 "sitting's scratch, and nothing of $STATE",
+                 "sitting's scratch, never its filtered views, and nothing of $STATE",
     SPEAKER: "the interviewer writes no file in the project's .principal or .claude, the "
              "plugin's root, ~/.claude or $STATE, and only by an absolute path",
 }
@@ -118,9 +120,19 @@ def kind_of(agent, plugin: str, cwd, env, own: str = AGENTS) -> str:
 SETUP = (".principal", ".claude")
 
 
+#: the directory of the filtered views under `coordinator`, which only
+#: `tools/views.py filter` writes
+FILTERED = "filtered"
+
+
 def coordinator_may(path, cwd, env) -> bool:
     where = KINDS.held(path, cwd, env)
-    return bool(where) and KINDS.under(where, COORDINATOR, env)
+    if not where or not KINDS.under(where, COORDINATOR, env):
+        return False
+    parts = os.path.normcase(where).split(os.sep)
+    # a guarded reader reads this directory, so nothing but the filter writes it
+    return not any(parts[i] == COORDINATOR and parts[i + 1] == FILTERED
+                   for i in range(len(parts) - 1))
 
 
 def speaker_may(path, cwd, env) -> bool:

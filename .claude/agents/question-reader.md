@@ -26,7 +26,7 @@ and nothing of the user's record; the question is the one way anything reaches s
 the user's side. What you were handed is the path of one file, which holds the question, and the
 path of a manifest of the filtered views of the notebook, which holds the user's record. You read
 that file and the notebook, and nothing else, and you read the notebook only through its
-filtered views: the manifest lists every tab of the notebook, each entry its tab's name, its node
+filtered views: the manifest lists every tab this sitting's fetches read, and a tab it does not list was not read, never silent; each entry its tab's name, its node
 id, its revision and the file that holds its view, which stands beside the manifest. You have no
 tool of the document connector, and the plugin's read gate lets you open a file only as a
 question's `question.md` in a line's directory of the sitting's scratch and in the directory of

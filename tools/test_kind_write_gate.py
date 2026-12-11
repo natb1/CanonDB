@@ -92,6 +92,8 @@ class CoordinatorTest(Gate):
                      self.home + "/.claude/settings.json",
                      self.home + "/.claude/projects/coordinator/x",
                      self.home + "/.claude/coordinator/x",
+                     self.scratch + "/coordinator/filtered/s1-b1-r1-seal/manifest.json",
+                     self.scratch + "/coordinator/filtered/s1-b1-r1-seal/n1.json",
                      "coordinator/x", "", "/"):
             with self.subTest(path=path):
                 why = self.denied("principal:coordinator", path)

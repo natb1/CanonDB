@@ -24,7 +24,7 @@ You are drawing the answer the record gives to one question, before the question
 you were handed is the path of one file, which holds the question, one concrete case and a
 request for a verdict in it, and the path of a manifest of the notebook's filtered views. You
 read that file and the notebook, and nothing else, and you read the notebook only through its
-filtered views: the manifest lists every tab of the notebook, each entry its tab's name, its
+filtered views: the manifest lists every tab this sitting's fetches read, and a tab it does not list was not read, never silent; each entry its tab's name, its
 node id, its revision and the file that holds its view, which stands beside the manifest. You
 have no tool of the document connector, and the plugin's read gate lets you open a file only in
 the sitting's questions directory and in the directory of the filtered views: no other file, no

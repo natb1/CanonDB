@@ -24,10 +24,11 @@ What no tool decides. Hold these by reading.
   The clean reader, the question reader and the comparer read the notebook only as `tools/views.py
   filter` writes it for their job, `$SCRATCH/coordinator/filtered/<job id>/`: every view the
   sitting's fetches lifted, each block whose text, folded (NFKC, case, spacing, zero-width
-  characters, inline tags and entities), holds the mark cut from the mark to its end and flagged
+  characters, inline tags and entities), holds the mark, the opening `sealed prediction (` and not
+  the bare phrase in prose, cut from the mark to its end and flagged
   `cut='sealed'`, and the whole view refused where the mark survives anywhere in it. At `done`,
   `tools/board.py` scans the tool results of the helper's transcript for the folded mark and fails
-  the job on a hit; that is detection on top of the guard, never the guard. The line in each
+  the job on a hit, a `compare` failed superseded so that no retry writes its notes twice; that is detection on top of the guard, never the guard. The line in each
   definition is a backstop. What no tool here holds: a sealed text parted from its mark (the
   block split, the mark edited away) is not cut; the connector keeps every revision, and a
   marked part once written is readable at an old one, which the readers, holding no read of the

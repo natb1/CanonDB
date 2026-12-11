@@ -15,11 +15,13 @@ notebook as a guarded job's reader may hold it: the job a claimed ``seal``,
 ``board.py`` does. It takes every view the done ``fetch`` jobs of the job's
 sitting lifted, from the ``views`` directory each put on the board (under
 ``<scratch>/coordinator/views/``), the later fetch's view of a tab winning;
-strips each of every sealed prediction's text (``hypo/views.py`` says how,
+keeps only its ``verdict``, ``rev`` and ``data`` (``rev``, ``xml``,
+``complete``), strips each of every sealed prediction's text (``hypo/views.py`` says how,
 on parsed and folded text); and writes each tab as ``<node id>.json`` and a
 ``manifest.json``, a list of ``{tab, node, rev, file}``, into the out dir. A
 tab that a done ``record`` or ``place`` job of the sitting wrote (each node
-its rows name) must have a view from a fetch done after that job. Where any
+its rows name, an entry whose node is null aside) must have a view from a
+fetch done after that job. Where any
 view does not parse, the mark survives a cut, a fetch's views cannot be
 read, or a tab written has no view since, every error is printed, the out
 dir's earlier files are removed, nothing is written, and the run exits 1.
@@ -178,7 +180,8 @@ def filtered(argv, env=None) -> int:
         try:
             with open(rows, encoding="utf-8") as fh:
                 entries = json.load(fh)
-            nodes = sorted({e["node"] for e in entries})
+            # the entry that makes the AI's root names no node yet: no tab to refetch
+            nodes = sorted({e["node"] for e in entries if e["node"] is not None})
         except (OSError, TypeError, ValueError, KeyError) as exc:
             errors.append("%s: its rows cannot be read for the tabs it wrote: %s"
                           % (j["id"], exc))

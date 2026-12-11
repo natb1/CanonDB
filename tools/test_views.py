@@ -1230,10 +1230,10 @@ class StripTest(unittest.TestCase):
 
     def test_a_mark_disguised_is_found(self):
         for note in ("x · Sealed</text><b> PREDICTION</b><text> (c): the lamp",
-                     "x · sealed&#160;prediction: the lamp",
-                     "x · seal​ed prediction: the lamp",
-                     "x · s<i>eal</i>ed pre<b>dic</b>tion: the lamp",
-                     "x · ｓealed prediction: the lamp"):
+                     "x · sealed&#160;prediction (c): the lamp",
+                     "x · seal​ed prediction​(c): the lamp",
+                     "x · s<i>eal</i>ed pre<b>dic</b>tion<i> (</i>c): the lamp",
+                     "x · ｓealed prediction （c): the lamp"):
             with self.subTest(note=note):
                 got, ids = self.cut(tab_xml(note=note))
                 self.assertEqual(ids, [".3"])
@@ -1243,7 +1243,7 @@ class StripTest(unittest.TestCase):
     def test_a_list_is_cut_item_by_item(self):
         xml = ("<doc node='n1' rev='2'><list id='.1'><listItem id='.2'><paragraph><text>one"
                "</text></paragraph></listItem><listItem id='.3'><paragraph><text>a · sealed "
-               "prediction: two</text></paragraph></listItem><listItem id='.4'><paragraph>"
+               "prediction (c): two</text></paragraph></listItem><listItem id='.4'><paragraph>"
                "<text>three</text></paragraph></listItem></list></doc>")
         got, ids = self.cut(xml)
         self.assertEqual(ids, [".3"])
@@ -1252,23 +1252,35 @@ class StripTest(unittest.TestCase):
         self.assertNotIn("two", got)
 
     def test_a_retired_block_is_cut_too(self):
-        got, ids = self.cut("<doc node='n1' rev='2'><gone id='.9'>old · sealed prediction: "
-                            "the lamp</gone></doc>")
+        got, ids = self.cut("<doc node='n1' rev='2'><gone id='.9'>old · sealed prediction "
+                            "(c): the lamp</gone></doc>")
         self.assertEqual(ids, [".9"])
         self.assertNotIn("lamp", got)
 
     def test_a_mark_it_cannot_cut_refuses_the_view(self):
-        for xml in ("<doc node='n1' rev='2'><paragraph id='.1' label='sealed prediction'>"
+        for xml in ("<doc node='n1' rev='2'><paragraph id='.1' label='sealed prediction ('>"
                     "<text>x</text></paragraph></doc>",
                     "<doc node='n1' rev='2'><list id='.1'><listItem id='.2'><paragraph><text>"
                     "sealed</text></paragraph></listItem><listItem id='.3'><paragraph><text>"
-                    "prediction</text></paragraph></listItem></list></doc>",
+                    "prediction (</text></paragraph></listItem></list></doc>",
                     "<doc node='n1' rev='2'><paragraph id='.1'"):
             with self.subTest(xml=xml):
                 with self.assertRaises(ValueError):
                     views.strip(view(xml))
         with self.assertRaises(ValueError):
-            views.strip(dict(view(tab_xml(note="plain")), note="sealed prediction: x"))
+            views.strip(dict(view(tab_xml(note="plain")), verdict="sealed prediction (x"))
+
+    def test_the_bare_phrase_in_prose_is_no_mark(self):
+        xml = tab_xml(note="the sealed prediction was read")
+        out, ids = views.strip(view(xml))
+        self.assertEqual((out["data"]["xml"], ids), (xml, []))
+
+    def test_only_the_kept_keys_reach_the_file(self):
+        given = dict(view(tab_xml()), frame={"title": "x"}, extra="words")
+        given["data"]["more"] = "words"
+        out, _ = views.strip(given)
+        self.assertEqual(sorted(out), ["data", "rev", "verdict"])
+        self.assertEqual(sorted(out["data"]), ["complete", "rev", "xml"])
 
 
 class FilterTest(unittest.TestCase):
@@ -1296,11 +1308,14 @@ class FilterTest(unittest.TestCase):
         first = self.fetched("s1-open-r1-fetch", {"Lamps": tab_xml(),
                                                   "Chairs": tab_xml("plain", "n2", "3")})
         later = self.fetched("s1-b1-r2-fetch", {"Chairs": tab_xml("newer", "n2", "4")})
-        rows = self.h.file("rows.json", [{"node": "n2", "payload": {}, "op_id": "o"}])
+        rows = self.h.file("rows.json", [{"node": None, "payload": {}, "op_id": "root"},
+                                         {"node": "n2", "payload": {}, "op_id": "o"}])
         J, T = self.job, "2026-01-01T00:0%d:00Z"
         jobs = [J(batch="open", kind="fetch", state="done", updated=T % 1,
                   result={"views": first}),
                 J(batch="b1", kind="record", state="done", updated=T % 2,
+                  inputs={"rows": rows}),
+                J(batch="b1", row="r3", kind="place", state="done", updated=T % 2,
                   inputs={"rows": rows}),
                 J(batch="b1", row="r2", kind="fetch", state="done", updated=T % 3,
                   result={"views": later}),
@@ -1337,7 +1352,7 @@ class FilterTest(unittest.TestCase):
     def test_a_view_that_cannot_be_cut_writes_nothing(self):
         first = self.fetched("s1-open-r1-fetch", {
             "Lamps": tab_xml(), "Odd": "<doc node='n3' rev='1'><paragraph id='.1' "
-                                      "label='sealed prediction'/></doc>"})
+                                      "label='sealed prediction ('/></doc>"})
         jobs = [self.job(batch="open", kind="fetch", state="done", result={"views": first}),
                 self.job(batch="b2", kind="seal", state="claimed", claimed_by="coordinator")]
         done = self.run_filter(jobs)

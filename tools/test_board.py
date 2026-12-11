@@ -1231,6 +1231,15 @@ class ScanTest(Refusals, unittest.TestCase):
         got = h.data()["jobs"][a["id"]]
         self.assertEqual((got["state"], got["reason"]), ("failed", "helper"))
 
+    def test_a_compare_hit_is_failed_superseded_and_never_retried(self):
+        reached = "a note · sealed prediction (Claude's): the user would refuse"
+        h, a, done = self.marked_done("compare",
+                                      lambda h: ["--helper", h.helper(reached=reached)])
+        self.assertEqual(done.returncode, 1)
+        got = h.data()["jobs"][a["id"]]
+        self.assertEqual((got["state"], got["reason"]), ("failed", "superseded"))
+        self.refused(h.run("retry", a["id"]), "not run again")
+
     def test_no_transcript_fails_the_job_and_no_helper_is_refused(self):
         h, a, done = self.marked_done("lead", lambda h: ["--helper", "nobody"])
         self.assertEqual(done.returncode, 1)

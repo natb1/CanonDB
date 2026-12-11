@@ -19,7 +19,9 @@ prints one `REFUSED:` line and reads and writes nothing.
                                          transcript's tool results are
                                          scanned for a sealed prediction's
                                          mark: on a hit, or no transcript,
-                                         the job is failed (helper), exit 1
+                                         the job is failed (helper; a
+                                         compare superseded, never retried,
+                                         its notes having landed), exit 1
     fail ID --by ADDR --reason CODE      claimed to failed, by its claimant;
                                          queued, waiting or failed to failed
                                          superseded, with --reason
@@ -210,10 +212,13 @@ def _change(found: board.Board, args, now: str):
             if not hits:
                 return new, ["done %s" % args.id]
             why = "a sealed prediction's mark reached it, in %s" % ", ".join(hits)
-        # detection on top of the guard: the job is failed, never done
+        # detection on top of the guard: the job is failed, never done; a
+        # compare's notes have landed already, so it is failed superseded,
+        # which no retry queues again, lest they be written twice
         args.scanned_out = True
-        return board.fail(found, args.id, args.by, "helper", now, args.lease), [
-            "failed %s: helper; %s" % (args.id, why)]
+        reason = board.SUPERSEDED if kind == "compare" else "helper"
+        return board.fail(found, args.id, args.by, reason, now, args.lease), [
+            "failed %s: %s; %s" % (args.id, reason, why)]
     if m == "fail":
         return board.fail(found, args.id, args.by, args.reason, now, args.lease), [
             "failed %s: %s" % (args.id, args.reason)]
