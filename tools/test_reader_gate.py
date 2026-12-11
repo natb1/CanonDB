@@ -1,6 +1,8 @@
-"""The clean reader's read gate: a file in the sitting's questions directory,
-outside the checkout, and nothing else; every other turn keeps what the
-harness gives it. Run as a process, as the harness runs it."""
+"""The readers' read gate: for the clean reader a file in the sitting's
+questions directory, outside the checkout, for the question reader a line's
+question, for the comparer a line's files, and for the three the notebook's
+filtered views and nothing else, no read of the connector among it; every
+other turn keeps what the harness gives it. Run as a process, as the harness runs it."""
 
 import json
 import os
@@ -125,8 +127,9 @@ class ReaderGateTest(unittest.TestCase):
                                        self.scratch + "/questions/3.md", tool="Grep"), "deny")
 
     def test_every_other_turn_gets_no_opinion(self):
+        # the comparer is guarded too (ComparerGateTest)
         for agent in (None, "", "principal:grader", "principal:interviewer", "fork",
-                      "principal:comparer"):
+                      "principal:recorder"):
             with self.subTest(agent=agent):
                 self.assertEqual(self.run_hook(agent, self.scratch + "/answers/3.md"), {})
 
@@ -170,7 +173,7 @@ class ReaderGateTest(unittest.TestCase):
     def test_the_gate_fires_on_read(self):
         with open(HOOKS, encoding="utf-8") as fh:
             entries = json.load(fh)["hooks"]["PreToolUse"]
-        self.assertIn({"matcher": "Read", "hooks": [{
+        self.assertIn({"matcher": "Read|.*Claude_Docs__.*", "hooks": [{
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/reader-gate.py\""}]}, entries)
 
@@ -242,11 +245,11 @@ class QuestionReaderGateTest(unittest.TestCase):
 
 class SavedReadTest(unittest.TestCase):
     """A read of the notebook too large for the conversation, which the
-    harness saved to a file of the session's tool-results directory: each
-    reader reads the files saved from its own reads of the connector, and
-    no other file of that directory."""
+    harness saved to a file of the session's tool-results directory: none of
+    the guarded kinds reads the notebook live, so none reads such a file,
+    not even one saved from a read of its own."""
 
-    READERS = ("principal:clean-reader", "principal:question-reader")
+    READERS = ("principal:clean-reader", "principal:question-reader", "principal:comparer")
     SESSION = "5e55a0c1-0000-4000-8000-00000000abcd"
 
     def setUp(self):
@@ -324,13 +327,15 @@ class SavedReadTest(unittest.TestCase):
         self.assertEqual(done.stderr, b"")
         return json.loads(done.stdout)
 
-    def test_its_own_saved_read_gets_no_opinion_and_never_an_allow(self):
+    def test_even_its_own_saved_read_is_refused(self):
         own = os.path.join(self.project, self.SESSION, "subagents", "agent-a1.jsonl")
         for agent in self.READERS:
             for path in (self.own, self.own_json):
                 for transcript in (self.main, own):
                     with self.subTest(agent=agent, path=path, transcript=transcript):
-                        self.assertEqual(self.run_hook(agent, path, transcript=transcript), {})
+                        got = self.run_hook(agent, path, transcript=transcript)
+                        self.assertEqual(got["hookSpecificOutput"]["permissionDecision"],
+                                         "deny")
 
     def test_every_other_saved_file_is_refused(self):
         r = self.results
@@ -345,33 +350,191 @@ class SavedReadTest(unittest.TestCase):
                     got = self.run_hook(agent, path)
                     self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
 
-    def test_a_link_to_its_own_saved_read_is_refused(self):
-        elsewhere = os.path.join(self.base, "own.txt")
-        os.symlink(self.own, elsewhere)
-        for agent in self.READERS:
-            got = self.run_hook(agent, elsewhere)
-            self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_a_call_that_names_no_agent_or_another_session_is_refused(self):
-        for agent in self.READERS:
-            for kw in ({"agent_id": None}, {"agent_id": "b2"}, {"agent_id": "a1/../b2"},
-                       {"session": "5e55a0c1-0000-4000-8000-00000000ffff"},
-                       {"transcript": os.path.join(self.base, "other.jsonl")}):
-                with self.subTest(agent=agent, kw=kw):
-                    got = self.run_hook(agent, self.own, **kw)
-                    self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_a_linked_transcript_is_refused(self):
-        real = os.path.join(self.project, self.SESSION, "subagents", "agent-a1.jsonl")
-        os.rename(real, real + ".kept")
-        os.symlink(real + ".kept", real)
-        for agent in self.READERS:
-            got = self.run_hook(agent, self.own)
-            self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
-
     def test_every_other_kind_gets_no_opinion(self):
         for agent in ("principal:grader", "general-purpose"):
             self.assertEqual(self.run_hook(agent, self.theirs), {})
+
+
+class FilteredViewTest(unittest.TestCase):
+    """The notebook's filtered views of a job,
+    `<scratch>/…/coordinator/filtered/<job id>/<file>`: no opinion, never an
+    allow, to each of the three guarded kinds; the raw views beside them, and
+    every other file of the coordinator's directory, refused."""
+
+    setUp = ReaderGateTest.setUp
+    run_hook = ReaderGateTest.run_hook
+    decision = ReaderGateTest.decision
+    KINDS = ("principal:clean-reader", "principal:question-reader", "principal:comparer")
+    JOB = "seal-q3-a1b2-seal"
+
+    def test_the_manifest_and_a_view_get_no_opinion(self):
+        f = self.scratch + "/coordinator/filtered/" + self.JOB
+        for agent in self.KINDS:
+            for path in (f + "/manifest.json", f + "/n1a2b3c4d5e6f7a8.json",
+                         self.home + "/.claude/jobs/0f82a3c4/tmp/sit/coordinator/filtered/"
+                         + self.JOB + "/manifest.json"):
+                with self.subTest(agent=agent, path=path):
+                    self.assertEqual(self.run_hook(agent, path), {})
+
+    def test_every_other_file_of_the_coordinator_is_refused(self):
+        s, j = self.scratch, self.JOB
+        for agent in self.KINDS:
+            for path in (s + "/coordinator/views/" + j + "/n1.json",
+                         s + "/coordinator/lists/" + j + "/doc-d1.json",
+                         s + "/coordinator/results/" + j + ".json",
+                         s + "/coordinator/replies/" + j,
+                         s + "/coordinator/filtered/" + j,
+                         s + "/coordinator/filtered/" + j + "/sub/manifest.json",
+                         s + "/coordinator/filtered/not-a-job/manifest.json",
+                         s + "/coordinator/filtered/" + j + "/.hidden",
+                         s + "/coordinator/filtered/" + j + "/../../views/" + j + "/n1.json",
+                         s + "/sealed/coordinator/filtered/" + j + "/manifest.json",
+                         s + "/filtered/" + j + "/manifest.json",
+                         self.checkout + "/coordinator/filtered/" + j + "/manifest.json",
+                         "/etc/coordinator/filtered/" + j + "/manifest.json",
+                         "coordinator/filtered/" + j + "/manifest.json"):
+                with self.subTest(agent=agent, path=path):
+                    self.assertEqual(self.decision(agent, path), "deny")
+
+    def test_a_link_out_of_the_filtered_views_is_refused(self):
+        f = os.path.join(self.scratch, "coordinator", "filtered", self.JOB)
+        raw = os.path.join(self.scratch, "coordinator", "views", self.JOB)
+        os.makedirs(f)
+        os.makedirs(raw)
+        with open(os.path.join(raw, "n1.json"), "w") as fh:
+            fh.write("{}")
+        os.symlink(os.path.join(raw, "n1.json"), os.path.join(f, "n1.json"))
+        for agent in self.KINDS:
+            with self.subTest(agent=agent):
+                self.assertEqual(self.decision(agent, os.path.join(f, "n1.json")), "deny")
+
+    def test_every_other_kind_gets_no_opinion(self):
+        path = self.scratch + "/coordinator/views/" + self.JOB + "/n1.json"
+        for agent in ("principal:fetcher", "principal:recorder", "principal:grader", None):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.run_hook(agent, path), {})
+
+
+class ComparerGateTest(unittest.TestCase):
+    """The comparer: every file of a line's directory but what the line set
+    aside, and the filtered views; every other read refused."""
+
+    setUp = ReaderGateTest.setUp
+    run_hook = ReaderGateTest.run_hook
+    decision = ReaderGateTest.decision
+    AGENT = "principal:comparer"
+
+    def test_the_line_s_files_get_no_opinion_and_never_an_allow(self):
+        s = self.scratch
+        for path in (s + "/lines/l1/index", s + "/lines/l1/requirement",
+                     s + "/lines/l1/1/question.md", s + "/lines/l1/1/packet.md",
+                     s + "/lines/l1/1/draws/manifest.json", s + "/lines/l1/1/draws/draw-2.json",
+                     s + "/lines/l1/drawn-1/draw-1.json"):
+            with self.subTest(path=path):
+                self.assertEqual(self.run_hook(self.AGENT, path), {})
+
+    def test_everything_else_is_refused(self):
+        s = self.scratch
+        for path in (s + "/lines/l1/held/1/draws/draw-1.json", s + "/lines/l1",
+                     s + "/lines/index", s + "/sealed/s1.md", s + "/predictions/s1.txt",
+                     s + "/rows/r1.json", s + "/graph.json", s + "/questions/3.md",
+                     s + "/answers/3.md", s + "/coordinator/views/a-b-c-seal/n1.json",
+                     s + "/sealed/lines/l1/index", s + "/coordinator/lines/l1/index",
+                     s + "/lines/l1/sealed/x", s + "/lines/l1/../../sealed/s1.md",
+                     self.checkout + "/lines/l1/index", self.home + "/.claude/principal/brief/x",
+                     "/etc/lines/l1/index", "lines/l1/index", ""):
+            with self.subTest(path=path):
+                self.assertEqual(self.decision(self.AGENT, path), "deny")
+
+    def test_another_tool_is_refused(self):
+        self.assertEqual(self.decision(self.AGENT, self.scratch + "/lines/l1/index",
+                                       tool="Grep"), "deny")
+
+    def test_input_that_does_not_parse_is_refused_to_it(self):
+        got = self.run_hook(None, "", raw=b'{"agent_type": "principal:comparer", oops')
+        self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("a comparer reads", got["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_no_decision_of_the_gate_is_an_allow_for_it(self):
+        with open(GATE, encoding="utf-8") as fh:
+            text = fh.read()
+        body = text[text.index("    if comparer(call, env, plugin, own):"):
+                    text.index("    if not guarded(call, env, plugin, own):")]
+        self.assertNotIn('"allow"', body)
+
+
+class DocsReadTest(unittest.TestCase):
+    """The document connector, under any server's name: the three guarded
+    kinds are refused every verb but its guide and, for the comparer, the
+    update the notebook's write gate decides; every other turn gets no
+    opinion."""
+
+    setUp = ReaderGateTest.setUp
+    KINDS = ("principal:clean-reader", "principal:question-reader", "principal:comparer")
+    PREFIXES = ("mcp__claude_ai_Claude_Docs__", "mcp__Claude_Docs__", "mcp__other_Claude_Docs__")
+
+    def call(self, agent, tool, tool_input=None, raw=None):
+        c = {"cwd": self.checkout, "tool_name": tool,
+             "tool_input": tool_input if tool_input is not None
+             else {"ref": {"object": "node", "id": "n1"}, "payload": {"kind": "view"}}}
+        if agent is not None:
+            c["agent_type"] = agent
+        done = subprocess.run([sys.executable, "-B", GATE],
+                              input=raw if raw is not None else json.dumps(c).encode(),
+                              capture_output=True, timeout=60, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_every_read_shape_is_refused_to_the_guarded_kinds(self):
+        for agent in self.KINDS + ("clean-reader",):
+            for prefix in self.PREFIXES:
+                for verb in ("read", "query", "export", "batch", "create", "delete", "search"):
+                    for given in (None, {}, {"ref": '{"object":"project","id":"d1"}'},
+                                  {"payload": {"kind": "view", "atRev": 3}}):
+                        with self.subTest(agent=agent, tool=prefix + verb, given=given):
+                            got = self.call(agent, prefix + verb, given)
+                            if agent == "clean-reader":
+                                # a bare name the project does not define as ours
+                                self.assertEqual(got, {})
+                                continue
+                            self.assertEqual(
+                                got["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_the_guide_and_the_comparer_s_update_get_no_opinion(self):
+        for agent in self.KINDS:
+            for prefix in self.PREFIXES:
+                with self.subTest(agent=agent, prefix=prefix):
+                    self.assertEqual(self.call(agent, prefix + "guide"), {})
+                    got = self.call(agent, prefix + "update")
+                    if agent == "principal:comparer":
+                        self.assertEqual(got, {})
+                    else:
+                        self.assertEqual(got["hookSpecificOutput"]["permissionDecision"],
+                                         "deny")
+
+    def test_input_that_does_not_parse_is_refused_to_them(self):
+        for agent in self.KINDS:
+            with self.subTest(agent=agent):
+                got = self.call(None, "", raw=('{"agent_type": "%s", "tool_name": '
+                                                '"mcp__Claude_Docs__read", oops' % agent).encode())
+                self.assertEqual(got["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_every_other_turn_gets_no_opinion(self):
+        for agent in ("principal:fetcher", "principal:recorder", "principal:reviewer",
+                      "principal:interviewer", "general-purpose", None):
+            for verb in ("read", "query", "update"):
+                with self.subTest(agent=agent, verb=verb):
+                    self.assertEqual(self.call(agent, "mcp__claude_ai_Claude_Docs__" + verb), {})
+
+    def test_the_matcher_reaches_every_server_s_name(self):
+        import re
+        with open(HOOKS, encoding="utf-8") as fh:
+            entries = json.load(fh)["hooks"]["PreToolUse"]
+        matcher = next(e["matcher"] for e in entries
+                       if "reader-gate.py" in e["hooks"][0]["command"])
+        for tool in ("Read", "mcp__claude_ai_Claude_Docs__read", "mcp__Claude_Docs__query",
+                     "mcp__x_Claude_Docs__export", "mcp__Claude_Docs__search"):
+            self.assertTrue(re.search(matcher, tool), tool)
 
 
 if __name__ == "__main__":

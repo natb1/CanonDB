@@ -962,8 +962,14 @@ class SidedTest(Base):
             c["tool_input"]["engine"] = "table"
             self.deny(c, reason)
             c = self.update(agent, node)
-            c["tool_input"].update(engine="prose", opId="r-1", verbose=True)
+            c["tool_input"].update(engine="prose", opId="r-1")
             self.silent(c)
+            c = self.update(agent, node)
+            c["tool_input"]["verbose"] = True
+            if agent == "principal:comparer":
+                self.deny(c, reason)
+            else:
+                self.silent(c)
 
     def test_the_comparer_s_side_test_reads_the_id_as_the_connector_might(self):
         # S8: a spelling of an AI tab's id is the AI's tab, or no id at all

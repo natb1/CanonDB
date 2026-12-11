@@ -150,11 +150,13 @@ promises it.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 from collections import Counter
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -779,3 +781,360 @@ def helper_transcript(helper: str, env) -> str:
         raise ValueError("more than one transcript of helper %s: %s"
                          % (helper, ", ".join(sorted(found))))
     return next(iter(found))
+
+
+# --- the filtered views: the notebook as a guarded reader may hold it -------
+#
+# A failed prediction's note may carry the sealed text, as a last part opening
+# ``sealed prediction (Claude's, not the user's position)`` (``predictions.SEALED``).
+# The clean reader, the question reader and the comparer hold no read of the
+# document: they read the notebook from a job's filtered directory, which
+# ``filter_view`` fills from the views a fetch lifted, every one stripped of
+# that part. The strip works on parsed text, never on bytes: a mark split by
+# inline tags, written with entities, a no-break space or a zero-width
+# character, or in another case, is found all the same, since every text is
+# folded first (``fold``). Each block (a top-level block of the tab; for a
+# list or a table, each item or row) whose folded text holds the mark is cut
+# from the mark to its end, keeping its id, its attributes and the words
+# before the mark, flagged ``cut='sealed'`` on its tag (a write anchored on
+# it would rest on what the reader never saw), and is spliced back where it stood, so every block that
+# held no mark is the read's, byte for byte, and ``<doc node rev>`` stands as
+# read. Then the whole result is folded again, every text, every attribute
+# value and the raw text with its entities decoded, and where the mark
+# survives anywhere the view is refused and nothing is written of it.
+
+#: the mark, folded: the opening of the part, ``sealed prediction (``, as
+#: ``predictions.SEALED`` writes it; the bare phrase in prose is no mark
+MARK = "sealedprediction("
+#: the blocks whose items are cut one at a time, not the block whole
+PARTED = ("list", "table")
+#: the attribute a cut block carries, and its value
+CUT, CUT_FLAG = "cut", "sealed"
+
+
+def fold(text: str) -> str:
+    """Text as the mark is sought in it: NFKC, every format character
+    (zero-width ones among them) and every space dropped, case folded."""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = unicodedata.normalize("NFKC", text.casefold())
+    return "".join(ch for ch in text
+                   if not ch.isspace() and unicodedata.category(ch) != "Cf")
+
+
+def marked(text: str) -> bool:
+    return MARK in fold(text)
+
+
+def _units(root: ET.Element) -> List[ET.Element]:
+    """The blocks a cut is made in: each child of the tab, but each child of
+    a list or a table."""
+    out: List[ET.Element] = []
+    for child in root:
+        if child.tag in PARTED and len(child):
+            out.extend(list(child))
+        else:
+            out.append(child)
+    return out
+
+
+def _cut_at(raw: str) -> int:
+    """Where in ``raw`` the first mark begins, by its folded text."""
+    lo, hi = 1, len(raw)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if marked(raw[:mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    end = lo
+    start = end - 1
+    while start > 0 and not marked(raw[start:end]):
+        start -= 1
+    return start
+
+
+def _trim(el: ET.Element, keep: int) -> int:
+    """Keep the first ``keep`` characters of ``el``'s text (its tail aside),
+    dropping every child after them; how many are left to keep."""
+    text = el.text or ""
+    if len(text) >= keep:
+        el.text = text[:keep]
+        for child in list(el):
+            el.remove(child)
+        return 0
+    keep -= len(text)
+    children = list(el)
+    for i, child in enumerate(children):
+        keep = _trim(child, keep)
+        tail = child.tail or ""
+        if keep == 0:
+            child.tail = None
+        elif len(tail) >= keep:
+            child.tail = tail[:keep]
+            keep = 0
+        else:
+            keep -= len(tail)
+            continue
+        for later in children[i + 1:]:
+            el.remove(later)
+        return 0
+    return keep
+
+
+def _attr(value: str) -> str:
+    return (value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("'", "&apos;").replace("\n", "&#10;"))
+
+
+def _text(value: str) -> str:
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def spelled(el: ET.Element) -> str:
+    """An element as the document prints one: attributes in single quotes,
+    an element with nothing inside closed in its tag; its tail left out."""
+    attrs = "".join(" %s='%s'" % (k, _attr(v)) for k, v in el.attrib.items())
+    if not el.text and not len(el):
+        return "<%s%s/>" % (el.tag, attrs)
+    inner = _text(el.text or "") + "".join(
+        spelled(child) + _text(child.tail or "") for child in el)
+    return "<%s%s>%s</%s>" % (el.tag, attrs, inner, el.tag)
+
+
+def _spans(xml: str) -> List[Tuple[int, int]]:
+    """(start, end) in characters of every element of ``xml``, in document
+    order, as ``ET`` walks them."""
+    data = xml.encode("utf-8")
+    parser = expat.ParserCreate()
+    spans: List[List[int]] = []
+    stack: List[int] = []
+
+    def start(_name, _attrs):
+        stack.append(len(spans))
+        spans.append([parser.CurrentByteIndex, -1])
+
+    def end(_name):
+        at = parser.CurrentByteIndex
+        i = stack.pop()
+        if at == spans[i][0]:
+            # closed in its own tag: the tag ends at the first '>' outside quotes
+            quote, j = None, at
+            while j < len(data):
+                ch = data[j:j + 1]
+                if quote:
+                    if ch == quote:
+                        quote = None
+                elif ch in (b"'", b'"'):
+                    quote = ch
+                elif ch == b">":
+                    break
+                j += 1
+            spans[i][1] = j + 1
+        else:
+            spans[i][1] = data.index(b">", at) + 1
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.Parse(data, True)
+    # bytes to characters
+    return [(len(data[:a].decode("utf-8")), len(data[:b].decode("utf-8"))) for a, b in spans]
+
+
+def survivors(view: dict) -> List[str]:
+    """Where the mark stands anywhere in ``view``, every text and value of
+    the result folded: each text of the xml by its block, every attribute,
+    the raw xml with its entities decoded, and every other value."""
+    found: List[str] = []
+    xml = data_of(view).get("xml", "")
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return ["the xml does not parse"]
+    for el in root.iter():
+        for key, value in el.attrib.items():
+            if marked(value):
+                found.append("an attribute %s of <%s>" % (key, el.tag))
+    if marked(root.text or ""):
+        found.append("the text before the first block")
+    for child in root:
+        if marked("".join(child.itertext())):
+            found.append("block %s" % (child.get("id") or "<%s>" % child.tag))
+        if marked(child.tail or ""):
+            found.append("the text after block %s" % (child.get("id") or child.tag))
+    if marked(html.unescape(xml)) and not found:
+        found.append("the xml as printed")
+
+    def walk(value, where):
+        if isinstance(value, str):
+            if where != "data.xml" and marked(value):
+                found.append(where)
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, "%s.%s" % (where, k) if where else str(k))
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, "%s[%d]" % (where, i))
+    walk(view, "")
+    return found
+
+
+#: the keys a filtered view keeps, and the keys of its ``data``: a new field
+#: of the connector's never reaches a reader unread
+KEPT = ("verdict", "rev", "data")
+KEPT_DATA = ("rev", "xml", "complete")
+
+
+def kept(view: dict) -> dict:
+    """The view with only the keys ``KEPT`` and ``KEPT_DATA`` name."""
+    out = {k: v for k, v in view.items() if k in KEPT and k != "data"}
+    out["data"] = {k: v for k, v in data_of(view).items() if k in KEPT_DATA}
+    return out
+
+
+def strip(view: dict) -> Tuple[dict, List[str]]:
+    """The view with every sealed prediction's text cut, and the ids of the
+    blocks cut; ValueError where its xml does not parse or the mark
+    survives the cut."""
+    xml = data_of(view).get("xml")
+    if not isinstance(xml, str):
+        raise ValueError("the read carries no xml")
+    try:
+        root = ET.fromstring(xml)
+        spans = _spans(xml)
+    except Exception as exc:  # expat's and ET's errors alike
+        raise ValueError("the view does not parse: %s" % exc)
+    order = {el: i for i, el in enumerate(root.iter())}
+    cuts: List[Tuple[int, int, str]] = []
+    ids: List[str] = []
+    for unit in _units(root):
+        raw = "".join(unit.itertext())
+        if not marked(raw):
+            continue
+        _trim(unit, _cut_at(raw))
+        # flagged, so that no write anchors on a block shortened here
+        unit.set(CUT, CUT_FLAG)
+        start, end = spans[order[unit]]
+        cuts.append((start, end, spelled(unit)))
+        ids.append(unit.get("id") or "<%s>" % unit.tag)
+    out = view
+    if cuts:
+        text = xml
+        for start, end, words in sorted(cuts, reverse=True):
+            text = text[:start] + words + text[end:]
+        out = dict(view)
+        out["data"] = dict(data_of(view), xml=text)
+    out = kept(out)
+    left = survivors(out)
+    if left:
+        raise ValueError("a sealed prediction's mark survives the cut: %s" % "; ".join(left))
+    return out, ids
+
+
+#: the kinds that read the notebook from filtered views alone
+GUARDED = ("seal", "lead", "compare")
+#: the kinds whose rows write the notebook, each entry naming its tab's node
+WRITERS = ("record", "place")
+#: a node id as a filtered file is named by it
+NODE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,249}\Z")
+MANIFEST = "manifest.json"
+
+
+class Filtered(NamedTuple):
+    #: node id -> (tab name, view stripped)
+    views: Dict[str, Tuple[str, dict]]
+    #: the blocks cut, as ``<node>/<block>``
+    cut: List[str]
+    errors: List[str]
+
+
+def gather(sources: Iterable[Tuple[str, str]]) -> Tuple[Dict[str, Tuple[str, dict, int]],
+                                                        List[str]]:
+    """Every view the fetches lifted, by node, the later fetch's winning:
+    ``sources`` each a fetch's (order, views directory), oldest first; each
+    with the name of its file and the order of the fetch it came from."""
+    found: Dict[str, Tuple[str, dict, int]] = {}
+    errors: List[str] = []
+    for order, directory in sources:
+        try:
+            names = sorted(os.listdir(directory))
+        except OSError as exc:
+            errors.append("the views of fetch %s cannot be listed: %s" % (order, exc))
+            continue
+        for each in names:
+            if not each.endswith(".json") or each.startswith("doc-"):
+                continue
+            try:
+                with open(os.path.join(directory, each), encoding="utf-8") as fh:
+                    view = json.load(fh)
+            except (OSError, ValueError) as exc:
+                errors.append("%s: the view cannot be read: %s" % (each, exc))
+                continue
+            node = tag_of(view if isinstance(view, dict) else {}).get("node", "")
+            if not NODE_FILE.match(node):
+                errors.append("%s: the view names no node a file can be named by" % each)
+                continue
+            found[node] = (each[:-len(".json")], view, order)
+    return found, errors
+
+
+def filter_views(found: Dict[str, Tuple[str, dict, int]]) -> Filtered:
+    """Every view stripped (``strip``); a view that does not parse, or in
+    which the mark survives, is an error by its tab."""
+    out: Dict[str, Tuple[str, dict]] = {}
+    cut: List[str] = []
+    errors: List[str] = []
+    for node in sorted(found):
+        name, view, _ = found[node]
+        try:
+            clean, ids = strip(view)
+        except ValueError as exc:
+            errors.append("%s (%s): %s" % (name, node, exc))
+            continue
+        out[node] = (name, clean)
+        cut.extend("%s/%s" % (node, bid) for bid in ids)
+    return Filtered(out, cut, errors)
+
+
+def manifest(views_: Dict[str, Tuple[str, dict]]) -> List[dict]:
+    """One entry a tab: its name, node, rev and the file it is in."""
+    return [{"tab": name, "node": node, "rev": tag_of(view).get("rev", ""),
+             "file": node + ".json"}
+            for node, (name, view) in sorted(views_.items(), key=lambda kv: kv[1][0])]
+
+
+def scan(path: str) -> List[str]:
+    """Detection after a guarded helper ran, never the guard: where the mark
+    stands, folded, in any tool result of its transcript, by the result's
+    call id (or its line). What the helper itself wrote is not scanned, nor
+    the prompt it was handed; only what reached it from a tool."""
+    hits: List[str] = []
+
+    def strings(value) -> Iterator[str]:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for v in value.values():
+                yield from strings(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from strings(v)
+
+    with open(path, encoding="utf-8") as fh:
+        for n, line in enumerate(fh, 1):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                hits.append("line %d does not parse" % n)
+                continue
+            if not isinstance(entry, dict):
+                continue
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            parts = [p for p in content if isinstance(p, dict)
+                     and p.get("type") == "tool_result"] if isinstance(content, list) else []
+            for part in parts:
+                if any(marked(s) for s in strings(part.get("content"))):
+                    hits.append(str(part.get("tool_use_id") or "line %d" % n))
+            if parts and any(marked(s) for s in strings(entry.get("toolUseResult"))):
+                hits.append("line %d" % n)
+    return sorted(set(hits))

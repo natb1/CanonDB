@@ -96,7 +96,7 @@ the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_
 
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
-sealed texts and rows files are kept in `$SCRATCH` and nowhere else but the backup's copy, where
+sealed texts and rows files are kept in `$SCRATCH` and nowhere else but the backup's copy (a failed prediction's note may carry its sealed text, marked as Claude's, **The record of predictions**), where
 one is made, or the served root's own backup, where `$SCRATCH` is served (**Continuity**), and nothing but questions is ever put in `$SCRATCH/questions/`;
 each party keeps its own files under `$SCRATCH/<party>/`. The shell never changes into `$SCRATCH`; a file of this session's own words is written with the Write tool,
 never through the shell, and what a tool prints is sent to its file, never retyped. No helper is
@@ -198,8 +198,8 @@ principal states, as a note opening with the word *pending*, once its restatemen
 the action context; a reading of tradition, as a note opening with the word *pending* that calls
 it a lead, never marked verified, stating the party's position and never the answer it was given
 after, the question or its case, on the `dictate` tab by `tools/tradition.py rows` where its
-party has no tab or no rows can be made for its tab; and a failed prediction, naming who predicted, the kind of
-action, the grade and the direction, and never the sealed text, the answer or the case. A move in the notebook, a row that changes where a part of the notebook stands or where a link leads and no word of it, goes the same way, with no review, and is reported in the action context with what moved and why (**Moves without review**). Each is made as step 4 makes a rows file (`batch-point.md`). Everything else, and any row that changes the words of an answer, a case, a principle or a requirement, waits for the batch point's reviews.
+party has no tab or no rows can be made for its tab; and a failed prediction, on the tab of the question whose answer it predicted, naming who predicted, the kind of
+action, the grade and the direction, and never the answer or the case, carrying the sealed text only marked as Claude's prediction and never as the principal's position. A move in the notebook, a row that changes where a part of the notebook stands or where a link leads and no word of it, goes the same way, with no review, and is reported in the action context with what moved and why (**Moves without review**). Each is made as step 4 makes a rows file (`batch-point.md`). Everything else, and any row that changes the words of an answer, a case, a principle or a requirement, waits for the batch point's reviews.
 
 **The brief and the work in hand** (`brief.md`). The brief is the aid and not the notebook:
 before a seal, a row or a note the tabs are still read where they stand. Every act begun and not

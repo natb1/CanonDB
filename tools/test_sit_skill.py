@@ -986,13 +986,16 @@ class StopgapTest(unittest.TestCase):
                       "notebook.",
                       "**A failed prediction is a divergence.**",
                       "names the seal graded by its id, who predicted, the kind of action, the "
-                      "grade and the direction, and never the sealed text, the answer or the "
-                      "case",
+                      "grade and the direction, and never the answer or the case",
                       "so that two failures in the same words are two notes",
-                      "the tab the notebook keeps for how the record predicts the user",
+                      "on the tab of the question whose answer it predicted",
+                      "There is no tab of predictions of its own.",
+                      "The speaker names the tab; no tool guesses it.",
+                      "`sealed prediction (Claude's, not the user's position): …`",
+                      "is written once more, on the tab where it last failed",
+                      "The tally and the stamp read the prediction notes on every tab",
                       "in the line doc's Fidelity rounds section",
                       "which needs no new form",
-                      "the speaker puts the making of one to the principal as an action",
                       "**The lessons are record.** A clean reader reads the notebook, and so "
                       "reads these notes and the lessons in them",
                       "It is never handed the stamp or the tally",

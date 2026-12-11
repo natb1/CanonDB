@@ -13,7 +13,15 @@ prints one `REFUSED:` line and reads and writes nothing.
                                          --for, ID and the jobs it waits on
                                          (through others too) alone
     claim ID --by ADDR                   queued to claimed
-    done ID --by ADDR --result FILE      claimed to done, by its claimant
+    done ID --by ADDR --result FILE      claimed to done, by its claimant;
+         [--helper ID]                   a seal, lead or compare by the
+                                         coordinator names its helper, whose
+                                         transcript's tool results are
+                                         scanned for a sealed prediction's
+                                         mark: on a hit, or no transcript,
+                                         the job is failed (helper; a
+                                         compare superseded, never retried,
+                                         its notes having landed), exit 1
     fail ID --by ADDR --reason CODE      claimed to failed, by its claimant;
                                          queued, waiting or failed to failed
                                          superseded, with --reason
@@ -73,7 +81,7 @@ import sys
 # elsewhere never imports a `hypo` that stands beside the link
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import atomic, board, brief, cli, state  # noqa: E402
+from hypo import atomic, board, brief, cli, state, views  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -122,6 +130,9 @@ def _parser() -> argparse.ArgumentParser:
     p = mode("done", job=True)
     p.add_argument("--by", required=True, metavar="ADDR", help="the claimant")
     p.add_argument("--result", required=True, metavar="FILE")
+    p.add_argument("--helper", metavar="ID",
+                   help="for a seal, lead or compare the coordinator ran: the helper's id, "
+                        "whose transcript is scanned for a sealed prediction")
     p = mode("fail", job=True)
     p.add_argument("--by", required=True, metavar="ADDR", help="the claimant")
     p.add_argument("--reason", required=True, metavar="CODE", help=", ".join(board.REASONS))
@@ -185,8 +196,29 @@ def _change(found: board.Board, args, now: str):
     if m == "claim":
         return board.claim(found, args.id, args.by, now, args.lease), ["claimed %s" % args.id]
     if m == "done":
-        return board.done(found, args.id, args.by, _file(args.result, "result"), now,
-                          args.lease), ["done %s" % args.id]
+        new = board.done(found, args.id, args.by, _file(args.result, "result"), now,
+                         args.lease)
+        kind = found.jobs[args.id].get("kind")
+        if kind not in views.GUARDED or args.by != board.COORDINATOR:
+            return new, ["done %s" % args.id]
+        if not args.helper:
+            raise board.Refused(["a %s job is marked done with --helper <its helper's id>, "
+                                 "whose transcript is scanned for a sealed prediction" % kind])
+        try:
+            hits = views.scan(views.helper_transcript(args.helper, os.environ))
+        except (OSError, ValueError) as exc:
+            why = "its transcript cannot be scanned: %s" % exc
+        else:
+            if not hits:
+                return new, ["done %s" % args.id]
+            why = "a sealed prediction's mark reached it, in %s" % ", ".join(hits)
+        # detection on top of the guard: the job is failed, never done; a
+        # compare's notes have landed already, so it is failed superseded,
+        # which no retry queues again, lest they be written twice
+        args.scanned_out = True
+        reason = board.SUPERSEDED if kind == "compare" else "helper"
+        return board.fail(found, args.id, args.by, reason, now, args.lease), [
+            "failed %s: %s; %s" % (args.id, reason, why)]
     if m == "fail":
         return board.fail(found, args.id, args.by, args.reason, now, args.lease), [
             "failed %s: %s" % (args.id, args.reason)]
@@ -254,7 +286,7 @@ def _write(path: str, args) -> int:
     for line in said:
         print(line)
     print("rev %d" % rev if rev is not None else "nothing to write", file=sys.stderr)
-    return 0
+    return 1 if getattr(args, "scanned_out", False) else 0
 
 
 def restored_refusal(mark: dict) -> str:

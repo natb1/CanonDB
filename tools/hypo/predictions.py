@@ -3,21 +3,27 @@
 The notebook is the one home of what is learned about predicting the
 principal. A prediction that fails, in whole or in part, is recorded as the
 notebook records any divergence (``hypo.divergence``): a note opening with
-the word *divergence*, its data a fixed form that names who predicted, the
-kind of action, the grade and the direction, and never the sealed text,
-the answer or the case, and names the seal it graded by an id alone, so that
-two failures in the same words are two notes:
+the word *divergence*, on the tab of the question whose answer it
+predicted, its data a fixed form that names who predicted, the kind of
+action, the grade and the direction, and never the answer or the case, and
+names the seal it graded by an id alone, so that two failures in the same
+words are two notes:
 
     divergence: prediction s203001020300-review-3 by speaker of a review, graded diverges,
     direction expected-more-limits · action: <the lesson> · whose: ai ·
     price: <what applying it costs> · budget: none
 
 The ``action`` is the lesson: what would have kept the prediction from
-failing. A lesson two or more predictions carry is written again, once, on
-the tab the notebook keeps for how the record predicts the user, as a
-divergence whose data opens with ``a lesson recurs`` and whose ``action``
-is the lesson. Nothing here writes: ``compose`` gives a note's words for
-``inplace.py note insert``, and the rest read.
+failing. The note may carry the sealed prediction's text, as a last part
+marked as Claude's and never as the user's position:
+
+    … · budget: none · sealed prediction (Claude's, not the user's position): <the text>
+
+A lesson two or more predictions carry is written again, once, on the tab
+where it last failed, as a divergence whose data opens with ``a lesson
+recurs`` and whose ``action`` is the lesson. The notes are read on every
+tab of the graph, wherever they stand. Nothing here writes: ``compose``
+gives a note's words for ``inplace.py note insert``, and the rest read.
 
 **The stamp.** A prediction of the speaker's own is sealed only after the
 speaker has read the tally of every failed prediction: those of the graph
@@ -65,6 +71,9 @@ FORM = re.compile(r"prediction (?P<seal>\S+) by (?P<by>[a-z-]+) of an? (?P<kind>
                   r"(?P<grade>[a-z ]+?)(?:, direction (?P<direction>[a-z-]+)"
                   r"(?:: (?P<text>.+))?)?")
 STAMP = re.compile(r"predictions-read: ([0-9a-f]{64}) (\S+)")
+#: the label of the part that carries the sealed prediction's text: Claude's
+#: words, never the user's position
+SEALED = "sealed prediction (Claude's, not the user's position)"
 
 
 class Refused(Exception):
@@ -98,9 +107,21 @@ def _norm(text: str) -> str:
 # --- a note's words --------------------------------------------------------
 
 def compose(seal: str, by: str, kind: str, grade: str, lesson: str, price: str,
-            direction: Optional[str] = None, text: Optional[str] = None) -> str:
-    """A failed prediction's note words, refused outside the lists."""
+            direction: Optional[str] = None, text: Optional[str] = None,
+            sealed: Optional[str] = None) -> str:
+    """A failed prediction's note words, refused outside the lists; with
+    ``sealed``, the sealed file's text, its stamp line left out, as a last
+    part marked as Claude's prediction."""
     bad = []
+    said = None
+    if sealed is not None:
+        said = sealed_text(sealed)
+        if not said:
+            bad.append("the sealed file is empty: it holds no prediction")
+        elif divergence.SEP.strip() in said:
+            bad.append("the sealed text holds %r, which parts a note: remove the character "
+                       "from the sealed text, or write the note without --sealed"
+                       % divergence.SEP.strip())
     if not SEAL.fullmatch(seal or ""):
         bad.append("the seal is not an id: name the seal graded, by its job or file id, "
                    "never its text")
@@ -136,7 +157,21 @@ def compose(seal: str, by: str, kind: str, grade: str, lesson: str, price: str,
         data += ", direction %s" % direction
         if text and text.strip():
             data += ": %s" % fold(text)
-    return divergence.compose(data, lesson, "ai", price)
+    words = divergence.compose(data, lesson, "ai", price)
+    if said:
+        words += "%s%s: %s" % (divergence.SEP, SEALED, said)
+    return words
+
+
+def sealed_text(sealed: str) -> str:
+    """A sealed file's text, folded to one line, its closing
+    ``predictions-read:`` stamp line left out."""
+    rows = sealed.rstrip("\n").split("\n")
+    while rows and not rows[-1].strip():
+        rows.pop()
+    if rows and STAMP.fullmatch(rows[-1].strip()):
+        rows.pop()
+    return fold("\n".join(rows))
 
 
 def parse(body: str, where: str) -> Optional[Prediction]:

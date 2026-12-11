@@ -9,20 +9,39 @@ What no tool decides. Hold these by reading.
   right: two clean readers that draw the same answer have read the same words. The principal's
   answer is the test. A prediction the speaker seals before a review is the speaker's own, and
   its file says so.
-- **A clean reader is clean by instruction.** The connector's `read` reaches every document the
-  account can read, the line doc among them. What keeps a clean reader to the notebook is its
-  definition and that it was handed one address; a kind is tried before it is trusted, by
-  starting one and asking what it was handed and what it can read. Its `Read` of files is
-  bound by the plugin's read gate to `$SCRATCH/questions/`, so it cannot open an answer, a
-  sealed reply, a grade or a rows file; it can open another question of the same sitting,
-  which holds no answer. A file in a `questions` directory outside a scratch root the gates
-  recognise gets no opinion from the gate, and the harness's own permissions decide it. A read of
-  the notebook too large for the conversation, which the harness saves to the session's
-  `tool-results/` directory, the reader opens there with no opinion from the gate, never an
-  allow, only where its own transcript holds the connector's read whose result names that very
-  file at the harness's fixed place; that directory is shared by the speaker and every helper of
-  the session, so every other file in it, another helper's saved read, the speaker's, another
-  tool's, is refused.
+- **A clean reader reads the notebook from filtered views.** It holds no tool of the document
+  connector, and the plugin's read gate refuses it, the question reader and the comparer every
+  connector verb that returns a document's text, under any server's name, so it reaches no other
+  document either; a kind is still tried before it is trusted, by starting one and asking what
+  it was handed and what it can read. Its `Read` of files is bound by the read gate to
+  `$SCRATCH/questions/` and to a job's filtered views, so it cannot open an answer, a sealed
+  reply, a grade, a rows file, a raw view or the session's `tool-results/`; it can open another
+  question of the same sitting, which holds no answer, and another job's filtered views. A
+  file in a `questions` directory outside a scratch root the gates recognise gets no opinion
+  from the gate, and the harness's own permissions decide it.
+- **A sealed prediction is kept from the readers by tooling, not by their definitions.** A
+  failed prediction's note may carry the sealed text after the mark `sealed prediction (`.
+  The clean reader, the question reader and the comparer read the notebook only as `tools/views.py
+  filter` writes it for their job, `$SCRATCH/coordinator/filtered/<job id>/`: every view the
+  sitting's fetches lifted, each block whose text, folded (NFKC, case, spacing, zero-width
+  characters, inline tags and entities), holds the mark, the opening `sealed prediction (` and not
+  the bare phrase in prose, cut from the mark to its end and flagged
+  `cut='sealed'`, and the whole view refused where the mark survives anywhere in it. At `done`,
+  `tools/board.py` scans the tool results of the helper's transcript for the folded mark and fails
+  the job on a hit, a `compare` failed superseded so that no retry writes its notes twice; that is detection on top of the guard, never the guard. The line in each
+  definition is a backstop. What no tool here holds: a sealed text parted from its mark (the
+  block split, the mark edited away) is not cut; the connector keeps every revision, and a
+  marked part once written is readable at an old one, which the readers, holding no read of the
+  connector, cannot reach; a write by another session since the sitting's last fetch is not in
+  the views, and a tab written in this sitting is filtered only from a fetch made after the
+  write, which `views.py filter` holds for the tabs a `record` or `place` job's rows name, and
+  not for what a `compare` wrote; the views hold the tabs the sitting's fetches read, the
+  opening's set and the refreshes, and a tab outside them is out of the readers' reach; and the
+  part of the note before the mark, its seal, grade, direction and lesson, stays in view by
+  design, so a later reader can tell which way an earlier prediction missed. The speaker is not
+  guarded: it writes and grades its own predictions and learns from them, as the principal
+  asked. Nor are the grader, the reviewer, the fetcher, the checker and the two recorders, none
+  of which draws the principal's answer.
 - **The shell and the files are bound for the helpers, not for the speaker.** The plugin's
   shell gate lets the checker run its three tools and its one listing, writing only under a
   `check` directory, and the coordinator the board's tool in the shapes its definition gives,
@@ -207,7 +226,9 @@ What no tool decides. Hold these by reading.
   `$SCRATCH` and its copy, private places no step reads again, its question carried as an
   unstated one is, below. The backup's copy of
   `$SCRATCH` is kept for recovery and is read by no helper and by no step as a store of
-  predictions; a sealed text in it is not read again for a later sitting. A
+  predictions; a sealed text in it is not read again for a later sitting. A failed prediction's
+  sealed text may also stand, marked as Claude's, in its divergence note on the notebook (**The
+  record of predictions**), and is read there as the notebook is, never as the principal's. A
   sitting that ends with one unstated carries its question to the notebook as an open note of
   kind `case`, with the case and without the prediction, so that the next sitting draws it again.
 - **The count of open lines grows.** That is the pattern of the work and not a fault. What is
@@ -324,8 +345,8 @@ What no tool decides. Hold these by reading.
   hundred characters, and that it neither quotes nor paraphrases the notebook, and proposes no
   rewording, is held by its definition alone. Its read gate holds its `Read` to a question's
   `question.md` in a line's directory, with no opinion there and never an allow, so it could open
-  another question of a line, which holds no answer; and to its own saved reads of the notebook,
-  as the clean reader's. Whether a redraft made from the reason
+  another question of a line, which holds no answer; and to a job's filtered views, as the clean
+  reader's. Whether a redraft made from the reason
   carries the record in by another road is read by the next reading, and by nothing else; after
   three drafts read as leading the question goes to the principal. A drawer's question is not
   read, being the AI's own words. A question found to have led after it was answered cuts the
@@ -373,8 +394,9 @@ What no tool decides. Hold these by reading.
   stamp of the record as it stands, or whose stamp file is not what `stamp` prints. The stamp
   binds a seal to the graph and the notes graded since, and not to a reading: one written by
   hand with the right hash passes. That the speaker read the tally, that every failed grade's
-  note was written to `$SCRATCH/predictions/`, that a note holds nothing of the sealed text,
-  the answer or the case, and that the grade and the direction are the right ones, are read.
+  note was written to `$SCRATCH/predictions/`, that it stands on the tab of the question it
+  predicted, that a note holds nothing of the answer or the case and carries the sealed text only
+  under its mark as Claude's prediction, and that the grade and the direction are the right ones, are read.
   Two lessons count as one only where their words agree, case, spacing and a closing stop
   aside.
 - **The card's check and the readings' rows hold shapes, not sense.** `tools/card.py check`

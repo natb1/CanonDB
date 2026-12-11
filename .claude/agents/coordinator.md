@@ -41,7 +41,8 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
 - `<tools>/board.py next --for <awaited id>`
 - `<tools>/board.py claim <job id> --by coordinator --lease <token>`
 - `<tools>/board.py show <job id>`
-- `<tools>/board.py done <job id> --by coordinator --result $SCRATCH/coordinator/results/<job id>.json --lease <token>`
+- `<tools>/board.py done <job id> --by coordinator --result $SCRATCH/coordinator/results/<job id>.json --lease <token>`, and for a `seal`, `lead` or `compare` with `--helper <helper id>` added
+- `<tools>/views.py filter $SCRATCH/coordinator/filtered/<job id>`, for a `seal`, `lead` or `compare`
 - `<tools>/board.py fail <job id> --by coordinator --reason <reason> --lease <token>`
 - `<tools>/board.py lease drop --by coordinator --lease <token>`
 
@@ -69,20 +70,31 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
 
    | job | helper | tier | what you hand it |
    |---|---|---|---|
-   | `seal` | clean-reader | `full` | the path in `question`, a file in `$SCRATCH/questions/`, and the address in `notebook` |
+   | `seal` | clean-reader | `full` | the path in `question`, a file in `$SCRATCH/questions/`, and the path of the filtered views' manifest |
    | `grade` | grader | `mid` | the paths in `sealed` and `answer` |
    | `record` | recorder | `mid` | the path in `rows`, and the address in `notebook` |
    | `fetch` | fetcher | `small` | the address in `notebook`, and the tab names the file in `tabs` lists, one name a line, which you read |
    | `check` | checker | `small` | `<tools>`, the directory in `views`, the file in `list`, and `$SCRATCH/check/<job id>` to work in |
    | `review` | reviewer | `full` | the address in `notebook`, and the paths in `rows` and `owed` |
-   | `compare` | comparer | `full` | the address in `notebook`, and the path of the file in `index`, the line's index |
+   | `compare` | comparer | `full` | the address in `notebook`, the path of the file in `index`, the line's index, and the path of the filtered views' manifest |
    | `place` | ai-recorder | `mid` | the path in `rows`, the path of the file in `index`, the line's index, and the address in `notebook` |
-   | `lead` | question-reader | `full` | the path in `question`, a question's `question.md` in a line's directory, and the address in `notebook` |
+   | `lead` | question-reader | `full` | the path in `question`, a question's `question.md` in a line's directory, and the path of the filtered views' manifest |
 
    A job whose inputs lack what its row names, a `seal` whose `question` is not a file
    directly in `$SCRATCH/questions/`, or a `lead` whose `question` is not
    `$SCRATCH/lines/<line>/<n>/question.md`, `<n>` a number, is not run: `fail` it with the
    reason `refused`, and go to step 6.
+
+   A `seal`, `lead` or `compare` reads the notebook from filtered views and nothing else. Once
+   it is claimed, and before its helper is started, run `<tools>/views.py filter
+   $SCRATCH/coordinator/filtered/<job id>`: it writes every tab the sitting's fetches lifted,
+   each cut before any sealed prediction, and `manifest.json` beside them, and the path of
+   the filtered views' manifest is `$SCRATCH/coordinator/filtered/<job id>/manifest.json`.
+   Where it exits other than 0, which it does where a tab written in this sitting has no view
+   fetched since, where a view cannot be cut or where no fetch is done, `fail` the job with the
+   reason `refused` and go to step 6. The refresh is a `fetch` job of its own, which the
+   speaking session adds and the guarded job waits on, and it counts among your five; the
+   filter is no job.
 5. What the helper hands back is not the board's. Write it whole, with the Write tool and never
    through the shell, to `$SCRATCH/coordinator/replies/<job id>`, take its SHA-256 in
    hexadecimal, `sha256sum $SCRATCH/coordinator/replies/<job id>`, and write the result file,
@@ -94,6 +106,12 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
    `--by coordinator --reason helper`. Where the helper could not be started, `fail` it with
    `--by coordinator` and the reason `refused`; where it never came back, `timeout`. A job
    failed, or a mark refused, ends the drain: go to step 6. You never retry a job.
+
+   A `seal`, `lead` or `compare` with `status: ok` is marked `done` with `--helper <helper
+   id>` added, the helper's id as the harness names it in the Agent call's result, so that
+   `board.py` scans what reached that helper; where the result names none, `fail` the job
+   with `--reason helper`. Where that `done` exits 1 having failed the job, the drain ends: go
+   to step 6.
 
    A `fetch` with `status: ok` needs one thing more: the fetcher's id, which the harness
    names in the Agent call's result, in a line such as `agentId: <helper id>`, letters and

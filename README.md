@@ -62,8 +62,10 @@ prompts are under `clean/`, outside `agents/`, so that no session starts one as 
 `hooks/kinds.py`, hold each kind to its work and decide nothing for any other turn:
 `notebook-gate.py` refuses every helper but the recorder a write to the notebook, the comparer
 and the AI's recorder aside, each held to inserts on its own side of it,
-`reader-gate.py` confines the clean reader's reads to the sitting's questions and the question
-reader's to a line's question, `kind-bash-gate.py`
+`reader-gate.py` refuses the clean reader, the question reader and the comparer every read of
+the document connector and confines their file reads to their own question or line and to a
+job's filtered views, the notebook as `tools/views.py filter` writes it with every sealed
+prediction cut, `kind-bash-gate.py`
 confines each kind's shell to the tools its work needs, and `kind-write-gate.py` confines each
 kind's file writes to its own scratch and keeps the interviewer and the coordinator off
 `$STATE`. `tools/board.py` is the gate on the board of jobs, one file in the project's `$STATE`

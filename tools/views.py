@@ -9,6 +9,25 @@ fetcher reads each tab by its node and needs no tab list it can see. An
 entry the list does not hold, or that matches two tabs, is an error by
 that entry, nothing is printed, and the run exits 1.
 
+``views.py filter <scratch>/coordinator/filtered/<job id>`` writes the
+notebook as a guarded job's reader may hold it: the job a claimed ``seal``,
+``lead`` or ``compare`` of the board, the tool finding the board as
+``board.py`` does. It takes every view the done ``fetch`` jobs of the job's
+sitting lifted, from the ``views`` directory each put on the board (under
+``<scratch>/coordinator/views/``), the later fetch's view of a tab winning;
+keeps only its ``verdict``, ``rev`` and ``data`` (``rev``, ``xml``,
+``complete``), strips each of every sealed prediction's text (``hypo/views.py`` says how,
+on parsed and folded text); and writes each tab as ``<node id>.json`` and a
+``manifest.json``, a list of ``{tab, node, rev, file}``, into the out dir. A
+tab that a done ``record`` or ``place`` job of the sitting wrote (each node
+its rows name, an entry whose node is null aside) must have a view from a
+fetch done after that job. Where any
+view does not parse, the mark survives a cut, a fetch's views cannot be
+read, or a tab written has no view since, every error is printed, the out
+dir's earlier files are removed, nothing is written, and the run exits 1.
+Prints one line: how many tabs, and which blocks were cut, by
+``<node>/<block id>``, never their words.
+
 The transcript is a path, or, with ``--helper``, the helper's id the
 harness names in the Agent call's result: the file
 ``agent-<id>.jsonl`` under this session's ``subagents`` directory of the
@@ -71,7 +90,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import cli, views  # noqa: E402
+from hypo import board, brief, cli, state, views  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -97,12 +116,114 @@ def ids(argv) -> int:
     return 0
 
 
+def _under(path: str, root: str) -> bool:
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return os.path.commonpath([path, root]) == root and path != root
+
+
+def filtered(argv, env=None) -> int:
+    """``views.py filter <scratch>/coordinator/filtered/<job id>``: the
+    notebook as the job's reader may hold it (see ``FILTER``)."""
+    env = os.environ if env is None else env
+    ap = argparse.ArgumentParser(prog="views.py filter",
+                                 description="the filtered views of a guarded job")
+    ap.add_argument("out", help="<scratch>/coordinator/filtered/<job id>")
+    args = ap.parse_args(argv)
+    out = os.path.abspath(args.out)
+    jid = os.path.basename(out)
+    if os.path.basename(os.path.dirname(out)) != "filtered" or \
+            os.path.basename(os.path.dirname(os.path.dirname(out))) != "coordinator" or \
+            not board.JOB_ID.fullmatch(jid):
+        print("ERROR out: not <scratch>/coordinator/filtered/<job id>; nothing was written",
+              file=sys.stderr)
+        return 1
+    coordinator = os.path.dirname(os.path.dirname(out))
+    try:
+        home = state.where(brief.project_root(os.getcwd(), env), env)
+    except (state.Refused, OSError) as exc:
+        print("ERROR board: %s; nothing was written" % exc, file=sys.stderr)
+        return 1
+    found = board.load(os.path.join(home, board.FILE))
+    errors = list(found.problems)
+    job = found.jobs.get(jid)
+    if not errors and (not isinstance(job, dict) or job.get("kind") not in views.GUARDED
+                       or job.get("state") != "claimed"):
+        errors.append("job %s is not a claimed %s job" % (jid, ", ".join(views.GUARDED)))
+    if errors:
+        for error in errors:
+            print("ERROR board: %s" % error, file=sys.stderr)
+        print("nothing was written", file=sys.stderr)
+        return 1
+    mine = sorted((j for j in found.jobs.values() if j.get("sitting") == job.get("sitting")
+                   and j.get("state") == "done"), key=lambda j: (j.get("updated", ""), j["id"]))
+    fetches, writes = [], []
+    for j in mine:
+        if j.get("kind") == "fetch":
+            where_ = (j.get("result") or {}).get("views")
+            if not isinstance(where_, str) or \
+                    not _under(where_, os.path.join(coordinator, "views")):
+                errors.append("fetch %s lifted no views under %s/views"
+                              % (j["id"], coordinator))
+                continue
+            fetches.append((j, where_))
+        elif j.get("kind") in views.WRITERS:
+            writes.append(j)
+    if not fetches:
+        errors.append("no fetch of sitting %s is done: the notebook has no views to filter"
+                      % job.get("sitting"))
+    order = {f["id"]: i for i, (f, _) in enumerate(fetches)}
+    lifted, more = views.gather((f["id"], where_) for f, where_ in fetches)
+    errors.extend(more)
+    for j in writes:
+        # a tab written in this sitting is filtered from a fetch made after it
+        rows = (j.get("inputs") or {}).get("rows")
+        try:
+            with open(rows, encoding="utf-8") as fh:
+                entries = json.load(fh)
+            # the entry that makes the AI's root names no node yet: no tab to refetch
+            nodes = sorted({e["node"] for e in entries if e["node"] is not None})
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            errors.append("%s: its rows cannot be read for the tabs it wrote: %s"
+                          % (j["id"], exc))
+            continue
+        for node in nodes:
+            got = lifted.get(node)
+            fetch = fetches[order[got[2]]][0] if got else None
+            if fetch is None or (fetch.get("updated", ""), fetch["id"]) < \
+                    (j.get("updated", ""), j["id"]):
+                errors.append("tab %s, written by %s, has no view fetched since: a fetch "
+                              "of it goes before this job" % (node, j["id"]))
+    result = views.filter_views(lifted)
+    errors.extend(result.errors)
+    if os.path.isdir(out):
+        # an earlier run's files are not this run's
+        for each in os.listdir(out):
+            if each.endswith(".json"):
+                os.unlink(os.path.join(out, each))
+    if errors:
+        for error in errors:
+            print("ERROR %s" % error, file=sys.stderr)
+        print("nothing was written", file=sys.stderr)
+        return 1
+    os.makedirs(out, exist_ok=True)
+    for node, (_, view) in result.views.items():
+        with open(os.path.join(out, node + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(view, fh, ensure_ascii=False)
+    with open(os.path.join(out, views.MANIFEST), "w", encoding="utf-8") as fh:
+        json.dump(views.manifest(result.views), fh, ensure_ascii=False, indent=1)
+    print("%d tabs filtered, %d blocks cut%s" % (
+        len(result.views), len(result.cut), ": " + " ".join(result.cut) if result.cut else ""))
+    return 0
+
+
 def main(argv=None) -> int:
     if cli.mount_absent(argv):
         return 1
     given = list(sys.argv[1:] if argv is None else argv)
     if given[:1] == ["ids"]:
         return ids(given[1:])
+    if given[:1] == ["filter"]:
+        return filtered(given[1:])
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("transcript", nargs="?",
                     help="a helper's transcript, one JSON message a line")

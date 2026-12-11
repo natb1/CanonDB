@@ -10,22 +10,26 @@ board, and the speaking session is started the confined way or the open way (**B
 anything**).
 
 The notebook is the document `.principal/notebook.json` names at the project's root, read as
-`/principal:dictate` says. The board is one file, `$STATE/board.json`, kept on the one machine
+`/principal:dictate` says by the speaker and the helpers that read the document; the clean
+reader, the question reader and the comparer read it only from a job's filtered views
+(**Attenuation**). The board is one file, `$STATE/board.json`, kept on the one machine
 that holds `$STATE`, and read and written by `tools/board.py` alone (**The board**,
 `board.md`); the page the round is put on is named by `page` in the same file (**The page**). `tools/` is the plugin's own, at
 `${CLAUDE_PLUGIN_ROOT}/tools/`. `$SCRATCH` is the sitting's scratch directory, outside the
 checkout, and it outlives the session that made it, so that a session resuming the sitting finds
 it again: the questions, the sealed texts and the rows files are kept there
-and nowhere else, save the copy the backup makes of it where it makes one (**Continuity**), and,
+and nowhere else (a failed prediction's sealed text may also stand, marked as Claude's, in its
+divergence note on the notebook, **The record of predictions**), save the copy the backup makes of it where it makes one (**Continuity**), and,
 where `$SCRATCH` is served from the served root, the copies the served root's own backup keeps of
 it, each kept for recovery, read by no helper, and never a store that a prediction or anything
 else of the sitting is read from. Each question is a file of its
-own in `$SCRATCH/questions/`, the one directory the clean reader's read gate opens to it; the
+own in `$SCRATCH/questions/`, the one directory of questions the clean reader's read gate opens to it; the
 principal's answers are in `$SCRATCH/answers/`, what the speaker seals of its own in
 `$SCRATCH/sealed/`, the rows files in `$SCRATCH/rows/`, and nothing else is ever put in
 `$SCRATCH/questions/`. The speaker keeps its exports of the page's store and its batches under
 `$SCRATCH/speaker/`; everything the coordinator writes is under `$SCRATCH/coordinator/`, its
-replies, results, tab lists and views among them, and the plugin's gates refuse it every other
+replies, results, tab lists and views among them, and the filtered views of each guarded job
+under `$SCRATCH/coordinator/filtered/<job id>/`, and the plugin's gates refuse it every other
 path. Neither keeps a copy of the board: each runs `tools/board.py`, which reads the one file. `$SCRATCH` is an absolute path spelled in letters, digits and
 `_ . + -`, outside the project, outside the plugin's root, and outside `~/.claude` save a
 session's own `~/.claude/jobs/<id>/tmp`: the session's scratchpad, `/tmp/claude-*/…/scratchpad/…`,
@@ -108,7 +112,8 @@ sitting's timed jobs (**The brief and the neighbourhood**, `bells.md`), and `$ST
 the time of the last backup, and the board, `$STATE/board.json`. Its entries name acts and never what the principal reported of the principal's own life: `$STATE` is not among the
 private places of ground rule 9, though the backup's destination is. `$SCRATCH` holds the rest:
 the questions, the sealed texts, the answers as restated, the rows files and the lines'
-directories stay there and nowhere else but the backup's copy, where one is made, and
+directories stay there and nowhere else but the backup's copy, where one is made (a failed
+prediction's sealed text may also stand, marked, in its divergence note on the notebook), and
 the copies the served root's own backup keeps, where `$SCRATCH` is served, as above. The speaker writes `$STATE` by the
 tools alone, never with the Write tool, and the write gate refuses the interviewer and the
 coordinator a Write there. A `$STATE` left with a served root (`tools/state.py leave`) and set
