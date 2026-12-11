@@ -119,8 +119,9 @@ def compose(seal: str, by: str, kind: str, grade: str, lesson: str, price: str,
         if not said:
             bad.append("the sealed file is empty: it holds no prediction")
         elif divergence.SEP.strip() in said:
-            bad.append("the sealed text holds %r, which parts a note; write the note without "
-                       "it" % divergence.SEP.strip())
+            bad.append("the sealed text holds %r, which parts a note: remove the character "
+                       "from the sealed text, or write the note without --sealed"
+                       % divergence.SEP.strip())
     if not SEAL.fullmatch(seal or ""):
         bad.append("the seal is not an id: name the seal graded, by its job or file id, "
                    "never its text")

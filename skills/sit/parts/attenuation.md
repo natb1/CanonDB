@@ -207,7 +207,9 @@ What no tool decides. Hold these by reading.
   `$SCRATCH` and its copy, private places no step reads again, its question carried as an
   unstated one is, below. The backup's copy of
   `$SCRATCH` is kept for recovery and is read by no helper and by no step as a store of
-  predictions; a sealed text in it is not read again for a later sitting. A
+  predictions; a sealed text in it is not read again for a later sitting. A failed prediction's
+  sealed text may also stand, marked as Claude's, in its divergence note on the notebook (**The
+  record of predictions**), and is read there as the notebook is, never as the principal's. A
   sitting that ends with one unstated carries its question to the notebook as an open note of
   kind `case`, with the case and without the prediction, so that the next sitting draws it again.
 - **The count of open lines grows.** That is the pattern of the work and not a fault. What is

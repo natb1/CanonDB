@@ -26,8 +26,12 @@ words are two notes and a lesson that recurs word for word is counted twice. Its
 printed by `tools/predictions.py note --seal <seal id> --by <who> --kind <question|review|act>
 --grade "<the grader's grade>" --direction <direction> --lesson "<the lesson>" --price "<what
 applying it costs>" > $SCRATCH/predictions/<seal id>.txt`, and with `--sealed
-$SCRATCH/sealed/<seal>.md` added the words carry the sealed file's text so marked, its
-`predictions-read:` line left out, a sealed file that is empty refused; one file a seal, a regrade of the
+<file>` added the words carry the sealed file's text so marked, its `predictions-read:` line
+left out; the file is the speaker's `$SCRATCH/sealed/<seal>.md`, or, for a clean reader's seal, a
+copy of its reply written with the Write tool that holds the sealed answer only, without the
+reply's status line or any restatement of the question's case. A sealed file that is empty is
+refused, and one whose text holds `·`, which parts a note: the character is removed from the
+sealed text, or the note written without `--sealed`. One file a seal, a regrade of the
 same seal written over it; the direction
 one of `expected-more-limits`, `expected-fewer-limits`, `expected-less-change`,
 `expected-more-change`, `missed-recorded-sentence` and `other`, with `--text` where it is

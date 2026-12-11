@@ -34,6 +34,10 @@ Read the question's file first, and read it whole. Then read the notebook where 
 reaches, each tab to its end before you rely on any part of it, and where the question reaches
 across a join to a tab of another project, read that tab too.
 
+A part of a divergence note that opens `sealed prediction (` and marks itself as not the user's
+position is a failed prediction of the AI's, never the user's position: it is never rested on,
+cited or echoed as evidence of what the user holds.
+
 The one thing you decide, by the question's meaning and never by its words: whether the question
 would lead the answerer. A question leads where it hands over an answer, a design or a position
 of the user's record, so that the reply would echo that record instead of being the AI's own: it

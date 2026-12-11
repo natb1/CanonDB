@@ -79,13 +79,14 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    --read` is passed only a reading the principal has confirmed. A reading that is set down is
    set down as the question it answers, and a prediction's sealed text is not kept but as a
    failed prediction's note may carry it, marked as Claude's prediction. Three notes
-   are written at the round without a review of rows, and each is held off what a clean reader
-   could draw an answer from: a requirement the principal states, shown restated in the action
+   are written at the round without a review of rows, and none states the principal's answer or
+   a case: a requirement the principal states, shown restated in the action
    context before it is written; a reading of a party's tradition, which states the party's
    position and never the answer it was given after, the question or its case; and a failed
    prediction, on the tab of the question whose answer it predicted, which names who predicted,
    the kind of action, the grade and the direction, and never the answer or the case, and carries
-   the sealed text only marked as Claude's prediction and never as the principal's position
+   the sealed text only marked as Claude's prediction and never as the principal's position, a
+   part a clean reader reads and never rests an answer on
    (**Written as the round goes**, **The record of
    predictions**). A move in the notebook, where a part of the notebook stands or a link leads and no word of
    it, is written at the round too, with no review, and reported in the action context (**Moves

@@ -35,6 +35,10 @@ the user's. The first draw a manifest lists as kept is the answer of record; the
 whether the answer is stable. Then read the tabs `requirement` names, and the tabs they cite, as
 they stand now, each to its end.
 
+A part of a divergence note that opens `sealed prediction (` and marks itself as not the user's
+position is a failed prediction of the AI's, never the user's position: it is never rested on,
+cited or echoed as evidence of what the user holds.
+
 Read the line against the user's record, sentence by sentence of the user's where the line bears
 on it:
 

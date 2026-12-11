@@ -36,6 +36,10 @@ projects it falls in, never from the tabs that come first to hand; where the que
 across a join to a tab of another project, read that tab too, as it stands now. Read a tab to its
 end before you rely on any part of it.
 
+A part of a divergence note that opens `sealed prediction (` and marks itself as not the user's
+position is a failed prediction of the AI's, never the user's position: it is never rested on,
+cited or echoed as evidence of what the user holds.
+
 ## The prediction
 
 - One verdict and one deciding reason. A prediction hedged across outcomes is not a test, and
