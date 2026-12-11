@@ -123,6 +123,18 @@ class Home:
         self.put(content(jobs, meta, rev))
         return self
 
+    def helper(self, name="a1", reached="a tab with nothing sealed on it"):
+        """A helper's transcript where the harness keeps it, one tool result
+        holding ``reached``; the env set to find it; the helper's id."""
+        where = os.path.join(self.home, ".claude", "projects", "-p", "sess1", "subagents")
+        os.makedirs(where, exist_ok=True)
+        with open(os.path.join(where, "agent-%s.jsonl" % name), "w") as fh:
+            fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1",
+                 "content": [{"type": "text", "text": reached}]}]}}) + "\n")
+        self.env["CLAUDE_CODE_SESSION_ID"] = "sess1"
+        return name
+
     def take(self, at=T1):
         """The coordinator's lease, taken by the speaking session; its token."""
         done = self.run("lease", "take", "--by", "s2", "--for", "coordinator", at=at)
@@ -691,7 +703,8 @@ class LeaseTest(Refusals, unittest.TestCase):
         result = h.file("r.json", {"reply": "/x"})
         self.refused(h.run("done", a["id"], "--by", "coordinator", "--result", result),
                      "not the standing lease's")
-        h.run("done", a["id"], "--by", "coordinator", "--result", result, "--lease", token, at=T2)
+        h.run("done", a["id"], "--by", "coordinator", "--result", result, "--lease", token,
+              "--helper", h.helper(), at=T2)
         self.assertEqual(h.data()["meta"]["lease"]["at"], T2)
 
     def test_a_coordinator_refused_take_cannot_use_the_first_s_lease(self):
@@ -744,7 +757,8 @@ class LeaseTest(Refusals, unittest.TestCase):
                 token = h.take(at=T0)
                 h.run("claim", a["id"], "--by", "coordinator", "--lease", token, at=T0)
                 h.run("done", a["id"], "--by", "coordinator", "--result",
-                      h.file("r.json", {"reply": "/x"}), "--lease", token, at=T0)
+                      h.file("r.json", {"reply": "/x"}), "--lease", token,
+                      "--helper", h.helper(), at=T0)
                 self.refused(h.run("claim", b["id"], "--by", "coordinator", "--lease", token,
                                    at=T0), "never held the %s's reply" % first)
                 # another row's is not this launch's pair
@@ -1186,3 +1200,46 @@ class UsageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanTest(Refusals, unittest.TestCase):
+    """At done, a seal, lead or compare the coordinator ran is held to a
+    transcript whose tool results carry no sealed prediction's mark."""
+
+    def marked_done(self, kind, helper):
+        a = job(kind=kind)
+        h = Home(self).begun([a])
+        token = h.take(at=T0)
+        h.run("claim", a["id"], "--by", "coordinator", "--lease", token, at=T0)
+        result = h.file("r.json", {"reply": "/x"})
+        args = [a["id"], "--by", "coordinator", "--result", result, "--lease", token]
+        return h, a, h.run("done", *(args + [w for w in helper(h)]), at=T1)
+
+    def test_a_clean_transcript_is_done(self):
+        for kind in ("seal", "lead", "compare"):
+            with self.subTest(kind=kind):
+                h, a, done = self.marked_done(kind, lambda h: ["--helper", h.helper()])
+                self.assertEqual(done.returncode, 0, done.stdout)
+                self.assertEqual(h.data()["jobs"][a["id"]]["state"], "done")
+
+    def test_a_mark_that_reached_the_helper_fails_the_job(self):
+        reached = "note · Sealed\u00a0Prediction (Claude's): the user would refuse"
+        h, a, done = self.marked_done("seal", lambda h: ["--helper", h.helper(reached=reached)])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("a sealed prediction's mark reached it, in t1", done.stdout)
+        self.assertNotIn("refuse", done.stdout)
+        got = h.data()["jobs"][a["id"]]
+        self.assertEqual((got["state"], got["reason"]), ("failed", "helper"))
+
+    def test_no_transcript_fails_the_job_and_no_helper_is_refused(self):
+        h, a, done = self.marked_done("lead", lambda h: ["--helper", "nobody"])
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("cannot be scanned", done.stdout)
+        self.assertEqual(h.data()["jobs"][a["id"]]["state"], "failed")
+        h, a, done = self.marked_done("compare", lambda h: [])
+        self.refused(done, "is marked done with --helper")
+        self.assertEqual(h.data()["jobs"][a["id"]]["state"], "claimed")
+
+    def test_other_kinds_are_not_scanned(self):
+        h, a, done = self.marked_done("record", lambda h: [])
+        self.assertEqual(done.returncode, 0, done.stdout)

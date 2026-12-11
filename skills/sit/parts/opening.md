@@ -208,7 +208,8 @@ reads it again at each resume. A speaker that holds no tool for comments says so
 context.
 
 Read the notebook where it stands. Every sitting opens with a `fetch` of every tab of the
-project, its ancestors and the parties it cites, since the shares and the open lines are
+project, its ancestors and the parties it cites, and the Rule's own tab with its ancestors,
+where an office's failed prediction may stand (**The record of predictions**), since the shares and the open lines are
 computed over a graph that holds the root: `tools/page.py $SCRATCH/coordinator/views/<job
 id>/*.json -o $SCRATCH/tabs --outlines $SCRATCH/outlines` over the lifted views, and `tools/read.py
 $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json $SCRATCH/tabs -o $SCRATCH/graph.json`,

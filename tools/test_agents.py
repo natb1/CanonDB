@@ -460,7 +460,7 @@ class BodyTest(unittest.TestCase):
     def test_the_coordinator_hands_each_helper_the_job_s_inputs(self):
         body = flat(self.bodies["coordinator"])
         for row in ("| `seal` | clean-reader | `full` | the path in `question`, a file in "
-                    "`$SCRATCH/questions/`, and the address in `notebook` |",
+                    "`$SCRATCH/questions/`, and the path of the filtered views' manifest |",
                     "| `grade` | grader | `mid` | the paths in `sealed` and `answer` |",
                     "| `record` | recorder | `mid` | the path in `rows`, and the address in "
                     "`notebook` |",
@@ -471,7 +471,8 @@ class BodyTest(unittest.TestCase):
                     "| `review` | reviewer | `full` | the address in `notebook`, and the paths "
                     "in `rows` and `owed` |",
                     "| `lead` | question-reader | `full` | the path in `question`, a question's "
-                    "`question.md` in a line's directory, and the address in `notebook` |"):
+                    "`question.md` in a line's directory, and the path of the filtered views' "
+                    "manifest |"):
             self.assertIn(row, body)
 
     def test_the_coordinator_describes_each_launch_by_the_job_s_id(self):
@@ -652,8 +653,11 @@ class SidedTest(unittest.TestCase):
 
     def test_the_coordinator_maps_the_two_jobs(self):
         body = flat(split(os.path.join(PLUGIN, "coordinator.md"))[1])
-        self.assertIn("| `compare` | comparer | `full` | the address in `notebook`, and the "
-                      "path of the file in `index`, the line's index |", body)
+        self.assertIn("| `compare` | comparer | `full` | the address in `notebook`, the path "
+                      "of the file in `index`, the line's index, and the path of the filtered "
+                      "views' manifest |", body)
+        self.assertIn("`<tools>/views.py filter $SCRATCH/coordinator/filtered/<job id>`", body)
+        self.assertIn("with `--helper <helper id>` added", body)
         self.assertIn("| `place` | ai-recorder | `mid` | the path in `rows`, the path of the file "
                       "in `index`, the line's index, and the address in `notebook` |", body)
 

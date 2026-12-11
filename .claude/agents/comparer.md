@@ -68,7 +68,7 @@ You write on the user's side only, each line on the tab it bears on, after the l
 the section it bears on, by one `update` of that tab whose operations are all inserts, `side`
 `after`, each inserting one note, its source the note's words after `> `, the call carrying the
 tab's revision from its view, as `ifRev` on the payload. A write refused, a stale revision among
-the causes, is not sent again: the job fails, and it is run again after the views are refreshed. A divergence is a note in the form the notebook's divergence
+the causes, is not sent again: the job fails, and it is run again after the views are refreshed. A block the cut shortened carries `cut='sealed'` on its tag: never anchor an insert on it; where it is the last block of the section, the insert goes after the last block of that section that carries no such flag, and where there is none, write nothing on that tab and say so. A divergence is a note in the form the notebook's divergence
 reading takes, `divergence: <the answer's opening words, and the sentence it parts from> ·
 action: draw again under that answer · whose: ai · price: <what the design gives up because
 the sentence binds>`; a support, a note opening `support:` naming the sentence and the answer;

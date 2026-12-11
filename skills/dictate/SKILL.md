@@ -395,8 +395,11 @@ against every cue and case of the projects in scope as a consult does, never fro
 happen to remember, and where the question reaches across a join to a tab of a project outside
 the scope, that tab's cues and cases too, read as they stand now and not as an earlier read left
 them; what the principal is expected to add; and, apart, what you remember of the
-line that the notebook does not carry. The sealed text is kept in the checkout's `.work/`,
-which outlives the session's scratch, and only the item's number and the file's fingerprint go
+line that the notebook does not carry. The sealed text is kept in the sitting's `$SCRATCH`, the
+speaker's own in `$SCRATCH/sealed/` and a clean reader's as its seal job's reply; where the
+prediction fails, it may also stand in its divergence note, marked as Claude's and cut from every
+view a clean reader, question reader or comparer holds (`/principal:sit`, **The record of
+predictions**). Only the item's number and the file's fingerprint go
 in the line doc, in a section named Fidelity rounds: `- F1. Sealed <fingerprint>.`
 
 After the answer the item is stated there in full, `- F1, stated at S2. …`, with its grade:

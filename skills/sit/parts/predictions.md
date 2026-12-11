@@ -16,8 +16,9 @@ answer it predicted, whose data names the seal graded by its id, who predicted, 
 action, the grade and the direction, and never the answer or the case, and whose `action` is the
 lesson, what would have kept the prediction from failing. There is no tab of predictions of its
 own. A prediction made before a review goes on the tab the review bears on; a prediction of an
-office (kind `act`) goes on the tab of the Rule item it predicted, or on the Rule's own tab where
-the item has none. The speaker names the tab; no tool guesses it. The note may carry the sealed
+office (kind `act`) goes on the tab of the Rule item it predicted where that tab is in the
+opening's graph, and otherwise on the Rule's own tab, which the opening always fetches, so that
+the tally and the stamp see it. The speaker names the tab; no tool guesses it. The note may carry the sealed
 prediction's text, and where it does the text is marked as Claude's prediction and never as the
 principal's position, in a last part `sealed prediction (Claude's, not the user's position): …`;
 the principal's answer and the question's case never go in it. The seal's id is the `seal` job's id
@@ -48,7 +49,13 @@ graph, wherever they stand.
 **The lessons are record.** A clean reader reads the notebook, and so reads these notes and the
 lessons in them: what is learned reaches its prediction by the notebook alone. It is never
 handed the stamp or the tally, and nothing of either goes into `$SCRATCH/questions/` or a seal
-job's inputs.
+job's inputs. It never reads the sealed text: a clean reader, a question reader and a comparer
+read the notebook only from a job's filtered views, which `tools/views.py filter` cuts before
+every `sealed prediction (` mark, and the plugin's read gate refuses them the connector and every
+other file (**Attenuation**). Before such a job, every tab a `record` or `place` job wrote in this
+sitting is fetched again, a `fetch` job the guarded one waits on; the filter refuses, and the
+coordinator fails the job, where a tab written has no view since. The speaker is not guarded: it
+writes and grades its own predictions, and learning from them is what the principal asked for.
 
 **Before every prediction of the speaker's own**, before each review: `tools/predictions.py
 stamp $SCRATCH/graph.json --added $SCRATCH/predictions --at <time> > $SCRATCH/speaker/stamp.txt`,

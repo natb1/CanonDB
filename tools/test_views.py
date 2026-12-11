@@ -1190,3 +1190,172 @@ class HelperTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- the filtered views ------------------------------------------------------
+
+SEALED_NOTE = ("divergence: prediction s1-b1-r1-seal by clean-reader of a question, graded "
+               "diverges · action: ask first · whose: ai · price: a turn · budget: none · "
+               "sealed prediction (Claude's, not the user's position): the user keeps the lamp")
+
+
+def tab_xml(note=SEALED_NOTE, node="n1", rev="7"):
+    return ("<doc node='%s' rev='%s'><paragraph id='a.1' h='h1' heading='1'><text>Lamps"
+            "</text></paragraph><paragraph id='.2' h='h2'><text>A &amp; B stand.</text>"
+            "</paragraph><blockquote id='.3' h='h3'><paragraph id='.4'><text>%s</text>"
+            "</paragraph></blockquote><paragraph id='.5' h='h5'><text>After.</text>"
+            "</paragraph></doc>" % (node, rev, note))
+
+
+class StripTest(unittest.TestCase):
+    def cut(self, xml):
+        out, ids = views.strip(view(xml))
+        return out["data"]["xml"], ids
+
+    def test_the_sealed_part_is_cut_and_the_rest_kept_byte_for_byte(self):
+        xml = tab_xml()
+        got, ids = self.cut(xml)
+        self.assertEqual(ids, [".3"])
+        self.assertNotIn("lamp", got.replace("Lamps", ""))
+        self.assertIn("budget: none · </text>", got)
+        head, tail = xml.split("<blockquote")[0], xml.split("</blockquote>")[1]
+        self.assertTrue(got.startswith(head) and got.endswith(tail))
+        self.assertIn("<blockquote id='.3' h='h3' cut='sealed'><paragraph id='.4'>", got)
+        self.assertEqual(got.count("cut='sealed'"), 1)
+
+    def test_a_view_with_no_mark_is_the_read_itself(self):
+        xml = tab_xml(note="divergence: a plain note · action: none")
+        out, ids = views.strip(view(xml))
+        self.assertEqual((out["data"]["xml"], ids), (xml, []))
+
+    def test_a_mark_disguised_is_found(self):
+        for note in ("x · Sealed</text><b> PREDICTION</b><text> (c): the lamp",
+                     "x · sealed&#160;prediction: the lamp",
+                     "x · seal​ed prediction: the lamp",
+                     "x · s<i>eal</i>ed pre<b>dic</b>tion: the lamp",
+                     "x · ｓealed prediction: the lamp"):
+            with self.subTest(note=note):
+                got, ids = self.cut(tab_xml(note=note))
+                self.assertEqual(ids, [".3"])
+                self.assertNotIn("lamp", got.replace("Lamps", ""))
+                self.assertFalse(views.marked(got))
+
+    def test_a_list_is_cut_item_by_item(self):
+        xml = ("<doc node='n1' rev='2'><list id='.1'><listItem id='.2'><paragraph><text>one"
+               "</text></paragraph></listItem><listItem id='.3'><paragraph><text>a · sealed "
+               "prediction: two</text></paragraph></listItem><listItem id='.4'><paragraph>"
+               "<text>three</text></paragraph></listItem></list></doc>")
+        got, ids = self.cut(xml)
+        self.assertEqual(ids, [".3"])
+        self.assertIn("one", got)
+        self.assertIn("three", got)
+        self.assertNotIn("two", got)
+
+    def test_a_retired_block_is_cut_too(self):
+        got, ids = self.cut("<doc node='n1' rev='2'><gone id='.9'>old · sealed prediction: "
+                            "the lamp</gone></doc>")
+        self.assertEqual(ids, [".9"])
+        self.assertNotIn("lamp", got)
+
+    def test_a_mark_it_cannot_cut_refuses_the_view(self):
+        for xml in ("<doc node='n1' rev='2'><paragraph id='.1' label='sealed prediction'>"
+                    "<text>x</text></paragraph></doc>",
+                    "<doc node='n1' rev='2'><list id='.1'><listItem id='.2'><paragraph><text>"
+                    "sealed</text></paragraph></listItem><listItem id='.3'><paragraph><text>"
+                    "prediction</text></paragraph></listItem></list></doc>",
+                    "<doc node='n1' rev='2'><paragraph id='.1'"):
+            with self.subTest(xml=xml):
+                with self.assertRaises(ValueError):
+                    views.strip(view(xml))
+        with self.assertRaises(ValueError):
+            views.strip(dict(view(tab_xml(note="plain")), note="sealed prediction: x"))
+
+
+class FilterTest(unittest.TestCase):
+    def setUp(self):
+        from test_board import Home, job
+        self.job = job
+        self.h = Home(self)
+        self.scratch = os.path.join(self.h.tmp, "scratch")
+        self.out = os.path.join(self.scratch, "coordinator", "filtered", "s1-b2-r1-seal")
+
+    def fetched(self, jid, tabs):
+        where = os.path.join(self.scratch, "coordinator", "views", jid)
+        os.makedirs(where, exist_ok=True)
+        for name, xml in tabs.items():
+            with open(os.path.join(where, name + ".json"), "w") as fh:
+                json.dump(view(xml), fh)
+        return where
+
+    def run_filter(self, jobs):
+        self.h.begun(jobs)
+        with mock.patch.dict(os.environ, self.h.env, clear=True):
+            return run("views.py", "filter", self.out, cwd=self.h.project)
+
+    def test_the_whole_set_is_filtered_with_a_manifest(self):
+        first = self.fetched("s1-open-r1-fetch", {"Lamps": tab_xml(),
+                                                  "Chairs": tab_xml("plain", "n2", "3")})
+        later = self.fetched("s1-b1-r2-fetch", {"Chairs": tab_xml("newer", "n2", "4")})
+        rows = self.h.file("rows.json", [{"node": "n2", "payload": {}, "op_id": "o"}])
+        J, T = self.job, "2026-01-01T00:0%d:00Z"
+        jobs = [J(batch="open", kind="fetch", state="done", updated=T % 1,
+                  result={"views": first}),
+                J(batch="b1", kind="record", state="done", updated=T % 2,
+                  inputs={"rows": rows}),
+                J(batch="b1", row="r2", kind="fetch", state="done", updated=T % 3,
+                  result={"views": later}),
+                J(batch="b2", kind="seal", state="claimed", claimed_by="coordinator")]
+        done = self.run_filter(jobs)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("2 tabs filtered, 1 blocks cut: n1/.3", done.stdout)
+        with open(os.path.join(self.out, "manifest.json")) as fh:
+            self.assertEqual(json.load(fh), [
+                {"tab": "Chairs", "node": "n2", "rev": "4", "file": "n2.json"},
+                {"tab": "Lamps", "node": "n1", "rev": "7", "file": "n1.json"}])
+        with open(os.path.join(self.out, "n1.json")) as fh:
+            self.assertNotIn("keeps the lamp", fh.read())
+        with open(os.path.join(self.out, "n2.json")) as fh:
+            self.assertIn("newer", fh.read())
+
+    def test_a_tab_written_since_its_last_fetch_fails_the_run(self):
+        first = self.fetched("s1-open-r1-fetch", {"Lamps": tab_xml()})
+        rows = self.h.file("rows.json", [{"node": "n1", "payload": {}, "op_id": "o"}])
+        J = self.job
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, "n1.json"), "w") as fh:
+            fh.write("{}")
+        jobs = [J(batch="open", kind="fetch", state="done", updated="2026-01-01T00:01:00Z",
+                  result={"views": first}),
+                J(batch="b1", kind="record", state="done", updated="2026-01-01T00:02:00Z",
+                  inputs={"rows": rows}),
+                J(batch="b2", kind="seal", state="claimed", claimed_by="coordinator")]
+        done = self.run_filter(jobs)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("has no view fetched since", done.stderr)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_a_view_that_cannot_be_cut_writes_nothing(self):
+        first = self.fetched("s1-open-r1-fetch", {
+            "Lamps": tab_xml(), "Odd": "<doc node='n3' rev='1'><paragraph id='.1' "
+                                      "label='sealed prediction'/></doc>"})
+        jobs = [self.job(batch="open", kind="fetch", state="done", result={"views": first}),
+                self.job(batch="b2", kind="seal", state="claimed", claimed_by="coordinator")]
+        done = self.run_filter(jobs)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("survives the cut", done.stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_only_a_claimed_guarded_job_and_its_own_path(self):
+        first = self.fetched("s1-open-r1-fetch", {"Lamps": tab_xml()})
+        fetch = self.job(batch="open", kind="fetch", state="done", result={"views": first})
+        done = self.run_filter([fetch, self.job(batch="b2", kind="seal")])
+        self.assertIn("is not a claimed", done.stderr)
+        self.out = os.path.join(self.scratch, "coordinator", "views", "s1-b2-r1-seal")
+        done = self.run_filter([fetch])
+        self.assertIn("not <scratch>/coordinator/filtered/<job id>", done.stderr)
+        self.out = os.path.join(self.scratch, "coordinator", "filtered", "s1-b2-r1-seal")
+        outside = self.fetched("../../elsewhere", {"Lamps": tab_xml()})
+        done = self.run_filter([dict(fetch, result={"views": outside}),
+                                self.job(batch="b2", kind="seal", state="claimed",
+                                         claimed_by="coordinator")])
+        self.assertIn("lifted no views under", done.stderr)

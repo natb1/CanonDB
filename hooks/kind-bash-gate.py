@@ -46,12 +46,15 @@ gate binds. So a kind that holds it is held here to its work:
   hexadecimal, and never `--if-rev`, `restamp`, `reconcile` or any other
   mode. A tool is named by the file itself, never by a link to it, in a
   directory that is the plugin's `tools/`, its links resolved;
-  `views.py` in one shape, `--helper ID OUT` with at most one of
+  `views.py` in two shapes: `--helper ID OUT` with at most one of
   `--list-only`, `--doc FILE` and `--names FILE`, ID a helper's id of
   letters and digits alone, which the tool resolves itself to the
   transcript the harness keeps for that helper in the session's
-  `subagents` directory, read and never written, and OUT and FILE paths;
-  never a transcript's path;
+  `subagents` directory, read and never written, and OUT and FILE paths,
+  never a transcript's path; and `filter OUT`, OUT exactly
+  `<scratch>/coordinator/filtered/<job id>`, the filtered views a guarded
+  job's reader holds; `done` may carry `--helper ID` as well, the helper
+  whose transcript `board.py` scans;
   `jq` with none of `-n`, `-f`, `-L`, `--rawfile`, `--slurpfile`, `--args`
   or `--jsonargs`, and a program that names neither the environment
   (`env`, `$ENV`, `$JQ_BUILD_CONFIGURATION`) nor where it stands
@@ -144,7 +147,7 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 BOARD_SHAPES = {
     "next": (False, {"--for": "id", "--json": None}, ()),
     "claim": (True, {"--by": "by", "--lease": "token"}, ("--by", "--lease")),
-    "done": (True, {"--by": "by", "--result": "path", "--lease": "token"},
+    "done": (True, {"--by": "by", "--result": "path", "--lease": "token", "--helper": "helper"},
              ("--by", "--result", "--lease")),
     "fail": (True, {"--by": "by", "--reason": "reason", "--lease": "token"},
              ("--by", "--reason", "--lease")),
@@ -373,7 +376,8 @@ def board(args: list, cwd, env) -> None:
     takes_id, allowed, required = BOARD_SHAPES[mode]
     positional, options = parse(
         args[1:], paths=tuple(o for o, k in allowed.items() if k == "path"),
-        values=tuple(o for o, k in allowed.items() if k in ("id", "by", "reason", "token")),
+        values=tuple(o for o, k in allowed.items()
+                     if k in ("id", "by", "reason", "token", "helper")),
         flags=tuple(o for o, k in allowed.items() if k is None))
     named = [o for o, _ in options]
     if len(set(named)) != len(named):
@@ -401,9 +405,25 @@ def board(args: list, cwd, env) -> None:
             raise Refused("--for other than a job's id")
         elif kind == "token" and not TOKEN.fullmatch(value):
             raise Refused("--lease other than a lease's token")
+        elif kind == "helper" and not HELPER_ID.fullmatch(value):
+            raise Refused("--helper other than a helper's id, letters and digits")
 
 
 def views(args: list, cwd, env) -> None:
+    if args[:1] == ["filter"]:
+        # the one other shape: a guarded job's filtered views, written under
+        # <scratch>/coordinator/filtered/<job id> and nowhere else
+        positional, options = parse(args[1:])
+        if len(positional) != 1 or options:
+            raise Refused("views.py filter other than one out dir")
+        path_in(positional[0], ("coordinator",), cwd, env)
+        parent, job = os.path.split(os.path.normpath(positional[0]))
+        coordinator, filtered = os.path.split(parent)
+        if filtered != "filtered" or os.path.basename(coordinator) != "coordinator" \
+                or not JOB_ID.fullmatch(job):
+            raise Refused("views.py filter other than into <scratch>/coordinator/filtered/"
+                          "<job id>")
+        return None
     positional, options = parse(args, paths=VIEWS_PATHS, values=("--helper",),
                                 flags=VIEWS_FLAGS)
     named = [o for o, _ in options]

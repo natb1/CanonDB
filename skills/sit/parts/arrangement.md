@@ -10,7 +10,9 @@ board, and the speaking session is started the confined way or the open way (**B
 anything**).
 
 The notebook is the document `.principal/notebook.json` names at the project's root, read as
-`/principal:dictate` says. The board is one file, `$STATE/board.json`, kept on the one machine
+`/principal:dictate` says by the speaker and the helpers that read the document; the clean
+reader, the question reader and the comparer read it only from a job's filtered views
+(**Attenuation**). The board is one file, `$STATE/board.json`, kept on the one machine
 that holds `$STATE`, and read and written by `tools/board.py` alone (**The board**,
 `board.md`); the page the round is put on is named by `page` in the same file (**The page**). `tools/` is the plugin's own, at
 `${CLAUDE_PLUGIN_ROOT}/tools/`. `$SCRATCH` is the sitting's scratch directory, outside the
@@ -21,12 +23,13 @@ divergence note on the notebook, **The record of predictions**), save the copy t
 where `$SCRATCH` is served from the served root, the copies the served root's own backup keeps of
 it, each kept for recovery, read by no helper, and never a store that a prediction or anything
 else of the sitting is read from. Each question is a file of its
-own in `$SCRATCH/questions/`, the one directory the clean reader's read gate opens to it; the
+own in `$SCRATCH/questions/`, the one directory of questions the clean reader's read gate opens to it; the
 principal's answers are in `$SCRATCH/answers/`, what the speaker seals of its own in
 `$SCRATCH/sealed/`, the rows files in `$SCRATCH/rows/`, and nothing else is ever put in
 `$SCRATCH/questions/`. The speaker keeps its exports of the page's store and its batches under
 `$SCRATCH/speaker/`; everything the coordinator writes is under `$SCRATCH/coordinator/`, its
-replies, results, tab lists and views among them, and the plugin's gates refuse it every other
+replies, results, tab lists and views among them, and the filtered views of each guarded job
+under `$SCRATCH/coordinator/filtered/<job id>/`, and the plugin's gates refuse it every other
 path. Neither keeps a copy of the board: each runs `tools/board.py`, which reads the one file. `$SCRATCH` is an absolute path spelled in letters, digits and
 `_ . + -`, outside the project, outside the plugin's root, and outside `~/.claude` save a
 session's own `~/.claude/jobs/<id>/tmp`: the session's scratchpad, `/tmp/claude-*/…/scratchpad/…`,

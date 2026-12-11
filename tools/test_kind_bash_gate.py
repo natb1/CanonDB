@@ -257,6 +257,9 @@ class CoordinatorTest(Gate):
                 % (t, m, m),
                 "%s/views.py %s/views/j1 --helper a1 --names %s/n.tsv" % (t, m, m),
                 "%s/views.py --helper a1 %s/views/j1" % (t, m),
+                "%s/views.py filter %s/filtered/s1-b1-r1-seal" % (t, m),
+                "%s/board.py done s1-b1-r1-seal --by coordinator --result "
+                "%s/results/s1-b1-r1-seal.json --lease 0123456789abcdef --helper a1b2" % (t, m),
                 "date -u",
                 "date -u +%Y-%m-%dT%H:%M:%SZ",
                 "sha256sum %s/replies/j1" % m,
@@ -371,6 +374,15 @@ class CoordinatorTest(Gate):
                 "%s/views.py --helper '' %s/v --list-only" % (t, m),
                 "%s/views.py --helper %s %s/v --list-only" % (t, "a" * 65, m),
                 "%s/views.py --helper a1 --helper b2 %s/v --list-only" % (t, m),
+                # the filter into a job's filtered directory, and nowhere else
+                "%s/views.py filter %s/views/s1-b1-r1-seal" % (t, m),
+                "%s/views.py filter %s/filtered/j1" % (t, m),
+                "%s/views.py filter %s/filtered" % (t, m),
+                "%s/views.py filter %s/filtered/s1-b1-r1-seal --doc %s/d.json" % (t, m, m),
+                "%s/views.py filter %s/filtered/s1-b1-r1-seal %s/x" % (t, m, m),
+                "%s/views.py filter %s/coordinator/filtered/s1-b1-r1-seal" % (t, self.home),
+                "%s/board.py done s1-b1-r1-seal --by coordinator --result "
+                "%s/results/s1-b1-r1-seal.json --lease 0123456789abcdef --helper a-1" % (t, m),
                 "%s/views.py --helper=a1 %s/v --list-only" % (t, m),
                 "%s/views.py %s/v --list-only" % (t, m),
                 "%s/views.py --helper a1 %s/v --list-only --doc %s/d.json" % (t, m, m),

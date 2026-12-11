@@ -34,8 +34,11 @@ The coordinator is handed the id of the job the speaker awaits, the path of `$SC
 path of the plugin's `tools/`, and nothing else: no address of the board, which `tools/board.py`
 finds itself; every address it puts on the board is under `$SCRATCH`. It
 hands a clean reader the path of the question's file, which that reader may read, and the
-notebook's address; a question reader the same, its file a question's `question.md` on a
-line; a fetcher the notebook's address and the names in the `tabs` file; a checker
+path of the manifest of the job's filtered views, which `tools/views.py filter` writes once the
+job is claimed, every tab the sitting's fetches lifted with each sealed prediction cut; a
+question reader the same, its file a question's `question.md` on a line; a comparer the
+notebook's address, the line's index and that manifest; and it marks each of the three `done`
+with the helper's id, `--helper`, whose transcript `tools/board.py` scans for the mark; a fetcher the notebook's address and the names in the `tabs` file; a checker
 the tools directory, the `views` directory, the `list` file and `$SCRATCH/check/<job id>` to
 work in. What a helper hands back in words the coordinator writes to
 `$SCRATCH/coordinator/replies/<job id>`, and only that file's address and fingerprint go on the board, as `reply` and
