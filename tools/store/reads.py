@@ -106,8 +106,8 @@ def names(conn, actor, project) -> dict:
 
 
 def lines(conn, actor) -> dict:
-    """Open dictation lines (state not closed) and their open rounds."""
-    readable(actor)
+    """Open dictation lines (state not closed) and their open rounds: the user's side (PRIMING §3 Reading)."""
+    roles.require_read(actor, "user")
     ls = _rows(conn, "SELECT owner, id, state, body, seq FROM line WHERE state IS NULL OR state <> 'closed'"
                      " ORDER BY owner, id")
     for l in ls:
@@ -117,6 +117,7 @@ def lines(conn, actor) -> dict:
 
 
 def owed(conn, actor) -> dict:
-    readable(actor)
+    """Open owed rows, whose text is the user's side (PRIMING §3 Reading)."""
+    roles.require_read(actor, "user")
     return {"ok": True, "owed": _rows(conn, "SELECT id, kind, text, opened FROM owed WHERE closed IS NULL"
                                             " ORDER BY opened, id")}

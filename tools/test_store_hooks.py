@@ -164,12 +164,86 @@ class T2StorePaths(Base):
                           cwd=self.h)
             self.assertEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", (tool, tin))
 
-    def test_main_and_other_paths_not_denied(self):
+    def deny(self, out):
+        return (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+
+    def test_main_session_denied_by_path(self):
+        """Rule 5, the speaker too: the main session (no agent_id) is refused the store by the path test."""
         db = paths.db(self.h)
-        self.assertEqual(self.ev("pre", tool_name="Read", tool_input={"file_path": db}), {})
-        self.assertEqual(self.ev("pre", tool_name="Bash", tool_input={"command": "cat %s" % db}), {})
+        for tool, tin in (("Read", {"file_path": db}), ("Bash", {"command": "cat %s" % db}),
+                          ("Bash", {"command": "sqlite3 -readonly %s 'select 1'" % db}),
+                          ("Bash", {"command": "sqlite3 $PRINCIPAL_HOME/store/principal.db .tables"}),
+                          ("Edit", {"file_path": os.path.join(paths.store_dir(self.h), "x")}),
+                          ("Write", {"file_path": "store/principal.db"})):
+            self.assertTrue(self.deny(self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.h)), (tool, tin))
+
+    def test_main_session_keeps_the_code(self):
+        """The main session's bare names of the store are not refused: its source and a grep stay free."""
+        for tool, tin in (("Read", {"file_path": os.path.join(ROOT, "tools", "store", "core.py")}),
+                          ("Bash", {"command": "grep -n principal.db tools/store/paths.py"}),
+                          ("Bash", {"command": "ls tools/store principal/store"})):
+            self.assertFalse(self.deny(self.ev("pre", tool_name=tool, tool_input=tin, cwd=ROOT)), (tool, tin))
         self.assertEqual(self.ev("pre", tool_name="Read", tool_input={"file_path": paths.journal_bin(self.h)},
                                  agent_id="ag1", agent_type="recorder"), {})
+
+    def test_calls_bin_as_the_store(self):
+        cb = paths.calls_bin(self.h)
+        for agent in (None, "ag1"):
+            for tool, tin in (("Read", {"file_path": cb}), ("Bash", {"command": "xxd %s | head" % cb}),
+                              ("Bash", {"command": "strings $PRINCIPAL_HOME/calls.bin"})):
+                out = self.ev("pre", tool_name=tool, tool_input=tin, agent_id=agent, agent_type="recorder", cwd=self.h)
+                self.assertTrue(self.deny(out), (agent, tool, tin))
+        self.assertTrue(self.deny(self.ev("pre", tool_name="Bash", tool_input={"command": "od -c calls.bin"},
+                                          agent_id="ag1", agent_type="recorder", cwd=self.work)))
+
+
+class T2bNoCallerHook(Base):
+    def deny(self, out):
+        return (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+
+    def test_hook_subcommand_denied(self):
+        """B3: no tool call runs `principal hook` (it prints a session's stored view to whoever runs it)."""
+        for agent in (None, "ag1"):
+            for c in ("echo '{}' | principal hook start", "principal hook start < x.json",
+                      "printf %s '{}' | \"$P/bin/principal\" hook post", "python3 tools/store/hook.py start < f",
+                      "python3 tools/store/cli.py hook start < f"):
+                out = self.ev("pre", tool_name="Bash", tool_input={"command": c}, agent_id=agent,
+                              agent_type="general-purpose")
+                self.assertTrue(self.deny(out), (agent, c))
+        out = self.ev("pre", tool_name="Bash", tool_input={"command": "sed -n 1,40p tools/store/hook.py"})
+        self.assertFalse(self.deny(out))
+
+    def test_principal_call_named_denied(self):
+        """F6: a command naming PRINCIPAL_CALL would take another call's kind."""
+        for c in ("PRINCIPAL_CALL=cdeadbeef0000 principal write --from f",
+                  "export PRINCIPAL_CALL=cdeadbeef0000; principal view user all --out f",
+                  "env PRINCIPAL_CALL=cdeadbeef0000 python3 tools/store/cli.py view user all --out f"):
+            out = self.ev("pre", tool_name="Bash", tool_input={"command": c}, agent_id="ag1",
+                          agent_type="general-purpose")
+            self.assertTrue(self.deny(out), c)
+            self.assertTrue(self.deny(self.ev("pre", tool_name="Bash", tool_input={"command": c})), c)
+
+
+class T2cRegistryHome(unittest.TestCase):
+    """F1: the plugin's registry keeps state.json with its own keys; with no store_id no store is here."""
+
+    def test_registry_state_json_silent(self):
+        tmp = tempfile.mkdtemp(prefix="principal-reg-")
+        try:
+            with open(os.path.join(tmp, "state.json"), "w") as fh:
+                json.dump({"projects": {"p1": {}}, "require_mount": False, "served_root": "/x", "sittings": {}}, fh)
+            env = dict(os.environ, PRINCIPAL_HOME=tmp)
+            self.assertFalse(hook.store_here(tmp))
+            for ev, extra in (("pre", {"tool_name": "Bash", "tool_input": {"command": "principal write --from f"}}),
+                              ("post", {"tool_name": "Bash", "tool_input": {"command": "principal lines"}}),
+                              ("failure", {"tool_name": "Bash", "tool_input": {"command": "principal lines"}}),
+                              ("prompt", {"prompt": "hi"}), ("stop", {"stop_hook_active": False}),
+                              ("start", {"source": "startup"}), ("start", {"source": "compact"})):
+                code, text = hook.main(ev, json.dumps({"session_id": S, **extra}), env)
+                self.assertEqual((code, text), (0, None), (ev, extra))
+            self.assertEqual(sorted(os.listdir(tmp)), ["state.json"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class T3Kill(Base):
@@ -282,6 +356,20 @@ class T7DeadSession(Base):
         st = self.ev("start", session_id="sess-2", source="startup")
         self.assertIn("Another session", self.words(st))
         self.assertIn("died before its commit", self.words(st))
+
+    def test_other_live_sessions_fault_not_taken(self):
+        """F2: a start names another session's failed line but never marks it told; its writer still hears it."""
+        J = journal.journal(self.h)
+        J.claim({"id": "afail00000001", "session": "sess-A", "pid": 1, "pstart": "0", "at": journal.now(),
+                 "call": "cA", "actor": "main", "kind": "sitting", "state": "failed", "payload": None, "seq": None,
+                 "cause": "made-up failure"})
+        st = self.ev("start", session_id="sess-B", source="resume")
+        self.assertIn("afail00000001", self.words(st))
+        self.assertIn("afail00000001", self.words(self.ev("start", session_id="sess-C", source="resume")))
+        own = self.ev("failure", session_id="sess-A", tool_use_id="zz", tool_name="Bash",
+                      tool_input={"command": "ls"})
+        self.assertIn("afail00000001", self.words(own))
+        self.assertNotIn("afail00000001", self.words(self.ev("prompt", session_id="sess-A")))
 
     def test_dead_session_never_started_and_none(self):
         self.assertNotIn("STORE", self.words(self.ev("start", session_id="sess-2", source="startup")))

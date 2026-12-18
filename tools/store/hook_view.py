@@ -10,13 +10,15 @@ on_role(payload, call_rec, env) -> str|None, called by `principal hook post` aft
 the stored view of (session, current epoch), each part under 10,000 characters and ending with its stamp line
 `[view <part> seq <N> sha <8>]`; an over-long part is cut into pieces, each with the stamp (and `piece i/n`).
 No view stored for a role that has one: `VIEW NOT LOADED`. The store cannot be opened: `STORE UNREACHABLE`.
-Read-only but for the epoch acts: no ledger, log or subject rows (B4). No store here at all (no state.json): None."""
+Read-only but for the epoch acts: no ledger, log or subject rows (B4). No store here at all (state.json names no
+store_id and no call record; the plugin's registry may share state.json): None. Nothing here asks who runs it: the
+Pre hook refuses every tool call that runs `principal hook` (hook.py)."""
 from __future__ import annotations
 
-import os
 import sqlite3
 
 from . import core, paths, view
+from .hook import store_here
 from .roles import Actor, StoreFail
 
 PART_MAX = 10000
@@ -78,7 +80,7 @@ def _session(payload, call_rec=None):
 
 def on_start(payload, env) -> str | None:
     home = _home(env)
-    if not os.path.exists(paths.state_json(home)):
+    if not store_here(home):
         return None
     session = _session(payload)
     source = (payload or {}).get("source") or "startup"

@@ -4,6 +4,8 @@ DESIGN §2 (one store, free space), §3 (schema), §5 (write path, binding rules
 Reads, views, the CLI and hooks live elsewhere (B1b, B3a)."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -47,9 +49,47 @@ def _jdump(v):
 def read_state(home=None) -> dict | None:
     try:
         with open(paths.state_json(home)) as fh:
-            return json.load(fh)
+            st = json.load(fh)
     except (OSError, ValueError):
         return None
+    return st if isinstance(st, dict) else None
+
+
+@contextlib.contextmanager
+def state_lock(home=None):
+    """The registry's own lock on state.json (`state.json.lock`, flock, as tools/hypo/atomic.py): the file is shared
+    with the plugin's registry, so every change of it is a read, a merge and a write under this lock."""
+    fd = os.open(paths.state_json(home) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _state_for_merge(home=None) -> dict:
+    """state.json's object to merge into: {} when absent; refused when it stands and cannot be read as an object
+    (it may be the registry's, and a write over it would erase it)."""
+    p = paths.state_json(home)
+    if not os.path.exists(p):
+        return {}
+    st = read_state(home)
+    if st is None:
+        raise Refused(f"{p} stands and cannot be read as a JSON object; nothing written over it")
+    return st
+
+
+def merge_state(updates: dict, home=None, defaults: dict | None = None) -> dict:
+    """Merge into state.json under its lock: other keys (the registry's) are kept. Call inside state_lock."""
+    st = _state_for_merge(home)
+    st.update(updates)
+    for k, v in (defaults or {}).items():
+        st.setdefault(k, v)
+    write_state(st, home)
+    return st
 
 
 def write_state(state: dict, home=None):
@@ -103,9 +143,15 @@ def open_store(home=None, mode="rw", busy_ms=None) -> sqlite3.Connection:
 def init(home=None) -> dict:
     """Make the one store, by hand, once. Refuses when state.json names a store id or the file exists."""
     _umask()
-    st = read_state(home)
+    os.makedirs(paths.home(home), mode=0o700, exist_ok=True)
+    with state_lock(home):
+        return _init(home)
+
+
+def _init(home):
+    st = _state_for_merge(home)
     dbp = paths.db(home)
-    if (st and st.get("store_id")) or os.path.exists(dbp):
+    if st.get("store_id") or os.path.exists(dbp):
         raise Refused("a store is already known here; init makes the store once")
     h = paths.home(home)
     for d in (h, paths.store_dir(home), paths.backup_dir(home), paths.payload_dir(home)):
@@ -125,7 +171,7 @@ def init(home=None) -> dict:
     c.execute("COMMIT")
     c.close()
     host = socket.gethostname()
-    write_state({"store_id": store_id, "host": host, "docs_frozen": False}, home)
+    merge_state({"store_id": store_id, "host": host}, home, defaults={"docs_frozen": False})
     return {"ok": True, "store_id": store_id, "host": host, "db": dbp}
 
 
@@ -141,6 +187,10 @@ def _cols(c, tbl):
             raise Refused(f"no table {tbl}")
         _COLS[tbl] = frozenset(names)
     return _COLS[tbl]
+
+
+def _pk(c, tbl) -> frozenset:
+    return frozenset(r[1] for r in c.execute(f'PRAGMA table_info("{tbl}")') if r[5] > 0)
 
 
 def _val(v):
@@ -192,8 +242,10 @@ class Txn:
             if not vals:
                 return False
             w, a = self._where(key)
-            self.c.execute(f'UPDATE "{tbl}" SET ' + ", ".join(f'"{k}"=?' for k in vals) + f" WHERE {w}",
-                           (*vals.values(), *a))
+            cur = self.c.execute(f'UPDATE "{tbl}" SET ' + ", ".join(f'"{k}"=?' for k in vals) + f" WHERE {w}",
+                                 (*vals.values(), *a))
+            if cur.rowcount != 1:
+                raise Refused(f"{tbl} {key} names {cur.rowcount} rows; a put changes one")
         else:
             new = {**key, **vals}
             self.c.execute(f'INSERT INTO "{tbl}"(' + ", ".join(f'"{k}"' for k in new) + ") VALUES("
@@ -207,7 +259,9 @@ class Txn:
         if old is None:
             return False
         w, a = self._where(key)
-        self.c.execute(f'DELETE FROM "{tbl}" WHERE {w}', a)
+        cur = self.c.execute(f'DELETE FROM "{tbl}" WHERE {w}', a)
+        if cur.rowcount != 1:
+            raise Refused(f"{tbl} {key} names {cur.rowcount} rows; a drop removes one")
         self.rec(tbl, key, "del", old, None)
         return True
 
@@ -301,23 +355,38 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         raise exc
 
     pf = paths.payload_file(aid, home)
-    if sealed:
-        j.set(slot, payload="withheld: sealed")      # a seal's body never goes into a file
-    elif payload.strip():
-        j.set(slot, payload=_payload_save(aid, payload, home))
-    elif retry and os.path.exists(pf):
-        with open(pf, "rb") as fh:
-            payload = fh.read()
-        j.set(slot, payload=pf)
-    else:
+
+    def take_payload():
+        if sealed:
+            j.set(slot, payload="withheld: sealed")      # a seal's body never goes into a file
+            return payload
+        if payload.strip():
+            j.set(slot, payload=_payload_save(aid, payload, home))
+            return payload
+        if retry and os.path.exists(pf):
+            with open(pf, "rb") as fh:
+                saved = fh.read()
+            j.set(slot, payload=pf)
+            return saved
         fail(Refused(f"no payload (attempt {aid})"), "refused")
-    psha = _sha(payload)
+
+    if not retry:                                        # a first attempt's payload is saved before anything fails
+        payload = take_payload()
     # 2. store id, host, free space
     try:
         c = open_store(home, "rw")
     except StoreFail as e:
         fail(StoreFail(f"{e} (attempt {aid})"), "failed")
     try:
+        if retry:                                        # rule 6: the id is looked up before a payload is saved or asked
+            try:
+                r = c.execute("SELECT seq, payload_sha FROM txn WHERE client_id=?", (aid,)).fetchone()
+            except sqlite3.Error as e:
+                fail(StoreFail(f"{e} (attempt {aid})"), "failed")
+            if r:
+                return _landed(j, slot, aid, r, payload, pf, fail)
+            payload = take_payload()
+        psha = _sha(payload)
         free = _free(home)
         if free < paths.min_free():
             fail(StoreFail(f"free space {free} under {paths.min_free()} bytes (attempt {aid})"), "failed")
@@ -330,7 +399,7 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             time.sleep(float(os.environ.get("PRINCIPAL_FAULT_SLEEP", "30")))
         try:
             r = c.execute("SELECT seq, payload_sha FROM txn WHERE client_id=?", (aid,)).fetchone()
-            if r:                                        # only an explicit retry reaches here
+            if r:                                        # only an explicit retry racing another reaches here
                 c.execute("ROLLBACK")
                 if r[1] != psha:
                     raise Refused(f"attempt {aid} landed earlier at seq {r[0]} with another payload; nothing written")
@@ -383,6 +452,23 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     j.set(slot, state="struck", seq=seq)
     _rm(pf)
     return {"ok": True, "seq": seq, "client_id": aid}
+
+
+def _landed(j, slot, aid, r, payload, pf, fail) -> dict:
+    """A retry whose id landed: struck with its seq. The payload compared is the one given, else the saved one;
+    a different one given is refused and the saved payload is kept, so a retry with it still settles the line."""
+    seq, sha = r
+    given = payload if payload.strip() else None
+    if given is None and os.path.exists(pf):
+        with open(pf, "rb") as fh:
+            given = fh.read()
+    if given is not None and _sha(given) != sha:
+        fail(Refused(f"attempt {aid} landed earlier at seq {seq} with another payload; nothing written; "
+                     f"retry with no payload, or withdraw {aid}, settles the line"), "refused", seq=seq)
+    j.set(slot, state="struck", seq=seq, by="retry found it landed")
+    _rm(pf)
+    return {"ok": True, "seq": seq, "client_id": aid, "earlier": True,
+            "same_payload": None if given is None else True}
 
 
 def _rollback(c):
@@ -444,6 +530,7 @@ def _op_node(t, op, actor):
     require_write(actor, side)
     if fields.get("state") == "withdrawn":
         raise Refused("a new node is not withdrawn")
+    _pressure_by(fields, None)
     t.put("node", {"owner": owner, "id": nid}, {**fields, "side": side, "seq": t.seq, "root": 1 if op.get("root") else 0})
     t.touched.add((owner, nid))
     if raiser is not None:
@@ -455,6 +542,19 @@ def _op_node(t, op, actor):
         t.touch(owner, raiser["id"])
 
 
+def _pressure_by(fields, n):
+    """A change of `pressure` (set or lifted) carries `pressure_by`, the row stating the user's priority, or is
+    refused (STRUCTURE §4 table; PRIMING §5 test Pressure). Which rows it may cite is checked by a later package."""
+    if "pressure" not in fields:
+        return
+    if n is None and fields["pressure"] is None:
+        return
+    if n is not None and n.get("pressure") == _val(fields["pressure"]):
+        return
+    if fields.get("pressure_by") in (None, ""):
+        raise Refused("a change of pressure names no pressure_by (the row stating the priority)")
+
+
 def _op_set(t, op, actor):
     _need(op, "node")
     n = t.guard(_owner(op), op["node"], op.get("if_seq"))
@@ -464,6 +564,7 @@ def _op_set(t, op, actor):
         raise Refused("set names no field")
     if all(n.get(k) == _val(v) for k, v in fields.items()):
         return                                           # changes nothing; an attempt changing no row is refused
+    _pressure_by(fields, n)
     t.put("node", {"owner": n["owner"], "id": n["id"]}, {**fields, "seq": t.seq})
     t.touched.add((n["owner"], n["id"]))
 
@@ -475,8 +576,8 @@ def _op_thesis(t, op, actor):
     key = {"node": n["rid"], "ord": int(op["ord"])}
     old = t.row("thesis", key)
     sides = {fields.get("side") or (old and old.get("side")) or n["side"]}
-    if old and old.get("side"):
-        sides.add(old["side"])
+    if old:                                              # the old row's side: a NULL side is its node's (user's words)
+        sides.add(old.get("side") or n["side"])
     for s in sides:                                      # an AI answer on a user's node carries side on its thesis
         require_write(actor, s)
     if op.get("drop"):
@@ -605,6 +706,10 @@ def _op_row(t, op, actor):
         if nd is None:
             raise Refused(f"no node {key['node']}")
         key["node"] = nd["rid"]
+    pk = _pk(t.c, tbl)
+    if set(key) != pk:                                   # a part of a key would reach every row it matches
+        raise Refused(f"row {tbl}: the key is the whole primary key ({', '.join(sorted(pk))}), "
+                      f"not {', '.join(sorted(key))}")
     fields = _fields(op, set(key) | {"seq"})
     old = t.row(tbl, key)
     if old is not None:                                  # rule 4: no unseen overwrite
@@ -671,6 +776,15 @@ def withdraw(attempt_id, reason, actor: Actor, home=None) -> dict:
         raise Refused(f"line {attempt_id} is {line['state']}")
     if journal.alive(line):
         raise Refused(f"line {attempt_id}: its writer (pid {line.get('pid')}) still lives")
+    c = open_store(home, "ro")                           # rule 6: the id is looked up before the attempt
+    try:
+        r = c.execute("SELECT seq FROM txn WHERE client_id=?", (attempt_id,)).fetchone()
+    finally:
+        c.close()
+    if r:
+        j.set(i, state="struck", seq=r[0], by="withdraw found it landed", at=now())
+        _rm(paths.payload_file(attempt_id, home))
+        return {"ok": True, "seq": r[0], "client_id": attempt_id, "landed": True, "struck": attempt_id}
     payload = _jdump({"withdraw": attempt_id, "reason": reason}).encode()
 
     def run(t):
@@ -882,7 +996,13 @@ def restore(file, home=None) -> dict:
     store_id = meta.get("store_id")
     if not store_id:
         raise StoreFail(f"{file} names no store id")
-    st = read_state(home) or {}
+    os.makedirs(paths.home(home), mode=0o700, exist_ok=True)
+    with state_lock(home):
+        return _restore(file, store_id, kept, home)
+
+
+def _restore(file, store_id, kept, home):
+    st = _state_for_merge(home)
     if st.get("store_id") and st["store_id"] != store_id:
         raise Refused(f"state.json names store {st['store_id']}, the backup {store_id}")
     if _store_in_use(home):
@@ -938,8 +1058,7 @@ def restore(file, home=None) -> dict:
         c.close()
     if ok != "ok":
         raise StoreFail(f"restored store fails its integrity check: {ok}")
-    write_state({"store_id": store_id, "host": socket.gethostname(), "docs_frozen": bool(st.get("docs_frozen", False))},
-                home)
+    merge_state({"store_id": store_id, "host": socket.gethostname()}, home, defaults={"docs_frozen": False})
     lost_seqs = sorted(lost)
     actor = Actor(kind="principal", session="restore", terminal=True)
 

@@ -13,7 +13,7 @@ import sys
 if __package__ in (None, ''):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from store import core, roles  # noqa: E402
+from store import core, paths, roles  # noqa: E402
 
 USAGE = 64
 WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 64: 'USAGE'}
@@ -52,6 +52,19 @@ def actor():
 def terminal_only(a):
     if not (a.terminal and a.kind == 'principal'):
         raise core.Refused('the principal\'s own shell only')
+
+
+def by_hand():
+    """`init` is run by hand, once (DESIGN §2): refused with no terminal on stdin, unless PRINCIPAL_HOME names a home
+    of its own other than the default one (the tests' temporary homes). A gate, not a wall (DESIGN §9)."""
+    try:
+        tty = os.isatty(0)
+    except OSError:
+        tty = False
+    default = os.path.realpath(os.path.join(os.path.expanduser('~'), '.claude', 'principal'))
+    own = os.environ.get('PRINCIPAL_HOME') and os.path.realpath(paths.home()) != default
+    if not tty and not own:
+        raise core.Refused('init is run by hand, from a terminal')
 
 
 def need_store():
@@ -109,6 +122,7 @@ def run(args):
     from store import journal
     c = args.cmd
     if c == 'init':
+        by_hand()
         return core.init()
     if c == 'restore':
         terminal_only(actor())

@@ -625,3 +625,171 @@ class TJournal(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+REGISTRY = {"projects": {"made-up": "/x/state"}, "sittings": {"s1": {}}, "served_root": "/x", "require_mount": "/x"}
+
+
+class TMends(Base):
+    """The judge's mends of wave S0-1 (B1, B4, B5, F3, F5, pressure_by); made-up rows only."""
+
+    def put_registry(self):
+        with open(paths.state_json(self.home), "w") as fh:
+            json.dump(REGISTRY, fh)
+
+    def state(self):
+        with open(paths.state_json(self.home)) as fh:
+            return json.load(fh)
+
+    # B1: init and restore merge into the registry's state.json, under its lock
+    def test_init_restore_keep_registry_keys(self):
+        self.put_registry()
+        core.init(self.home)
+        st = self.state()
+        for k, v in REGISTRY.items():
+            self.assertEqual(st[k], v)
+        self.assertTrue(st["store_id"])
+        self.assertIs(st["docs_frozen"], False)
+        b = core.backup(self.home)
+        st["docs_frozen"] = True
+        with open(paths.state_json(self.home), "w") as fh:
+            json.dump(st, fh)
+        core.restore(b, self.home)
+        st2 = self.state()
+        for k, v in REGISTRY.items():
+            self.assertEqual(st2[k], v)
+        self.assertEqual(st2["store_id"], st["store_id"])
+        self.assertIs(st2["docs_frozen"], True)
+
+    def test_init_refuses_unreadable_state(self):
+        with open(paths.state_json(self.home), "w") as fh:
+            fh.write('{"projects": {"made-up"')
+        with self.assertRaises(Refused):
+            core.init(self.home)
+        with open(paths.state_json(self.home)) as fh:
+            self.assertEqual(fh.read(), '{"projects": {"made-up"')
+        self.assertFalse(os.path.exists(paths.db(self.home)))
+
+    def test_init_waits_on_registry_lock(self):
+        import fcntl
+        import threading
+        fd = os.open(paths.state_json(self.home) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", core.init(self.home)))
+        th.start()
+        th.join(0.5)
+        self.assertTrue(th.is_alive())
+        self.assertFalse(os.path.exists(paths.state_json(self.home)))
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+        th.join(10)
+        self.assertTrue(box["r"]["ok"])
+
+    # B4: the old row's side; a NULL side is its node's
+    def test_ai_kinds_refused_user_thesis(self):
+        self.seeded()
+        core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 0,
+                     "fields": {"text": "made-up user words"}}], IMPORT)
+        core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 1,
+                     "fields": {"text": "more made-up words"}}], IMPORT)
+        for kind in ("ai-work", "comparer", "reviewer"):
+            a = Actor(kind=kind, session="s1")
+            with self.assertRaises(Refused, msg=kind):
+                core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 0,
+                             "fields": {"side": "ai", "text": "overwritten"}}], a)
+            with self.assertRaises(Refused, msg=kind):
+                core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 1,
+                             "drop": True, "fields": {"side": "ai"}}], a)
+        self.assertEqual(self.q("SELECT ord, text FROM thesis ORDER BY ord"),
+                         [(0, "made-up user words"), (1, "more made-up words")])
+        # a new AI-side thesis on the user's node is still the AI's to write
+        core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 2,
+                     "fields": {"side": "ai", "text": "an answer"}}], Actor(kind="comparer", session="s1"))
+
+    # B5: a row op names the whole primary key; put and drop change one row
+    def test_row_partial_key_refused(self):
+        self.seeded()
+        core.write([{"op": "row", "table": "line", "key": {"id": "L1"}, "fields": {"state": "open"}}], PRINCIPAL)
+        for r in ("r1", "r2"):
+            core.write([{"op": "row", "table": "line_round", "key": {"line": "L1", "id": r},
+                         "fields": {"state": "open"}}], PRINCIPAL)
+        s = self.q("SELECT max(seq) FROM line_round")[0][0]
+        with self.assertRaises(Refused):
+            core.write([{"op": "row", "table": "line_round", "key": {"line": "L1"}, "if_seq": s,
+                         "fields": {"state": "closed"}}], PRINCIPAL)
+        self.assertEqual(self.q("SELECT id, state FROM line_round ORDER BY id"), [("r1", "open"), ("r2", "open")])
+
+    def test_put_drop_refuse_many_rows(self):
+        self.seeded()
+        core.write([{"op": "row", "table": "line", "key": {"id": "L1"}, "fields": {"state": "open"}}], PRINCIPAL)
+        for r in ("r1", "r2"):
+            core.write([{"op": "row", "table": "line_round", "key": {"line": "L1", "id": r},
+                         "fields": {"state": "open"}}], PRINCIPAL)
+        part = {"owner": "principal", "line": "L1"}
+        with self.assertRaises(Refused):
+            core.attempt("write", PRINCIPAL, b'{"p":1}', lambda t: t.put("line_round", part, {"state": "closed"}),
+                         home=self.home)
+        with self.assertRaises(Refused):
+            core.attempt("write", PRINCIPAL, b'{"p":2}', lambda t: t.drop("line_round", part), home=self.home)
+        self.assertEqual(self.q("SELECT id, state FROM line_round ORDER BY id"), [("r1", "open"), ("r2", "open")])
+
+    # F3: a retry looks its id up before saving a payload; withdraw strikes a landed line
+    def _landed_line(self):
+        core.init(self.home)
+        code, out, err = run_sub(self.home, [{"op": "owed", "kind": "job", "text": "made-up"}],
+                                 fault="kill_after_commit")
+        self.assertNotEqual(code, 0)
+        aid = [l for l in journal.lines(home=self.home) if l["state"] == "open"][-1]["id"]
+        return aid
+
+    def test_retry_other_payload_then_saved(self):
+        aid = self._landed_line()
+        code, out, err = run_sub(self.home, [{"op": "owed", "kind": "job", "text": "another"}], retry=aid)
+        self.assertEqual(code, 4, out)
+        code, out, err = run_sub(self.home, None, retry=aid)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["ack"]["earlier"])
+        self.assertEqual(self.line(aid)["state"], "struck")
+        self.assertEqual(self.q("SELECT text FROM owed"), [("made-up",)])
+
+    def test_withdraw_landed_strikes(self):
+        aid = self._landed_line()
+        code, out, err = run_sub(self.home, [{"op": "owed", "kind": "job", "text": "another"}], retry=aid)
+        self.assertEqual(code, 4, out)
+        n = self.q("SELECT count(*) FROM txn")[0][0]
+        code, out, err = run_sub(self.home, op="withdraw", id=aid, reason="give up")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["ack"]["landed"])
+        self.assertEqual(self.line(aid)["state"], "struck")
+        self.assertEqual(self.q("SELECT count(*) FROM txn")[0][0], n)
+        self.assertEqual([l for l in journal.lines(home=self.home) if l["state"] not in ("struck", "withdrawn")], [])
+
+    # F5 and the designs' later columns
+    def test_schema_values(self):
+        self.seeded()
+        core.write([{"op": "row", "table": "line", "key": {"id": "L1"}, "fields": {"state": "open"}}], PRINCIPAL)
+        for i, st in enumerate(("clear", "held", "refused", "approved", "leak")):
+            core.write([{"op": "row", "table": "line_round", "key": {"line": "L1", "id": f"r{i}"},
+                         "fields": {"state": st}}], PRINCIPAL)
+        core.attempt("triage", PRINCIPAL, b'{"t":1}',
+                     lambda t: t.put("turn", {"id": "t1"}, {"kind": "triage", "question_sha": "0" * 64}),
+                     home=self.home)
+        self.assertEqual(self.q("SELECT kind FROM turn"), [("triage",)])
+        self.assertIn(("triage",), self.q("SELECT kind FROM txn"))
+        self.assertIn("pressure_by", core._cols(sqlite3.connect(paths.db(self.home)), "node"))
+
+    def test_pressure_needs_pressure_by(self):
+        self.seeded()
+        with self.assertRaises(Refused):
+            core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"pressure": "2"}}],
+                       PRINCIPAL)
+        with self.assertRaises(Refused):
+            core.write([{"op": "node", "id": "eta", "raiser": "alpha", "fields": {"pressure": "1"}}], PRINCIPAL)
+        core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"),
+                     "fields": {"pressure": "2", "pressure_by": "row-1"}}], PRINCIPAL)
+        with self.assertRaises(Refused):                 # a lift is a change too
+            core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"pressure": None}}],
+                       PRINCIPAL)
+        core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"body": "b"}}], PRINCIPAL)
+        self.assertEqual(self.q("SELECT pressure, pressure_by FROM node WHERE id='beta'"), [("2", "row-1")])

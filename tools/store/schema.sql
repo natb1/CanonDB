@@ -15,7 +15,7 @@ CREATE TABLE node(
   side TEXT NOT NULL CHECK(side IN ('user', 'ai', 'tradition')),
   project TEXT, kind TEXT,
   state TEXT CHECK(state IS NULL OR state IN ('held', 'in thread', 'landed', 'withdrawn')),
-  party TEXT, pressure TEXT, answerer TEXT, question TEXT, body TEXT, ord INTEGER, rev TEXT,
+  party TEXT, pressure TEXT, pressure_by TEXT, answerer TEXT, question TEXT, body TEXT, ord INTEGER, rev TEXT,
   seq INTEGER NOT NULL DEFAULT 0,
   loose INTEGER NOT NULL DEFAULT 0 CHECK(loose IN (0, 1)),
   root INTEGER NOT NULL DEFAULT 0 CHECK(root IN (0, 1)),
@@ -52,7 +52,7 @@ CREATE TABLE alias(owner TEXT NOT NULL, old TEXT NOT NULL, new TEXT NOT NULL, se
 -- History
 CREATE TABLE txn(
   seq INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT, session TEXT, kind TEXT NOT NULL CHECK(kind IN (
-    'write', 'withdraw', 'undo', 'restore', 'epoch', 'role', 'import', 'view', 'seal', 'answer', 'draft-question',
+    'write', 'withdraw', 'undo', 'restore', 'epoch', 'role', 'import', 'view', 'seal', 'answer', 'draft-question', 'triage',
     'move', 'add_above', 'merge', 'partition', 'back',
     'draw_prior', 'set_attenuation', 'lift_attenuation', 'prediction', 'add_case', 'redraw', 'retire')),
   client_id TEXT NOT NULL UNIQUE, payload_sha TEXT, undoes INTEGER);
@@ -95,7 +95,8 @@ CREATE TABLE line(
   seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner, id));
 CREATE TABLE line_round(
   owner TEXT NOT NULL, line TEXT NOT NULL, id TEXT NOT NULL,
-  state TEXT CHECK(state IS NULL OR state IN ('open', 'drafted', 'asked', 'answered', 'closed', 'leak', 'approved')),
+  state TEXT CHECK(state IS NULL OR state IN ('open', 'drafted', 'asked', 'answered', 'closed', 'leak', 'approved',
+    'clear', 'held', 'refused')),
   turn TEXT, body TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(body)), seq INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(owner, line, id), FOREIGN KEY(owner, line) REFERENCES line(owner, id));
 CREATE TABLE page_doc(owner TEXT NOT NULL, name TEXT NOT NULL, body TEXT, rev INTEGER NOT NULL DEFAULT 0,
@@ -109,7 +110,7 @@ CREATE TRIGGER seal_body_once BEFORE UPDATE OF body, sha256 ON seal
   BEGIN SELECT RAISE(ABORT, 'a seal body is write-once'); END;
 CREATE TRIGGER seal_no_delete BEFORE DELETE ON seal BEGIN SELECT RAISE(ABORT, 'a seal is never deleted'); END;
 CREATE TABLE turn(
-  id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('answer', 'seal', 'draft-question')),
+  id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('answer', 'seal', 'draft-question', 'triage')),
   node INTEGER REFERENCES node(rid), question_sha TEXT, packet_seq INTEGER,
   packet TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(packet)), draw_index INTEGER,
   kept INTEGER NOT NULL DEFAULT 1 CHECK(kept IN (0, 1)), output_sha TEXT,

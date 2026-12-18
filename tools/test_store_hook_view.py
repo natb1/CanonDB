@@ -141,6 +141,17 @@ class T3Faults(Base):
         env = dict(self.env, PRINCIPAL_HOME=os.path.join(self.tmp, "none"))
         self.assertIsNone(hook_view.on_start({"session_id": S, "source": "startup"}, env))
 
+    def test_registry_state_json_silent(self):
+        """F1: state.json holding the plugin's registry keys and no store_id is no store: no STORE UNREACHABLE."""
+        reg = os.path.join(self.tmp, "reg")
+        os.makedirs(reg)
+        with open(os.path.join(reg, "state.json"), "w") as fh:
+            json.dump({"projects": {}, "require_mount": False, "served_root": "/x", "sittings": {}}, fh)
+        env = dict(self.env, PRINCIPAL_HOME=reg)
+        for source in ("startup", "clear", "compact"):
+            self.assertIsNone(hook_view.on_start({"session_id": S, "source": source}, env), source)
+        self.assertEqual(os.listdir(reg), ["state.json"])
+
 
 class T4Confined(Base):
     def test_role_before_startup_delivered_once(self):

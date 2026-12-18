@@ -5,8 +5,12 @@ main(event, stdin_text, env) -> (exit, stdout_json). Always exit 0: a hook that 
 - pre (PreToolUse; Bash, Read, Edit, Write): a Bash call naming `principal` is recorded in the call record
   (H/calls.bin) and given its call id by `updatedInput` (a write: `PRINCIPAL_CALL=<id> ` prefixed; a read:
   `export PRINCIPAL_CALL=<id>; `), with no permission decision. Refused (deny): a call holding more than one store
-  write, or a store write that is not the first command (rule 1); any agent turn's call naming a path under H/store/
-  (rule 5). The main session's paths: no opinion.
+  write, or a store write that is not the first command (rule 1); any call naming a path under H/store/ or the call
+  record H/calls.bin, by every agent session, the speaker too (rule 5: an agent turn by the path test and the bare
+  names `principal/store`, `principal.db`, `calls.bin`; the main session by the path test only, so a session working
+  on the store's code keeps its source); any Bash call running the `hook` subcommand (the harness runs hooks, no tool
+  call does: a hook prints a session's stored view to whoever runs it); any Bash call naming `PRINCIPAL_CALL` (the
+  call id is the hook's to give: a command naming its own would take another call's kind).
 - post, failure, prompt, stop, start: this session's journal lines are read against its call records: a dead open line
   with no txn died before its commit; a failed line failed; a recorded write with no line never started; a dead open or
   unconfirmed line whose id has a txn landed (struck here, no fault); a stale or refused line is owed. Faults go out at
@@ -15,7 +19,10 @@ main(event, stdin_text, env) -> (exit, stdout_json). Always exit 0: a hook that 
   "store unreadable" is added. An unreadable journal is itself a fault (rule 8).
 
 A fault is told once: its journal line (or call record) is marked `told`. Owed lines are named at every Stop that may
-block until retried or withdrawn. No store here (no state.json and no call record file): every event is silent."""
+block until retried or withdrawn. Another session's lines are named at a start but never marked told there: the
+writer's own hooks still tell it, and a dead session's line is named at each start until retried or withdrawn.
+No store here (state.json names no store_id and there is no call record file; the plugin's registry may share
+state.json): every event is silent."""
 from __future__ import annotations
 
 import importlib.util
@@ -39,6 +46,8 @@ STORE_WRITES = frozenset({"write", "withdraw", "undo", "role", "restore", "impor
 # `principal` as a word or a path's last part, then its subcommand (proto/mend/principal.py's WRITES, widened)
 INVOKE = re.compile(r"(?:^|(?<=[\s;&|(`$/'\"]))principal(?:\.py)?(?=[\s'\"]|$)['\"]?(?:\s+['\"]?([A-Za-z][\w-]*))?")
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|[^\s;&|]*)\s+")
+# the hook run by its file or through cli.py, not by the name `principal`
+RUN_HOOK = re.compile(r"\bhook\.py['\"]?\s+['\"]?(?:pre|post|failure|prompt|stop|start)\b|\bcli\.py['\"]?\s+['\"]?hook\b")
 NEVER_STARTED_AFTER_S = 60          # another session's recorded write older than this, with no line: never started
 EVENT_NAMES = {"pre": "PreToolUse", "post": "PostToolUse", "failure": "PostToolUseFailure",
                "prompt": "UserPromptSubmit", "stop": "Stop", "start": "SessionStart"}
@@ -64,8 +73,20 @@ def _home(env):
     return paths.home(env=env)
 
 
-def _store_here(home) -> bool:
-    return os.path.exists(paths.state_json(home)) or os.path.exists(paths.calls_bin(home))
+def store_here(home) -> bool:
+    """A store is here when state.json names a store_id (the plugin's registry may keep other keys in the same file)
+    or the call record exists (made by `init`)."""
+    if os.path.exists(paths.calls_bin(home)):
+        return True
+    try:
+        with open(paths.state_json(home)) as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(st, dict) and bool(st.get("store_id"))
+
+
+_store_here = store_here
 
 
 def _out(event, words=None, **extra):
@@ -150,16 +171,20 @@ def _path_words(command: str) -> list:
     return out
 
 
-def names_store(tool, tin, env, cwd) -> str | None:
-    """The path under H/store/ a call names, or None."""
+def names_store(tool, tin, env, cwd, bare=True) -> str | None:
+    """The path under H/store/ (or H/calls.bin) a call names, or None; with `bare`, a Bash command's bare names of
+    the store count too."""
     K = kinds_mod()
     if tool == "Bash":
         command = tin.get("command") or ""
         for w in _path_words(command):
             if K.in_store(w, env, cwd):
                 return w
+        if not bare:
+            return None
         home = K.store_home(env)
-        for needle in (os.path.join(home, "store"), "principal/store", "principal.db"):
+        for needle in (os.path.join(home, "store"), os.path.join(home, "calls.bin"), "principal/store",
+                       "principal.db", "calls.bin"):
             if needle in command:
                 return needle
         return None
@@ -206,14 +231,20 @@ def pre(call, env):
     cwd = call.get("cwd")
     if not isinstance(tin, dict):
         return None
-    if call.get("agent_id"):
-        hit = names_store(tool, tin, env, cwd)
-        if hit:
-            return _deny("the store's directory is no agent's to read or write (%s); ask through `principal`" % hit)
+    hit = names_store(tool, tin, env, cwd, bare=bool(call.get("agent_id")))
+    if hit:
+        return _deny("the store's directory and call record are no session's to read or write, the speaker's "
+                     "neither (%s); ask through `principal`" % hit)
     if tool != "Bash":
         return None
     command = tin.get("command")
-    if not isinstance(command, str) or not invocations(command):
+    if not isinstance(command, str):
+        return None
+    if "PRINCIPAL_CALL" in command:
+        return _deny("a command may not name PRINCIPAL_CALL: the call id is given by this hook alone")
+    if RUN_HOOK.search(command) or any(sub == "hook" for _, sub in invocations(command)):
+        return _deny("`principal hook` is the harness's to run, never a tool call's")
+    if not invocations(command):
         return None
     why = write_shape(command)
     if why:
@@ -457,7 +488,6 @@ def check(event, call, env):
                 extra += others.faults + others.owed
             chk.conn = others.conn if others.conn is not None else chk.conn
             chk.unreadable = chk.unreadable or others.unreadable
-            chk.mark_lines += others.mark_lines
             chk.mark_calls += others.mark_calls
         if event == "post" and rec is not None and rec.get("command") and _is_role_ok(rec, call):
             extra.append(_role_view(call, rec, env))

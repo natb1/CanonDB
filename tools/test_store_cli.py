@@ -382,3 +382,45 @@ class T8Hook(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TMends(Base):
+    """The judge's mends of wave S0-1 at the command line (B7, F4); made-up rows only."""
+
+    def test_owed_lines_need_user_side(self):
+        self.w({"op": "owed", "kind": "requirement", "text": "made-up owed text"})
+        self.w({"op": "row", "table": "line", "key": {"id": "L1"}, "fields": {"state": "open"}})
+        for kind in ("answerer", "ai-work", "ai-recorder"):
+            c = self.call(kind)
+            for cmd in ("owed", "lines"):
+                r = self.cli(cmd, call=c)
+                self.assertEqual(r.returncode, 4, (kind, cmd, r.stderr))
+                self.assertNotIn(b"made-up owed text", r.stdout)
+        c = self.call("sitting")
+        r = self.cli("owed", call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([o["text"] for o in self.js(r)["owed"]], ["made-up owed text"])
+        self.assertEqual(self.cli("lines", call=c).returncode, 0)
+
+    def test_init_by_hand_only(self):
+        fake = os.path.join(self.tmp, "fakehome")
+        os.makedirs(fake)
+        env = {k: v for k, v in os.environ.items() if k not in ("PRINCIPAL_HOME", "PRINCIPAL_CALL")}
+        env["HOME"] = fake                               # the default home lands in a temporary HOME, never ~
+        r = subprocess.run([BIN, "init"], input=b"", capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertTrue(r.stderr.startswith(b"REFUSED"), r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(fake, ".claude", "principal")))
+        # PRINCIPAL_HOME naming the default home is no home of its own: still refused with no terminal
+        r = subprocess.run([BIN, "init"], input=b"", capture_output=True, timeout=60,
+                           env={**env, "PRINCIPAL_HOME": os.path.join(fake, ".claude", "principal")})
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(fake, ".claude", "principal", "store")))
+        master, slave = pty.openpty()
+        try:
+            r = subprocess.run([BIN, "init"], stdin=slave, capture_output=True, env=env, timeout=60)
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(fake, ".claude", "principal", "store", "principal.db")))

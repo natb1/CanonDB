@@ -575,8 +575,9 @@ def under(where: str, name: str, env, last: bool = False) -> bool:
 
 # The principal store (tools/store): its home is PRINCIPAL_HOME, else
 # ~/.claude/principal, and its database lives in <home>/store/. No agent
-# turn reads or writes there (DESIGN §5 binding rule 5); the store's own
-# Pre hook (tools/store/hook.py) asks `in_store` of every path a call names.
+# session reads or writes there, the speaker too (DESIGN §5 binding rule 5),
+# nor the call record <home>/calls.bin; the store's own Pre hook
+# (tools/store/hook.py) asks `in_store` of every path a call names.
 
 def store_home(env) -> str:
     """The store's home, resolved: PRINCIPAL_HOME, else ~/.claude/principal."""
@@ -586,7 +587,8 @@ def store_home(env) -> str:
 
 
 def in_store(path, env, cwd=None) -> bool:
-    """Whether ``path`` is the store's directory or under it: `~` and
+    """Whether ``path`` is the store's directory or under it, or the call
+    record (<home>/calls.bin, which holds every call's id): `~` and
     `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
     resolved and case folded (refusing a little more, admitting nothing
     more). Not a string, or empty: False."""
@@ -604,9 +606,10 @@ def in_store(path, env, cwd=None) -> bool:
         if not cwd:
             return False
         p = os.path.join(cwd, p)
-    store = os.path.join(home, "store")
-    for root in {store, os.path.join(os.path.abspath(os.path.expanduser(
-            env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal"))), "store")}:
-        if within_folded(_real(p), _real(root)) or within_folded(os.path.normpath(p), root):
-            return True
+    raw = os.path.abspath(os.path.expanduser(
+        env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal")))
+    for h in {home, raw}:
+        for root in (os.path.join(h, "store"), os.path.join(h, "calls.bin")):
+            if within_folded(_real(p), _real(root)) or within_folded(os.path.normpath(p), root):
+                return True
     return False
