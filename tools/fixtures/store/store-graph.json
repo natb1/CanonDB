@@ -1,0 +1,131 @@
+{
+  "artifact": "https://example.invalid/notebook/made-up",
+  "projects": ["core", "tradition"],
+  "questions": [
+    {
+      "id": "alpha",
+      "tab": "tab-a",
+      "body": "body-a",
+      "project": "core",
+      "party": "author",
+      "question": "What does the made-up root ask?",
+      "state": "landed",
+      "kind": "root",
+      "answerer": "user",
+      "rev": 7,
+      "pressure": 12,
+      "hinge": {"question": "a made-up hinge", "end": "an invented end"},
+      "theses": [
+        {
+          "title": "The first invented claim.",
+          "assent": "assented in a made-up round",
+          "state": "in thread",
+          "text": "Alpha holds a sentence. Gamma and beta follow from it.",
+          "terms": [
+            {"to": "gamma", "title": "Gamma first", "anchors": ["Gamma and beta follow from it."]},
+            {"to": "beta", "title": "Then beta", "anchors": ["Alpha holds a sentence."], "suspended": "until a made-up review"}
+          ],
+          "mentions": [],
+          "traditions": [
+            {"to": "trad-one", "relation": "support", "note": "an invented support"},
+            {"to": "trad-one", "relation": "divergence", "note": "an invented divergence", "counter": "the made-up counter"}
+          ],
+          "applications": [
+            {"name": "first use", "what": "an invented file", "link": "entries/one.md", "standing": "postulate"},
+            {"name": "second use", "what": "another invented file", "standing": "held", "note": "a note"}
+          ]
+        },
+        {
+          "title": "A second invented claim.",
+          "assent": null,
+          "state": "held",
+          "text": "A second sentence.",
+          "terms": [],
+          "mentions": [{"to": "ai-one", "cue": "when the made-up cue fires"}],
+          "traditions": [],
+          "applications": []
+        }
+      ],
+      "notes": [{"lead": "a made-up note", "body": "nothing real"}],
+      "works": [{"title": "An Invented Work", "by": "Nobody"}],
+      "definitions": [{"word": "alphaword", "body": "An invented definition.", "tradition": {"to": "trad-one", "note": ""}}]
+    },
+    {
+      "id": "beta",
+      "tab": "tab-b",
+      "body": "body-b",
+      "project": "core",
+      "question": "What does beta ask?",
+      "state": "held",
+      "kind": "question",
+      "pressure": 3,
+      "theses": [
+        {
+          "title": "Beta's claim.",
+          "assent": null,
+          "state": "held",
+          "text": "Beta leans on gamma.",
+          "terms": [],
+          "mentions": [{"to": "gamma", "title": "Beta to gamma", "anchors": ["Beta leans on gamma."]}],
+          "traditions": [],
+          "applications": []
+        }
+      ],
+      "notes": []
+    },
+    {
+      "id": "gamma",
+      "tab": "tab-c",
+      "body": "body-c",
+      "project": "core",
+      "question": "What does gamma ask?",
+      "state": null,
+      "kind": "question",
+      "theses": [
+        {
+          "title": "Gamma's claim.",
+          "state": "held",
+          "text": "Gamma stands alone.",
+          "terms": [],
+          "traditions": [{"to": "trad-one", "relation": "support"}]
+        }
+      ]
+    },
+    {
+      "id": "delta",
+      "tab": "tab-d",
+      "body": "body-d",
+      "project": "core",
+      "question": "What does the loose node ask?",
+      "state": "held",
+      "kind": "question",
+      "theses": []
+    },
+    {
+      "id": "trad-one",
+      "tab": "tab-t",
+      "body": "body-t",
+      "project": "tradition",
+      "party": "tradition",
+      "question": "What does the invented tradition hold?",
+      "state": "landed",
+      "kind": "tradition",
+      "theses": [
+        {"title": "The tradition's claim.", "assent": null, "state": "landed", "text": "Made up.", "terms": [], "mentions": [], "traditions": [], "applications": []}
+      ]
+    },
+    {
+      "id": "ai-one",
+      "tab": "tab-ai",
+      "body": "body-ai",
+      "project": "core",
+      "question": "What does the AI's invented root ask?",
+      "state": "in thread",
+      "kind": "root",
+      "answerer": "ai",
+      "theses": [
+        {"title": "The AI's claim.", "assent": null, "state": "in thread", "text": "An invented answer.", "terms": [], "mentions": [], "traditions": [], "applications": []}
+      ]
+    }
+  ]
+}

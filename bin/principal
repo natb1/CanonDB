@@ -1,0 +1,4 @@
+#!/bin/sh
+# The store's CLI: launches tools/store/cli.py next to this file's real path.
+here=$(dirname "$(readlink -f "$0")")
+exec python3 "$here/../tools/store/cli.py" "$@"

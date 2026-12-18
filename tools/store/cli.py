@@ -1,0 +1,204 @@
+"""principal: the store's command line (CONTRACT, CLI block).
+
+Exit 0 ok; 2 STORE-FAIL; 3 STALE; 4 refused; 64 usage. Stdout: one JSON object.
+Stderr's first word on a failure: STORE-FAIL, STALE or REFUSED.
+"""
+import argparse
+import importlib
+import importlib.util
+import json
+import os
+import sys
+
+if __package__ in (None, ''):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from store import core, roles  # noqa: E402
+
+USAGE = 64
+WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 64: 'USAGE'}
+
+
+class Usage(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Usage(message)
+
+
+def out(obj):
+    sys.stdout.write(json.dumps(obj, sort_keys=True, default=str) + '\n')
+
+
+def fail(code, msg):
+    word = WORD.get(code, 'STORE-FAIL')
+    sys.stderr.write('%s %s\n' % (word, msg))
+    out({'ok': False, 'code': code, 'error': '%s %s' % (word, msg)})
+    return code
+
+
+def lazy(module):
+    if importlib.util.find_spec('store.' + module) is None:
+        raise core.StoreFail('not built')
+    return importlib.import_module('store.' + module)
+
+
+def actor():
+    return roles.resolve_actor(os.environ)
+
+
+def terminal_only(a):
+    if not (a.terminal and a.kind == 'principal'):
+        raise core.Refused('the principal\'s own shell only')
+
+
+def need_store():
+    """Every command but init, restore and hook needs a store here."""
+    conn = core.open_store(mode='ro')
+    conn.close()
+
+
+def parser():
+    p = Parser(prog='principal')
+    sub = p.add_subparsers(dest='cmd')
+    sub.required = True
+    sub.add_parser('init')
+    sub.add_parser('health')
+    s = sub.add_parser('failed'); s.add_argument('--all', action='store_true')
+    s = sub.add_parser('role'); s.add_argument('kind')
+    s = sub.add_parser('show'); s.add_argument('id')
+    s = sub.add_parser('find'); s.add_argument('words', nargs='+')
+    s = sub.add_parser('near'); s.add_argument('id')
+    s = sub.add_parser('names'); s.add_argument('project')
+    sub.add_parser('lines')
+    sub.add_parser('owed')
+    s = sub.add_parser('write'); s.add_argument('--from', dest='src'); s.add_argument('--retry')
+    s = sub.add_parser('withdraw'); s.add_argument('id'); s.add_argument('reason')
+    s = sub.add_parser('undo'); s.add_argument('seq', type=int)
+    s = sub.add_parser('view')
+    s.add_argument('kind', choices=['user', 'ai', 'both'])
+    s.add_argument('scope'); s.add_argument('--out', required=True)
+    s = sub.add_parser('export'); s.add_argument('--out', required=True)
+    s = sub.add_parser('import'); s.add_argument('graph'); s.add_argument('--ai-root')
+    s = sub.add_parser('import-turns'); s.add_argument('dirs', nargs='+')
+    s = sub.add_parser('compare'); s.add_argument('a'); s.add_argument('b')
+    sub.add_parser('backup')
+    s = sub.add_parser('restore'); s.add_argument('file')
+    s = sub.add_parser('hook')
+    s.add_argument('event', choices=['pre', 'post', 'failure', 'prompt', 'stop', 'start'])
+    return p
+
+
+def read_ops(src, retry=None):
+    raw = open(src, 'rb').read() if src else sys.stdin.buffer.read()
+    if retry and not raw.strip():
+        return None                     # a retry with no payload resends the saved one
+    try:
+        doc = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise Usage('payload is not JSON: %s' % e)
+    if not isinstance(doc, dict) or not isinstance(doc.get('ops'), list):
+        raise Usage('payload must be {"ops": [...]}')
+    return doc['ops']
+
+
+def run(args):
+    from store import reads, view
+    from store import journal
+    c = args.cmd
+    if c == 'init':
+        return core.init()
+    if c == 'restore':
+        terminal_only(actor())
+        return core.restore(args.file)
+    need_store()
+    if c == 'health':
+        h = core.health()
+        if not h.get('ok'):
+            raise core.StoreFail('health: %s' % json.dumps(h, sort_keys=True, default=str))
+        return h
+    a = actor()
+    if c == 'failed':
+        session = None if args.all else a.session
+        return {'lines': [l for l in journal.lines(session=session, open_only=True)
+                          if l.get('state') not in ('struck', 'withdrawn')]}
+    if c == 'role':
+        return view.role_act(a, args.kind)
+    if c in ('show', 'find', 'near', 'names', 'lines', 'owed'):
+        conn = core.open_store(mode='ro')
+        try:
+            if c == 'show':
+                return reads.show(conn, a, args.id)
+            if c == 'find':
+                return reads.find(conn, a, args.words)
+            if c == 'near':
+                return reads.near(conn, a, args.id)
+            if c == 'names':
+                return reads.names(conn, a, args.project)
+            if c == 'lines':
+                return reads.lines(conn, a)
+            return reads.owed(conn, a)
+        finally:
+            conn.close()
+    if c == 'write':
+        return core.write(read_ops(args.src, args.retry), a, retry=args.retry)
+    if c == 'withdraw':
+        return core.withdraw(args.id, args.reason, a)
+    if c == 'undo':
+        return core.undo(args.seq, a)
+    if c == 'view':
+        return view.view_cmd(a, args.kind, args.scope, args.out)
+    if c == 'backup':
+        terminal_only(a)
+        return {'ok': True, 'path': core.backup()}
+    terminal_only(a)
+    if c == 'export':
+        return lazy('transfer').export_graph(args.out)
+    if c == 'import':
+        return lazy('transfer').import_graph(args.graph, ai_root=args.ai_root)
+    if c == 'compare':
+        return lazy('transfer').compare(args.a, args.b)
+    if c == 'import-turns':
+        return lazy('turns').import_turns(args.dirs)
+    raise Usage('unknown command %s' % c)
+
+
+def hook(event):
+    """Always exit 0: the harness sees a hook's exit; the hook says faults in its JSON."""
+    if importlib.util.find_spec('store.hook') is None:
+        sys.stderr.write('STORE-FAIL not built\n')
+        out({'ok': False, 'error': 'STORE-FAIL not built'})
+        return 2
+    mod = importlib.import_module('store.hook')
+    res = mod.main(event, sys.stdin.read(), os.environ)
+    code, text = res if isinstance(res, tuple) else (0, res)
+    if text is not None:
+        text = text if isinstance(text, str) else json.dumps(text)
+        sys.stdout.write(text if text.endswith('\n') else text + '\n')
+    return code or 0
+
+
+def main(argv=None):
+    os.umask(0o077)
+    try:
+        args = parser().parse_args(argv)
+    except Usage as e:
+        return fail(USAGE, str(e))
+    except SystemExit as e:  # --help
+        return e.code or 0
+    if args.cmd == 'hook':
+        return hook(args.event)
+    try:
+        res = run(args)
+    except Usage as e:
+        return fail(USAGE, str(e))
+    except core.StoreFail as e:
+        return fail(getattr(e, 'code', 2), str(e) or type(e).__name__)
+    out(res if isinstance(res, dict) else {'ok': True, 'result': res})
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
