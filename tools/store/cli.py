@@ -1,6 +1,6 @@
 """principal: the store's command line (CONTRACT, CLI block).
 
-Exit 0 ok; 2 STORE-FAIL; 3 STALE; 4 refused; 64 usage. Stdout: one JSON object.
+Exit 0 ok; 2 STORE-FAIL; 3 STALE; 4 refused; 5 CLEAN-FAIL (a clean process refused); 64 usage. Stdout: one JSON object.
 Stderr's first word on a failure: STORE-FAIL, STALE or REFUSED.
 """
 import argparse
@@ -16,7 +16,7 @@ if __package__ in (None, ''):
 from store import core, paths, roles  # noqa: E402
 
 USAGE = 64
-WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 64: 'USAGE'}
+WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 5: 'CLEAN-FAIL', 64: 'USAGE'}
 
 
 class Usage(Exception):
@@ -99,6 +99,15 @@ def parser():
     s = sub.add_parser('compare'); s.add_argument('a'); s.add_argument('b')
     sub.add_parser('backup')
     s = sub.add_parser('restore'); s.add_argument('file')
+    # wave 2: the turn commands (CONTRACT "ask.py (D), CLI (D)"); none prints a question, answer or seal body
+    s = sub.add_parser('draft-question'); s.add_argument('line'); s.add_argument('aim')
+    s.add_argument('--dictated')
+    s = sub.add_parser('verdict'); s.add_argument('sha')
+    s.add_argument('to', choices=['approved', 'refused', 'leak']); s.add_argument('--by')
+    s = sub.add_parser('answer'); s.add_argument('turn'); s.add_argument('--draws', type=int, default=3)
+    s = sub.add_parser('draw'); s.add_argument('turn'); s.add_argument('--from', dest='from_words')
+    s = sub.add_parser('seal-turn'); s.add_argument('spec'); s.add_argument('--packet')
+    s.add_argument('--question', required=True)
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['pre', 'post', 'failure', 'prompt', 'stop', 'start'])
     return p
@@ -117,7 +126,7 @@ def read_ops(src, retry=None):
     return doc['ops']
 
 
-def run(args):
+def run(args, runner=None):
     from store import reads, view
     from store import journal
     c = args.cmd
@@ -164,6 +173,18 @@ def run(args):
         return core.undo(args.seq, a)
     if c == 'view':
         return view.view_cmd(a, args.kind, args.scope, args.out)
+    if c in ('draft-question', 'answer', 'draw', 'seal-turn'):
+        from store import ask
+        if c == 'draft-question':
+            return ask.draft_question(a, args.line, args.aim, dictated=args.dictated, runner=runner)
+        if c == 'answer':
+            return ask.answer(a, args.turn, draws=args.draws, runner=runner)
+        if c == 'draw':
+            return ask.draw(a, args.turn, from_words=args.from_words, runner=runner)
+        return ask.seal_turn(a, args.spec, args.question, packet=args.packet, runner=runner)
+    if c == 'verdict':
+        from store import triage
+        return triage.verdict_cmd(a, args.sha, args.to, by=args.by)
     if c == 'backup':
         terminal_only(a)
         return {'ok': True, 'path': core.backup()}
@@ -194,7 +215,7 @@ def hook(event):
     return code or 0
 
 
-def main(argv=None):
+def main(argv=None, runner=None):
     os.umask(0o077)
     try:
         args = parser().parse_args(argv)
@@ -205,7 +226,7 @@ def main(argv=None):
     if args.cmd == 'hook':
         return hook(args.event)
     try:
-        res = run(args)
+        res = run(args, runner)
     except Usage as e:
         return fail(USAGE, str(e))
     except core.StoreFail as e:

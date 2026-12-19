@@ -27,7 +27,9 @@ __all__ = ["StoreFail", "Stale", "Refused", "Actor", "Txn", "open_store", "init"
 DEFAULT_OWNER = "principal"
 SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
 # never written through `write` (CONTRACT): turn, seal, txn, change, meta, view, session_role, epoch
-FORBIDDEN = frozenset({"turn", "seal", "txn", "change", "meta", "view", "session_role", "epoch", "health_probe"})
+FORBIDDEN = frozenset({"turn", "seal", "txn", "change", "meta", "view", "session_role", "epoch", "health_probe",
+                       "turn_text", "verdict", "settling", "sample_watch"})
+OLDEST_RW = 2                                   # wave 2: no migration (no store holds data before S1)
 NODE_FIXED = frozenset({"rid", "owner", "id", "side", "seq", "root", "loose"})
 now = journal.now
 
@@ -116,7 +118,7 @@ def _connect(path, mode, busy_ms):
 
 def open_store(home=None, mode="rw", busy_ms=None) -> sqlite3.Connection:
     """Open the one store. Refuses (StoreFail) with no state.json, a missing file, another host, another store id,
-    or (for rw) a newer schema. Never creates a file: mode=rw|ro URIs."""
+    or (for rw) a newer schema or one made before wave 2 (schema 1). Never creates a file: mode=rw|ro URIs."""
     if mode not in ("rw", "ro"):
         raise ValueError(mode)
     busy_ms = paths.busy_ms() if busy_ms is None else busy_ms
@@ -137,6 +139,9 @@ def open_store(home=None, mode="rw", busy_ms=None) -> sqlite3.Connection:
     if mode == "rw" and int(meta.get("schema_version", 0)) > paths.SCHEMA_VERSION:
         c.close()
         raise StoreFail(f"schema {meta.get('schema_version')} is newer than this CLI's {paths.SCHEMA_VERSION}")
+    if mode == "rw" and int(meta.get("schema_version", 0)) < OLDEST_RW:
+        c.close()
+        raise StoreFail("made before wave 2; no store holds data before S1: init a new home")
     return c
 
 

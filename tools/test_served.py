@@ -224,7 +224,8 @@ class AbsentMountTest(Base):
         os.makedirs(root)
         scripts = sorted(n for n in os.listdir(HERE) if n.endswith(".py")
                          and not n.startswith("test_") and n not in
-                         ("support.py", "state.py", "persist.py", "continuity.py"))
+                         ("support.py", "store_testkit.py", "state.py", "persist.py",
+                          "continuity.py"))
         self.assertTrue(scripts)
         for script in scripts:
             with self.subTest(script=script):

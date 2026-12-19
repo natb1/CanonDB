@@ -31,6 +31,12 @@ class Refused(StoreFail):
     word = "REFUSED"
 
 
+class CleanFail(StoreFail):
+    """A clean process refused: a spec, the account, a run not clean, an answer giving something away (exit 5)."""
+    code = 5
+    word = "CLEAN-FAIL"
+
+
 @dataclass
 class Actor:
     kind: str | None
@@ -78,6 +84,22 @@ KINDS: dict[str, dict] = {
     # added by the contract: the user's own terminal (reads all, moves nothing, writes all) and the importer (B2)
     "principal": _k(ALL_READ, ALL_WRITE),
     "import": _k(ALL_READ, ALL_WRITE),
+    # wave 2: the triager is a clean process; it reads nothing of the store and writes nothing (the store writes
+    # its triage turn and verdict)
+    "triager": _k((), ()),
+}
+
+# Which kinds may run each store command (WAVE.md R5). Kept beside KINDS, not in it: a command is not a side.
+# The helper kinds (questioner, answerer, triager) are clean processes the commands start; none runs a command.
+_PUT = frozenset({"sitting", "comparer", "reviewer", "principal"})
+COMMANDS: dict[str, frozenset] = {
+    "draft-question": frozenset({"sitting", "comparer", "reviewer", "bootstrap", "principal"}),
+    "dictated": frozenset({"sitting", "dictate"}),
+    "answer": _PUT,
+    "draw": _PUT,
+    "seal-turn": _PUT | {"import"},
+    "verdict-word": frozenset({"sitting"}),
+    "verdict-leak": frozenset({"sitting", "comparer", "reviewer"}),
 }
 
 
@@ -93,6 +115,15 @@ def may_write(actor: Actor, side: str) -> bool:
 
 def _who(actor):
     return f"kind {actor.kind!r}" if actor and actor.kind else "an actor with no kind"
+
+
+def require_command(actor: Actor, name: str):
+    """Refused naming the kind (an actor with no kind too) unless the kind may run command `name`."""
+    allowed = COMMANDS.get(name)
+    if allowed is None:
+        raise Refused(f"no command {name!r}")
+    if not (actor and actor.kind and actor.kind in allowed):
+        raise Refused(f"{_who(actor)} may not run {name} (only {', '.join(sorted(allowed))})")
 
 
 def require_read(actor: Actor, sides):

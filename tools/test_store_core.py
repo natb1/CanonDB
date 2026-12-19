@@ -125,7 +125,7 @@ class T1Init(Base):
             self.assertEqual(b.count(0), 1 << 20)
         st = core.read_state(self.home)
         self.assertEqual((st["store_id"], st["host"], st["docs_frozen"]), (r["store_id"], socket.gethostname(), False))
-        self.assertEqual(self.q("SELECT v FROM meta WHERE k='schema_version'"), [("1",)])
+        self.assertEqual(self.q("SELECT v FROM meta WHERE k='schema_version'"), [(str(paths.SCHEMA_VERSION),)])
         c = core.open_store(self.home)
         self.assertEqual(c.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         self.assertEqual(c.execute("PRAGMA foreign_keys").fetchone()[0], 1)
@@ -157,11 +157,22 @@ class T1Init(Base):
     def test_newer_schema_refuses_write_not_read(self):
         core.init(self.home)
         c = sqlite3.connect(paths.db(self.home))
-        c.execute("UPDATE meta SET v='2' WHERE k='schema_version'")
+        c.execute("UPDATE meta SET v=? WHERE k='schema_version'", (str(paths.SCHEMA_VERSION + 1),))
         c.commit()
         c.close()
         with self.assertRaises(StoreFail):
             core.open_store(self.home, "rw")
+        core.open_store(self.home, "ro").close()
+
+    def test_older_schema_refuses_write_not_read(self):
+        core.init(self.home)
+        c = sqlite3.connect(paths.db(self.home))
+        c.execute("UPDATE meta SET v='1' WHERE k='schema_version'")
+        c.commit()
+        c.close()
+        with self.assertRaises(StoreFail) as cm:
+            core.open_store(self.home, "rw")
+        self.assertIn("init a new home", str(cm.exception))
         core.open_store(self.home, "ro").close()
 
 
