@@ -1188,7 +1188,7 @@
         "tools/test_store_packets.py",
         "tools/test_store_triage.py"
       ],
-      "pull_request": "PENDING",
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3240",
       "rounds": 1
     }
   ]
