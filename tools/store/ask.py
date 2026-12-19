@@ -17,6 +17,7 @@ from .roles import CleanFail, Refused, Stale, require_command
 QUESTIONER = "questioner"
 ANSWERER = "answerer"
 PRIOR = "prior"
+READER = "reader"
 NO_QUESTION = "NO QUESTION"
 MAX_DRAWS = 9
 PUTTABLE = ("clear", "approved")
@@ -371,12 +372,15 @@ def _prior_question(conn, question_turn) -> dict:
     return p
 
 
-def seal_turn(actor, spec, question_turn, packet=None, runner=None, home=None) -> dict:
+def seal_turn(actor, spec, question_turn, packet=None, runner=None, home=None, anchor=None) -> dict:
     """`principal seal-turn prior --question TURN` -> {ok, seal, sha256, turn}. The prior answers the question alone
-    and its words go straight into `seal`, unread; `reader` waits for B4's U packet."""
+    and its words go straight into `seal`, unread. `principal seal-turn reader --question FILE --packet view|walk
+    [--anchor ID]`: `question_turn` is then the question's words (the CLI reads the file); see _seal_reader."""
+    if spec == READER:
+        return _seal_reader(actor, question_turn, packet, anchor, runner, home)
     require_command(actor, "seal-turn")
-    if spec == "reader":
-        raise Refused("seal-turn reader waits for its U packet (B4); only prior is built")
+    if anchor is not None:
+        raise Refused("a prior has no anchor: it answers the question alone")
     if spec != PRIOR:
         raise Refused(f"seal-turn takes spec prior, not {spec!r}")
     if packet is not None:
@@ -407,3 +411,88 @@ def seal_turn(actor, spec, question_turn, packet=None, runner=None, home=None) -
                                                   "question_sha": qsha, "sha256": ssha}),
                        apply, sealed=True, home=home)
     return {"ok": True, "seal": res["seal"], "sha256": ssha, "turn": res["turn"], "seq": ack["seq"]}
+
+
+# ---------------------------------------------------------------- seal-turn reader (wave 3, U)
+
+READER_QUESTION_MAX = 2000
+#: the reader's prompt: a fixed opening (no prompt opens with a row's words), the packet, the question last
+R_OPENING = ("This is one clean turn. Below are a person's recorded principles, each line under its voice label; "
+             "then the one question whose verdict you predict.")
+R_PACKET = "<<< the person's recorded principles >>>"
+R_NOW = "<<< the question >>>"
+
+
+def _reader_question(words) -> str:
+    if not isinstance(words, str) or not words.strip():
+        raise Refused("--question names a file holding the question's words; it is empty")
+    q = words.strip()
+    if len(q) > READER_QUESTION_MAX:
+        raise Refused(f"the question is {len(q)} characters; a reader's question is at most "
+                      f"{READER_QUESTION_MAX}")
+    if "\n\n" in q.replace("\r\n", "\n") or any(not ln.strip() for ln in q.splitlines()):
+        raise Refused("the question is one paragraph: it holds a blank line")
+    mark = packets.forged(q)
+    if mark:
+        raise Refused(f"the question holds {mark!r}, which marks a prompt's parts")
+    _clean_text(q, "the question")
+    return q
+
+
+def _reader_anchor(conn, anchor):
+    """--anchor ID: a node's id (or its rid, a whole number) -> rid; the walk refuses a node not of the user's side."""
+    if anchor is None:
+        return None
+    if not isinstance(anchor, str) or not anchor:
+        raise Refused("--anchor names a node of the user's side by its id")
+    r = conn.execute("SELECT rid FROM node WHERE owner=? AND id=?", (core.DEFAULT_OWNER, anchor)).fetchone()
+    if r is None and anchor.isascii() and anchor.isdigit():
+        r = conn.execute("SELECT rid FROM node WHERE rid=?", (int(anchor),)).fetchone()
+    if r is None:
+        raise Refused(f"no node {anchor!r} to anchor the walk")
+    return r[0]
+
+
+def _seal_reader(actor, words, packet, anchor, runner, home) -> dict:
+    """The clean reader (GOALS §1 test U; PRIMING §1 `clean-reader`): the question's words and a U packet built here,
+    read-only, from the user's and the tradition's sides (`view` or `walk`, never a file: no file can carry an AI
+    row); one clean run of clean/reader.md; then one attempt of kind `seal`: the seal row and a `seal` turn, the
+    question's words kept in turn_text by sha. Returns ids and shas only."""
+    from . import upacket
+    require_command(actor, "seal-turn-reader")
+    if packet not in upacket.KINDS:
+        raise Refused(f"--packet is view or walk (B4's U packets), not {packet!r}: the packet is built inside the "
+                      f"call, never read from a file")
+    q = _reader_question(words)
+    conn = _ro(home)
+    try:
+        rid = _reader_anchor(conn, anchor) if packet == "walk" else None
+        if packet == "view" and anchor is not None:
+            raise Refused("the view packet takes no anchor: it is ranked by the question's words")
+        pk = upacket.build(conn, packet, q, rid)
+    finally:
+        conn.close()
+    prompt = "%s\n\n%s\n%s\n%s\n%s\n" % (R_OPENING, R_PACKET, pk.text.rstrip("\n"), R_NOW, q)
+    got = clean.run_clean(READER, prompt, runner)
+    body = got["answer"].strip()
+    if not body:
+        raise CleanFail("the reader's reply is empty")
+    ssha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    qsha = bound.sha_text(q)
+    res = {}
+
+    def apply(t):
+        bound.put_text(t, q)
+        sid = "s" + uuid.uuid4().hex[:12]
+        t.put("seal", {"id": sid}, {"body": body, "sha256": ssha, "sealed_at": core.now()})
+        tid = bound.insert_turn(t, kind="seal", node=rid, question_sha=qsha, packet=[], output_sha=ssha,
+                                meta={"origin": "sitting", "kind": READER, "packet": packet, "packet_sha": pk.sha,
+                                      "size": len(pk.text), "spec": got["spec_sha"], "model": got["model"],
+                                      "seal": sid}, session=actor.session)
+        res.update(seal=sid, turn=tid)
+
+    ack = core.attempt("seal", actor, _payload(**{"seal-turn": READER, "packet": packet, "packet_sha": pk.sha,
+                                                  "question_sha": qsha, "sha256": ssha}),
+                       apply, sealed=True, home=home)
+    return {"ok": True, "seal": res["seal"], "sha256": ssha, "turn": res["turn"], "seq": ack["seq"],
+            "size": len(pk.text)}

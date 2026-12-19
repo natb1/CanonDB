@@ -20,7 +20,7 @@ from store.roles import Actor  # noqa: E402
 
 ME = Actor(kind="principal", session="terminal", call=None, agent_id=None, terminal=True)
 S = "sess-v"
-STAMP = re.compile(r"^\[view (user|ai|both)-\d{3} seq \d+ sha [0-9a-f]{8}( piece \d+/\d+)?\]$")
+STAMP = re.compile(r"^\[view (A|B|C|ai)-\d{3} seq \d+ sha [0-9a-f]{8}( piece \d+/\d+)?\]( items \d+)?$")
 
 
 def load_gate():
@@ -99,6 +99,10 @@ class T2OnRole(Base):
         for t in hook_view.part_texts(rows):
             self.assertLess(len(t), 10000)
             self.assertRegex(t.splitlines()[-1], STAMP)
+        for line in text.splitlines():                              # delivered stamps carry the item count
+            if line.startswith("[view ") and " sha " in line:
+                self.assertRegex(line, STAMP)
+                self.assertIn(" items ", line)
 
     def test_long_part_split_with_stamp(self):
         row = {"part": "user-001", "seq": 7, "sha256": "ab" * 32, "text": "x" * 25000}

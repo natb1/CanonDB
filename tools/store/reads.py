@@ -2,12 +2,14 @@
 
 show, find, near, names, lines, owed. Every read takes an Actor from roles.resolve_actor; a kindless actor, or a kind
 that may not read the side asked, is refused (roles.Refused, exit 4). A seal body is never printed (DESIGN §9).
-Ledger "held" checks are B4's: `show` is always whole this wave."""
+`show` (B4): whole unless the ledger shows the main conversation holds the node's name or lead at its current seq
+and the caller is that main session; then `held`. Each show is one store write (`opened`)."""
 from __future__ import annotations
 
+import json
 import sqlite3
 
-from . import roles
+from . import core, ledger, roles
 from .roles import Refused
 
 OWNER = "principal"
@@ -39,12 +41,65 @@ def _node(conn, nid, owner=OWNER):
     return r[0]
 
 
-def show(conn, actor, nid) -> dict:
-    """The node whole: fields, theses with voice, edges out, applications, items."""
+def _held(conn, actor, n) -> bool:
+    """The main session (no agent_id) holds the node whole at its current seq in its current epoch: a key
+    `w:<rid>`, written when a hook has confirmed a show's output (JUDGE S0-3 R4: a name or a lead held is not the
+    node whole; none is written before the switch, so `show` answers whole until then)."""
+    if actor.agent_id or not actor.session or actor.session in ("unknown", "terminal"):
+        return False
+    epoch = core.current_epoch(conn, actor.session)
+    if not epoch:
+        return False
+    keys = [f"w:{n['rid']}"]
+    return any((ledger.held_seq(conn, actor.session, epoch, k) or -1) >= (n["seq"] or 0) for k in keys)
+
+
+def _log_opened(actor, rid, side, home) -> str | None:
+    """One write of kind `opened`: log act `opened` under the session's subject (a helper's, or no open subject:
+    the session's `unknown` subject, which moves no count). None, or why it failed."""
+    if not actor.session or actor.session == "unknown":
+        return "no session to log under"
+
+    def apply(t):
+        subj = core._log_subject(t, actor.session) if not actor.agent_id else _unknown_subject(t, actor.session)
+        t.put("log", {"subject": subj, "node": rid, "act": "opened", "actor": actor.kind or "unknown", "seal": ""},
+              {"side": side, "seq": t.seq})
+    try:
+        core.attempt("opened", actor, json.dumps({"opened": rid, "session": actor.session}).encode(), apply,
+                     home=home)
+        return None
+    except (roles.StoreFail, sqlite3.Error, OSError) as e:
+        return str(e)
+
+
+def _unknown_subject(t, session) -> int:
+    r = t.c.execute("SELECT rid FROM subject WHERE session=? AND text='unknown' ORDER BY rid LIMIT 1",
+                    (session,)).fetchone()
+    if r:
+        return r[0]
+    return t.c.execute("INSERT INTO subject(session, text, opened) VALUES(?, 'unknown', ?)",
+                       (session, core.now())).lastrowid
+
+
+def show(conn, actor, nid, whole=False, home=None) -> dict:
+    """The node whole: fields, theses with voice, edges out, applications, items; or `held` (see the module)."""
+    out = _show(conn, actor, nid, whole)
+    why = _log_opened(actor, out.pop("_rid"), out.pop("_side"), home)
+    if why is not None:
+        out["log_failed"] = why
+    return out
+
+
+def _show(conn, actor, nid, whole) -> dict:
     sides = readable(actor)
     n = _node(conn, nid)
     roles.require_read(actor, n["side"])
     rid = n["rid"]
+    if not whole and _held(conn, actor, n):
+        th = conn.execute("SELECT title FROM thesis WHERE node=? ORDER BY ord LIMIT 1", (rid,)).fetchone()
+        headline = " ".join(str((th[0] if th and th[0] else None) or n["question"] or "").split())
+        return {"ok": True, "held": True, "id": n["id"], "seq": n["seq"], "headline": headline,
+                "ask": f"principal show --whole {n['id']}", "_rid": rid, "_side": n["side"]}
     theses = _rows(conn, "SELECT ord, title, text, state, assent, side, voice FROM thesis WHERE node=? ORDER BY ord",
                    (rid,))
     edges = _rows(conn, "SELECT e.thesis, e.kind, d.id AS dst, d.side AS dst_side, e.relation, e.anchor, e.cue,"
@@ -55,7 +110,8 @@ def show(conn, actor, nid) -> dict:
                        " FROM application a LEFT JOIN node t ON t.rid=a.target WHERE a.node=?"
                        " ORDER BY a.thesis, a.ord", (rid,))
     items = _rows(conn, "SELECT kind, ord, lead, body FROM item WHERE node=? ORDER BY kind, ord", (rid,))
-    out = {"ok": True, "node": n, "theses": theses, "edges": shown, "applications": apps, "items": items}
+    out = {"ok": True, "node": n, "theses": theses, "edges": shown, "applications": apps, "items": items,
+           "_rid": rid, "_side": n["side"]}
     if len(shown) != len(edges):
         out["edges_hidden"] = len(edges) - len(shown)
     return out

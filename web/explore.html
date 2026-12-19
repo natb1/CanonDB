@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Explore</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 60rem; padding: 1rem; color: #222; background: #fdfdfb; }
+  header { display: flex; gap: 1rem; align-items: baseline; flex-wrap: wrap; }
+  #age { color: #666; font-size: .9rem; }
+  #filter { flex: 1; min-width: 12rem; padding: .3rem .5rem; font: inherit; }
+  main { display: grid; grid-template-columns: minmax(14rem, 1fr) 2fr; gap: 1.5rem; margin-top: 1rem; }
+  ul { list-style: none; padding-left: 1rem; margin: 0; }
+  #tree > ul { padding-left: 0; }
+  .n { cursor: pointer; padding: .1rem .2rem; border-radius: .2rem; }
+  .n:hover, .n.on { background: #ecebe4; }
+  .tradition > .n { font-style: italic; }
+  .voice { font-size: .75rem; padding: 0 .35rem; border: 1px solid #999; border-radius: .6rem; margin-left: .4rem; color: #444; }
+  .thesis { margin: 1rem 0; }
+  .thesis h3 { margin: 0; font-size: 1rem; }
+  .thesis p { margin: .3rem 0 0; white-space: pre-wrap; }
+  .meta { color: #666; font-size: .85rem; }
+  .hidden { display: none; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1b1b1a; color: #ddd; } .n:hover, .n.on { background: #33322f; } .meta, #age { color: #aaa; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Explore</h1>
+  <input id="filter" type="search" placeholder="Filter by a word" aria-label="Filter by a word">
+  <span id="age"></span>
+</header>
+<main>
+  <nav id="tree" aria-label="Nodes"></nav>
+  <section id="node" aria-live="polite"><p class="meta">Choose a node.</p></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  // Read only: loads explore.json from this page's own directory; no other host, no write.
+  var $ = function (id) { return document.getElementById(id); };
+  var nodes = {}, kids = {}, roots = [], current = null;
+
+  function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+  function str(v) { return typeof v === "string" ? v : ""; }
+  function arr(v) { return Array.isArray(v) ? v : []; }
+
+  function words(n) {
+    var t = [n.id, str(n.question)];
+    arr(n.theses).forEach(function (th) { t.push(str(th.title), str(th.text)); });
+    return t.join(" ").toLowerCase();
+  }
+
+  function show(id) {
+    var n = nodes[id], box = $("node");
+    clear(box);
+    if (!n) return;
+    current = id;
+    Array.prototype.forEach.call(document.querySelectorAll(".n"), function (x) { x.classList.toggle("on", x.dataset.id === id); });
+    box.appendChild(el("h2", null, str(n.question) || n.id));
+    box.appendChild(el("p", "meta", n.id + " · " + n.side + (n.project ? " · " + n.project : "")));
+    arr(n.theses).forEach(function (th) {
+      var d = el("div", "thesis"), h = el("h3", null, str(th.title));
+      if (th.voice) h.appendChild(el("span", "voice", th.voice));
+      d.appendChild(h);
+      d.appendChild(el("p", null, str(th.text)));
+      box.appendChild(d);
+    });
+    [["Raised by", arr(n.raisers)], ["Tradition", arr(n.tradition)]].forEach(function (pair) {
+      if (!pair[1].length) return;
+      var p = el("p", "meta", pair[0] + ": ");
+      pair[1].forEach(function (o, i) {
+        var a = el("a", null, o); a.href = "#" + encodeURIComponent(o);
+        a.addEventListener("click", function (e) { e.preventDefault(); show(o); });
+        if (i) p.appendChild(document.createTextNode(", "));
+        p.appendChild(a);
+      });
+      box.appendChild(p);
+    });
+  }
+
+  function branch(id, seen) {
+    var n = nodes[id], li = el("li", n.side);
+    var s = el("span", "n", str(n.question) || id);
+    s.dataset.id = id;
+    s.addEventListener("click", function () { show(id); });
+    li.appendChild(s);
+    li.dataset.words = words(n);
+    var ks = (kids[id] || []).filter(function (k) { return !seen[k]; });
+    if (ks.length) {
+      var ul = el("ul");
+      ks.forEach(function (k) { seen[k] = true; ul.appendChild(branch(k, seen)); });
+      li.appendChild(ul);
+    }
+    return li;
+  }
+
+  function draw() {
+    var t = $("tree"), ul = el("ul"), seen = {};
+    clear(t);
+    roots.forEach(function (r) { seen[r] = true; ul.appendChild(branch(r, seen)); });
+    Object.keys(nodes).sort().forEach(function (id) { if (!seen[id]) { seen[id] = true; ul.appendChild(branch(id, seen)); } });
+    t.appendChild(ul);
+  }
+
+  function filter() {
+    var q = $("filter").value.toLowerCase().split(/\s+/).filter(Boolean);
+    Array.prototype.forEach.call(document.querySelectorAll("#tree li"), function (li) {
+      var hit = !q.length || q.every(function (w) { return li.dataset.words.indexOf(w) >= 0; });
+      var below = Array.prototype.some.call(li.querySelectorAll("li"), function (c) {
+        return q.length && q.every(function (w) { return c.dataset.words.indexOf(w) >= 0; });
+      });
+      li.classList.toggle("hidden", !(hit || below));
+    });
+  }
+
+  function load(data) {
+    arr(data && data.nodes).forEach(function (n) { if (n && typeof n.id === "string") nodes[n.id] = n; });
+    Object.keys(nodes).forEach(function (id) {
+      var rs = arr(nodes[id].raisers).filter(function (r) { return nodes[r]; });
+      if (!rs.length) roots.push(id);
+      rs.forEach(function (r) { (kids[r] = kids[r] || []).push(id); });
+    });
+    roots.sort();
+    draw();
+    var p = data && data._projection;
+    if (p && p.projected_at) {
+      var d = new Date(p.projected_at);
+      var age = function () {                     // redrawn each minute, never stale on an open page (R7)
+        var mins = Math.round((Date.now() - d) / 60000);
+        $("age").textContent = "Data of " + d.toLocaleString() + " (" + mins + " min old)";
+      };
+      age();
+      setInterval(age, 60000);
+    }
+    var h = decodeURIComponent(location.hash.slice(1));
+    if (nodes[h]) show(h);
+  }
+
+  $("filter").addEventListener("input", filter);
+  fetch("explore.json", { cache: "no-store" })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(load)
+    .catch(function () { $("age").textContent = "No data: explore.json could not be read."; });
+})();
+</script>
+</body>
+</html>
