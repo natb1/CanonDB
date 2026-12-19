@@ -1215,7 +1215,7 @@
         "tools/test_store_view.py",
         "web/explore.html"
       ],
-      "pull_request": "PENDING",
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3241",
       "rounds": 1
     }
   ]
