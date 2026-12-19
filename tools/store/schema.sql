@@ -1,4 +1,4 @@
--- The principal store, schema_version 1 (DESIGN §3, GOALS §7 at S0, PRIMING §1 and §3).
+-- The principal store, schema_version 2 (DESIGN §3, GOALS §7 at S0, PRIMING §1, §3 and §4a).
 -- No column of a key may be NULL. `change` is append-only. Ids are never derived from content.
 PRAGMA foreign_keys = ON;
 
@@ -54,7 +54,8 @@ CREATE TABLE txn(
   seq INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT, session TEXT, kind TEXT NOT NULL CHECK(kind IN (
     'write', 'withdraw', 'undo', 'restore', 'epoch', 'role', 'import', 'view', 'seal', 'answer', 'draft-question', 'triage',
     'move', 'add_above', 'merge', 'partition', 'back',
-    'draw_prior', 'set_attenuation', 'lift_attenuation', 'prediction', 'add_case', 'redraw', 'retire')),
+    'draw_prior', 'set_attenuation', 'lift_attenuation', 'prediction', 'add_case', 'redraw', 'retire',
+    'verdict', 'settle')),
   client_id TEXT NOT NULL UNIQUE, payload_sha TEXT, undoes INTEGER);
 CREATE TABLE change(
   seq INTEGER NOT NULL, n INTEGER NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL, op TEXT NOT NULL CHECK(op IN ('ins', 'upd', 'del')),
@@ -115,7 +116,41 @@ CREATE TABLE turn(
   packet TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(packet)), draw_index INTEGER,
   kept INTEGER NOT NULL DEFAULT 1 CHECK(kept IN (0, 1)), output_sha TEXT,
   blind INTEGER NOT NULL DEFAULT 0 CHECK(blind IN (0, 1)),
-  under TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(under)), session TEXT, seq INTEGER);
+  under TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(under)), session TEXT, seq INTEGER,
+  meta TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(meta)));
+-- at most one triage turn per question (DESIGN §3); `blind` never returns to 1 (PRIMING §3)
+CREATE UNIQUE INDEX turn_one_triage ON turn(question_sha) WHERE kind = 'triage';
+CREATE TRIGGER turn_blind_never_back BEFORE UPDATE OF blind ON turn
+  WHEN old.blind = 0 AND new.blind = 1
+  BEGIN SELECT RAISE(ABORT, 'blind never returns to 1'); END;
+-- INSERT OR REPLACE deletes without firing a delete trigger: a turn is inserted once (JUDGE S0-2 R8)
+CREATE TRIGGER turn_insert_once BEFORE INSERT ON turn
+  WHEN EXISTS (SELECT 1 FROM turn WHERE id = new.id)
+  BEGIN SELECT RAISE(ABORT, 'a turn is inserted once; it is never replaced'); END;
+-- question words, answer and triage outputs by sha; never a seal body
+CREATE TABLE turn_text(sha TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL);
+-- the verdict of a question, keyed by its sha (PRIMING §4a); line_round.state mirrors it
+CREATE TABLE verdict(
+  question_sha TEXT NOT NULL PRIMARY KEY,
+  state TEXT NOT NULL CHECK(state IN ('clear', 'held', 'approved', 'refused', 'leak')),
+  class TEXT, origin TEXT NOT NULL, triage_turn TEXT REFERENCES turn(id), by_row TEXT, spec_sha TEXT, model TEXT,
+  sampled INTEGER NOT NULL DEFAULT 0 CHECK(sampled IN (0, 1)),
+  missed INTEGER NOT NULL DEFAULT 0 CHECK(missed IN (0, 1)),
+  seq INTEGER NOT NULL DEFAULT 0);
+CREATE TRIGGER verdict_no_delete BEFORE DELETE ON verdict BEGIN SELECT RAISE(ABORT, 'a verdict is never deleted'); END;
+CREATE TRIGGER verdict_insert_once BEFORE INSERT ON verdict
+  WHEN EXISTS (SELECT 1 FROM verdict WHERE question_sha = new.question_sha)
+  BEGIN SELECT RAISE(ABORT, 'a verdict is inserted once; it is never replaced'); END;
+CREATE TRIGGER verdict_moves BEFORE UPDATE OF state ON verdict
+  WHEN old.state IS NOT new.state
+   AND NOT ((old.state = 'held' AND new.state IN ('approved', 'refused'))
+         OR (old.state IN ('clear', 'approved') AND new.state = 'leak'))
+  BEGIN SELECT RAISE(ABORT, 'a verdict moves only held to approved or refused, or clear or approved to leak'); END;
+CREATE TABLE settling(
+  spec_sha TEXT NOT NULL, model TEXT NOT NULL, n INTEGER, misses INTEGER,
+  passed INTEGER NOT NULL DEFAULT 0 CHECK(passed IN (0, 1)), at TEXT, seq INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(spec_sha, model));
+CREATE TABLE sample_watch(origin TEXT NOT NULL PRIMARY KEY, spec_sha TEXT, since_seq INTEGER, ended_seq INTEGER);
 CREATE TABLE inbox(artifact_id TEXT NOT NULL UNIQUE, kind TEXT, body TEXT, drained_seq INTEGER);
 CREATE TABLE intent(id TEXT NOT NULL PRIMARY KEY, session TEXT NOT NULL, what TEXT NOT NULL, done_seq INTEGER,
   seq INTEGER NOT NULL DEFAULT 0);

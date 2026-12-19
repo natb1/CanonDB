@@ -1,0 +1,409 @@
+"""The turn commands (PRIMING §3 bound question, §4 the questioner, §4a triage, the prior; DESIGN §4, §9; CONTRACT
+wave 2 "ask.py"): draft-question (and --dictated), answer, draw, seal-turn.
+
+Every model run comes before `core.attempt`; each `apply` re-checks the binding (the verdict, inheritance, the
+redraft) inside the transaction. Nothing here prints or returns a question's, an answer's or a seal's words: callers
+get ids and shas. A refusal is roles.Refused (exit 4) and names why; a clean run's fault is CleanFail (exit 5)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+
+from . import bound, clean, core, packets, triage
+from .clean import clean_turn
+from .roles import CleanFail, Refused, Stale, require_command
+
+QUESTIONER = "questioner"
+ANSWERER = "answerer"
+PRIOR = "prior"
+NO_QUESTION = "NO QUESTION"
+MAX_DRAWS = 9
+PUTTABLE = ("clear", "approved")
+#: the fixed first line of the questioner's prompt, so that no prompt opens with a row's words
+Q_OPENING = ("This is one clean turn. Below is your packet: the user's rows, each line marked [user], then the "
+             "answerer's own record, each line marked [ai]; then the aim of the one question you write.")
+Q_AIM = "<<< the aim >>>"
+SIGNAL = "Draw from the answer that opens: %s"
+
+
+# ---------------------------------------------------------------- small reads
+
+def _ro(home):
+    return core.open_store(home, "ro")
+
+
+def _line_exists(conn, line):
+    if not isinstance(line, str) or not line:
+        raise Refused("name the line by its whole id")
+    r = conn.execute("SELECT 1 FROM line WHERE owner=? AND id=?", (core.DEFAULT_OWNER, line)).fetchone()
+    if r is None:
+        raise Refused(f"no line {line!r} (the whole id)")
+
+
+def _meta(turn) -> dict:
+    try:
+        m = json.loads(turn.get("meta") or "{}")
+    except ValueError:
+        return {}
+    return m if isinstance(m, dict) else {}
+
+
+def _user_key(conn, a) -> str:
+    """The aim's user rows as the redraft rule counts them (JUDGE S0-2 R1): its user-side rids, sorted, whatever the
+    line, word, pairing or topic; a case aim, its case. '' when the aim has no user rid (then line and aim key)."""
+    if a.case:
+        return f"case:{a.case}"
+    rids = sorted({r for r in packets._aim_rids(a)
+                   if (n := packets._node(conn, r)) is not None and n[2] in packets.USER_SIDES})
+    return "rids:" + ",".join(map(str, rids)) if rids else ""
+
+
+def _redraft(conn, line, a):
+    """The redraft rule (§4a, R10): on one aim's user rows (any line), after a non-clear verdict one more draft; a
+    third while none is clear or approved is refused. An aim with no user rid counts on its line and aim key.
+    Returns the class of the last non-clear draft (for the prompt) or None."""
+    key = _user_key(conn, a)
+    drafts = bound.drafts_by_user(conn, key) if key else bound.drafts_on(conn, line, a.key)
+    where = f"the user rows {key}" if key else f"line {line} and aim {a.key}"
+    states = []
+    for d in drafts:
+        v = bound.verdict_of(conn, d["output_sha"]) or {}
+        states.append((v.get("state"), v.get("class")))
+    if not states or any(s in PUTTABLE for s, _c in states):
+        return None
+    if len(drafts) >= 2:
+        raise Refused(f"the redraft is spent: {len(drafts)} drafts on {where}, none clear or approved; the last "
+                      f"stays with the user")
+    return states[-1][1] or "unknown"
+
+
+def _next_round(t, line) -> str:
+    ids = {r[0] for r in t.c.execute("SELECT id FROM line_round WHERE owner=? AND line=?",
+                                     (core.DEFAULT_OWNER, line))}
+    n = len(ids) + 1
+    while f"r{n}" in ids:
+        n += 1
+    return f"r{n}"
+
+
+def _put_round(t, line, state, turn, aim_key) -> str:
+    rid = _next_round(t, line)
+    t.put("line_round", {"owner": core.DEFAULT_OWNER, "line": line, "id": rid},
+          {"state": state, "turn": turn, "body": {"aim": aim_key}, "seq": t.seq})
+    return rid
+
+
+def _payload(**kw) -> bytes:
+    """An attempt's payload names ids and shas only: never a question, an answer or a seal's words."""
+    return json.dumps(kw, sort_keys=True).encode()
+
+
+def _clean_text(text, what) -> str:
+    try:
+        clean_turn.expands(text, what)
+    except clean_turn.Refusal as e:
+        raise CleanFail(str(e))
+    return text
+
+
+# ---------------------------------------------------------------- draft-question
+
+def _dictated_mark(conn, r, line) -> bool:
+    """Whether the thesis `r` carries the mark the recorder writes on a row dictated as a question for `line`
+    (PRIMING §4 Origins). B7 defines that mark (items 24, 25); until it does no row carries it, so `--dictated` is
+    refused whole (JUDGE S0-2 B1): any other user-voice row would reach the answerer untriaged."""
+    return False
+
+
+def _dictated_words(conn, row, line) -> str:
+    r = bound.resolve_row(conn, row)
+    if r["form"] != "thesis":
+        raise Refused(f"--dictated names the user's own thesis (thesis:RID:ORD), not {row!r}")
+    if not _dictated_mark(conn, r, line):
+        raise Refused(f"--dictated waits for B7: the store cannot yet tell that {row} was written as a question "
+                      f"for line {line}, and takes no other row")
+    t = conn.execute("SELECT text FROM thesis WHERE node=? AND ord=?", (r["rid"], r["ord"])).fetchone()
+    text = packets._clean(t[0] if t else "", row)
+    if not text:
+        raise Refused(f"{row} holds no words")
+    return text
+
+
+def draft_question(actor, line, aim, dictated=None, runner=None, home=None) -> dict:
+    """`principal draft-question LINE AIM [--dictated ROW]` -> {ok, turn, question_sha, verdict, class, origin,
+    round}; on the questioner's NO QUESTION -> {ok, question: None, report}."""
+    require_command(actor, "dictated" if dictated is not None else "draft-question")
+    conn = _ro(home)
+    judged = None
+    try:
+        _line_exists(conn, line)
+        a = packets.parse_aim(conn, aim)
+        if dictated is not None:
+            question = _dictated_words(conn, dictated, line)
+            origin, rows, judged, got, packet_sha, earlier = "dictated", [], None, None, None, None
+        else:
+            earlier = _redraft(conn, line, a)
+            rows = packets.row_list(conn, a)
+            qp = packets.questioner_packet(conn, a, rows)
+            prompt = "%s\n\n%s\n%s\n%s\n" % (Q_OPENING, qp.text.rstrip("\n"), Q_AIM, a.key)
+            if earlier:
+                prompt += ("An earlier draft of this aim was held, class %s. Word the question anew, with nothing "
+                           "of that class in it.\n" % earlier)
+            conn.close()
+            conn = None
+            got = clean.run_clean(QUESTIONER, prompt, runner)
+            out = got["answer"].strip()
+            if out.splitlines() and out.splitlines()[-1].strip() == NO_QUESTION:
+                return _no_question(actor, line, a, home)
+            question = _clean_text(out, "the question")
+            origin, packet_sha = a.origin, qp.sha
+            conn = _ro(home)
+        sha = bound.sha_text(question)
+        v = bound.verdict_of(conn, sha)
+        if dictated is None and v is None:
+            judged = triage.judge(conn, question, origin, [r for r in rows if r["side"] == "user"], runner,
+                                  unreadable=bool(a.unreadable))
+    finally:
+        if conn is not None:
+            conn.close()
+
+    res: dict = {}
+
+    def apply(t):
+        _line_exists(t.c, line)
+        if dictated is None:
+            _redraft(t.c, line, a)
+        else:
+            _dictated_words(t.c, dictated, line)      # the row still names the user's words
+        bound.put_text(t, question)
+        meta = {"origin": origin, "line": line, "aim": a.key, "user_key": _user_key(t.c, a),
+                "rows": [r["row"] for r in rows],
+                "spec": got and got["spec_sha"], "model": got and got["model"], "packet_sha": packet_sha}
+        if dictated is not None:
+            meta["dictated"] = dictated
+        did = bound.insert_turn(t, kind="draft-question", node=None, question_sha=sha, packet=[], output_sha=sha,
+                                meta=meta, session=actor.session)
+        old = bound.verdict_of(t.c, sha)
+        triaged = None
+        if old is not None:
+            state, cls = old["state"], old["class"]           # held moves by the verdict-word only (§4a)
+        elif dictated is not None:
+            bound.new_verdict(t, sha, "approved", origin="dictated", by_row=dictated)
+            state, cls = "approved", None
+        else:
+            triaged = triage.record(t, did, sha, judged, origin, actor.session, question)
+            state, cls = triaged["verdict"], triaged["class"]
+        rnd = _put_round(t, line, state, did, a.key)
+        res.update(turn=did, question_sha=sha, verdict=state, **{"class": cls}, origin=origin, round=rnd,
+                   inherited=old is not None, reports=(triaged or {}).get("reports", []))
+
+    ack = core.attempt("draft-question", actor, _payload(**{"draft-question": line, "aim": a.key,
+                                                            "question_sha": sha, "dictated": dictated}),
+                       apply, home=home)
+    return {"ok": True, **res, "seq": ack["seq"]}
+
+
+def _no_question(actor, line, a, home) -> dict:
+    """The questioner could not word a question without the user's answer: a report row, no turn (R12)."""
+    res = {}
+
+    def apply(t):
+        n = 1 + max([int(r[0].rsplit("-", 1)[1]) for r in t.c.execute(
+            "SELECT id FROM owed WHERE id LIKE 'report-noquestion-%'") if r[0].rsplit("-", 1)[1].isdigit()] or [0])
+        oid = f"report-noquestion-{n}"
+        t.put("owed", {"id": oid}, {"kind": "report", "opened": core.now(), "text": json.dumps(
+            {"kind": "noquestion", "line": line, "aim": a.key, "origin": a.origin, "session": actor.session},
+            sort_keys=True)})
+        res["report"] = oid
+
+    ack = core.attempt("draft-question", actor, _payload(**{"draft-question": line, "aim": a.key,
+                                                            "no_question": True}), apply, home=home)
+    return {"ok": True, "question": None, "report": res["report"], "seq": ack["seq"]}
+
+
+# ---------------------------------------------------------------- answer and draw
+
+def _bound(conn, draft_id) -> tuple:
+    """require_put, and an origin the answer may take (not `case`: B10). Returns (put, aim, node)."""
+    p = bound.require_put(conn, draft_id)
+    m = _meta(p["turn"])
+    if m.get("origin") == "case" or p["verdict"].get("origin") == "case":
+        raise Refused("the case draw is built after its trial (B10); a case's question goes to seal-turn prior")
+    if not m.get("aim"):
+        raise Refused(f"turn {draft_id} names no aim")
+    a = packets.parse_aim(conn, m["aim"])
+    if a.origin == "case":                            # a dictated question on a case aim is the case draw too
+        raise Refused("the case draw is built after its trial (B10); a case's question goes to seal-turn prior")
+    node = None
+    if a.parent is not None:
+        node = a.parent
+    else:
+        for r in a.rids:
+            s = conn.execute("SELECT side FROM node WHERE rid=?", (r,)).fetchone()
+            if s and s[0] == "ai":
+                node = r
+                break
+    return p, a, m, node
+
+
+def _packet_seq(conn) -> int:
+    return conn.execute("SELECT coalesce(max(seq), 0) FROM txn").fetchone()[0]
+
+
+def _max_index(c, sha, node) -> int:
+    return c.execute("SELECT coalesce(max(draw_index), 0) FROM turn WHERE kind='answer' AND question_sha=? "
+                     "AND node IS ?", (sha, node)).fetchone()[0]
+
+
+def _answer_turns(t, draft_id, sha, node, b, pseq, m, kept, session, start=None) -> list:
+    """Inside apply: the binding again, no leak since the packet was read, then one answer turn per kept draw."""
+    bound.require_put(t.c, draft_id)
+    if t.c.execute("SELECT 1 FROM verdict WHERE state='leak' AND seq>? LIMIT 1", (pseq,)).fetchone():
+        raise Stale("a question was marked leak while the answer was drawn; draw again")
+    base = _max_index(t.c, sha, node) if start is None else start
+    out = []
+    for i, got in kept:
+        osha = bound.put_text(t, got["answer"])
+        meta = {"origin": m.get("origin"), "draft": draft_id, "line": m.get("line"), "aim": m.get("aim"),
+                "spec": got["spec_sha"], "model": got["model"], "packet_sha": b.sha}
+        if got.get("signal"):
+            meta["signal"] = got["signal"]
+        tid = bound.insert_turn(t, kind="answer", node=node, question_sha=sha, packet=list(b.ids),
+                                output_sha=osha, draw_index=base + i, meta=meta, packet_seq=pseq, session=session)
+        blind = t.c.execute("SELECT blind FROM turn WHERE id=?", (tid,)).fetchone()[0]
+        out.append({"id": tid, "draw_index": base + i, "output_sha": osha, "blind": blind})
+    return out
+
+
+def _run_answerer(prompt, runner) -> dict:
+    got = clean.run_clean(ANSWERER, prompt, runner)
+    text = got["answer"].strip()
+    if not text:
+        raise CleanFail("the answerer's reply is empty")
+    return {**got, "answer": text}
+
+
+def answer(actor, draft_id, draws=3, runner=None, home=None) -> dict:
+    """`principal answer TURN [--draws N]` -> {ok, turns:[{id, draw_index, output_sha, blind}], refused_draws}."""
+    require_command(actor, "answer")
+    if not isinstance(draws, int) or isinstance(draws, bool) or not 1 <= draws <= MAX_DRAWS:
+        raise Refused(f"--draws is a whole number from 1 to {MAX_DRAWS}")
+    conn = _ro(home)
+    try:
+        p, a, m, node = _bound(conn, draft_id)
+        sha, question = p["turn"]["output_sha"], p["text"]
+        b = packets.answerer_packet(conn, a, question)
+        pseq = _packet_seq(conn)
+    finally:
+        conn.close()
+    prompt = clean_turn.answer_prompt(b.text, question)
+    kept, refused = [], []
+    for i in range(1, draws + 1):
+        try:
+            kept.append((i, _run_answerer(prompt, runner)))
+        except CleanFail as e:
+            refused.append({"index": i, "why": str(e)[:200]})
+    if not kept:
+        raise CleanFail("no draw kept of %d: %s" % (draws, refused[0]["why"]))
+    res = {}
+
+    def apply(t):
+        res["turns"] = _answer_turns(t, draft_id, sha, node, b, pseq, m, kept, actor.session)
+
+    ack = core.attempt("answer", actor, _payload(answer=draft_id, question_sha=sha, packet_sha=b.sha,
+                                                 outputs=[bound.sha_text(g["answer"]) for _i, g in kept]),
+                       apply, home=home)
+    return {"ok": True, "turns": res["turns"], "refused_draws": len(refused), "seq": ack["seq"]}
+
+
+def draw(actor, draft_id, from_words=None, runner=None, home=None) -> dict:
+    """`principal draw TURN [--from WORDS]`: one more answer turn, draw_index max + 1, the verdict still approved or
+    clear at the draw (P5 F7). --from: the opening of exactly one answer shown in the packet, four words or more."""
+    require_command(actor, "draw")
+    conn = _ro(home)
+    try:
+        p, a, m, node = _bound(conn, draft_id)
+        sha, question = p["turn"]["output_sha"], p["text"]
+        b = packets.answerer_packet(conn, a, question)
+        pseq = _packet_seq(conn)
+        signal = None
+        if from_words is not None:
+            shown = [bound.get_text(conn, r[0]) or "" for r in (
+                conn.execute("SELECT output_sha FROM turn WHERE id=?", (tid,)).fetchone() for tid in b.ids) if r]
+            try:
+                clean_turn.expands(from_words, "the redraw signal")
+                signal = clean_turn.opening_of(shown, from_words)
+            except clean_turn.Refusal as e:
+                raise Refused(str(e))
+    finally:
+        conn.close()
+    if signal:
+        prompt = "%s\n\n%s\n%s\n%s\n%s\n" % (clean_turn.OPENING, b.text.rstrip("\n"), SIGNAL % signal,
+                                             clean_turn.NOW, question)
+    else:
+        prompt = clean_turn.answer_prompt(b.text, question)
+    got = _run_answerer(prompt, runner)
+    if signal:
+        got["signal"] = signal
+    res = {}
+
+    def apply(t):
+        res["turns"] = _answer_turns(t, draft_id, sha, node, b, pseq, m, [(1, got)], actor.session)
+
+    ack = core.attempt("answer", actor, _payload(draw=draft_id, question_sha=sha, packet_sha=b.sha,
+                                                 output=bound.sha_text(got["answer"])), apply, home=home)
+    t0 = res["turns"][0]
+    return {"ok": True, "turn": t0["id"], "draw_index": t0["draw_index"], "output_sha": t0["output_sha"],
+            "blind": t0["blind"], "seq": ack["seq"]}
+
+
+# ---------------------------------------------------------------- seal-turn prior
+
+def _prior_question(conn, question_turn) -> dict:
+    if not isinstance(question_turn, str) or not question_turn:
+        raise Refused("--question names a draft-question turn by its whole id")
+    p = bound.require_put(conn, question_turn)
+    m = _meta(p["turn"])
+    if m.get("origin") != "case":
+        raise Refused(f"turn {question_turn} is of origin {m.get('origin')!r}; a prior is drawn on a case's "
+                      f"triaged question only")
+    return p
+
+
+def seal_turn(actor, spec, question_turn, packet=None, runner=None, home=None) -> dict:
+    """`principal seal-turn prior --question TURN` -> {ok, seal, sha256, turn}. The prior answers the question alone
+    and its words go straight into `seal`, unread; `reader` waits for B4's U packet."""
+    require_command(actor, "seal-turn")
+    if spec == "reader":
+        raise Refused("seal-turn reader waits for its U packet (B4); only prior is built")
+    if spec != PRIOR:
+        raise Refused(f"seal-turn takes spec prior, not {spec!r}")
+    if packet is not None:
+        raise Refused("a prior has no packet: it answers the question alone")
+    conn = _ro(home)
+    try:
+        p = _prior_question(conn, question_turn)
+    finally:
+        conn.close()
+    qsha = p["turn"]["output_sha"]
+    got = clean.run_clean(PRIOR, p["text"], runner)
+    body = got["answer"].strip()
+    if not body:
+        raise CleanFail("the prior's reply is empty")
+    ssha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    res = {}
+
+    def apply(t):
+        _prior_question(t.c, question_turn)
+        sid = "s" + uuid.uuid4().hex[:12]
+        t.put("seal", {"id": sid}, {"body": body, "sha256": ssha, "sealed_at": core.now()})
+        tid = bound.insert_turn(t, kind="seal", node=None, question_sha=qsha, packet=[], output_sha=ssha,
+                                meta={"origin": "case", "spec": got["spec_sha"], "model": got["model"],
+                                      "draft": question_turn, "seal": sid, "kind": PRIOR}, session=actor.session)
+        res.update(seal=sid, turn=tid)
+
+    ack = core.attempt("seal", actor, _payload(**{"seal-turn": PRIOR, "question": question_turn,
+                                                  "question_sha": qsha, "sha256": ssha}),
+                       apply, sealed=True, home=home)
+    return {"ok": True, "seal": res["seal"], "sha256": ssha, "turn": res["turn"], "seq": ack["seq"]}

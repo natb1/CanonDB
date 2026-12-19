@@ -293,7 +293,8 @@ class EntryPointTest(unittest.TestCase):
 
     SCRIPTS = tuple(sorted(
         name for name in os.listdir(HERE)
-        if name.endswith(".py") and not name.startswith("test_") and name != "support.py"))
+        if name.endswith(".py") and not name.startswith("test_")
+        and name not in ("support.py", "store_testkit.py")))
 
     def test_every_tool_runs_by_its_path(self):
         """The skills run a tool by its path, so each has its shebang and its

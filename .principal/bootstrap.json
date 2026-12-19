@@ -1167,6 +1167,29 @@
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3239",
       "rounds": 1
+    },
+    {
+      "question": "hypomnemata",
+      "application": "the turn commands on the one store: a question drafted from both graphs and triaged for private facts before the blind answerer sees it, a verdict the user's word moves, answers kept blind and unblinded on a leak, a prior sealed unread, and a settling test the triager must pass",
+      "files": [
+        "clean/prior.md",
+        "clean/questioner.md",
+        "clean/triager.md",
+        "tools/fixtures/store-triage-settling.json",
+        "tools/store/ask.py",
+        "tools/store/bound.py",
+        "tools/store/clean.py",
+        "tools/store/packets.py",
+        "tools/store/settle.py",
+        "tools/store/triage.py",
+        "tools/store_testkit.py",
+        "tools/test_store_ask.py",
+        "tools/test_store_bound.py",
+        "tools/test_store_packets.py",
+        "tools/test_store_triage.py"
+      ],
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3240",
+      "rounds": 1
     }
   ]
 }

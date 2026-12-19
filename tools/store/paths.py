@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 
 SLOT, NSLOT = 512, 2048                      # journal.bin and calls.bin: 1 MiB each
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BACKUPS_KEPT = 7
 
 
