@@ -114,7 +114,7 @@ def _attempt(h, kind, what, apply):
 def seed(h) -> dict:
     """Made-up rows: user nodes alpha (theses in voice user and assent), beta (draft), gamma (unmarked); a tradition
     node trad; the AI root ai-root with two term children ai-one and ai-two; case c1 joined to alpha; line L1; inbox
-    row art-1. Returns {name: rid} and 'case', 'line', 'inbox'."""
+    row art-1 (kind verdict, body {question_sha, word: approved}: schema 3 holds acts only). Returns {name: rid} and 'case', 'line', 'inbox'."""
     rids: dict = {}
 
     def apply(t):
@@ -155,10 +155,151 @@ def seed(h) -> dict:
                "voice": "user", "state": "open", "seq": t.seq})
         t.put("case_node", {"owner": core.DEFAULT_OWNER, "case": "c1", "node": rids["alpha"]}, {"seq": t.seq})
         t.put("line", {"owner": core.DEFAULT_OWNER, "id": "L1"}, {"state": "open", "body": {}, "seq": t.seq})
-        t.put("inbox", {"artifact_id": "art-1"}, {"kind": "word", "body": "a made-up word of approval"})
+        t.put("inbox", {"artifact_id": "art-1"},
+              {"kind": "verdict", "body": json.dumps({"question_sha": "0" * 64, "word": "approved"})})
 
     _attempt(h, "import", {"seed": "kit"}, apply)
     return {**rids, "case": "c1", "line": "L1", "inbox": "art-1"}
+
+
+VIEW_SESSION = "s-view"
+LONG_TEXT = " ".join(["The long letter goes on about the hedge, the gate and the rain."] * 70)   # over 4,000 chars
+
+
+def _report_text(qsha, question, cls, origin="line", session=VIEW_SESSION, kind="held"):
+    d = {"kind": kind, "question_sha": qsha, "class": cls, "origin": origin, "session": session}
+    if kind in ("held", "sample"):
+        d["question"] = question
+    return json.dumps(d, sort_keys=True)
+
+
+def seed_view(h) -> dict:
+    """Made-up rows for the view and the rankings (wave 3). Fourteen user nodes in a three-level tree under u-root
+    (gardens, errands, letters; u-long's thesis over 4,000 characters; voices user, assent, draft, unmarked); two
+    traditions t-almanac and t-craft joined by tradition edges; three AI nodes a-root, a-one, a-two; open owed rows
+    ow-req (requirement) and ow-job (job), a closed one ow-done; reports: three held of session s-view (the oldest,
+    report-held-<sha12 of q1>, with the question whole and its class) and one not held (report-sample-...); three
+    subjects of s-view with cited and written log rows; one log row whose seal names the unopened seal seal-v1.
+    Returns {name: rid} for nodes and subjects (subj-1..3), and names of the rest."""
+    import hashlib
+    rids: dict = {}
+    out: dict = {}
+
+    def apply(t):
+        def node(nid, side, q, root=0):
+            t.put("node", {"owner": core.DEFAULT_OWNER, "id": nid},
+                  {"side": side, "project": "p1", "question": q, "root": root, "seq": t.seq})
+            rids[nid] = t.node(core.DEFAULT_OWNER, nid)["rid"]
+
+        def thesis(nid, ord_, title, text, voice, side=None):
+            t.put("thesis", {"node": rids[nid], "ord": ord_},
+                  {"title": title, "text": text, "voice": voice, "side": side})
+
+        def edge(src, dst, kind="term"):
+            t.put("edge", {"src": rids[src], "thesis": 0, "kind": kind, "dst": rids[dst], "relation": ""}, {})
+
+        tree = {
+            "u-root": (None, "what makes a quiet week go well"),
+            "u-garden": ("u-root", "how is the garden kept"),
+            "u-errands": ("u-root", "which errands come first"),
+            "u-letters": ("u-root", "which letters are answered"),
+            "u-beds": ("u-garden", "when are the beds turned"),
+            "u-water": ("u-garden", "how often is the garden watered"),
+            "u-compost": ("u-garden", "where does the compost go"),
+            "u-seeds": ("u-garden", "which seeds are sown in spring"),
+            "u-market": ("u-errands", "which day is market day"),
+            "u-post": ("u-errands", "when is the post office visited"),
+            "u-repair": ("u-errands", "who mends the bicycle"),
+            "u-reply": ("u-letters", "how soon is a letter answered"),
+            "u-thanks": ("u-letters", "are thank-you notes written by hand"),
+            "u-long": ("u-letters", "what goes into the long letter"),
+        }
+        voices = ["user", "assent", "draft", "unmarked"]
+        for i, (nid, (parent, q)) in enumerate(tree.items()):
+            node(nid, "user", q, root=1 if parent is None else 0)
+            text = LONG_TEXT if nid == "u-long" else f"made-up words on {nid[2:]}: tidy, slow and kind"
+            thesis(nid, 0, f"{nid[2:]} holds", text, voices[i % 4])
+            if parent:
+                edge(parent, nid)
+        thesis("u-water", 1, "an AI reading", "an AI-side reading of watering", "draft", side="ai")
+        node("t-almanac", "tradition", "what the old almanac says", root=1)
+        node("t-craft", "tradition", "what the garden craft teaches")
+        thesis("t-almanac", 0, "almanac", "sow after the last frost", None)
+        thesis("t-craft", 0, "craft", "turn the soil before rain", None)
+        edge("t-almanac", "t-craft", "tradition")
+        edge("u-garden", "t-almanac", "tradition")
+        edge("u-beds", "t-craft", "tradition")
+        node("a-root", "ai", "the machine's own garden of questions", root=1)
+        node("a-one", "ai", "the machine's first question")
+        node("a-two", "ai", "the machine's second question")
+        for nid in ("a-root", "a-one", "a-two"):
+            thesis(nid, 0, f"{nid} holds", f"made-up AI words of {nid}", "draft")
+        edge("a-root", "a-one")
+        edge("a-root", "a-two")
+        # owed: open requirement and job, one closed
+        t.put("owed", {"id": "ow-req"}, {"kind": "requirement", "text": "a made-up requirement on letters",
+                                         "opened": "2026-01-01T00:00:00Z"})
+        t.put("owed", {"id": "ow-job"}, {"kind": "job", "text": "a made-up job: weed the beds",
+                                         "opened": "2026-01-01T00:01:00Z"})
+        t.put("owed", {"id": "ow-done"}, {"kind": "correction", "text": "a made-up correction, settled",
+                                          "opened": "2026-01-01T00:02:00Z", "closed": "2026-01-02T00:00:00Z",
+                                          "closed_to": "u-reply"})
+        reps = []
+        for i, (q, cls, kind) in enumerate([("Is the gate left open at night?", "household", "held"),
+                                            ("Does the market sell seeds?", "household", "held"),
+                                            ("Is the bicycle mended on Sundays?", "dates", "held"),
+                                            ("Are letters answered in ink?", "dates", "sample")]):
+            qsha = hashlib.sha256(q.encode()).hexdigest()
+            rid_ = f"report-{kind}-{qsha[:12]}"
+            t.put("verdict", {"question_sha": qsha}, {"state": "held" if kind == "held" else "clear", "class": cls,
+                                                      "origin": "line", "seq": t.seq})   # the store's own row
+            t.put("owed", {"id": rid_}, {"kind": "report", "text": _report_text(qsha, q, cls, kind=kind),
+                                         "opened": f"2026-01-03T00:0{i}:00Z"})
+            reps.append(rid_)
+        out["reports"] = reps
+        # subjects and the log
+        subj = []
+        for i, text in enumerate(["the garden this week", "the errands of Friday", "a letter to answer"]):
+            closed = None if i == 2 else f"2026-01-0{4 + i}T00:00:00Z"
+            r = t.c.execute("INSERT INTO subject(session, text, opened, closed) VALUES(?,?,?,?)",
+                            (VIEW_SESSION, text, f"2026-01-0{4 + i}T00:00:00Z", closed)).lastrowid
+            subj.append(r)
+        logs = [(0, "u-garden", "written"), (0, "u-water", "cited"), (0, "t-almanac", "cited"),
+                (1, "u-market", "written"), (1, "u-post", "cited"), (2, "u-reply", "written"),
+                (2, "u-long", "cited"), (2, "a-one", "cited")]
+        side = {"t-almanac": "tradition", "a-one": "ai"}
+        for si, nid, act in logs:
+            t.c.execute("INSERT INTO log(subject, node, act, actor, side, seal, seq) VALUES(?,?,?,?,?,'',?)",
+                        (subj[si], rids[nid], act, "sitting", side.get(nid, "user"), t.seq))
+        body = "a made-up sealed answer"
+        t.put("seal", {"id": "seal-v1"}, {"body": body, "sha256": hashlib.sha256(body.encode()).hexdigest(),
+                                          "sealed_at": "2026-01-05T00:00:00Z"})
+        t.c.execute("INSERT INTO log(subject, node, act, actor, side, seal, seq) VALUES(?,?,?,?,?,?,?)",
+                    (subj[2], rids["u-thanks"], "cited", "sitting", "user", "seal-v1", t.seq))
+        for i, r in enumerate(subj):
+            out[f"subj-{i + 1}"] = r
+
+    _attempt(h, "import", {"seed": "view"}, apply)
+    return {**rids, **out, "owed": ["ow-req", "ow-job"], "closed": "ow-done", "seal": "seal-v1",
+            "session": VIEW_SESSION}
+
+
+def txn_count(h) -> int:
+    c = core.open_store(h, "ro")
+    try:
+        return c.execute("SELECT count(*) FROM txn").fetchone()[0]
+    finally:
+        c.close()
+
+
+def log_rows(h) -> list:
+    """(subject, node, act, actor, side, seal, seq) of every log row, in key order."""
+    c = core.open_store(h, "ro")
+    try:
+        return [tuple(r) for r in c.execute("SELECT subject, node, act, actor, side, seal, seq FROM log "
+                                            "ORDER BY subject, node, act, actor, seal")]
+    finally:
+        c.close()
 
 
 def settle(h, spec_sha, model, n=40, misses=0) -> dict:

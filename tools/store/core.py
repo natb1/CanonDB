@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -28,8 +29,13 @@ DEFAULT_OWNER = "principal"
 SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
 # never written through `write` (CONTRACT): turn, seal, txn, change, meta, view, session_role, epoch
 FORBIDDEN = frozenset({"turn", "seal", "txn", "change", "meta", "view", "session_role", "epoch", "health_probe",
-                       "turn_text", "verdict", "settling", "sample_watch"})
-OLDEST_RW = 2                                   # wave 2: no migration (no store holds data before S1)
+                       "turn_text", "verdict", "settling", "sample_watch",
+                       # wave 3: each has its own path (subject and log by hooks and the log step, ledger and
+                       # projection by delivery and projection, job/inhand/session by board_rows and inhand_rows)
+                       "subject", "log", "ledger", "projection", "job", "inhand", "session", "inbox"})
+# doc kinds written only through their own modules (doc_rows, board_rows, inhand_rows: WAVE W8)
+DOC_OWN_PATH = frozenset({"board", "inhand", "progress", "reach", "smoke", "conventions"})
+OLDEST_RW = 3                                   # wave 3: no migration (no store holds data before S1)
 NODE_FIXED = frozenset({"rid", "owner", "id", "side", "seq", "root", "loose"})
 now = journal.now
 
@@ -118,7 +124,7 @@ def _connect(path, mode, busy_ms):
 
 def open_store(home=None, mode="rw", busy_ms=None) -> sqlite3.Connection:
     """Open the one store. Refuses (StoreFail) with no state.json, a missing file, another host, another store id,
-    or (for rw) a newer schema or one made before wave 2 (schema 1). Never creates a file: mode=rw|ro URIs."""
+    or (for rw) a newer schema or one made before wave 3 (schema 1 or 2). Never creates a file: mode=rw|ro URIs."""
     if mode not in ("rw", "ro"):
         raise ValueError(mode)
     busy_ms = paths.busy_ms() if busy_ms is None else busy_ms
@@ -141,7 +147,7 @@ def open_store(home=None, mode="rw", busy_ms=None) -> sqlite3.Connection:
         raise StoreFail(f"schema {meta.get('schema_version')} is newer than this CLI's {paths.SCHEMA_VERSION}")
     if mode == "rw" and int(meta.get("schema_version", 0)) < OLDEST_RW:
         c.close()
-        raise StoreFail("made before wave 2; no store holds data before S1: init a new home")
+        raise StoreFail("made before wave 3; no store holds data before S1: init a new home")
     return c
 
 
@@ -696,7 +702,7 @@ def _op_close_owed(t, op, actor):
 def _op_row(t, op, actor):
     tbl = op.get("table")
     if tbl in FORBIDDEN:
-        raise Refused(f"{tbl} is not written through write")
+        raise Refused(f"{tbl} is not written through write; it has its own path")
     if tbl not in ROW_TABLES:
         raise Refused(f"row: no table {tbl!r} (page_doc, doc, line, line_round, intent, case, case_node, alias, proposal)")
     require_write(actor, tbl)
@@ -704,6 +710,8 @@ def _op_row(t, op, actor):
     if not isinstance(key, dict) or not key:
         raise Refused("row needs a key")
     key = dict(key)
+    if tbl == "doc" and key.get("kind") in DOC_OWN_PATH:
+        raise Refused(f"doc kind {key['kind']} has its own path")
     if "owner" in _cols(t.c, tbl) and "owner" not in key:
         key["owner"] = DEFAULT_OWNER
     if tbl == "case_node" and "node" in key and not isinstance(key["node"], int):
@@ -747,9 +755,102 @@ def apply_ops(t: Txn, ops, actor: Actor):
         OPS[k](t, op, actor)
 
 
+CITE = re.compile(r"\[([A-Za-z0-9][\w.:\-]*)\]")
+# the written text of each op, by op name (CONTRACT "Schema": thesis title and text, item lead and body, node
+# question and body)
+TEXT_FIELDS = {"node": ("question", "body"), "set": ("question", "body"), "thesis": ("title", "text"),
+               "item": ("lead", "body")}
+
+
+def _cited_ids(ops) -> list[tuple[str, str]]:
+    """(owner, id) for each `[id]` in the text an op writes, in order, once each."""
+    out: list = []
+    for op in ops:
+        f = op.get("fields") if isinstance(op, dict) else None
+        if not isinstance(f, dict):
+            continue
+        for k in TEXT_FIELDS.get(op.get("op"), ()):
+            v = f.get(k)
+            if v is None:
+                continue
+            text = v if isinstance(v, str) else _jdump(v)
+            for m in CITE.finditer(text):
+                key = (_owner(op), m.group(1))
+                if key not in out:
+                    out.append(key)
+    return out
+
+
+def _cited_node(t, owner, nid):
+    """The node an id names, the alias followed (a chain at most 16 long); None when it names none."""
+    seen = set()
+    while nid not in seen and len(seen) < 16:
+        n = t.node(owner, nid)
+        if n is not None:
+            return n
+        seen.add(nid)
+        r = t.c.execute("SELECT new FROM alias WHERE owner=? AND old=?", (owner, nid)).fetchone()
+        if r is None:
+            return None
+        nid = r[0]
+    return None
+
+
+def _log_subject(t, session) -> int:
+    """The session's open subject (latest rid), else its `unknown` subject, made on demand."""
+    r = t.c.execute("SELECT rid FROM subject WHERE session=? AND closed IS NULL AND text<>'unknown' "
+                    "ORDER BY rid DESC LIMIT 1", (session,)).fetchone()
+    if r:
+        return r[0]
+    r = t.c.execute("SELECT rid FROM subject WHERE session=? AND text='unknown' ORDER BY rid LIMIT 1",
+                    (session,)).fetchone()
+    if r:
+        return r[0]
+    return t.c.execute("INSERT INTO subject(session, text, opened) VALUES(?, 'unknown', ?)",
+                       (session, now())).lastrowid
+
+
+def log_writes(t, ops, actor: Actor) -> int:
+    """The log of writes (RELEVANCE §4), in the write's own transaction: `written` for each node the ops touched,
+    `cited` for each existing `[id]` in written text. A main session's write only. The log's rows and an `unknown`
+    subject are not `change` rows (undo leaves them; they are acts, not graph state). Returns the rows that failed
+    to land (0 when all did): a log failure never fails the write."""
+    if actor is None or actor.agent_id or not actor.session or actor.session == "unknown":
+        return 0
+    rows: list = []
+    try:
+        t.c.execute("SAVEPOINT log_writes")
+    except sqlite3.Error:
+        return 1
+    try:
+        for owner, nid in sorted(t.touched):
+            n = t.node(owner, nid)
+            if n is not None:
+                rows.append((n["rid"], "written", n["side"]))
+        for owner, nid in _cited_ids(ops):
+            n = _cited_node(t, owner, nid)
+            if n is not None:
+                rows.append((n["rid"], "cited", n["side"]))
+        if rows:
+            subj = _log_subject(t, actor.session)
+            # INSERT OR IGNORE here only: the log's key is its uniqueness (RELEVANCE §4)
+            t.c.executemany("INSERT OR IGNORE INTO log(subject, node, act, actor, side, seal, seq) "
+                            "VALUES(?,?,?,?,?,'',?)",
+                            [(subj, rid, act, actor.kind, side, t.seq) for rid, act, side in rows])
+        t.c.execute("RELEASE log_writes")
+        return 0
+    except sqlite3.Error:
+        t.c.execute("ROLLBACK TO log_writes")
+        t.c.execute("RELEASE log_writes")
+        return len(rows) or 1
+
+
 def write(ops, actor: Actor, retry=None, home=None) -> dict:
-    """`principal write`: many ops in one attempt, whole or not at all. With retry and ops None, the saved payload."""
+    """`principal write`: many ops in one attempt, whole or not at all. With retry and ops None, the saved payload.
+    A main session's write logs its acts in the same transaction (log_writes); the ack says `log_failed: n` when
+    the log's rows did not land."""
     payload = b"" if ops is None else json.dumps({"ops": ops}, separators=(",", ":")).encode()
+    failed = {"n": 0}
 
     def run(t):
         if actor is None or actor.kind is None:
@@ -761,8 +862,12 @@ def write(ops, actor: Actor, retry=None, home=None) -> dict:
         if not isinstance(d, dict) or "ops" not in d:
             raise Refused("payload has no ops")
         apply_ops(t, d["ops"], actor)
+        failed["n"] = log_writes(t, d["ops"], actor)
 
-    return attempt("write", actor, payload, run, retry=retry, home=home)
+    ack = attempt("write", actor, payload, run, retry=retry, home=home)
+    if failed["n"]:
+        ack["log_failed"] = failed["n"]
+    return ack
 
 
 # ---------------------------------------------------------------- withdraw, undo

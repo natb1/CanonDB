@@ -231,8 +231,9 @@ class T3Kinds(Base):
         r = self.cli("view", "user", "p1", "--out", out, call=self.call("sitting"))
         self.assertEqual(r.returncode, 0, r.stderr)
         text = open(out).read()
-        self.assertIn("[user] alpha holds firmly", text)
-        self.assertIn("node trad", text)
+        self.assertIn("[alpha] alpha holds firmly", text)
+        self.assertIn("voice user", text)
+        self.assertIn("traditions: trad", text)
         self.assertNotIn("zeta", text)
         self.assertNotIn("gamma", text)
         r = self.cli("view", "ai", "p1", "--out", out, call=self.call("sitting"))
@@ -260,7 +261,7 @@ class T4View(Base):
             self.assertEqual(sha, hashlib.sha256(text.encode()).hexdigest())
             self.assertEqual(seq, d["view_seq"])
             self.assertLess(len(text), 10000)
-            self.assertIn("alpha holds firmly", text)
+        self.assertTrue(any("alpha holds firmly" in x[1] for x in rows))
         from store import view
         c = core.open_store(self.h, "ro")
         try:

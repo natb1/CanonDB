@@ -1,24 +1,36 @@
-"""Views and the role act (PRIMING §1, §3; RELEVANCE §3; DESIGN §4).
+"""Views and the role act (PRIMING §1, §2, §3; RELEVANCE §1, §3; DESIGN §4).
 
-build_view is wave 1: unranked and minimal; B4 replaces the ranking and keeps the signature.
-- user: sides user and tradition; per node its id, question, and each thesis title with its voice label.
-- ai: side ai nodes by rid and parent rid only (the safe subset of PRIMING §3; the origin rule is B4/B6's).
+build_view (B4, wave 3):
+- user (sitting, anticipate, dictate): sides user and tradition only (PRIMING §2): A the owed items and reports
+  (never cut, never ranked), B the names of the user's nodes in their tree with the traditions' bare ids, C the leads
+  ranked by the subject (rank.rank_leads) when one is given. No AI node, AI rid, AI count, attenuation or guard.
+- ai: side ai nodes by rid and parent rid only (wave 1's safe subset), ranked by the subject when one is given.
 - both: the two.
-Each part stays under 10,000 characters (RELEVANCE §3)."""
+Each part stays under PART_MAX characters (RELEVANCE §3); each carries the ledger keys of what it names."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 
-from . import core, roles
+from . import core, rank, roles
 from .roles import Actor, Refused
 
 PART_MAX = 10000
+C_MAX = 8000
+C_FLOOR = 4000
+B_FOLD = 18000
+LEAD_CHARS = 300
+A_LINE = 150
+FOLD_LEVEL = 3                 # roots are level 0; a branch below level 3 folds to `+n below` when B passes B_FOLD
 # The S kinds a role act may take (PRIMING §1: an S kind by `principal role KIND`; a helper's from its agent file),
 # and the view each stores: None stores the role only (delivered "on asking", or no graph).
 ROLE_VIEW = {"sitting": "user", "anticipate": "user", "dictate": "user", "ai-work": "ai",
              "consult": None, "bootstrap": None, "interview": None}
+A_READERS = ("sitting", "principal")      # part A (held questions whole, AI rids) goes to these only (R9)
+OWED_KINDS = ("requirement", "correction", "failed", "job")
+_SENT_END = re.compile(r"[.!?][\"')\]]*(?=\s|$)")
 
 
 def _sha(text: str) -> str:
@@ -29,23 +41,321 @@ def _scope(scope):
     return None if scope in (None, "", "all") else scope
 
 
-def _user_lines(conn, scope):
+def _fold(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _cut(text, n) -> str:
+    return text if len(text) <= n else text[:n - 1] + "\u2026"
+
+
+def _live(alias="n"):
+    return f"({alias}.state IS NULL OR {alias}.state <> 'withdrawn')"
+
+
+def _seq(conn) -> int:
+    return conn.execute("SELECT coalesce(max(seq), 0) FROM txn").fetchone()[0]
+
+
+def _user_rids(conn, scope) -> list:
+    """Core nodes of the user's side (PRIMING §2): side 'user', not withdrawn, in scope; by rid."""
     p = _scope(scope)
-    q = ("SELECT rid, id, question FROM node WHERE side IN ('user', 'tradition')"
-         " AND (state IS NULL OR state <> 'withdrawn')")
+    q = "SELECT rid FROM node n WHERE n.side='user' AND " + _live()
     args = []
     if p is not None:
-        q += " AND project IS ?"
+        q += " AND n.project IS ?"
         args.append(p)
+    return [r[0] for r in conn.execute(q + " ORDER BY rid", args)]
+
+
+def _nid(conn, rid) -> str:
+    r = conn.execute("SELECT id FROM node WHERE rid=?", (rid,)).fetchone()
+    return r[0] if r else str(rid)
+
+
+def _first_thesis(conn, rid):
+    return conn.execute("SELECT title, text, voice FROM thesis WHERE node=? ORDER BY ord LIMIT 1", (rid,)).fetchone()
+
+
+def _voice(th) -> str:
+    return (th[2] if th and th[2] else "unmarked")
+
+
+def _raisers(conn, rid) -> list:
+    """Rids of the user nodes with a term edge to `rid` (its raisers), by rid."""
+    return [r[0] for r in conn.execute(
+        "SELECT DISTINCT e.src FROM edge e JOIN node s ON s.rid=e.src WHERE e.dst=? AND e.kind='term'"
+        " AND s.side='user' AND " + _live("s") + " ORDER BY e.src", (rid,))]
+
+
+def _traditions_of(conn, rid) -> list:
+    return [r[0] for r in conn.execute(
+        "SELECT DISTINCT d.id FROM edge e JOIN node d ON d.rid=e.dst WHERE e.src=? AND e.kind='tradition'"
+        " AND d.side='tradition' AND " + _live("d") + " ORDER BY d.id", (rid,))]
+
+
+# ---------------------------------------------------------------- part A: owed, never cut, never ranked
+
+def _report_body(text):
+    try:
+        b = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return b if isinstance(b, dict) else {}
+
+
+# The report kinds a line names (triage's and PRIMING §2's); any other kind is printed as the bare word `report`
+# (JUDGE S0-3 B2: a body's `kind` is a writer's free text).
+REPORT_KINDS = ("held", "sample", "recheck", "noquestion", "structure", "divergence", "attenuation", "prior-miss")
+QUESTION_KINDS = ("held", "sample")
+
+
+def _store_question(conn, oid, body, kind):
+    """The question of a held or sampled report, only when the store wrote the row (JUDGE S0-3 B2): its id is
+    report-KIND-<sha12>, sha256 of the question is its question_sha, and a verdict of that sha stands. Else None."""
+    q, sha = body.get("question"), body.get("question_sha")
+    if kind not in QUESTION_KINDS or conn is None or not isinstance(q, str) or not isinstance(sha, str):
+        return None
+    if oid != f"report-{kind}-{sha[:12]}" or hashlib.sha256(q.encode("utf-8")).hexdigest() != sha:
+        return None
+    if conn.execute("SELECT 1 FROM verdict WHERE question_sha=?", (sha,)).fetchone() is None:
+        return None
+    return q
+
+
+def _report_line(oid, body, more=0, conn=None) -> str:
+    """A report names its id, its kind (from REPORT_KINDS only) and an AI rid when it carries one; never AI text. A
+    held or sampled report the store wrote carries its question whole and its class (P5 F2, PRIMING §2): the one
+    line past A_LINE."""
+    from .triage import CLASSES
+    kind = body.get("kind")
+    kind = kind if kind in REPORT_KINDS else None
+    head = f"[{oid}] report" + (f" {kind}" if kind else "")
+    rid = body.get("rid")
+    if isinstance(rid, int) and not isinstance(rid, bool):
+        head += f" rid {rid}"
+    question = _store_question(conn, oid, body, kind)
+    if question is not None:
+        cls = body.get("class") if body.get("class") in CLASSES else "none"
+        line = f"{head} class {cls}: {_fold(question)}"
+        if more:
+            line += f" and {more} more {kind} in this batch"
+        return line
+    return _cut(head, A_LINE)
+
+
+def a_items(conn, reader="principal") -> list:
+    """[{key, text}]: the conventions, then each open owed row as one line (requirement, correction, failed, job),
+    then the reports; the held reports of one session as one batch line, the oldest whole. `reader` is where a later
+    access scheme checks (today the principal reads all)."""
     out = []
-    for rid, nid, question in conn.execute(q + " ORDER BY side DESC, ord, id", args).fetchall():
-        out.append(f"node {nid}: {(question or '').strip()}")
-        for title, voice in conn.execute("SELECT title, voice FROM thesis WHERE node=? ORDER BY ord", (rid,)):
-            out.append(f"  [{voice or 'unmarked'}] {(title or '').strip()}")
+    conv = conn.execute("SELECT body FROM doc WHERE kind='conventions' AND id='sitting' ORDER BY owner LIMIT 1"
+                        ).fetchone()
+    if conv is not None and conv[0]:
+        b = _report_body(conv[0])
+        text = b.get("text") if b else None
+        out.append({"key": "conventions:sitting",
+                    "text": "conventions: " + str(text if isinstance(text, str) else conv[0]).strip()
+                    .replace("\n", "\n  ")})                    # R2: continuation lines indented, never keys
+    else:
+        out.append({"key": "conventions:none", "text": "conventions: none"})
+    rows = conn.execute("SELECT id, kind, text, opened FROM owed WHERE closed IS NULL"
+                        " ORDER BY coalesce(opened, ''), id").fetchall()
+    for kind in OWED_KINDS:
+        for oid, k, text, _ in rows:
+            if k == kind:
+                out.append({"key": oid, "text": _cut(f"[{oid}] {k}: {_fold(text)}", A_LINE)})
+    held: dict = {}
+    for oid, k, text, _ in rows:
+        if k != "report":
+            continue
+        body = _report_body(text)
+        if body.get("kind") == "held":
+            held.setdefault(str(body.get("session") or ""), []).append((oid, body))
+        else:
+            out.append({"key": oid, "text": _report_line(oid, body, conn=conn)})
+    for session in sorted(held):
+        batch = held[session]                                   # already oldest first
+        oid, body = batch[0]
+        out.append({"key": oid, "text": _report_line(oid, body, more=len(batch) - 1, conn=conn)})
     return out
 
 
-def _ai_lines(conn, scope):
+# ---------------------------------------------------------------- part B: names, never ranked
+
+def render_name(conn, rid, depth) -> str:
+    """`[id] headline (open n, pending n, traditions n) voice V`, indented two spaces per level."""
+    nid = _nid(conn, rid)
+    th = _first_thesis(conn, rid)
+    headline = _fold(th[0]) if th and _fold(th[0]) else _fold(
+        (conn.execute("SELECT question FROM node WHERE rid=?", (rid,)).fetchone() or [""])[0])
+    n_work = conn.execute("SELECT count(*) FROM item WHERE node=? AND kind='work'", (rid,)).fetchone()[0]
+    n_note = conn.execute("SELECT count(*) FROM item WHERE node=? AND kind='note'", (rid,)).fetchone()[0]
+    n_trad = conn.execute("SELECT count(*) FROM edge WHERE src=? AND kind='tradition'", (rid,)).fetchone()[0]
+    return (f"{'  ' * depth}[{nid}] {headline} (open {n_work}, pending {n_note}, traditions {n_trad})"
+            f" voice {_voice(th)}")
+
+
+def _tree(conn, rids):
+    """(roots, children): each node under its lowest-rid raiser in `rids`; `see` holds (raiser, child) for the
+    other raisers."""
+    own = set(rids)
+    children: dict = {r: [] for r in rids}
+    see: dict = {r: [] for r in rids}
+    roots = []
+    for r in rids:
+        ups = [u for u in _raisers(conn, r) if u in own and u != r]
+        if not ups:
+            roots.append(r)
+            continue
+        children[ups[0]].append(r)
+        for u in ups[1:]:
+            see[u].append(r)
+    return roots, children, see
+
+
+def _b_lines(conn, scope, fold):
+    """[(key|None, line)] of part B in tree order; with `fold`, nodes below FOLD_LEVEL become `+n below`."""
+    rids = _user_rids(conn, scope)
+    roots, children, see = _tree(conn, rids)
+    out, placed = [], set()
+
+    def count(r):
+        n = 0
+        for c in children[r]:
+            if c not in placed:
+                placed.add(c)                    # folded: counted here, never shown again
+                n += 1 + count(c)
+        return n
+
+    def walk(r, depth):
+        if r in placed:
+            return
+        placed.add(r)
+        out.append((f"n:{r}", render_name(conn, r, depth)))
+        if fold and depth == FOLD_LEVEL:
+            n = count(r)
+            if n:
+                out.append((None, f"{'  ' * (depth + 1)}+{n} below"))
+            return
+        for c in children[r]:
+            walk(c, depth + 1)
+        for c in see[r]:
+            out.append((None, f"{'  ' * (depth + 1)}[{_nid(conn, c)}] see above"))
+
+    for r in roots:
+        walk(r, 0)
+    for r in rids:                       # a cycle with no root: shown from its lowest rid
+        if r not in placed:
+            walk(r, 0)
+    trads = conn.execute("SELECT rid, id FROM node n WHERE n.side='tradition' AND " + _live() + " ORDER BY id"
+                         ).fetchall()
+    if trads:
+        out.append(([f"n:{r}" for r, _ in trads], "traditions: " + " ".join(i for _, i in trads)))
+    else:
+        out.append((None, "traditions: none"))
+    return out
+
+
+# ---------------------------------------------------------------- part C: leads, ranked
+
+def _lead_text(text) -> str:
+    t = _fold(text)
+    if len(t) <= LEAD_CHARS:
+        return t
+    head = t[:LEAD_CHARS]
+    ends = [m.end() for m in _SENT_END.finditer(head)]
+    if ends:
+        return head[:ends[-1]]
+    return t[:LEAD_CHARS - 1] + "\u2026"
+
+
+def render_lead(conn, rid) -> str:
+    """`[id] question` with its voice; the first thesis's text cut at the last sentence end before LEAD_CHARS;
+    `up:` the raiser ids, `trad:` the tradition ids."""
+    nid = _nid(conn, rid)
+    q = _fold((conn.execute("SELECT question FROM node WHERE rid=?", (rid,)).fetchone() or [""])[0])
+    th = _first_thesis(conn, rid)
+    lines = [f"[{nid}] {q} voice {_voice(th)}"]
+    if th and _fold(th[1]):
+        lines.append("  " + _lead_text(th[1]))
+    ups = [_nid(conn, u) for u in _raisers(conn, rid)]
+    trad = _traditions_of(conn, rid)
+    lines.append(f"  up: {' '.join(ups) or '-'} trad: {' '.join(trad) or '-'}")
+    return "\n".join(lines)
+
+
+def _c_part(conn, scope, subject, seq):
+    rids = _user_rids(conn, scope)
+    order = rank.rank_leads(conn, ("user",), subject, rids=rids)
+    head = f"[view C seq {seq}] leads ranked by the subject"
+    text, keys = head, []
+    for rid in order:
+        lead = render_lead(conn, rid)
+        if len(text) + 1 + len(lead) <= C_MAX:
+            text += "\n" + lead
+            keys.append(f"l:{rid}")
+        elif len(text) >= C_FLOOR:
+            break
+    return {"part": "C-001", "text": text, "keys": keys}
+
+
+# ---------------------------------------------------------------- packing
+
+def _pack(prefix, items, first=None, more=None):
+    """[(keys, line)] into parts under PART_MAX; `first(i, n)` heads part i of n (a stamp), when given."""
+    room = PART_MAX - 1 - 200                     # a stamp line's room
+    groups, cur, size = [], [], 0
+    for keys, line in items:
+        line = line[:room]
+        if cur and size + len(line) + 1 > room:
+            groups.append(cur)
+            cur, size = [], 0
+        cur.append((keys, line))
+        size += len(line) + 1
+    if cur or first:
+        groups.append(cur)
+    parts = []
+    for i, g in enumerate(groups):
+        lines = [first(i, len(groups))] if first else []
+        ks = []
+        for keys, line in g:
+            lines.append(line)
+            if isinstance(keys, list):
+                ks += keys
+            elif keys:
+                ks.append(keys)
+        parts.append({"part": f"{prefix}-{i + 1:03d}", "text": "\n".join(lines), "keys": ks})
+    return parts
+
+
+def _parts(prefix, lines):
+    """Wave 1's packing of plain lines (kept for its callers): [{part, text, keys: []}]."""
+    return _pack(prefix, [(None, ln) for ln in lines])
+
+
+def _user_parts(conn, scope, subject, seq, at, a=True):
+    def stamp(i, n):
+        if i:
+            return f"[view A seq {seq} at {at}] continued from A-{i:03d}"
+        s = f"[view A seq {seq} at {at}]"
+        if n > 1:
+            s += f" A continues in A-002 to A-{n:03d}"
+        if subject is None:
+            s += " C at the first prompt"
+        return s
+
+    parts = _pack("A", [(x["key"], x["text"]) for x in a_items(conn)], first=stamp) if a else []
+    b = _b_lines(conn, scope, fold=False)
+    if sum(len(ln) + 1 for _, ln in b) > B_FOLD:
+        b = _b_lines(conn, scope, fold=True)
+    parts += _pack("B", b)
+    if subject is not None:
+        parts.append(_c_part(conn, scope, subject, seq))
+    return parts
+
+
+def _ai_parts(conn, scope, subject):
     p = _scope(scope)
     q = ("SELECT n.rid, (SELECT min(e.src) FROM edge e JOIN node s ON s.rid=e.src"
          " WHERE e.dst=n.rid AND e.kind='term' AND s.side='ai') FROM node n WHERE n.side='ai'"
@@ -54,34 +364,25 @@ def _ai_lines(conn, scope):
     if p is not None:
         q += " AND n.project IS ?"
         args.append(p)
-    return [f"rid {rid} parent {parent if parent is not None else '-'}"
-            for rid, parent in conn.execute(q + " ORDER BY n.rid", args).fetchall()]
+    rows = dict(conn.execute(q + " ORDER BY n.rid", args).fetchall())
+    order = rank.rank_leads(conn, ("ai",), subject, rids=list(rows)) if subject is not None else list(rows)
+    return _pack("ai", [(f"n:{rid}", f"rid {rid} parent {rows[rid] if rows[rid] is not None else '-'}")
+                        for rid in order])
 
 
-def _parts(prefix, lines):
-    parts, cur = [], []
-    size = 0
-    for ln in lines:
-        ln = ln[:PART_MAX - 1]
-        if cur and size + len(ln) + 1 > PART_MAX - 1:
-            parts.append("\n".join(cur))
-            cur, size = [], 0
-        cur.append(ln)
-        size += len(ln) + 1
-    if cur:
-        parts.append("\n".join(cur))
-    return [{"part": f"{prefix}-{i + 1:03d}", "text": t} for i, t in enumerate(parts)]
-
-
-def build_view(conn, kind, scope) -> list:
-    """[{part, text}], each text under 10,000 characters. Wave 1: unranked."""
+def build_view(conn, kind, scope, subject=None, reader="principal", seq=None, at=None, a=True) -> list:
+    """[{part, text, keys}], each text under PART_MAX. kind user: A-001.., B-001.., C-001 (with a subject only);
+    ai: the rid list (ranked by the subject when one is given); both: the two. Reads no sealed text and no turn text;
+    `seq` and `at` stamp the view (default: the store's last seq, now)."""
     if kind not in ("user", "ai", "both"):
         raise Refused(f"no view {kind!r}")
+    seq = _seq(conn) if seq is None else seq
+    at = core.now() if at is None else at
     parts = []
     if kind in ("user", "both"):
-        parts += _parts("user", _user_lines(conn, scope))
+        parts += _user_parts(conn, scope, subject, seq, at, a=a)
     if kind in ("ai", "both"):
-        parts += _parts("ai", _ai_lines(conn, scope))
+        parts += _ai_parts(conn, scope, subject)
     return parts
 
 
@@ -113,11 +414,12 @@ def role_act(actor: Actor, kind, home=None) -> dict:
         if t.row("session_role", key) is not None:
             raise Refused(f"session {actor.session} already took a role in epoch {epoch}; a new role needs /clear")
         t.put("session_role", key, {"kind": kind, "reader": "principal", "opened_seq": t.seq})
-        parts = build_view(t.c, vkind, "all") if vkind else []
+        parts = build_view(t.c, vkind, "all", seq=t.seq, a=(kind == "sitting")) if vkind else []   # R9
         for p in parts:
             t.put("view", {"session": actor.session, "epoch": epoch, "kind": vkind, "part": p["part"]},
                   {"seq": t.seq, "text": p["text"], "sha256": _sha(p["text"])})
-        got["parts"] = [{"part": p["part"], "sha256": _sha(p["text"]), "chars": len(p["text"])} for p in parts]
+        got["parts"] = [{"part": p["part"], "sha256": _sha(p["text"]), "chars": len(p["text"]), "keys": len(p["keys"])}
+                        for p in parts]
 
     payload = json.dumps({"role": kind, "session": actor.session, "epoch": epoch}).encode()
     ack = core.attempt("role", me, payload, apply, home=home)
@@ -130,7 +432,7 @@ def view_cmd(actor: Actor, kind, scope, out, home=None) -> dict:
     _require_view(actor, kind)
     c = core.open_store(home, "ro")
     try:
-        parts = build_view(c, kind, scope)
+        parts = build_view(c, kind, scope, a=(actor.kind in A_READERS))       # JUDGE S0-3 R9
     finally:
         c.close()
     text = "\n".join(p["text"] for p in parts)

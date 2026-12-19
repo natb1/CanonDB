@@ -76,9 +76,9 @@ class Base(unittest.TestCase):
 
 
 class T1Schema(Base):
-    def test_fresh_home_is_version_2(self):
-        self.assertEqual(paths.SCHEMA_VERSION, 2)
-        self.assertEqual(self.q("SELECT v FROM meta WHERE k='schema_version'"), [("2",)])
+    def test_fresh_home_is_version_3(self):
+        self.assertEqual(paths.SCHEMA_VERSION, 3)
+        self.assertEqual(self.q("SELECT v FROM meta WHERE k='schema_version'"), [("3",)])
         core.open_store(self.h, "rw").close()
 
     def test_version_1_refused_for_rw_read_still_opens(self):
@@ -86,7 +86,7 @@ class T1Schema(Base):
         c.execute("UPDATE meta SET v='1' WHERE k='schema_version'")
         with self.assertRaises(StoreFail) as cm:
             core.open_store(self.h, "rw")
-        self.assertIn("made before wave 2; no store holds data before S1: init a new home", str(cm.exception))
+        self.assertIn("made before wave 3; no store holds data before S1: init a new home", str(cm.exception))
         with self.assertRaises(StoreFail):                # the write path goes round nothing: it opens rw too
             core.write([{"op": "row", "table": "line", "key": {"id": "L9"}, "fields": {"state": "open"}}],
                        K.actor("principal"), home=self.h)

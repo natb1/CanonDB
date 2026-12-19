@@ -1190,6 +1190,33 @@
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3240",
       "rounds": 1
+    },
+    {
+      "question": "hypomnemata",
+      "application": "the store's views and projections: what each session is given of both graphs at its role and at each prompt, ranked by words and by use, a ledger of what a conversation already holds, read-only projections for the page and an exploring page, an inbox that takes the page's acts and never words, and rows for the board, the work in hand and documents",
+      "files": [
+        "clean/reader.md",
+        "tools/store/board_rows.py",
+        "tools/store/doc_rows.py",
+        "tools/store/inhand_rows.py",
+        "tools/store/ledger.py",
+        "tools/store/measure.py",
+        "tools/store/project.py",
+        "tools/store/rank.py",
+        "tools/store/upacket.py",
+        "tools/test_store_cli3.py",
+        "tools/test_store_delivery.py",
+        "tools/test_store_docrows.py",
+        "tools/test_store_project.py",
+        "tools/test_store_rank.py",
+        "tools/test_store_schema3.py",
+        "tools/test_store_staterows.py",
+        "tools/test_store_upacket.py",
+        "tools/test_store_view.py",
+        "web/explore.html"
+      ],
+      "pull_request": "PENDING",
+      "rounds": 1
     }
   ]
 }

@@ -394,10 +394,33 @@ def _after_hold(conn, r, v):
             raise Refused(f"{r['row']} stood before the question was held (seq {held}); the user's word on it is "
                           f"a row written after")
     else:
-        d = conn.execute("SELECT drained_seq FROM inbox WHERE artifact_id=?", (r["artifact_id"],)).fetchone()
+        d = conn.execute("SELECT drained_seq, seq FROM inbox WHERE artifact_id=?", (r["artifact_id"],)).fetchone()
         if d and d[0] is not None and d[0] <= held:
             raise Refused(f"{r['row']} was drained before the question was held (seq {held}); the user's word on it "
                           f"is a row that came after")
+        if not d or (d[1] or 0) <= held:                   # JUDGE S0-3 B1: the act itself came after the hold
+            raise Refused(f"{r['row']} was added at or before the question was held (seq {held}); the user's word "
+                          f"on it is an act that came after")
+
+
+def _inbox_word(conn, r, sha, to):
+    """JUDGE S0-3 B1: an inbox row carries the user's word on a question only if it is that word: kind `verdict`,
+    its question_sha the question's, its word the one set, not yet used. No inbox act says leak."""
+    if to == "leak":
+        raise Refused(f"{r['row']}: no inbox act says leak; a leak cites a thesis or none")
+    row = conn.execute("SELECT kind, body, drained_seq FROM inbox WHERE artifact_id=?", (r["artifact_id"],)).fetchone()
+    if row is None or row[0] != "verdict":
+        raise Refused(f"{r['row']} is a {row[0] if row else 'missing'} act, not the user's verdict on a question")
+    try:
+        body = json.loads(row[1] or "{}")
+    except ValueError:
+        body = {}
+    if body.get("question_sha") != sha:
+        raise Refused(f"{r['row']} is the user's word on another question, not {sha[:12]}")
+    if body.get("word") != to:
+        raise Refused(f"{r['row']} says {body.get('word')!r}, not {to!r}")
+    if row[2] is not None:
+        raise Refused(f"{r['row']} was already used (drained at seq {row[2]}); one act serves once")
 
 
 def verdict_cmd(actor, sha, to, by=None, home=None) -> dict:
@@ -425,8 +448,12 @@ def verdict_cmd(actor, sha, to, by=None, home=None) -> dict:
             raise Refused(f"question {sha[:12]} has no verdict (untriaged)")
         if by:
             r = bound.resolve_row(t.c, by)
+            if r["form"] == "inbox":
+                _inbox_word(t.c, r, sha, to)
             if to in ("approved", "refused"):
                 _after_hold(t.c, r, old)
+            if r["form"] == "inbox":
+                t.put("inbox", {"artifact_id": r["artifact_id"]}, {"drained_seq": t.seq})
         missed = int(to == "leak" and actor.kind == "sitting" and old["state"] == "clear")
         moved = bound.move_verdict(t, sha, to, by_row=by, missed=missed)
         if to in ("approved", "refused"):                  # the user's word answers the held report (R5)

@@ -92,6 +92,7 @@ KINDS: dict[str, dict] = {
 # Which kinds may run each store command (WAVE.md R5). Kept beside KINDS, not in it: a command is not a side.
 # The helper kinds (questioner, answerer, triager) are clean processes the commands start; none runs a command.
 _PUT = frozenset({"sitting", "comparer", "reviewer", "principal"})
+_INTEND = frozenset({"sitting", "anticipate", "dictate", "bootstrap", "ai-work", "principal"})
 COMMANDS: dict[str, frozenset] = {
     "draft-question": frozenset({"sitting", "comparer", "reviewer", "bootstrap", "principal"}),
     "dictated": frozenset({"sitting", "dictate"}),
@@ -100,6 +101,13 @@ COMMANDS: dict[str, frozenset] = {
     "seal-turn": _PUT | {"import"},
     "verdict-word": frozenset({"sitting"}),
     "verdict-leak": frozenset({"sitting", "comparer", "reviewer"}),
+    # wave 3 (CONTRACT "roles.py"); the importer runs none of project, inbox, measure
+    "project": frozenset({"sitting", "principal"}),
+    "inbox": frozenset({"sitting", "principal"}),
+    "measure": frozenset({"sitting", "comparer", "reviewer", "principal"}),
+    "intend": _INTEND,
+    "done": _INTEND,
+    "seal-turn-reader": frozenset({"sitting", "comparer", "reviewer", "principal"}),
 }
 
 

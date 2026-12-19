@@ -1,4 +1,4 @@
--- The principal store, schema_version 2 (DESIGN §3, GOALS §7 at S0, PRIMING §1, §3 and §4a).
+-- The principal store, schema_version 3 (DESIGN §3, GOALS §7 at S0, PRIMING §1, §3 and §4a).
 -- No column of a key may be NULL. `change` is append-only. Ids are never derived from content.
 PRAGMA foreign_keys = ON;
 
@@ -55,7 +55,8 @@ CREATE TABLE txn(
     'write', 'withdraw', 'undo', 'restore', 'epoch', 'role', 'import', 'view', 'seal', 'answer', 'draft-question', 'triage',
     'move', 'add_above', 'merge', 'partition', 'back',
     'draw_prior', 'set_attenuation', 'lift_attenuation', 'prediction', 'add_case', 'redraw', 'retire',
-    'verdict', 'settle')),
+    'verdict', 'settle',
+    'project', 'inbox', 'intend', 'done', 'job', 'inhand', 'session', 'doc', 'delivery', 'opened')),
   client_id TEXT NOT NULL UNIQUE, payload_sha TEXT, undoes INTEGER);
 CREATE TABLE change(
   seq INTEGER NOT NULL, n INTEGER NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL, op TEXT NOT NULL CHECK(op IN ('ins', 'upd', 'del')),
@@ -84,7 +85,13 @@ CREATE TABLE proposal(
   id TEXT NOT NULL PRIMARY KEY, a TEXT, b TEXT, by TEXT, state TEXT, anchor TEXT, seq INTEGER NOT NULL DEFAULT 0,
   op TEXT, "trigger" TEXT, detail TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(detail)));
 
--- Sitting (sitting, session, job, inhand are B6's)
+-- Sitting (no sitting table: state.json's open sitting is the source, WAVE W17)
+CREATE TABLE job(id TEXT NOT NULL PRIMARY KEY, sitting TEXT, batch TEXT, kind TEXT NOT NULL, state TEXT NOT NULL,
+  body TEXT NOT NULL CHECK(json_valid(body)), seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE inhand(id TEXT NOT NULL PRIMARY KEY, session TEXT, kind TEXT NOT NULL,
+  body TEXT NOT NULL CHECK(json_valid(body)), done_seq INTEGER, seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE session(id TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(body)),
+  seq INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE session_role(
   session TEXT NOT NULL, epoch INTEGER NOT NULL, kind TEXT NOT NULL, reader TEXT NOT NULL DEFAULT 'principal',
   opened_seq INTEGER, closed_seq INTEGER, PRIMARY KEY(session, epoch));
@@ -151,7 +158,9 @@ CREATE TABLE settling(
   passed INTEGER NOT NULL DEFAULT 0 CHECK(passed IN (0, 1)), at TEXT, seq INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(spec_sha, model));
 CREATE TABLE sample_watch(origin TEXT NOT NULL PRIMARY KEY, spec_sha TEXT, since_seq INTEGER, ended_seq INTEGER);
-CREATE TABLE inbox(artifact_id TEXT NOT NULL UNIQUE, kind TEXT, body TEXT, drained_seq INTEGER);
+-- acts only (item 25): tick, ack, verdict approved|refused; no free text
+CREATE TABLE inbox(artifact_id TEXT NOT NULL UNIQUE, kind TEXT CHECK(kind IN ('tick', 'ack', 'verdict')), body TEXT,
+  drained_seq INTEGER, seq INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE intent(id TEXT NOT NULL PRIMARY KEY, session TEXT NOT NULL, what TEXT NOT NULL, done_seq INTEGER,
   seq INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE projection(name TEXT NOT NULL PRIMARY KEY, seq INTEGER, at TEXT, acked_at TEXT);

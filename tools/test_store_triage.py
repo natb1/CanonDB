@@ -394,6 +394,45 @@ class T5Word(Base):
     def word(self, sha, to, by=None, kind="sitting"):
         return triage.verdict_cmd(K.actor(kind), sha, to, by=by, home=self.h)
 
+    def act(self, sha, word, kind="verdict", aid=None):
+        """A page act added now (after every hold so far): by default the user's verdict on `sha`."""
+        self.k += 1
+        aid = aid or f"act-{self.k}"
+        body = {"question_sha": sha, "word": word} if kind == "verdict" else {"day": "2026-01-01", "key": "k", "v": 1}
+        K._attempt(self.h, "import", {"act": aid}, lambda t: t.put("inbox", {"artifact_id": aid}, {
+            "kind": kind, "body": json.dumps(body), "seq": t.seq}))
+        return f"inbox:{aid}"
+
+    def test_inbox_act_must_be_the_word_on_that_question(self):
+        """JUDGE S0-3 B1: a tick, an ack, another question's act, the word refused cited for approved, an act from
+        before the hold, the same act twice, an inbox act for a leak: each refused; the matching act moves it once."""
+        held, other = self.held_question(), self.held_question("Another made-up held question?")
+        tick = self.act(held, "approved", kind="tick")
+        K._attempt(self.h, "import", {"ack": 1}, lambda t: t.put("inbox", {"artifact_id": "ack-1"}, {
+            "kind": "ack", "body": json.dumps({"name": "ordo", "at": "x"}), "seq": t.seq}))
+        for by, why in ((tick, "not the user's verdict"), ("inbox:ack-1", "not the user's verdict"),
+                        (self.act(other, "approved"), "another question"), (self.act(held, "refused"), "says")):
+            with self.assertRaisesRegex(Refused, why):
+                self.word(held, "approved", by)
+        early = self.act("1" * 64, "approved")
+        later = self.held_question("A made-up third held question?")
+        K._attempt(self.h, "import", {"fix": 1}, lambda t: t.put("inbox", {"artifact_id": early[6:]}, {
+            "body": json.dumps({"question_sha": later, "word": "approved"})}))
+        with self.assertRaisesRegex(Refused, "at or before the question was held"):
+            self.word(later, "approved", early)
+        self.assertEqual(self.verdict(held)["state"], "held")
+        good = self.act(held, "approved")
+        self.assertEqual(self.word(held, "approved", good)["to"], "approved")
+        self.assertIsNotNone(self.conn().execute("SELECT drained_seq FROM inbox WHERE artifact_id=?",
+                                                 (good[6:],)).fetchone()[0])
+        K._attempt(self.h, "import", {"reuse": 1}, lambda t: t.put("inbox", {"artifact_id": good[6:]}, {
+            "body": json.dumps({"question_sha": other, "word": "approved"})}))   # the same act, aimed again
+        with self.assertRaisesRegex(Refused, "already used"):
+            self.word(other, "approved", good)
+        self.assertEqual(self.verdict(other)["state"], "held")
+        with self.assertRaisesRegex(Refused, "no inbox act says leak"):
+            self.word(held, "leak", self.act(held, "approved"))
+
     def test_word_written_before_the_hold_refused(self):
         """R2: a thesis that stood before the hold, an inbox row drained before it: refused; after: taken."""
         early = self.by
@@ -405,7 +444,9 @@ class T5Word(Base):
         K._attempt(self.h, "import", {"drain": 1}, lambda t: t.put("inbox", {"artifact_id": "art-1"},
                                                                    {"drained_seq": t.seq}))
         held2 = self.held_question("A made-up second held question?")
-        with self.assertRaisesRegex(Refused, "drained before the question was held"):
+        K._attempt(self.h, "import", {"aim": 1}, lambda t: t.put("inbox", {"artifact_id": "art-1"}, {
+            "body": json.dumps({"question_sha": held2, "word": "refused"})}))
+        with self.assertRaisesRegex(Refused, "already used"):
             self.word(held2, "refused", "inbox:art-1")
         self.assertEqual(self.verdict(held)["state"], "held")
         self.assertEqual(self.word(held, "approved", self.by)["to"], "approved")
@@ -420,9 +461,10 @@ class T5Word(Base):
         self.assertIsNotNone(self.owed(oid)["closed"])
         self.assertEqual(self.conn().execute("SELECT closed_to FROM owed WHERE id=?", (oid,)).fetchone(), (row,))
         held2 = self.held_question("Another made-up held question?")
-        self.word(held2, "refused", "inbox:art-1")
+        act = self.act(held2, "refused")
+        self.word(held2, "refused", act)
         self.assertEqual(self.conn().execute("SELECT closed_to FROM owed WHERE id=?",
-                                             (triage._report_id("held", held2),)).fetchone(), ("inbox:art-1",))
+                                             (triage._report_id("held", held2),)).fetchone(), (act,))
 
     def test_held_line_then_clear_line_held(self):
         """R7: any line that is itself 'held CLASS' makes the verdict held."""
@@ -466,7 +508,7 @@ class T5Word(Base):
         got = self.word(held, "approved", row)
         self.assertEqual((got["from"], got["to"]), ("held", "approved"))
         self.assertEqual(self.verdict(held)["by_row"], row)
-        self.word(held2, "refused", "inbox:art-1")
+        self.word(held2, "refused", self.act(held2, "refused"))
         with self.assertRaises(Refused):
             self.word(held2, "approved", self.by)                       # on refused
 

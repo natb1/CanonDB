@@ -493,6 +493,8 @@ def check(event, call, env):
             extra.append(_role_view(call, rec, env))
         if event == "start":
             extra.insert(0, _start_view(call, env))
+        if event == "prompt":
+            extra.append(_prompt_view(call, env))
     finally:
         chk.close()
     faults = chk.fault_text()
@@ -542,6 +544,16 @@ def _start_view(call, env):
         return hv.on_start(call, env)
     except Exception as e:  # noqa: BLE001
         return "STORE FAULT: the start view was not delivered (%s: %s)" % (type(e).__name__, e)
+
+
+def _prompt_view(call, env):
+    hv = _hook_view()
+    if hv is None or not hasattr(hv, "on_prompt"):
+        return None
+    try:
+        return hv.on_prompt(call, env)
+    except Exception as e:  # noqa: BLE001
+        return "STORE FAULT: the prompt's view was not delivered (%s: %s)" % (type(e).__name__, e)
 
 
 # ---------------------------------------------------------------- entry

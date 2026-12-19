@@ -389,6 +389,10 @@ class T9Subprocess(Base):
             p = subprocess.run([BIN, "hook", ev], input=json.dumps({"session_id": S, **extra}).encode(),
                                capture_output=True, env=self.env, timeout=60)
             self.assertEqual(p.returncode, 0, (ev, p.stderr))
+            if ev == "prompt":      # wave 3: a role with a stored view and no transcript gets the view whole
+                self.assertIn(b"view sent whole: no transcript path", p.stdout, (ev, p.stdout))
+                self.assertRegex(p.stdout, rb"\[view A-001 seq \d+ sha [0-9a-f]{8}\]")
+                continue
             self.assertEqual(p.stdout.strip(), b"", (ev, p.stdout))
 
     def test_no_store_silent(self):
@@ -412,7 +416,7 @@ class T10View(Base):
         p = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, env=env, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         out = self.ev("post", session_id=S2, tool_name="Bash", tool_input={"command": cmd}, tool_use_id="tr")
-        self.assertRegex(self.words(out), r"\[view user-001 seq \d+ sha [0-9a-f]{8}\]")
+        self.assertRegex(self.words(out), r"\[view A-001 seq \d+ sha [0-9a-f]{8}\]")
         self.assertNotIn("STORE FAULT", self.words(out))
 
 

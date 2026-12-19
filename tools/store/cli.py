@@ -81,7 +81,7 @@ def parser():
     sub.add_parser('health')
     s = sub.add_parser('failed'); s.add_argument('--all', action='store_true')
     s = sub.add_parser('role'); s.add_argument('kind')
-    s = sub.add_parser('show'); s.add_argument('id')
+    s = sub.add_parser('show'); s.add_argument('id'); s.add_argument('--whole', action='store_true')
     s = sub.add_parser('find'); s.add_argument('words', nargs='+')
     s = sub.add_parser('near'); s.add_argument('id')
     s = sub.add_parser('names'); s.add_argument('project')
@@ -107,7 +107,13 @@ def parser():
     s = sub.add_parser('answer'); s.add_argument('turn'); s.add_argument('--draws', type=int, default=3)
     s = sub.add_parser('draw'); s.add_argument('turn'); s.add_argument('--from', dest='from_words')
     s = sub.add_parser('seal-turn'); s.add_argument('spec'); s.add_argument('--packet')
-    s.add_argument('--question', required=True)
+    s.add_argument('--question', required=True); s.add_argument('--anchor')
+    # wave 3 (CONTRACT, CLI block): projection, inbox, measure, batch points
+    s = sub.add_parser('project'); s.add_argument('what', choices=['ordo', 'explore']); s.add_argument('dir')
+    s = sub.add_parser('inbox'); s.add_argument('act', choices=['add']); s.add_argument('file')
+    sub.add_parser('measure')
+    s = sub.add_parser('intend'); s.add_argument('what')
+    s = sub.add_parser('done'); s.add_argument('id')
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['pre', 'post', 'failure', 'prompt', 'stop', 'start'])
     return p
@@ -124,6 +130,16 @@ def read_ops(src, retry=None):
     if not isinstance(doc, dict) or not isinstance(doc.get('ops'), list):
         raise Usage('payload must be {"ops": [...]}')
     return doc['ops']
+
+
+def read_question(path):
+    """The clean reader's question: the words of FILE (DESIGN §4). A missing or unreadable file is refused (exit 4);
+    the path and the words are never printed."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise roles.Refused('the question file cannot be read: %s' % type(e).__name__)
 
 
 def run(args, runner=None):
@@ -153,7 +169,7 @@ def run(args, runner=None):
         conn = core.open_store(mode='ro')
         try:
             if c == 'show':
-                return reads.show(conn, a, args.id)
+                return reads.show(conn, a, args.id, whole=args.whole)
             if c == 'find':
                 return reads.find(conn, a, args.words)
             if c == 'near':
@@ -181,7 +197,24 @@ def run(args, runner=None):
             return ask.answer(a, args.turn, draws=args.draws, runner=runner)
         if c == 'draw':
             return ask.draw(a, args.turn, from_words=args.from_words, runner=runner)
-        return ask.seal_turn(a, args.spec, args.question, packet=args.packet, runner=runner)
+        q = read_question(args.question) if args.spec == ask.READER else args.question
+        return ask.seal_turn(a, args.spec, q, packet=args.packet, anchor=args.anchor, runner=runner)
+    if c == 'project':
+        from store import project
+        if args.what == 'ordo':
+            return project.project_ordo(a, args.dir)
+        return project.project_explore(a, args.dir)
+    if c == 'inbox':
+        from store import project
+        return project.inbox_add(a, args.file)
+    if c == 'measure':
+        from store import measure
+        return measure.measure_cmd(a)
+    if c in ('intend', 'done'):
+        from store import doc_rows
+        if c == 'intend':
+            return doc_rows.intend(a, args.what)
+        return doc_rows.done(a, args.id)
     if c == 'verdict':
         from store import triage
         return triage.verdict_cmd(a, args.sha, args.to, by=args.by)
