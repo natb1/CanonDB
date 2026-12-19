@@ -1,0 +1,284 @@
+"""Import, export, compare and turn import (tools/store/transfer.py, tools/store/turns.py).
+
+Every case runs in a temporary PRINCIPAL_HOME over made-up fixtures (fixtures/store/store-graph.json, store-ai-root.json);
+turn fixtures are generated in the test's temp dir."""
+import copy
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from store import core, journal, paths, transfer, turns  # noqa: E402
+from store.roles import Refused  # noqa: E402
+
+GRAPH = os.path.join(HERE, "fixtures", "store", "store-graph.json")
+AI_ROOT = os.path.join(HERE, "fixtures", "store", "store-ai-root.json")
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.old = os.environ.get("PRINCIPAL_HOME")
+        self.h = os.path.join(self.tmp, "home")
+        os.environ["PRINCIPAL_HOME"] = self.h
+        core.init()
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("PRINCIPAL_HOME", None)
+        else:
+            os.environ["PRINCIPAL_HOME"] = self.old
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def db(self):
+        return sqlite3.connect(paths.db())
+
+    def export(self):
+        out = os.path.join(self.tmp, "export.json")
+        return transfer.export_graph(out), out
+
+    def write_json(self, name, obj):
+        p = os.path.join(self.tmp, name)
+        with open(p, "w") as fh:
+            json.dump(obj, fh)
+        return p
+
+    def last_line(self):
+        ls = [x for x in journal.journal().read() if x]
+        return max(ls, key=lambda x: x.get("at") or "")
+
+
+class T1RoundTrip(Base):
+    def test_round_trip(self):
+        r = transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        self.assertTrue(r["ok"])
+        e, out = self.export()
+        c = transfer.compare(GRAPH, out)
+        self.assertEqual(c["differing"], 0, c["fields"])
+        self.assertTrue(c["counts_equal"])
+        self.assertEqual(c["counts"]["a"]["edges"], {"term": 2, "mention": 2, "tradition": 3})
+        self.assertEqual(c["counts"]["a"]["applications"], 2)
+        self.assertGreater(c["compared"], 100)
+        self.assertEqual(e["edges"], c["counts"]["a"]["edges"])
+        self.assertEqual(oct(os.stat(out).st_mode & 0o777), "0o600")
+        # the tradition pair with support and divergence stays two rows
+        n = self.db().execute("SELECT count(*) FROM edge WHERE kind='tradition' AND relation IN ('support','divergence') "
+                              "AND src=(SELECT rid FROM node WHERE id='alpha')").fetchone()[0]
+        self.assertEqual(n, 2)
+
+    def test_one_altered_edge_title(self):
+        transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        _, out = self.export()
+        with open(GRAPH) as fh:
+            g = json.load(fh)
+        g2 = copy.deepcopy(g)
+        g2["questions"][0]["theses"][0]["terms"][1]["title"] = "an altered made-up title"
+        alt = self.write_json("altered.json", g2)
+        c = transfer.compare(alt, out)
+        self.assertEqual(c["differing"], 1)
+        self.assertEqual(c["fields"], {"theses.terms.title": 1})
+        self.assertTrue(c["counts_equal"])
+        self.assertNotIn("altered", json.dumps(c))          # names only, never values
+
+
+class T2EdgeOrder(Base):
+    def test_stored_order_not_key_order(self):
+        transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        rows = self.db().execute(
+            "SELECT (SELECT id FROM node WHERE rid=dst), ord FROM edge WHERE kind='term' AND thesis=0 "
+            "AND src=(SELECT rid FROM node WHERE id='alpha') ORDER BY src, thesis, kind, dst, relation").fetchall()
+        self.assertEqual(rows, [("beta", 1), ("gamma", 0)])  # key order puts beta first
+        _, out = self.export()
+        with open(out) as fh:
+            g = json.load(fh)
+        self.assertEqual([e["to"] for e in g["questions"][0]["theses"][0]["terms"]], ["gamma", "beta"])
+
+
+class T3Side(Base):
+    def test_side_and_loose(self):
+        transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        got = dict((i, (s, lo)) for i, s, lo in self.db().execute("SELECT id, side, loose FROM node"))
+        self.assertEqual(got["ai-one"], ("ai", 0))
+        self.assertEqual(got["trad-one"][0], "tradition")
+        self.assertEqual(got["alpha"], ("user", 0))
+        self.assertEqual(got["beta"], ("user", 0))
+        self.assertEqual(got["delta"], ("user", 1))       # no raiser: loose
+
+    def test_without_ai_root_all_user(self):
+        transfer.import_graph(GRAPH)
+        side = self.db().execute("SELECT side FROM node WHERE id='ai-one'").fetchone()[0]
+        self.assertEqual(side, "user")
+
+
+class T4Dangling(Base):
+    def test_dangling_edge_refuses_all(self):
+        with open(GRAPH) as fh:
+            g = json.load(fh)
+        g["questions"][1]["theses"][0]["mentions"].append({"to": "nowhere"})
+        p = self.write_json("dangling.json", g)
+        with self.assertRaises(Refused) as cm:
+            transfer.import_graph(p)
+        self.assertIn("FOREIGN KEY", str(cm.exception))
+        c = self.db()
+        self.assertEqual(c.execute("SELECT count(*) FROM node").fetchone()[0], 0)
+        self.assertEqual(c.execute("SELECT count(*) FROM txn WHERE kind='import'").fetchone()[0], 0)
+        self.assertEqual(self.last_line()["state"], "refused")
+
+    def test_clean_import_lands(self):
+        r = transfer.import_graph(GRAPH)
+        self.assertEqual(self.last_line()["state"], "struck")
+        self.assertEqual(self.db().execute("SELECT count(*) FROM txn WHERE kind='import'").fetchone()[0], 1)
+        self.assertEqual(r["nodes"], 6)
+
+
+class T5Twice(Base):
+    def test_import_twice_refused(self):
+        transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        with self.assertRaises(Refused) as cm:
+            transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        self.assertIn("ids in use", str(cm.exception))
+        self.assertEqual(self.db().execute("SELECT count(*) FROM txn WHERE kind='import'").fetchone()[0], 1)
+
+    def test_ids_twice_in_one_file_refused(self):
+        with open(GRAPH) as fh:
+            g = json.load(fh)
+        g["questions"].append(copy.deepcopy(g["questions"][3]))
+        with self.assertRaises(Refused):
+            transfer.import_graph(self.write_json("dup.json", g))
+
+
+class T6Seals(Base):
+    def test_unopened_seal_absent_and_counted(self):
+        transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        body = "a made-up sealed body zq9"
+
+        def put(t):
+            t.put("seal", {"id": "s-one"}, {"body": body, "sha256": sha(body.encode()), "sealed_at": core.now()})
+            t.put("seal", {"id": "s-two"}, {"body": "an opened made-up body", "sha256": "x", "sealed_at": core.now(),
+                                            "opened_at": core.now()})
+        core.attempt("seal", core.Actor(kind="principal", session="s-test", terminal=True), b"seal", put, sealed=True)
+        e, out = self.export()
+        self.assertEqual(e["seals_left_out"], 1)
+        with open(out) as fh:
+            self.assertNotIn("zq9", fh.read())
+        self.assertEqual(transfer.compare(GRAPH, out)["differing"], 0)
+
+    def test_no_seal_none_counted(self):
+        transfer.import_graph(GRAPH)
+        self.assertEqual(self.export()[0]["seals_left_out"], 0)
+
+
+class T7Turns(Base):
+    def draws(self, d, packet_bytes, qtext, answers, side=None, bad=None):
+        """A made-up clean_turn out dir `d` (a line's `<n>/draws`), its packet and fingerprint beside it."""
+        os.makedirs(d)
+        psha, qsha = sha(packet_bytes), sha(qtext.encode())
+        entries = []
+        for i, a in enumerate(answers, 1):
+            rec = {"kind": "answerer", "index": i, "answer": a, "answer_sha256": sha(a.encode()),
+                   "packet_sha256": psha, "question_sha256": qsha}
+            if bad == i:
+                rec["answer_sha256"] = sha(b"something else")
+            with open(os.path.join(d, "draw-%d.json" % i), "w") as fh:
+                json.dump(rec, fh)
+            entries.append({"index": i, "file": "draw-%d.json" % i})
+        entries.append({"index": len(answers) + 1, "refused": "a made-up refusal"})
+        with open(os.path.join(d, "manifest.json"), "w") as fh:
+            json.dump({"kind": "answerer", "packet_sha256": psha, "question_sha256": qsha, "draws": entries,
+                       "of_record": "draw-1.json"}, fh)
+        if side is not None:
+            pk = os.path.join(os.path.dirname(d), "packet.md")
+            with open(pk, "wb") as fh:
+                fh.write(packet_bytes)
+            with open(pk + ".fingerprint.json", "w") as fh:
+                json.dump({"tool": "packet.py", "sha256": psha, **side}, fh)
+        return d
+
+    def line(self):
+        L = os.path.join(self.tmp, "line")
+        d1 = self.draws(os.path.join(L, "1", "draws"), b"", "What is alpha?", ["First made-up answer.",
+                                                                               "Second made-up answer."],
+                        side={"answers": 0, "line": []})
+        a1 = sha("First made-up answer.".encode())
+        d2 = self.draws(os.path.join(L, "2", "draws"), b"pair one", "What is beta?", ["Third made-up answer."],
+                        side={"answers": 1, "line": [{"n": 1, "answer_sha256": a1, "draw": "draw-1.json"}]})
+        d3 = self.draws(os.path.join(L, "3", "draws"), b"graph text", "What is gamma?", ["Fourth made-up answer."],
+                        side={"answers": 2, "line": [{"n": 1, "answer_sha256": a1, "draw": "draw-1.json"}]})
+        return d1, d2, d3
+
+    def test_two_answers_hash_checked(self):
+        d1, _, _ = self.line()
+        empty = os.path.join(self.tmp, "nothing")
+        os.makedirs(empty)
+        r = turns.import_turns([d1, empty])
+        self.assertEqual(r["turns"], 2)
+        self.assertEqual(r["left_out"]["no_manifest"], 1)
+        self.assertEqual(r["left_out"]["refused_draws"], 1)
+        rows = self.db().execute("SELECT kind, draw_index, blind, output_sha, packet FROM turn ORDER BY draw_index").fetchall()
+        self.assertEqual([(k, i, b) for k, i, b, _, _ in rows], [("answer", 1, 1), ("answer", 2, 1)])
+        self.assertEqual(rows[0][3], sha("First made-up answer.".encode()))
+        self.assertEqual(self.db().execute("SELECT kind FROM txn WHERE seq=?", (r["seq"],)).fetchone()[0], "import")
+
+    def test_hash_mismatch_refused(self):
+        d = self.draws(os.path.join(self.tmp, "bad", "1", "draws"), b"", "What is delta?", ["A made-up answer."],
+                       side={"answers": 0, "line": []}, bad=1)
+        with self.assertRaises(Refused):
+            turns.import_turns([d])
+        self.assertEqual(self.db().execute("SELECT count(*) FROM turn").fetchone()[0], 0)
+
+    def test_packet_rebuilt_and_graph_text_not_blind(self):
+        d1, d2, d3 = self.line()
+        r = turns.import_turns([d3, d2, d1])                 # order given does not matter
+        c = self.db()
+        t1 = c.execute("SELECT id FROM turn WHERE question_sha=? AND draw_index=1", (sha(b"What is alpha?"),)).fetchone()[0]
+        p2, b2 = c.execute("SELECT packet, blind FROM turn WHERE question_sha=?", (sha(b"What is beta?"),)).fetchone()
+        p3, b3 = c.execute("SELECT packet, blind FROM turn WHERE question_sha=?", (sha(b"What is gamma?"),)).fetchone()
+        self.assertEqual(json.loads(p2), [t1])
+        self.assertEqual(b2, 1)
+        self.assertEqual(json.loads(p3), [t1])
+        self.assertEqual(b3, 0)                              # its packet held a graph answer with no turn
+        self.assertEqual([x["dir"] for x in r["redraw"]], [d3])
+
+    def test_carried_answer_with_no_turn_not_blind(self):
+        _, d2, _ = self.line()
+        r = turns.import_turns([d2])
+        self.assertEqual(r["blind"], 0)
+        self.assertEqual(len(r["redraw"]), 1)
+
+    def test_no_manifest_only_refused_and_drawer_left_out(self):
+        empty = os.path.join(self.tmp, "nothing")
+        os.makedirs(empty)
+        dr = os.path.join(self.tmp, "drawer")
+        os.makedirs(dr)
+        with open(os.path.join(dr, "manifest.json"), "w") as fh:
+            json.dump({"kind": "drawer", "packet_sha256": "x", "draws": [{"index": 1, "file": "draw-1.json"}]}, fh)
+        with self.assertRaises(Refused) as cm:
+            turns.import_turns([empty, dr])
+        self.assertIn("questions_for_b6", str(cm.exception))
+
+    def test_twice_refused(self):
+        d1, _, _ = self.line()
+        turns.import_turns([d1])
+        with self.assertRaises(Refused):
+            turns.import_turns([d1])
+        self.assertEqual(self.db().execute("SELECT count(*) FROM turn").fetchone()[0], 2)
+
+    def test_write_refuses_turn(self):
+        with self.assertRaises(Refused):
+            core.write([{"op": "row", "table": "turn", "key": {"id": "t1"}, "fields": {"kind": "answer"}}],
+                       core.Actor(kind="principal", session="s-test", terminal=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

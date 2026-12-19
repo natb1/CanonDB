@@ -1,0 +1,426 @@
+"""Tests of bin/principal (B1b): reads, role, view and the CLI's exit codes. Made-up nodes; temporary PRINCIPAL_HOME.
+
+Run: cd tools && python3 -m unittest test_store_cli"""
+import hashlib
+import importlib.util
+import json
+import os
+import pty
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
+
+from store import core, journal  # noqa: E402
+from store.roles import Actor  # noqa: E402
+
+ME = Actor(kind="principal", session="terminal", call=None, agent_id=None, terminal=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="principal-cli-")
+        self.h = os.path.join(self.tmp, "home")
+        self._old = os.environ.get("PRINCIPAL_HOME")
+        os.environ["PRINCIPAL_HOME"] = self.h
+        r = self.cli("init")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.seed()
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("PRINCIPAL_HOME", None)
+        else:
+            os.environ["PRINCIPAL_HOME"] = self._old
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # -- helpers
+    def cli(self, *args, stdin=b"", call=None, tty=False):
+        env = {k: v for k, v in os.environ.items() if k != "PRINCIPAL_CALL"}
+        env["PRINCIPAL_HOME"] = self.h
+        if call:
+            env["PRINCIPAL_CALL"] = call
+        if tty:
+            master, slave = pty.openpty()
+            try:
+                return subprocess.run([BIN, *args], stdin=slave, capture_output=True, env=env, timeout=60)
+            finally:
+                os.close(master)
+                os.close(slave)
+        return subprocess.run([BIN, *args], input=stdin, capture_output=True, env=env, timeout=60)
+
+    def js(self, r):
+        return json.loads(r.stdout.decode().strip().splitlines()[-1])
+
+    def call(self, kind, session="s1", agent_id=None):
+        return journal.record_call({"session": session, "kind": kind, "agent_id": agent_id, "tool_use_id": "t",
+                                    "agent_type": None, "command": "principal"}, home=self.h)
+
+    def w(self, *ops, actor=ME):
+        return core.write(list(ops), actor, home=self.h)["seq"]
+
+    def seed(self):
+        """alpha (user root, p1) raises beta; trad a tradition root; gamma (ai root) raises delta."""
+        s = self.w({"op": "node", "id": "alpha", "root": True, "side": "user",
+                    "fields": {"project": "p1", "question": "what does alpha hold"}})
+        self.w({"op": "thesis", "node": "alpha", "if_seq": s, "ord": 0,
+                "fields": {"title": "alpha holds firmly", "text": "plain words of alpha", "voice": "user"}})
+        self.w({"op": "node", "id": "beta", "raiser": "alpha", "fields": {"project": "p1", "question": "is beta near"}})
+        self.w({"op": "node", "id": "trad", "root": True, "side": "tradition",
+                "fields": {"project": "p1", "question": "an old reading"}})
+        s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai",
+                    "fields": {"project": "p1", "question": "zeta machine question"}})
+        self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0,
+                "fields": {"title": "zeta machine answer", "voice": "draft"}})
+        self.w({"op": "node", "id": "delta", "raiser": "gamma", "fields": {"project": "p1", "question": "zeta two"}})
+
+    def node_seq(self, nid):
+        c = sqlite3.connect("file:%s?mode=ro" % os.path.join(self.h, "store", "principal.db"), uri=True)
+        try:
+            return c.execute("SELECT seq FROM node WHERE id=?", (nid,)).fetchone()[0]
+        finally:
+            c.close()
+
+
+class T1Store(Base):
+    def test_init_health(self):
+        r = self.cli("health")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.js(r)["ok"])
+
+    def test_no_store_here(self):
+        os.remove(os.path.join(self.h, "state.json"))
+        c = self.call("sitting")
+        for args in (["health"], ["failed"], ["role", "sitting"], ["show", "alpha"], ["find", "alpha"],
+                     ["near", "alpha"], ["names", "p1"], ["lines"], ["owed"], ["write"], ["withdraw", "a1", "x"],
+                     ["undo", "1"], ["view", "user", "all", "--out", os.path.join(self.tmp, "v")],
+                     ["export", "--out", os.path.join(self.tmp, "e")], ["backup"]):
+            r = self.cli(*args, stdin=b'{"ops":[]}', call=c)
+            self.assertEqual(r.returncode, 2, (args, r.stderr))
+            self.assertTrue(r.stderr.decode().startswith("STORE-FAIL no store here"), (args, r.stderr))
+
+
+class T2Write(Base):
+    def test_write_stdin_and_file(self):
+        c = self.call("sitting")
+        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps"}}]}
+        r = self.cli("write", stdin=json.dumps(ops).encode(), call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ack = self.js(r)
+        self.assertTrue(ack["ok"])
+        self.assertIn("seq", ack)
+        f = os.path.join(self.tmp, "ops.json")
+        with open(f, "w") as fh:
+            json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha"}]}, fh)
+        r = self.cli("write", "--from", f, call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_stale_refused_usage(self):
+        c = self.call("sitting")
+        stale = {"ops": [{"op": "set", "node": "alpha", "if_seq": 0, "fields": {"question": "x"}}]}
+        r = self.cli("write", stdin=json.dumps(stale).encode(), call=c)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertTrue(r.stderr.startswith(b"STALE"))
+        bad = {"ops": [{"op": "node", "id": "orphan"}]}
+        r = self.cli("write", stdin=json.dumps(bad).encode(), call=c)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertTrue(r.stderr.startswith(b"REFUSED"))
+        r = self.cli("write", "--bogus", call=c)
+        self.assertEqual(r.returncode, 64, r.stderr)
+        r = self.cli("write", stdin=b"not json", call=c)
+        self.assertEqual(r.returncode, 64, r.stderr)
+
+    def test_tail_hides_exit(self):
+        """Behind `| tail -1` the shell sees 0 whatever the store said: the hooks see the fault (B3a)."""
+        c = self.call("sitting")
+        env = dict(os.environ, PRINCIPAL_HOME=self.h, PRINCIPAL_CALL=c)
+        for payload, code in ((b'{"ops":[{"op":"set","node":"alpha","if_seq":0,"fields":{}}]}', 3),
+                              (b'{"ops":[{"op":"node","id":"orphan"}]}', 4)):
+            direct = subprocess.run([BIN, "write"], input=payload, capture_output=True, env=env)
+            self.assertEqual(direct.returncode, code)
+            piped = subprocess.run(["sh", "-c", '"$0" write | tail -1', BIN], input=payload, capture_output=True,
+                                   env=env)
+            self.assertEqual(piped.returncode, 0)
+
+
+class T3Kinds(Base):
+    def test_sitting_show(self):
+        c = self.call("sitting")
+        r = self.cli("show", "alpha", call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = self.js(r)
+        self.assertEqual(d["theses"][0]["voice"], "user")
+        self.assertEqual([e["dst"] for e in d["edges"]], ["beta"])
+        r = self.cli("show", "gamma", call=c)
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_find_near_names_within_sides(self):
+        c = self.call("sitting")
+        d = self.js(self.cli("find", "zeta", call=c))
+        self.assertEqual(d["nodes"], [])
+        d = self.js(self.cli("find", "alpha", "firmly", call=c))
+        self.assertEqual([n["id"] for n in d["nodes"]], ["alpha"])
+        d = self.js(self.cli("near", "beta", call=c))
+        self.assertEqual([e["id"] for e in d["in"]], ["alpha"])
+        d = self.js(self.cli("names", "p1", call=c))
+        self.assertEqual(sorted(n["id"] for n in d["nodes"]), ["alpha", "beta", "trad"])
+        a = self.call("ai-work")
+        d = self.js(self.cli("find", "zeta", call=a))
+        self.assertEqual(sorted(n["id"] for n in d["nodes"]), ["delta", "gamma"])
+
+    def test_recorder_view_both(self):
+        out = os.path.join(self.tmp, "v")
+        r = self.cli("view", "both", "all", "--out", out, call=self.call("recorder"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertFalse(os.path.exists(out))
+        r = self.cli("view", "both", "all", "--out", out, call=self.call("comparer"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_kindless(self):
+        out = os.path.join(self.tmp, "v")
+        for c in (None, self.call(None)):
+            for args in (["show", "alpha"], ["find", "alpha"], ["view", "user", "all", "--out", out],
+                         ["names", "p1"], ["lines"], ["owed"], ["near", "alpha"]):
+                r = self.cli(*args, call=c)
+                self.assertEqual(r.returncode, 4, (c, args, r.stderr))
+        r = self.cli("show", "alpha", tty=True)          # no record, a terminal: the principal
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def _epoch(self, session):
+        return core.open_epoch(Actor(kind=None, session=session), "startup", home=self.h)
+
+    def test_role_helper_unknown_second(self):
+        self._epoch("s1")
+        r = self.cli("role", "sitting", call=self.call(None, agent_id="agent-1"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli("role", "bogus", call=self.call(None))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli("role", "recorder", call=self.call(None))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli("role", "sitting", call=self.call(None))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.cli("role", "dictate", call=self.call(None))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self._epoch("s1")                                 # a /clear: a new epoch takes a new role
+        r = self.cli("role", "dictate", call=self.call(None))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_role_needs_epoch(self):
+        r = self.cli("role", "sitting", call=self.call(None, session="s9"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_answerer_view_ai(self):
+        out = os.path.join(self.tmp, "ai.txt")
+        r = self.cli("view", "ai", "all", "--out", out, call=self.call("answerer"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = open(out).read()
+        self.assertIn("rid ", text)
+        for word in ("alpha", "beta", "trad", "old reading", "zeta"):
+            self.assertNotIn(word, text)
+        r = self.cli("view", "user", "all", "--out", out, call=self.call("answerer"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_sitting_view_user(self):
+        out = os.path.join(self.tmp, "u.txt")
+        r = self.cli("view", "user", "p1", "--out", out, call=self.call("sitting"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = open(out).read()
+        self.assertIn("[user] alpha holds firmly", text)
+        self.assertIn("node trad", text)
+        self.assertNotIn("zeta", text)
+        self.assertNotIn("gamma", text)
+        r = self.cli("view", "ai", "p1", "--out", out, call=self.call("sitting"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+
+class T4View(Base):
+    def test_role_stores_view_prints_hashes(self):
+        core.open_epoch(Actor(kind=None, session="s1"), "startup", home=self.h)
+        r = self.cli("role", "sitting", call=self.call(None))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = self.js(r)
+        self.assertEqual((d["session"], d["epoch"], d["kind"]), ("s1", 1, "sitting"))
+        self.assertNotIn(b"alpha", r.stdout)
+        self.assertTrue(d["parts"])
+        c = sqlite3.connect("file:%s?mode=ro" % os.path.join(self.h, "store", "principal.db"), uri=True)
+        try:
+            rows = c.execute("SELECT part, text, sha256, seq FROM view WHERE session='s1' AND epoch=1").fetchall()
+            role = c.execute("SELECT kind, opened_seq FROM session_role WHERE session='s1' AND epoch=1").fetchone()
+        finally:
+            c.close()
+        self.assertEqual(role, ("sitting", d["view_seq"]))
+        self.assertEqual(sorted(p["part"] for p in d["parts"]), sorted(x[0] for x in rows))
+        for part, text, sha, seq in rows:
+            self.assertEqual(sha, hashlib.sha256(text.encode()).hexdigest())
+            self.assertEqual(seq, d["view_seq"])
+            self.assertLess(len(text), 10000)
+            self.assertIn("alpha holds firmly", text)
+        from store import view
+        c = core.open_store(self.h, "ro")
+        try:
+            self.assertEqual(len(view.stored_view(c, "s1", 1)), len(rows))
+            self.assertEqual(view.stored_view(c, "s1", 2), [])
+        finally:
+            c.close()
+
+    def test_view_out_hash(self):
+        out = os.path.join(self.tmp, "u.txt")
+        r = self.cli("view", "user", "all", "--out", out, call=self.call("sitting"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = self.js(r)
+        self.assertEqual(set(d), {"path", "sha256"})
+        self.assertNotIn(b"alpha", r.stdout)
+        self.assertEqual(hashlib.sha256(open(out, "rb").read()).hexdigest(), d["sha256"])
+        with open(out, "a") as fh:
+            fh.write("tampered")
+        self.assertNotEqual(hashlib.sha256(open(out, "rb").read()).hexdigest(), d["sha256"])
+
+    def test_parts_split_under_limit(self):
+        from store import view
+        lines = ["x" * 900] * 40
+        parts = view._parts("user", lines)
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(p["text"]) < 10000 for p in parts))
+        self.assertEqual("\n".join(p["text"] for p in parts), "\n".join(lines))
+
+
+class T5Journal(Base):
+    def test_failed_lists_stale_not_struck(self):
+        c = self.call("sitting")
+        ok = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=c)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        struck = self.js(ok)["client_id"]
+        bad = self.cli("write", stdin=b'{"ops":[{"op":"set","node":"alpha","if_seq":0,"fields":{"question":"q"}}]}',
+                       call=c)
+        self.assertEqual(bad.returncode, 3)
+        d = self.js(self.cli("failed", call=c))
+        ids = {l["id"]: l["state"] for l in d["lines"]}
+        self.assertNotIn(struck, ids)
+        self.assertIn("stale", ids.values())
+        self.assertEqual(self.js(self.cli("failed", call=self.call("sitting", session="other")))["lines"], [])
+        self.assertTrue(self.js(self.cli("failed", "--all", call=self.call("sitting", session="other")))["lines"])
+
+    def test_undo(self):
+        c = self.call("sitting")
+        s = self.node_seq("beta")
+        r = self.cli("write", stdin=json.dumps({"ops": [{"op": "thesis", "node": "beta", "if_seq": s, "ord": 3,
+                                                         "fields": {"title": "beta later"}}]}).encode(), call=c)
+        seq = self.js(r)["seq"]
+        r = self.cli("undo", str(seq), call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.js(self.cli("show", "beta", call=c))["theses"], [])
+        r = self.cli("undo", "99999", call=c)
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_backup_restore_terminal_only(self):
+        r = self.cli("backup", call=self.call("sitting"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli("backup", tty=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        path = self.js(r)["path"]
+        self.assertTrue(os.path.exists(path))
+        r = self.cli("restore", path, call=self.call("sitting"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli("restore", path, tty=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.cli("show", "alpha", call=self.call("sitting")).returncode, 0)
+
+
+class T6Turn(Base):
+    def test_turn_refused(self):
+        c = self.call("answerer")
+        for op in ({"op": "row", "table": "turn", "key": {"id": "t1"}, "fields": {"kind": "answer"}},
+                   {"op": "turn", "id": "t1"}):
+            r = self.cli("write", stdin=json.dumps({"ops": [op]}).encode(), call=c)
+            self.assertEqual(r.returncode, 4, r.stderr)
+        c = self.call("sitting")
+        r = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class T7Transfer(Base):
+    def test_import_export_smoke(self):
+        if importlib.util.find_spec("store.transfer") is None:
+            self.skipTest("store.transfer not built (B2)")
+        fx = os.path.join(HERE, "fixtures", "store", "store-graph.json")
+        if not os.path.exists(fx):
+            self.skipTest("no fixture store-graph.json (B2)")
+        self.h = os.path.join(self.tmp, "fresh")          # an empty store for the import
+        os.environ["PRINCIPAL_HOME"] = self.h
+        self.assertEqual(self.cli("init").returncode, 0)
+        args = ["import", fx]
+        ai = os.path.join(HERE, "fixtures", "store", "store-ai-root.json")
+        if os.path.exists(ai):
+            args += ["--ai-root", ai]
+        r = self.cli(*args, call=self.call("sitting"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli(*args, tty=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = os.path.join(self.tmp, "export.json")
+        r = self.cli("export", "--out", out, tty=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(out))
+        r = self.cli("compare", fx, out, tty=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class T8Hook(Base):
+    def test_hook_dispatch_or_not_built(self):
+        r = self.cli("hook", "pre", stdin=b"{}")
+        if importlib.util.find_spec("store.hook") is None:
+            self.assertEqual(r.returncode, 2)
+            self.assertTrue(r.stderr.startswith(b"STORE-FAIL not built"))
+        else:
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TMends(Base):
+    """The judge's mends of wave S0-1 at the command line (B7, F4); made-up rows only."""
+
+    def test_owed_lines_need_user_side(self):
+        self.w({"op": "owed", "kind": "requirement", "text": "made-up owed text"})
+        self.w({"op": "row", "table": "line", "key": {"id": "L1"}, "fields": {"state": "open"}})
+        for kind in ("answerer", "ai-work", "ai-recorder"):
+            c = self.call(kind)
+            for cmd in ("owed", "lines"):
+                r = self.cli(cmd, call=c)
+                self.assertEqual(r.returncode, 4, (kind, cmd, r.stderr))
+                self.assertNotIn(b"made-up owed text", r.stdout)
+        c = self.call("sitting")
+        r = self.cli("owed", call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([o["text"] for o in self.js(r)["owed"]], ["made-up owed text"])
+        self.assertEqual(self.cli("lines", call=c).returncode, 0)
+
+    def test_init_by_hand_only(self):
+        fake = os.path.join(self.tmp, "fakehome")
+        os.makedirs(fake)
+        env = {k: v for k, v in os.environ.items() if k not in ("PRINCIPAL_HOME", "PRINCIPAL_CALL")}
+        env["HOME"] = fake                               # the default home lands in a temporary HOME, never ~
+        r = subprocess.run([BIN, "init"], input=b"", capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertTrue(r.stderr.startswith(b"REFUSED"), r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(fake, ".claude", "principal")))
+        # PRINCIPAL_HOME naming the default home is no home of its own: still refused with no terminal
+        r = subprocess.run([BIN, "init"], input=b"", capture_output=True, timeout=60,
+                           env={**env, "PRINCIPAL_HOME": os.path.join(fake, ".claude", "principal")})
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(fake, ".claude", "principal", "store")))
+        master, slave = pty.openpty()
+        try:
+            r = subprocess.run([BIN, "init"], stdin=slave, capture_output=True, env=env, timeout=60)
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(fake, ".claude", "principal", "store", "principal.db")))

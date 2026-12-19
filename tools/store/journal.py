@@ -1,0 +1,201 @@
+"""Fixed-slot files: the write journal and the call record (CONTRACT "Journal and call record", DESIGN §2, §5).
+
+Each file is NSLOT slots of SLOT bytes, zero-filled at init and written in place (os.pwrite + fsync) under flock,
+so a line still lands on a full disk. A slot is UTF-8 JSON padded with NUL; an all-NUL slot is empty."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import time
+import uuid
+
+from . import paths
+
+SLOT, NSLOT = paths.SLOT, paths.NSLOT
+JOURNAL_STATES = ("open", "failed", "stale", "refused", "unconfirmed", "struck", "withdrawn")
+REUSABLE = ("struck", "withdrawn")
+COMMAND_MAX = 160
+
+
+def now() -> str:
+    t = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % (int(t * 1000) % 1000)
+
+
+def pstart(pid) -> str | None:
+    """The process's start time in clock ticks (field 22 of /proc/PID/stat); None if it is gone."""
+    try:
+        with open(f"/proc/{int(pid)}/stat") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def alive(rec: dict) -> bool:
+    """Whether the process that wrote this line still lives (pid and start time both match)."""
+    return bool(rec and rec.get("pid") and rec.get("pstart") and pstart(rec["pid"]) == rec.get("pstart"))
+
+
+def encode(rec: dict) -> bytes:
+    """The slot's bytes: JSON, ASCII-escaped, its longest string fields cut until it fits."""
+    rec = dict(rec)
+    b = json.dumps(rec, separators=(",", ":")).encode()
+    while len(b) > SLOT:
+        strs = [(len(json.dumps(v)), k) for k, v in rec.items() if isinstance(v, str) and v]
+        if not strs:
+            rec = {k: rec[k] for k in ("id", "call", "state") if k in rec}
+            rec["cut"] = 1
+            b = json.dumps(rec, separators=(",", ":")).encode()
+            break
+        _, k = max(strs)
+        over = len(b) - SLOT
+        v = rec[k]
+        rec[k] = v[: max(0, len(v) - over - 8)]
+        rec["cut"] = 1
+        b = json.dumps(rec, separators=(",", ":")).encode()
+    return b.ljust(SLOT, b"\0")
+
+
+def decode(raw: bytes):
+    b = raw.rstrip(b"\0")
+    if not b:
+        return None
+    try:
+        return json.loads(b)
+    except ValueError:
+        return {"id": None, "state": "unreadable"}
+
+
+class Slots:
+    """One fixed-slot file. `key` names the field a line is found by (journal: id; calls: call)."""
+
+    def __init__(self, path: str, key: str = "id", reuse: tuple | None = REUSABLE):
+        self.path, self.key, self.reuse = path, key, reuse
+
+    def make(self):
+        """Zero-fill the whole file (zeros written, not only reserved)."""
+        old = os.umask(0o077)
+        try:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+        finally:
+            os.umask(old)
+        try:
+            os.write(fd, b"\0" * (SLOT * NSLOT))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def ok(self) -> bool:
+        try:
+            return os.path.getsize(self.path) == SLOT * NSLOT
+        except OSError:
+            return False
+
+    def _open(self, lock):
+        fd = os.open(self.path, os.O_RDWR)
+        fcntl.flock(fd, lock)
+        return fd
+
+    def _read(self, fd):
+        raw = os.pread(fd, SLOT * NSLOT, 0)
+        if len(raw) != SLOT * NSLOT:
+            raise OSError(f"{self.path}: {len(raw)} bytes, not {SLOT * NSLOT}")
+        return [decode(raw[i * SLOT:(i + 1) * SLOT]) for i in range(NSLOT)]
+
+    def _put(self, fd, i, rec):
+        os.pwrite(fd, encode(rec), i * SLOT)
+        os.fsync(fd)
+
+    def read(self) -> list:
+        fd = self._open(fcntl.LOCK_SH)
+        try:
+            return self._read(fd)
+        finally:
+            os.close(fd)
+
+    def claim(self, rec: dict, reuse_id=None):
+        """Write `rec` into a slot; return its index. With reuse_id, the line of that id is taken over (None if none).
+        When full: the oldest reusable slot (journal: struck|withdrawn; calls: any); None if there is none."""
+        fd = self._open(fcntl.LOCK_EX)
+        try:
+            S = self._read(fd)
+            if reuse_id is not None:
+                i = next((k for k, r in enumerate(S) if r and r.get(self.key) == reuse_id), None)
+                if i is None:
+                    return None
+                old = S[i]
+                fresh = rec
+                rec = {k: v for k, v in old.items() if k not in ("cause", "by")}
+                rec.update(fresh)
+                rec[self.key] = reuse_id
+                rec["tries"] = int(old.get("tries", 1)) + 1
+            else:
+                i = next((k for k, r in enumerate(S) if r is None), None)
+                if i is None:
+                    cand = [k for k, r in enumerate(S) if self.reuse is None or r.get("state") in self.reuse]
+                    if not cand:
+                        return None
+                    i = min(cand, key=lambda k: str(S[k].get("at", "")))
+            self._put(fd, i, rec)
+            return i
+        finally:
+            os.close(fd)
+
+    def set(self, i: int, **kw):
+        fd = self._open(fcntl.LOCK_EX)
+        try:
+            raw = os.pread(fd, SLOT, i * SLOT)
+            r = decode(raw) or {}
+            r.update(kw)
+            self._put(fd, i, r)
+        finally:
+            os.close(fd)
+
+    def find(self, value):
+        """(index, line) of the line whose key is `value`, or (None, None)."""
+        for i, r in enumerate(self.read()):
+            if r and r.get(self.key) == value:
+                return i, r
+        return None, None
+
+
+def journal(home=None) -> Slots:
+    return Slots(paths.journal_bin(home), key="id", reuse=REUSABLE)
+
+
+def calls(home=None) -> Slots:
+    return Slots(paths.calls_bin(home), key="call", reuse=None)
+
+
+def record_call(rec: dict, home=None) -> str:
+    """Keep the Pre hook's record of a call beside the journal; mint its id (`c` + 12 hex) if absent."""
+    rec = dict(rec)
+    rec.setdefault("call", "c" + uuid.uuid4().hex[:12])
+    rec.setdefault("at", now())
+    if isinstance(rec.get("command"), str):
+        rec["command"] = rec["command"][:COMMAND_MAX]
+    for k in ("tool_use_id", "session", "agent_id", "agent_type", "kind", "writes", "command"):
+        rec.setdefault(k, None)
+    if calls(home).claim(rec) is None:
+        raise OSError("call record full")
+    return rec["call"]
+
+
+def find_call(call_id, home=None):
+    if not call_id:
+        return None
+    return calls(home).find(call_id)[1]
+
+
+def lines(session=None, open_only=True, home=None) -> list:
+    out = []
+    for r in journal(home).read():
+        if not r:
+            continue
+        if session is not None and r.get("session") != session:
+            continue
+        if open_only and r.get("state") in REUSABLE:
+            continue
+        out.append(r)
+    return out

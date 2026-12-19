@@ -1136,6 +1136,37 @@
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3237",
       "rounds": 1
+    },
+    {
+      "question": "hypomnemata",
+      "application": "the source of truth as one store on disk: one write a call with a journal that shows a failed write, reads refused to a caller with no function, a view by side, import and export of the graph with a round trip, hooks and a gate not yet installed",
+      "files": [
+        "bin/principal",
+        "hooks/docs-write-gate.py",
+        "hooks/store-hooks.json",
+        "tools/fixtures/store/store-ai-root.json",
+        "tools/fixtures/store/store-graph.json",
+        "tools/store/__init__.py",
+        "tools/store/cli.py",
+        "tools/store/core.py",
+        "tools/store/hook.py",
+        "tools/store/hook_view.py",
+        "tools/store/journal.py",
+        "tools/store/paths.py",
+        "tools/store/reads.py",
+        "tools/store/roles.py",
+        "tools/store/schema.sql",
+        "tools/store/transfer.py",
+        "tools/store/turns.py",
+        "tools/store/view.py",
+        "tools/test_store_cli.py",
+        "tools/test_store_core.py",
+        "tools/test_store_hook_view.py",
+        "tools/test_store_hooks.py",
+        "tools/test_store_transfer.py"
+      ],
+      "pull_request": "https://github.com/natb1/CanonDB/pull/3239",
+      "rounds": 1
     }
   ]
 }

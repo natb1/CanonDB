@@ -571,3 +571,45 @@ def under(where: str, name: str, env, last: bool = False) -> bool:
     if name not in (parts if last else parts[:-1]):
         return False
     return not any(p in SITTING for p in parts[:parts.index(name)])
+
+
+# The principal store (tools/store): its home is PRINCIPAL_HOME, else
+# ~/.claude/principal, and its database lives in <home>/store/. No agent
+# session reads or writes there, the speaker too (DESIGN §5 binding rule 5),
+# nor the call record <home>/calls.bin; the store's own Pre hook
+# (tools/store/hook.py) asks `in_store` of every path a call names.
+
+def store_home(env) -> str:
+    """The store's home, resolved: PRINCIPAL_HOME, else ~/.claude/principal."""
+    env = os.environ if env is None else env
+    h = env.get("PRINCIPAL_HOME") or os.path.join(os.path.expanduser("~"), ".claude", "principal")
+    return _real(os.path.abspath(os.path.expanduser(h)))
+
+
+def in_store(path, env, cwd=None) -> bool:
+    """Whether ``path`` is the store's directory or under it, or the call
+    record (<home>/calls.bin, which holds every call's id): `~` and
+    `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
+    resolved and case folded (refusing a little more, admitting nothing
+    more). Not a string, or empty: False."""
+    if not isinstance(path, str) or not path:
+        return False
+    env = os.environ if env is None else env
+    home = store_home(env)
+    p = path
+    if p.startswith("file:"):
+        p = p[5:].split("?", 1)[0]
+    for name in ("${PRINCIPAL_HOME}", "$PRINCIPAL_HOME"):
+        p = p.replace(name, home)
+    p = os.path.expanduser(p)
+    if not os.path.isabs(p):
+        if not cwd:
+            return False
+        p = os.path.join(cwd, p)
+    raw = os.path.abspath(os.path.expanduser(
+        env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal")))
+    for h in {home, raw}:
+        for root in (os.path.join(h, "store"), os.path.join(h, "calls.bin")):
+            if within_folded(_real(p), _real(root)) or within_folded(os.path.normpath(p), root):
+                return True
+    return False

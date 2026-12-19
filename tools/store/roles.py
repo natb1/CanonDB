@@ -1,0 +1,135 @@
+"""Kinds, actors and the read and write gates (PRIMING §1 table; DESIGN §9 lines 233-237).
+
+Sides of the graph: `user`, `ai`, `tradition` (tradition is read with the user's graph, PRIMING §1). `both` names
+the joint view (`view both`). A write set also holds row tokens for rows that are not a node's: `line_round`,
+`proposal`, `application`, `report` (an `owed` row of kind report), `owed` (any other kind), `seal`, `turn`,
+`prediction`, `attenuation`, `job`, and the `row` op's tables. Actor, kind and session come from the call record,
+never from the environment."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+from . import journal
+
+
+class StoreFail(Exception):
+    """No store, other host, newer schema, space, lock wait, unconfirmed (exit 2)."""
+    code = 2
+    word = "STORE-FAIL"
+
+
+class Stale(StoreFail):
+    """The guard's seq differs from the one the writer read (exit 3)."""
+    code = 3
+    word = "STALE"
+
+
+class Refused(StoreFail):
+    """CHECK or foreign key, a rule, the kind, a retry with another payload, an attempt changing no row (exit 4)."""
+    code = 4
+    word = "REFUSED"
+
+
+@dataclass
+class Actor:
+    kind: str | None
+    session: str
+    call: str | None = None
+    agent_id: str | None = None
+    terminal: bool = False
+
+
+SIDES = frozenset({"user", "ai", "tradition"})
+USER = frozenset({"user", "tradition"})
+AI = frozenset({"ai"})
+ALL_READ = frozenset({"user", "ai", "tradition", "both"})
+ROW_TABLES = frozenset({"page_doc", "doc", "line", "line_round", "intent", "case", "case_node", "alias", "proposal"})
+ALL_WRITE = SIDES | ROW_TABLES | frozenset({"application", "report", "owed", "seal", "turn", "prediction",
+                                            "attenuation", "job"})
+
+
+def _k(read, write):
+    return {"read": frozenset(read), "write": frozenset(write)}
+
+
+# PRIMING §1, the "graph" and "writes" columns. "through the recorder" is read as the kind's own write set.
+KINDS: dict[str, dict] = {
+    "sitting": _k(USER, {"user", "line_round"}),
+    "anticipate": _k(USER, {"user"}),
+    "dictate": _k(USER, {"user"}),
+    "consult": _k(USER, ()),
+    "bootstrap": _k(ALL_READ, {"application"}),
+    "interview": _k((), ()),
+    "answerer": _k(AI, {"turn"}),
+    "prior": _k((), {"seal", "turn"}),
+    "questioner": _k(ALL_READ, {"turn", "report"}),
+    "ai-work": _k(AI, {"ai"}),
+    "comparer": _k(ALL_READ, {"line_round", "proposal", "ai"}),
+    "reviewer": _k(ALL_READ, {"line_round", "proposal", "ai"}),
+    "clean-reader": _k(USER, {"seal"}),
+    "grader": _k((), {"prediction"}),
+    "recorder": _k(USER, {"user"}),
+    "ai-recorder": _k(AI, {"ai", "attenuation", "report"}),
+    "structure-reader": _k(ALL_READ, {"proposal"}),
+    "fetcher": _k(USER, ()),
+    "coordinator": _k((), {"job"}),
+    "checker": _k((), {"job"}),
+    # added by the contract: the user's own terminal (reads all, moves nothing, writes all) and the importer (B2)
+    "principal": _k(ALL_READ, ALL_WRITE),
+    "import": _k(ALL_READ, ALL_WRITE),
+}
+
+
+def may_read(actor: Actor, side: str) -> bool:
+    k = KINDS.get(actor.kind) if actor and actor.kind else None
+    return bool(k) and side in k["read"]
+
+
+def may_write(actor: Actor, side: str) -> bool:
+    k = KINDS.get(actor.kind) if actor and actor.kind else None
+    return bool(k) and side in k["write"]
+
+
+def _who(actor):
+    return f"kind {actor.kind!r}" if actor and actor.kind else "an actor with no kind"
+
+
+def require_read(actor: Actor, sides):
+    if isinstance(sides, str):
+        sides = (sides,)
+    for s in sides:
+        if not may_read(actor, s):
+            raise Refused(f"{_who(actor)} may not read {s}")
+
+
+def require_write(actor: Actor, side: str):
+    if not may_write(actor, side):
+        raise Refused(f"{_who(actor)} may not write {side}")
+
+
+def require_any_write(actor: Actor, sides):
+    if not any(may_write(actor, s) for s in sides):
+        raise Refused(f"{_who(actor)} may not write {' or '.join(sides)}")
+
+
+def resolve_actor(env=None, stdin_tty=None, home=None) -> Actor:
+    """By PRINCIPAL_CALL's record: its kind, session, agent. A record with no kind: kind None (refused everything).
+    No record at all: `principal` only with a tty on stdin, else kind None."""
+    env = os.environ if env is None else env
+    call = env.get("PRINCIPAL_CALL") or None
+    rec = journal.find_call(call, home) if call else None
+    if rec:
+        kind = rec.get("kind") or None
+        if kind is not None and kind not in KINDS:
+            kind = None
+        return Actor(kind=kind, session=rec.get("session") or "unknown", call=call,
+                     agent_id=rec.get("agent_id"), terminal=False)
+    if stdin_tty is None:
+        try:
+            stdin_tty = os.isatty(0)
+        except OSError:
+            stdin_tty = False
+    if stdin_tty:
+        return Actor(kind="principal", session="terminal", call=call, agent_id=None, terminal=True)
+    return Actor(kind=None, session="unknown", call=call, agent_id=None, terminal=False)

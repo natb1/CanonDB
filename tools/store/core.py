@@ -1,0 +1,1071 @@
+"""The store core: open, init, the write path, ops, guards, withdraw, undo, epochs, health, backup, restore.
+
+DESIGN §2 (one store, free space), §3 (schema), §5 (write path, binding rules 1-8), §10 (backup, restore), §12 (undo).
+Reads, views, the CLI and hooks live elsewhere (B1b, B3a)."""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import signal
+import socket
+import sqlite3
+import time
+import uuid
+from typing import Callable
+
+from . import journal, paths
+from .roles import (Actor, Refused, ROW_TABLES, SIDES, Stale, StoreFail, may_write, require_any_write,
+                    require_write)
+
+__all__ = ["StoreFail", "Stale", "Refused", "Actor", "Txn", "open_store", "init", "attempt", "write", "withdraw",
+           "undo", "current_epoch", "open_epoch", "health", "backup", "restore", "DEFAULT_OWNER"]
+
+DEFAULT_OWNER = "principal"
+SCHEMA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema.sql")
+# never written through `write` (CONTRACT): turn, seal, txn, change, meta, view, session_role, epoch
+FORBIDDEN = frozenset({"turn", "seal", "txn", "change", "meta", "view", "session_role", "epoch", "health_probe"})
+NODE_FIXED = frozenset({"rid", "owner", "id", "side", "seq", "root", "loose"})
+now = journal.now
+
+
+def _umask():
+    os.umask(0o077)
+
+
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _jdump(v):
+    return json.dumps(v, sort_keys=True, separators=(",", ":"), default=str)
+
+
+# ---------------------------------------------------------------- state.json, open, init
+
+def read_state(home=None) -> dict | None:
+    try:
+        with open(paths.state_json(home)) as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return st if isinstance(st, dict) else None
+
+
+@contextlib.contextmanager
+def state_lock(home=None):
+    """The registry's own lock on state.json (`state.json.lock`, flock, as tools/hypo/atomic.py): the file is shared
+    with the plugin's registry, so every change of it is a read, a merge and a write under this lock."""
+    fd = os.open(paths.state_json(home) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _state_for_merge(home=None) -> dict:
+    """state.json's object to merge into: {} when absent; refused when it stands and cannot be read as an object
+    (it may be the registry's, and a write over it would erase it)."""
+    p = paths.state_json(home)
+    if not os.path.exists(p):
+        return {}
+    st = read_state(home)
+    if st is None:
+        raise Refused(f"{p} stands and cannot be read as a JSON object; nothing written over it")
+    return st
+
+
+def merge_state(updates: dict, home=None, defaults: dict | None = None) -> dict:
+    """Merge into state.json under its lock: other keys (the registry's) are kept. Call inside state_lock."""
+    st = _state_for_merge(home)
+    st.update(updates)
+    for k, v in (defaults or {}).items():
+        st.setdefault(k, v)
+    write_state(st, home)
+    return st
+
+
+def write_state(state: dict, home=None):
+    _umask()
+    p = paths.state_json(home)
+    tmp = p + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(state, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, p)
+
+
+def _connect(path, mode, busy_ms):
+    c = sqlite3.connect(f"file:{path}?mode={mode}", uri=True, isolation_level=None, timeout=busy_ms / 1000)
+    c.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
+    if mode == "rw":
+        c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA synchronous=FULL")
+    c.execute("PRAGMA foreign_keys=ON")
+    return c
+
+
+def open_store(home=None, mode="rw", busy_ms=None) -> sqlite3.Connection:
+    """Open the one store. Refuses (StoreFail) with no state.json, a missing file, another host, another store id,
+    or (for rw) a newer schema. Never creates a file: mode=rw|ro URIs."""
+    if mode not in ("rw", "ro"):
+        raise ValueError(mode)
+    busy_ms = paths.busy_ms() if busy_ms is None else busy_ms
+    st = read_state(home)
+    dbp = paths.db(home)
+    if not st or not st.get("store_id") or not os.path.exists(dbp):
+        raise StoreFail("no store here")
+    if st.get("host") != socket.gethostname():
+        raise StoreFail(f"no store here: the store is {st.get('host')!r}'s, this is {socket.gethostname()!r}")
+    try:
+        c = _connect(dbp, mode, busy_ms)
+        meta = dict(c.execute("SELECT k, v FROM meta").fetchall())
+    except sqlite3.Error as e:
+        raise StoreFail(f"store unreadable: {e}")
+    if meta.get("store_id") != st["store_id"]:
+        c.close()
+        raise StoreFail("no store here: state.json names another store")
+    if mode == "rw" and int(meta.get("schema_version", 0)) > paths.SCHEMA_VERSION:
+        c.close()
+        raise StoreFail(f"schema {meta.get('schema_version')} is newer than this CLI's {paths.SCHEMA_VERSION}")
+    return c
+
+
+def init(home=None) -> dict:
+    """Make the one store, by hand, once. Refuses when state.json names a store id or the file exists."""
+    _umask()
+    os.makedirs(paths.home(home), mode=0o700, exist_ok=True)
+    with state_lock(home):
+        return _init(home)
+
+
+def _init(home):
+    st = _state_for_merge(home)
+    dbp = paths.db(home)
+    if st.get("store_id") or os.path.exists(dbp):
+        raise Refused("a store is already known here; init makes the store once")
+    h = paths.home(home)
+    for d in (h, paths.store_dir(home), paths.backup_dir(home), paths.payload_dir(home)):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
+    journal.journal(home).make()
+    journal.calls(home).make()
+    store_id = uuid.uuid4().hex
+    fd = os.open(dbp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    c = _connect(dbp, "rw", 10000)
+    with open(SCHEMA_FILE) as fh:
+        c.executescript(fh.read())
+    c.execute("BEGIN")
+    c.execute("INSERT INTO meta(k, v) VALUES('schema_version', ?), ('store_id', ?)", (str(paths.SCHEMA_VERSION), store_id))
+    c.execute("INSERT INTO principal(id) VALUES(?)", (DEFAULT_OWNER,))
+    c.execute("COMMIT")
+    c.close()
+    host = socket.gethostname()
+    merge_state({"store_id": store_id, "host": host}, home, defaults={"docs_frozen": False})
+    return {"ok": True, "store_id": store_id, "host": host, "db": dbp}
+
+
+# ---------------------------------------------------------------- the transaction
+
+_COLS: dict = {}
+
+
+def _cols(c, tbl):
+    if tbl not in _COLS:
+        names = [r[1] for r in c.execute(f'PRAGMA table_info("{tbl}")')]
+        if not names:
+            raise Refused(f"no table {tbl}")
+        _COLS[tbl] = frozenset(names)
+    return _COLS[tbl]
+
+
+def _pk(c, tbl) -> frozenset:
+    return frozenset(r[1] for r in c.execute(f'PRAGMA table_info("{tbl}")') if r[5] > 0)
+
+
+def _val(v):
+    return _jdump(v) if isinstance(v, (dict, list)) else v
+
+
+class Txn:
+    """One attempt's transaction: every row put or dropped is recorded in `change` under `seq`."""
+
+    def __init__(self, conn, seq, actor: Actor | None = None):
+        self.c, self.seq, self.actor, self.n, self.rows = conn, seq, actor, 0, []
+        self.touched: set = set()
+
+    def _check(self, tbl, d):
+        cols = _cols(self.c, tbl)
+        bad = [k for k in d if k not in cols]
+        if bad:
+            raise Refused(f"{tbl} has no column {', '.join(bad)}")
+
+    def _where(self, key):
+        return " AND ".join(f'"{k}" IS ?' for k in key), tuple(key.values())
+
+    def rec(self, tbl, key, op, old, new):
+        if tbl == "seal":                                 # a seal's body is logged as its hash only
+            old = old and {**old, "body": old.get("sha256")}
+            new = new and {**new, "body": new.get("sha256")}
+        self.n += 1
+        r = (tbl, _jdump(key), op, None if old is None else _jdump(old), None if new is None else _jdump(new))
+        self.c.execute("INSERT INTO change(seq, n, tbl, key, op, old, new) VALUES(?,?,?,?,?,?,?)", (self.seq, self.n, *r))
+        self.rows.append(r)
+
+    def row(self, tbl, key) -> dict | None:
+        self._check(tbl, key)
+        w, a = self._where(key)
+        cur = self.c.execute(f'SELECT * FROM "{tbl}" WHERE {w}', a)
+        r = cur.fetchone()
+        return dict(zip([d[0] for d in cur.description], r)) if r else None
+
+    def put(self, tbl, key: dict, vals: dict) -> bool:
+        """Insert or update the one row of `key`; False (nothing recorded) when it changes nothing."""
+        vals = {k: _val(v) for k, v in vals.items() if k not in key}
+        key = {k: _val(v) for k, v in key.items()}
+        self._check(tbl, {**key, **vals})
+        if tbl == "prediction" and vals.get("target", key.get("target")) == "ai":
+            raise Refused("prediction target 'ai' is refused until its trial")
+        old = self.row(tbl, key)
+        if old is not None:
+            vals = {k: v for k, v in vals.items() if old.get(k) != v}
+            if not vals:
+                return False
+            w, a = self._where(key)
+            cur = self.c.execute(f'UPDATE "{tbl}" SET ' + ", ".join(f'"{k}"=?' for k in vals) + f" WHERE {w}",
+                                 (*vals.values(), *a))
+            if cur.rowcount != 1:
+                raise Refused(f"{tbl} {key} names {cur.rowcount} rows; a put changes one")
+        else:
+            new = {**key, **vals}
+            self.c.execute(f'INSERT INTO "{tbl}"(' + ", ".join(f'"{k}"' for k in new) + ") VALUES("
+                           + ", ".join("?" * len(new)) + ")", tuple(new.values()))
+        self.rec(tbl, key, "upd" if old is not None else "ins", old, self.row(tbl, key))
+        return True
+
+    def drop(self, tbl, key) -> bool:
+        key = {k: _val(v) for k, v in key.items()}
+        old = self.row(tbl, key)
+        if old is None:
+            return False
+        w, a = self._where(key)
+        cur = self.c.execute(f'DELETE FROM "{tbl}" WHERE {w}', a)
+        if cur.rowcount != 1:
+            raise Refused(f"{tbl} {key} names {cur.rowcount} rows; a drop removes one")
+        self.rec(tbl, key, "del", old, None)
+        return True
+
+    def node(self, owner, nid) -> dict | None:
+        return self.row("node", {"owner": owner, "id": nid})
+
+    def guard(self, owner, id, if_seq) -> dict:
+        """The write guard (DESIGN §5 step 5): the node must exist and stand at the seq the writer read."""
+        n = self.node(owner, id)
+        if n is None:
+            raise Refused(f"no node {id}")
+        if if_seq is None:
+            raise Refused(f"an edit of {id} names no if_seq")
+        if int(if_seq) != n["seq"]:
+            raise Stale(f"{id} at seq {n['seq']}, read at {if_seq}")
+        return n
+
+    def touch(self, owner, id):
+        """The node's seq becomes this write's: the last write that touched it."""
+        if (owner, id) in self.touched:
+            return
+        self.touched.add((owner, id))
+        self.put("node", {"owner": owner, "id": id}, {"seq": self.seq})
+
+
+# ---------------------------------------------------------------- the write path
+
+def _payload_save(aid, payload: bytes, home):
+    pf = paths.payload_file(aid, home)
+    try:
+        os.makedirs(paths.payload_dir(home), mode=0o700, exist_ok=True)
+        fd = os.open(pf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return pf
+    except OSError as e:
+        try:
+            os.unlink(pf)
+        except OSError:
+            pass
+        return "unsaved: " + (e.strerror or str(e))
+
+
+def _rm(p):
+    try:
+        os.unlink(p)
+    except OSError:
+        pass
+
+
+def _free(home) -> int:
+    st = os.statvfs(paths.store_dir(home))
+    return st.f_bavail * st.f_frsize
+
+
+def _fault(name):
+    return paths.fault() == name
+
+
+def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], retry=None, sealed=False,
+            home=None) -> dict:
+    """DESIGN §5 steps 1-9. Returns the ack {ok, seq, client_id[, earlier, same_payload]}; raises StoreFail,
+    Stale or Refused with the journal line left open (failed, stale, refused, unconfirmed)."""
+    _umask()
+    if isinstance(payload, str):
+        payload = payload.encode()
+    payload = payload or b""
+    j = journal.journal(home)
+    if not j.ok():
+        raise StoreFail("journal unreadable: " + paths.journal_bin(home))
+    pid = os.getpid()
+    me = {"session": actor.session, "pid": pid, "pstart": journal.pstart(pid), "at": now(), "call": actor.call,
+          "actor": actor.agent_id or "main", "kind": actor.kind, "state": "open", "payload": None, "seq": None}
+    # 1. the line first (rule 6: a retry looks up its id first, then the payload)
+    if retry:
+        aid = retry
+        slot = j.claim({**me, "id": aid}, reuse_id=aid)
+        if slot is None:
+            raise StoreFail(f"no journal line {aid} to retry")
+    else:
+        aid = "a" + uuid.uuid4().hex[:12]
+        slot = j.claim({"id": aid, **me})
+        if slot is None:
+            raise StoreFail("journal full: no struck or withdrawn line to reuse")
+
+    def fail(exc, state, **kw):
+        j.set(slot, state=state, cause=str(exc)[:200], **kw)
+        raise exc
+
+    pf = paths.payload_file(aid, home)
+
+    def take_payload():
+        if sealed:
+            j.set(slot, payload="withheld: sealed")      # a seal's body never goes into a file
+            return payload
+        if payload.strip():
+            j.set(slot, payload=_payload_save(aid, payload, home))
+            return payload
+        if retry and os.path.exists(pf):
+            with open(pf, "rb") as fh:
+                saved = fh.read()
+            j.set(slot, payload=pf)
+            return saved
+        fail(Refused(f"no payload (attempt {aid})"), "refused")
+
+    if not retry:                                        # a first attempt's payload is saved before anything fails
+        payload = take_payload()
+    # 2. store id, host, free space
+    try:
+        c = open_store(home, "rw")
+    except StoreFail as e:
+        fail(StoreFail(f"{e} (attempt {aid})"), "failed")
+    try:
+        if retry:                                        # rule 6: the id is looked up before a payload is saved or asked
+            try:
+                r = c.execute("SELECT seq, payload_sha FROM txn WHERE client_id=?", (aid,)).fetchone()
+            except sqlite3.Error as e:
+                fail(StoreFail(f"{e} (attempt {aid})"), "failed")
+            if r:
+                return _landed(j, slot, aid, r, payload, pf, fail)
+            payload = take_payload()
+        psha = _sha(payload)
+        free = _free(home)
+        if free < paths.min_free():
+            fail(StoreFail(f"free space {free} under {paths.min_free()} bytes (attempt {aid})"), "failed")
+        # 3. BEGIN IMMEDIATE, waiting busy_ms
+        try:
+            c.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as e:
+            fail(StoreFail(f"lock wait: {e} (attempt {aid})"), "failed")
+        if _fault("sleep_in_begin"):
+            time.sleep(float(os.environ.get("PRINCIPAL_FAULT_SLEEP", "30")))
+        try:
+            r = c.execute("SELECT seq, payload_sha FROM txn WHERE client_id=?", (aid,)).fetchone()
+            if r:                                        # only an explicit retry racing another reaches here
+                c.execute("ROLLBACK")
+                if r[1] != psha:
+                    raise Refused(f"attempt {aid} landed earlier at seq {r[0]} with another payload; nothing written")
+                j.set(slot, state="struck", seq=r[0], by="retry found it landed")
+                _rm(pf)
+                return {"ok": True, "seq": r[0], "client_id": aid, "earlier": True, "same_payload": True}
+            # 4. the txn row, client_id the attempt id
+            seq = c.execute("INSERT INTO txn(at, actor, session, kind, client_id, payload_sha) VALUES(?,?,?,?,?,?)",
+                            (now(), actor.kind, actor.session, kind, aid, psha)).lastrowid
+            t = Txn(c, seq, actor)
+            t.payload = payload
+            # 5, 6. guards and rows
+            apply(t)
+            if t.n == 0:
+                raise Refused("the attempt changes no row")
+            want = _sha(_jdump(t.rows).encode())
+            if _fault("kill_before_commit"):
+                os.kill(os.getpid(), signal.SIGKILL)
+            c.execute("COMMIT")                          # 7. synchronous=FULL
+        except Stale as e:
+            _rollback(c)
+            fail(Stale(f"{e}; read again, then write --retry {aid}"), "stale")
+        except Refused as e:
+            _rollback(c)
+            fail(Refused(f"{e} (attempt {aid})"), "refused")
+        except (sqlite3.IntegrityError, LookupError, ValueError, TypeError) as e:
+            _rollback(c)
+            fail(Refused(f"{type(e).__name__}: {e} (attempt {aid})"), "refused")
+        except sqlite3.Error as e:
+            _rollback(c)
+            fail(StoreFail(f"{e} (attempt {aid})"), "failed")
+    finally:
+        c.close()
+    if _fault("kill_after_commit"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    # 8. a fresh connection reads the change rows of that seq back against the hash intended
+    try:
+        if _fault("readback"):
+            raise OSError("injected read-back failure")
+        d = open_store(home, "ro")
+        try:
+            got = [tuple(r) for r in d.execute("SELECT tbl, key, op, old, new FROM change WHERE seq=? ORDER BY n", (seq,))]
+        finally:
+            d.close()
+        if _sha(_jdump([list(r) for r in got]).encode()) != _sha(_jdump([list(r) for r in t.rows]).encode()):
+            raise OSError("read-back differs")
+    except (OSError, sqlite3.Error, StoreFail) as e:
+        fail(StoreFail(f"landed, not confirmed: {e}; write --retry {aid} settles it"), "unconfirmed", seq=seq)
+    # 9. struck, payload deleted, the ack
+    j.set(slot, state="struck", seq=seq)
+    _rm(pf)
+    return {"ok": True, "seq": seq, "client_id": aid}
+
+
+def _landed(j, slot, aid, r, payload, pf, fail) -> dict:
+    """A retry whose id landed: struck with its seq. The payload compared is the one given, else the saved one;
+    a different one given is refused and the saved payload is kept, so a retry with it still settles the line."""
+    seq, sha = r
+    given = payload if payload.strip() else None
+    if given is None and os.path.exists(pf):
+        with open(pf, "rb") as fh:
+            given = fh.read()
+    if given is not None and _sha(given) != sha:
+        fail(Refused(f"attempt {aid} landed earlier at seq {seq} with another payload; nothing written; "
+                     f"retry with no payload, or withdraw {aid}, settles the line"), "refused", seq=seq)
+    j.set(slot, state="struck", seq=seq, by="retry found it landed")
+    _rm(pf)
+    return {"ok": True, "seq": seq, "client_id": aid, "earlier": True,
+            "same_payload": None if given is None else True}
+
+
+def _rollback(c):
+    try:
+        c.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+
+
+# ---------------------------------------------------------------- write ops
+
+def _owner(op):
+    return op.get("owner") or DEFAULT_OWNER
+
+
+def _fields(op, forbid=frozenset()):
+    f = op.get("fields") or {}
+    if not isinstance(f, dict):
+        raise Refused("fields must be an object")
+    bad = [k for k in f if k in forbid]
+    if bad:
+        raise Refused(f"fields may not set {', '.join(bad)}")
+    return f
+
+
+def _need(op, *names):
+    for n in names:
+        if op.get(n) in (None, ""):
+            raise Refused(f"op {op.get('op')} needs {n}")
+
+
+def _next_ord(t, tbl, where: dict, col="ord"):
+    w, a = t._where(where)
+    return t.c.execute(f'SELECT coalesce(max("{col}"), -1) + 1 FROM "{tbl}" WHERE {w}', a).fetchone()[0]
+
+
+def _op_node(t, op, actor):
+    _need(op, "id")
+    owner, nid = _owner(op), op["id"]
+    if t.node(owner, nid) is not None:
+        raise Refused(f"node id {nid} is in use")
+    if t.c.execute("SELECT 1 FROM alias WHERE owner=? AND old=?", (owner, nid)).fetchone():
+        raise Refused(f"node id {nid} is an alias")
+    fields = _fields(op, NODE_FIXED)
+    raiser = None
+    if op.get("root"):
+        side = op.get("side")
+        if side not in SIDES:
+            raise Refused("a root names its side: user, ai or tradition")
+    elif op.get("raiser"):
+        raiser = t.node(owner, op["raiser"])
+        if raiser is None:
+            raise Refused(f"no raiser {op['raiser']}")
+        side = raiser["side"]
+        if op.get("side") not in (None, side):
+            raise Refused(f"a new node takes its raiser's side ({side})")
+    else:
+        raise Refused(f"new node {nid} has no raiser and no root act")
+    require_write(actor, side)
+    if fields.get("state") == "withdrawn":
+        raise Refused("a new node is not withdrawn")
+    _pressure_by(fields, None)
+    t.put("node", {"owner": owner, "id": nid}, {**fields, "side": side, "seq": t.seq, "root": 1 if op.get("root") else 0})
+    t.touched.add((owner, nid))
+    if raiser is not None:
+        dst = t.node(owner, nid)["rid"]
+        th = int(op.get("thesis", 0))
+        t.put("edge", {"src": raiser["rid"], "thesis": th, "kind": op.get("edge_kind", "term"), "dst": dst,
+                       "relation": op.get("relation", "")},
+              {"ord": _next_ord(t, "edge", {"src": raiser["rid"], "thesis": th})})
+        t.touch(owner, raiser["id"])
+
+
+def _pressure_by(fields, n):
+    """A change of `pressure` (set or lifted) carries `pressure_by`, the row stating the user's priority, or is
+    refused (STRUCTURE §4 table; PRIMING §5 test Pressure). Which rows it may cite is checked by a later package."""
+    if "pressure" not in fields:
+        return
+    if n is None and fields["pressure"] is None:
+        return
+    if n is not None and n.get("pressure") == _val(fields["pressure"]):
+        return
+    if fields.get("pressure_by") in (None, ""):
+        raise Refused("a change of pressure names no pressure_by (the row stating the priority)")
+
+
+def _op_set(t, op, actor):
+    _need(op, "node")
+    n = t.guard(_owner(op), op["node"], op.get("if_seq"))
+    require_write(actor, n["side"])
+    fields = _fields(op, NODE_FIXED)
+    if not fields:
+        raise Refused("set names no field")
+    if all(n.get(k) == _val(v) for k, v in fields.items()):
+        return                                           # changes nothing; an attempt changing no row is refused
+    _pressure_by(fields, n)
+    t.put("node", {"owner": n["owner"], "id": n["id"]}, {**fields, "seq": t.seq})
+    t.touched.add((n["owner"], n["id"]))
+
+
+def _op_thesis(t, op, actor):
+    _need(op, "node", "ord")
+    n = t.guard(_owner(op), op["node"], op.get("if_seq"))
+    fields = _fields(op, {"node", "ord"})
+    key = {"node": n["rid"], "ord": int(op["ord"])}
+    old = t.row("thesis", key)
+    sides = {fields.get("side") or (old and old.get("side")) or n["side"]}
+    if old:                                              # the old row's side: a NULL side is its node's (user's words)
+        sides.add(old.get("side") or n["side"])
+    for s in sides:                                      # an AI answer on a user's node carries side on its thesis
+        require_write(actor, s)
+    if op.get("drop"):
+        if not t.drop("thesis", key):
+            raise Refused(f"no thesis {op['ord']} on {n['id']}")
+    else:
+        t.put("thesis", key, fields)
+    t.touch(n["owner"], n["id"])
+
+
+def _edge_key(t, op, src):
+    _need(op, "dst", "kind")
+    dst = t.node(_owner(op), op["dst"])
+    if dst is None:
+        raise Refused(f"no node {op['dst']}")
+    return {"src": src["rid"], "thesis": int(op.get("thesis", 0)), "kind": op["kind"], "dst": dst["rid"],
+            "relation": op.get("relation") or ""}
+
+
+def _op_edge(t, op, actor):
+    _need(op, "src")
+    src = t.guard(_owner(op), op["src"], op.get("if_seq"))
+    require_write(actor, src["side"])
+    key = _edge_key(t, op, src)
+    fields = _fields(op, set(key))
+    if "ord" not in fields and t.row("edge", key) is None:
+        fields["ord"] = _next_ord(t, "edge", {"src": key["src"], "thesis": key["thesis"]})
+    t.put("edge", key, fields)
+    t.touch(src["owner"], src["id"])
+
+
+def _op_unedge(t, op, actor):
+    _need(op, "src")
+    src = t.guard(_owner(op), op["src"], op.get("if_seq"))
+    require_write(actor, src["side"])
+    if not t.drop("edge", _edge_key(t, op, src)):
+        raise Refused("no such edge")
+    t.touch(src["owner"], src["id"])
+
+
+def _op_application(t, op, actor):
+    _need(op, "node")
+    n = t.guard(_owner(op), op["node"], op.get("if_seq"))
+    require_any_write(actor, (n["side"], "application"))
+    th = int(op.get("thesis", 0))
+    key = {"node": n["rid"], "thesis": th,
+           "ord": int(op["ord"]) if op.get("ord") is not None else _next_ord(t, "application", {"node": n["rid"], "thesis": th})}
+    fields = _fields(op, set(key))
+    if fields.get("target") is not None:
+        tg = t.node(n["owner"], fields["target"])
+        if tg is None:
+            raise Refused(f"no node {fields['target']}")
+        fields["target"] = tg["rid"]
+    if op.get("drop"):
+        if not t.drop("application", key):
+            raise Refused("no such application")
+    else:
+        t.put("application", key, fields)
+    t.touch(n["owner"], n["id"])
+
+
+def _op_item(t, op, actor):
+    _need(op, "node", "kind")
+    n = t.guard(_owner(op), op["node"], op.get("if_seq"))
+    require_write(actor, n["side"])
+    key = {"node": n["rid"], "kind": op["kind"],
+           "ord": int(op["ord"]) if op.get("ord") is not None else _next_ord(t, "item", {"node": n["rid"], "kind": op["kind"]})}
+    fields = _fields(op, set(key))
+    if "body" in fields:                                 # item.body is JSON of whatever the op gives
+        fields["body"] = _jdump(fields["body"])
+    if op.get("drop"):
+        if not t.drop("item", key):
+            raise Refused("no such item")
+    else:
+        t.put("item", key, fields)
+    t.touch(n["owner"], n["id"])
+
+
+def _op_withdraw_node(t, op, actor):
+    _need(op, "node", "reason")
+    n = t.guard(_owner(op), op["node"], op.get("if_seq"))
+    require_write(actor, n["side"])
+    if n["state"] == "withdrawn":
+        raise Refused(f"{n['id']} is already withdrawn")
+    extra = json.loads(n["extra"] or "{}")
+    extra["withdrawn"] = {"reason": op["reason"], "from": n["state"]}
+    t.put("node", {"owner": n["owner"], "id": n["id"]}, {"state": "withdrawn", "extra": extra, "seq": t.seq})
+    t.touched.add((n["owner"], n["id"]))
+
+
+def _op_owed(t, op, actor):
+    _need(op, "kind", "text")
+    require_write(actor, "report" if op["kind"] == "report" else "owed")
+    oid = op.get("id") or "o" + uuid.uuid4().hex[:12]
+    if t.row("owed", {"id": oid}) is not None:
+        raise Refused(f"owed {oid} exists")
+    t.put("owed", {"id": oid}, {"kind": op["kind"], "text": op["text"], "opened": now()})
+
+
+def _op_close_owed(t, op, actor):
+    _need(op, "id")
+    r = t.row("owed", {"id": op["id"]})
+    if r is None:
+        raise Refused(f"no owed {op['id']}")
+    require_write(actor, "report" if r["kind"] == "report" else "owed")
+    if r["closed"]:
+        raise Refused(f"owed {op['id']} is closed")
+    t.put("owed", {"id": op["id"]}, {"closed": now(), "closed_to": op.get("closed_to")})
+
+
+def _op_row(t, op, actor):
+    tbl = op.get("table")
+    if tbl in FORBIDDEN:
+        raise Refused(f"{tbl} is not written through write")
+    if tbl not in ROW_TABLES:
+        raise Refused(f"row: no table {tbl!r} (page_doc, doc, line, line_round, intent, case, case_node, alias, proposal)")
+    require_write(actor, tbl)
+    key = op.get("key")
+    if not isinstance(key, dict) or not key:
+        raise Refused("row needs a key")
+    key = dict(key)
+    if "owner" in _cols(t.c, tbl) and "owner" not in key:
+        key["owner"] = DEFAULT_OWNER
+    if tbl == "case_node" and "node" in key and not isinstance(key["node"], int):
+        nd = t.node(key["owner"], key["node"])
+        if nd is None:
+            raise Refused(f"no node {key['node']}")
+        key["node"] = nd["rid"]
+    pk = _pk(t.c, tbl)
+    if set(key) != pk:                                   # a part of a key would reach every row it matches
+        raise Refused(f"row {tbl}: the key is the whole primary key ({', '.join(sorted(pk))}), "
+                      f"not {', '.join(sorted(key))}")
+    fields = _fields(op, set(key) | {"seq"})
+    old = t.row(tbl, key)
+    if old is not None:                                  # rule 4: no unseen overwrite
+        if op.get("if_seq") is None:
+            raise Refused(f"an edit of {tbl} {key} names no if_seq")
+        if int(op["if_seq"]) != old["seq"]:
+            raise Stale(f"{tbl} {key} at seq {old['seq']}, read at {op['if_seq']}")
+    if tbl == "alias" and old is None:
+        if t.node(key["owner"], key["old"]) is not None:
+            raise Refused(f"alias {key['old']} names a node in use")
+    t.put(tbl, key, {**fields, "seq": t.seq})
+
+
+OPS = {"node": _op_node, "set": _op_set, "thesis": _op_thesis, "edge": _op_edge, "unedge": _op_unedge,
+       "application": _op_application, "item": _op_item, "withdraw_node": _op_withdraw_node, "owed": _op_owed,
+       "close_owed": _op_close_owed, "row": _op_row}
+
+
+def apply_ops(t: Txn, ops, actor: Actor):
+    if not isinstance(ops, list) or not ops:
+        raise Refused("no ops")
+    for op in ops:
+        if not isinstance(op, dict):
+            raise Refused("an op is an object")
+        k = op.get("op")
+        if k in FORBIDDEN:
+            raise Refused(f"op {k} is not written through write")
+        if k not in OPS:
+            raise Refused(f"unknown op {k!r}")
+        OPS[k](t, op, actor)
+
+
+def write(ops, actor: Actor, retry=None, home=None) -> dict:
+    """`principal write`: many ops in one attempt, whole or not at all. With retry and ops None, the saved payload."""
+    payload = b"" if ops is None else json.dumps({"ops": ops}, separators=(",", ":")).encode()
+
+    def run(t):
+        if actor is None or actor.kind is None:
+            raise Refused("an actor with no kind writes nothing")
+        try:
+            d = json.loads(t.payload)
+        except ValueError as e:
+            raise Refused(f"payload is not JSON: {e}")
+        if not isinstance(d, dict) or "ops" not in d:
+            raise Refused("payload has no ops")
+        apply_ops(t, d["ops"], actor)
+
+    return attempt("write", actor, payload, run, retry=retry, home=home)
+
+
+# ---------------------------------------------------------------- withdraw, undo
+
+def withdraw(attempt_id, reason, actor: Actor, home=None) -> dict:
+    """Give a line up on purpose (DESIGN §5; rule 7: refused while the writing process lives). Logged as a txn."""
+    if actor is None or actor.kind is None:
+        raise Refused("an actor with no kind withdraws nothing")
+    if not reason:
+        raise Refused("withdraw names a reason")
+    j = journal.journal(home)
+    i, line = j.find(attempt_id)
+    if line is None:
+        raise Refused(f"no journal line {attempt_id}")
+    if line.get("state") in journal.REUSABLE:
+        raise Refused(f"line {attempt_id} is {line['state']}")
+    if journal.alive(line):
+        raise Refused(f"line {attempt_id}: its writer (pid {line.get('pid')}) still lives")
+    c = open_store(home, "ro")                           # rule 6: the id is looked up before the attempt
+    try:
+        r = c.execute("SELECT seq FROM txn WHERE client_id=?", (attempt_id,)).fetchone()
+    finally:
+        c.close()
+    if r:
+        j.set(i, state="struck", seq=r[0], by="withdraw found it landed", at=now())
+        _rm(paths.payload_file(attempt_id, home))
+        return {"ok": True, "seq": r[0], "client_id": attempt_id, "landed": True, "struck": attempt_id}
+    payload = _jdump({"withdraw": attempt_id, "reason": reason}).encode()
+
+    def run(t):
+        if t.c.execute("SELECT 1 FROM txn WHERE client_id=?", (attempt_id,)).fetchone():
+            raise Refused(f"attempt {attempt_id} landed; nothing to withdraw")
+        t.rec("journal", {"id": attempt_id}, "upd", {"state": line.get("state")},
+              {"state": "withdrawn", "reason": reason})
+
+    ack = attempt("withdraw", actor, payload, run, home=home)
+    j.set(i, state="withdrawn", cause=str(reason)[:200], by=f"withdraw seq {ack['seq']}", at=now())
+    _rm(paths.payload_file(attempt_id, home))
+    return {**ack, "withdrawn": attempt_id}
+
+
+_NODE_TABLES = {"thesis": "node", "item": "node", "application": "node", "edge": "src"}
+
+
+def _side_token(t, tbl, img):
+    """What a writer must be allowed to write to restore this row: a node's side, or the row's token."""
+    if tbl == "node":
+        return img.get("side")
+    if tbl in _NODE_TABLES:
+        r = t.c.execute("SELECT side FROM node WHERE rid=?", (img.get(_NODE_TABLES[tbl]),)).fetchone()
+        s = img.get("side") if tbl == "thesis" and img.get("side") else (r[0] if r else None)
+        return s
+    if tbl == "owed":
+        return "report" if img.get("kind") == "report" else "owed"
+    return tbl
+
+
+def undo(seq, actor: Actor, home=None) -> dict:
+    """DESIGN §12: write the old images of seq as a new write; refused when a later seq touched the same row.
+    `rev` only rises; a node row is never deleted (an inserted node is withdrawn instead, by withdraw_node)."""
+    if actor is None or actor.kind is None:
+        raise Refused("an actor with no kind undoes nothing")
+    seq = int(seq)
+    payload = _jdump({"undo": seq}).encode()
+
+    def run(t):
+        rows = t.c.execute("SELECT n, tbl, key, op, old, new FROM change WHERE seq=? ORDER BY n DESC", (seq,)).fetchall()
+        if not rows:
+            raise Refused(f"no change at seq {seq}")
+        later = t.c.execute("SELECT count(*) FROM change a JOIN change b ON a.tbl=b.tbl AND a.key=b.key AND b.seq>a.seq "
+                            "AND b.seq<>? WHERE a.seq=?", (t.seq, seq)).fetchone()[0]
+        if later:
+            raise Refused(f"a later write touched a row of seq {seq}")
+        for n, tbl, key, op, old, new in rows:
+            if tbl in FORBIDDEN or tbl == "journal":
+                raise Refused(f"seq {seq} touched {tbl}, which undo does not restore")
+            key, old, new = json.loads(key), old and json.loads(old), new and json.loads(new)
+            img = old if old is not None else new
+            tok = _side_token(t, tbl, img)
+            if tok is not None:
+                require_write(actor, tok)
+            if op == "ins":
+                if tbl == "node":
+                    raise Refused("undo would delete a node; withdraw it instead")
+                t.drop(tbl, key)
+            else:
+                vals = {k: v for k, v in old.items() if k not in key and k != "rid"}
+                if tbl == "node":
+                    cur = t.row("node", key)
+                    vals["seq"] = t.seq
+                    if cur is not None:
+                        vals["rev"] = cur["rev"] if (cur["rev"] or "") >= (old.get("rev") or "") else old.get("rev")
+                    if op == "del":
+                        raise Refused("a node row is never deleted, so never restored")
+                t.put(tbl, key, vals)
+        t.c.execute("UPDATE txn SET undoes=? WHERE seq=?", (seq, t.seq))
+
+    return attempt("undo", actor, payload, run, home=home)
+
+
+# ---------------------------------------------------------------- epochs
+
+def current_epoch(conn, session) -> int:
+    r = conn.execute("SELECT max(n) FROM epoch WHERE session=?", (session,)).fetchone()
+    return int(r[0] or 0)
+
+
+def open_epoch(actor: Actor, reason, home=None) -> int:
+    """An epoch opens at a session's start and at each /clear, closing the one before (DESIGN §3 Epoch)."""
+    if reason not in ("startup", "clear"):
+        raise Refused("an epoch opens at startup or clear")
+    box = {}
+
+    def run(t):
+        n = current_epoch(t.c, actor.session)
+        if n:
+            r = t.row("epoch", {"session": actor.session, "n": n})
+            if r and not r["closed"]:
+                t.put("epoch", {"session": actor.session, "n": n}, {"closed": now()})
+        t.put("epoch", {"session": actor.session, "n": n + 1}, {"opened": now(), "reason": reason})
+        box["n"] = n + 1
+
+    attempt("epoch", actor, _jdump({"epoch": reason, "session": actor.session}).encode(), run, home=home)
+    return box["n"]
+
+
+# ---------------------------------------------------------------- health, backup, restore
+
+def _backups(home=None, dest_dir=None):
+    d = dest_dir or paths.backup_dir(home)
+    try:
+        names = sorted(f for f in os.listdir(d) if f.startswith("principal-") and f.endswith(".db"))
+    except OSError:
+        return []
+    return [os.path.join(d, f) for f in names]
+
+
+def health(home=None) -> dict:
+    """DESIGN §4: space, quick_check, a write and read-back on its own unlogged row, backup age."""
+    out = {"ok": False, "free": None, "warn": None, "quick_check": None, "readback": False, "backup_age_h": None}
+    try:
+        out["free"] = _free(home)
+        out["warn"] = out["free"] < paths.warn_free()
+    except OSError as e:
+        out["quick_check"] = f"statvfs: {e}"
+        return out
+    b = _backups(home)
+    if b:
+        out["backup_age_h"] = round((time.time() - os.path.getmtime(b[-1])) / 3600, 2)
+    c = open_store(home, "rw", busy_ms=paths.busy_ms())
+    try:
+        out["quick_check"] = c.execute("PRAGMA quick_check").fetchone()[0]
+        mark = now() + " " + uuid.uuid4().hex[:6]
+        if out["free"] >= paths.min_free():
+            c.execute("INSERT INTO health_probe(id, at) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET at=excluded.at", (mark,))
+            d = open_store(home, "ro")
+            try:
+                out["readback"] = d.execute("SELECT at FROM health_probe WHERE id=1").fetchone()[0] == mark
+            finally:
+                d.close()
+    except sqlite3.Error as e:
+        out["quick_check"] = out["quick_check"] or f"error: {e}"
+    finally:
+        c.close()
+    out["ok"] = out["quick_check"] == "ok" and out["readback"] and out["free"] >= paths.min_free()
+    return out
+
+
+def backup(home=None, dest_dir=None) -> str:
+    """SQLite's online backup API into store/backup/principal-YYYY-MM-DD.db, the newest 7 kept."""
+    _umask()
+    src = open_store(home, "ro")
+    d = dest_dir or paths.backup_dir(home)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    dest = os.path.join(d, time.strftime("principal-%Y-%m-%d.db"))
+    tmp = dest + ".tmp"
+    _rm(tmp)
+    try:
+        out = sqlite3.connect(tmp)
+        try:
+            src.backup(out)
+            if out.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise StoreFail("backup failed its integrity check")
+        finally:
+            out.close()
+    finally:
+        src.close()
+    os.chmod(tmp, 0o600)
+    with open(tmp, "rb") as fh:
+        os.fsync(fh.fileno())
+    os.replace(tmp, dest)
+    for old in _backups(home, d)[:-paths.BACKUPS_KEPT]:
+        _rm(old)
+    return dest
+
+
+def _store_in_use(home) -> bool:
+    """Whether a live writer holds a journal line, or another connection holds the store's write lock."""
+    try:
+        if any(journal.alive(r) and r.get("pid") != os.getpid() for r in journal.lines(open_only=True, home=home)):
+            return True
+    except OSError:
+        pass
+    dbp = paths.db(home)
+    if not os.path.exists(dbp):
+        return False
+    try:
+        c = sqlite3.connect(f"file:{dbp}?mode=rw", uri=True, isolation_level=None, timeout=0.2)
+        try:
+            c.execute("BEGIN EXCLUSIVE")
+            c.execute("ROLLBACK")
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return True
+    return False
+
+
+def restore(file, home=None) -> dict:
+    """DESIGN §10: refused while the store is in use; moves principal.db, -wal, -shm aside; copies; integrity check;
+    says which seqs were lost; writes state.json with this host (works with none, on an empty home); remakes
+    journal.bin and calls.bin when missing or unreadable; records the move as a write."""
+    _umask()
+    file = os.path.abspath(file)
+    try:
+        s = sqlite3.connect(f"file:{file}?mode=ro", uri=True)
+        try:
+            if s.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise StoreFail(f"{file} fails its integrity check")
+            meta = dict(s.execute("SELECT k, v FROM meta").fetchall())
+            kept = int(s.execute("SELECT coalesce(max(seq), 0) FROM txn").fetchone()[0])
+        finally:
+            s.close()
+    except sqlite3.Error as e:
+        raise StoreFail(f"{file} is not a store: {e}")
+    store_id = meta.get("store_id")
+    if not store_id:
+        raise StoreFail(f"{file} names no store id")
+    os.makedirs(paths.home(home), mode=0o700, exist_ok=True)
+    with state_lock(home):
+        return _restore(file, store_id, kept, home)
+
+
+def _restore(file, store_id, kept, home):
+    st = _state_for_merge(home)
+    if st.get("store_id") and st["store_id"] != store_id:
+        raise Refused(f"state.json names store {st['store_id']}, the backup {store_id}")
+    if _store_in_use(home):
+        raise Refused("the store is in use; restore refuses while it is open")
+    h = paths.home(home)
+    for d in (h, paths.store_dir(home), paths.backup_dir(home), paths.payload_dir(home)):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    dbp = paths.db(home)
+    lost = set()
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    aside = []
+    if os.path.exists(dbp):
+        try:
+            o = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)
+            try:
+                lost |= {r[0] for r in o.execute("SELECT seq FROM txn WHERE seq>?", (kept,))}
+            finally:
+                o.close()
+        except sqlite3.Error:
+            pass
+    for suf in ("", "-wal", "-shm"):
+        if os.path.exists(dbp + suf):
+            dst = f"{dbp}.aside-{stamp}{suf}"
+            os.replace(dbp + suf, dst)
+            aside.append(dst)
+    j, k = journal.journal(home), journal.calls(home)
+    if j.ok():
+        try:
+            lost |= {int(r["seq"]) for r in j.read() if r and r.get("seq") and int(r["seq"]) > kept}
+        except (OSError, ValueError, TypeError):
+            j.make()
+    else:
+        j.make()
+    if not k.ok():
+        k.make()
+    tmp = dbp + ".restore"
+    _rm(tmp)
+    src = sqlite3.connect(f"file:{file}?mode=ro", uri=True)
+    try:
+        out = sqlite3.connect(tmp)
+        try:
+            src.backup(out)
+        finally:
+            out.close()
+    finally:
+        src.close()
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, dbp)
+    c = _connect(dbp, "rw", 10000)
+    try:
+        ok = c.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        c.close()
+    if ok != "ok":
+        raise StoreFail(f"restored store fails its integrity check: {ok}")
+    merge_state({"store_id": store_id, "host": socket.gethostname()}, home, defaults={"docs_frozen": False})
+    lost_seqs = sorted(lost)
+    actor = Actor(kind="principal", session="restore", terminal=True)
+
+    def run(t):
+        t.put("meta", {"k": "restored"}, {"v": _jdump({"at": now(), "from": os.path.basename(file),
+                                                         "kept_seq": kept, "lost_seqs": lost_seqs})})
+
+    ack = attempt("restore", actor, _jdump({"restore": os.path.basename(file)}).encode(), run, home=home)
+    return {"ok": True, "store_id": store_id, "lost_seqs": lost_seqs, "kept_seq": kept, "integrity": ok,
+            "aside": aside, "seq": ack["seq"]}
