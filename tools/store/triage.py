@@ -3,8 +3,9 @@
 A question is judged once per question_sha, ever: a scripted floor, then a clean run of clean/triager.md, then the
 settling gate. `judge` runs outside any transaction (it calls a model); `record` writes inside the caller's
 transaction (D's draft-question attempt). `verdict_cmd` is the user's word on a held question, and the word that one
-leaked. Private means facts, not principles; a commonplace situation's shape is not private, its particulars are; a
-leading question with no particular is not the triager's matter."""
+leaked. Private means facts, not principles; a question worded so that it could be anyone's is not private, one about a
+person's own life or specific enough to be theirs is, read beside its rows (item 40); a leading question with no
+particular is not the triager's matter."""
 from __future__ import annotations
 
 import hashlib
@@ -212,10 +213,14 @@ def judge_text(question, origin, rows_text, runner=None, conn=None, names_text=N
                 why=why, before=before)
 
 
-def judge(conn, question, origin, rows, runner=None, unreadable=False, actor=None) -> dict:
+TOPIC_LINE = "The aim's topic, written by the sitting: "
+
+
+def judge(conn, question, origin, rows, runner=None, unreadable=False, actor=None, topic=None) -> dict:
     """Outside any transaction. The question, its origin and the user-side rows of the questioner's list (an AI row:
-    Refused). An aim flagged unreadable, or no user row at all: held, no run. Returns {verdict, class, spec_sha,
-    model, output, floor, why, rows, before_settling}."""
+    Refused), and a `new` aim's topic, which the questioner read and the sitting wrote: it goes to the triager and the
+    floor as a row (build4 F3). An aim flagged unreadable, or no user row at all: held, no run. Returns {verdict,
+    class, spec_sha, model, output, floor, why, rows, before_settling}."""
     if actor is not None:
         require_command(actor, "draft-question")
     rows = list(rows or [])
@@ -229,8 +234,10 @@ def judge(conn, question, origin, rows, runner=None, unreadable=False, actor=Non
     elif not rows:
         out = _out("held", "no-rows", why="no user row to judge the question on")
     else:
-        out = judge_text(question, origin, packets.triager_text(conn, rows), runner, conn=conn,
-                         names_text=packets.triager_text(conn, [r for r in rows if not _tradition_row(conn, r)]))
+        extra = ("\n" + TOPIC_LINE + " ".join(topic.split())) if isinstance(topic, str) and topic.strip() else ""
+        out = judge_text(question, origin, packets.triager_text(conn, rows) + extra, runner, conn=conn,
+                         names_text=packets.triager_text(conn, [r for r in rows if not _tradition_row(conn, r)])
+                         + extra)
     out["rows"] = ids
     return out
 

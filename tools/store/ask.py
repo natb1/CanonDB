@@ -19,6 +19,7 @@ ANSWERER = "answerer"
 PRIOR = "prior"
 READER = "reader"
 NO_QUESTION = "NO QUESTION"
+NO_QUESTION_PARTICULARS = "NO QUESTION PARTICULARS"
 MAX_DRAWS = 9
 PUTTABLE = ("clear", "approved")
 #: the fixed first line of the questioner's prompt, so that no prompt opens with a row's words
@@ -155,8 +156,10 @@ def draft_question(actor, line, aim, dictated=None, runner=None, home=None) -> d
             conn = None
             got = clean.run_clean(QUESTIONER, prompt, runner)
             out = got["answer"].strip()
-            if out.splitlines() and out.splitlines()[-1].strip() == NO_QUESTION:
-                return _no_question(actor, line, a, home)
+            last = out.splitlines()[-1].strip() if out.splitlines() else ""
+            if last in (NO_QUESTION, NO_QUESTION_PARTICULARS):
+                return _no_question(actor, line, a, home,
+                                    why="particulars" if last == NO_QUESTION_PARTICULARS else "answer")
             question = _clean_text(out, "the question")
             origin, packet_sha = a.origin, qp.sha
             conn = _ro(home)
@@ -164,7 +167,7 @@ def draft_question(actor, line, aim, dictated=None, runner=None, home=None) -> d
         v = bound.verdict_of(conn, sha)
         if dictated is None and v is None:
             judged = triage.judge(conn, question, origin, [r for r in rows if r["side"] == "user"], runner,
-                                  unreadable=bool(a.unreadable))
+                                  unreadable=bool(a.unreadable), topic=a.topic)
     finally:
         if conn is not None:
             conn.close()
@@ -205,8 +208,10 @@ def draft_question(actor, line, aim, dictated=None, runner=None, home=None) -> d
     return {"ok": True, **res, "seq": ack["seq"]}
 
 
-def _no_question(actor, line, a, home) -> dict:
-    """The questioner could not word a question without the user's answer: a report row, no turn (R12)."""
+def _no_question(actor, line, a, home, why="answer") -> dict:
+    """The questioner could not word a question without the user's answer (`why` answer: rule 5's action, an
+    attenuation candidate), or generally without its particulars (`why` particulars, item 40: reported and left out,
+    never an attenuation candidate by default; build4 F4): a report row, no turn (R12)."""
     res = {}
 
     def apply(t):
@@ -214,7 +219,8 @@ def _no_question(actor, line, a, home) -> dict:
             "SELECT id FROM owed WHERE id LIKE 'report-noquestion-%'") if r[0].rsplit("-", 1)[1].isdigit()] or [0])
         oid = f"report-noquestion-{n}"
         t.put("owed", {"id": oid}, {"kind": "report", "opened": core.now(), "text": json.dumps(
-            {"kind": "noquestion", "line": line, "aim": a.key, "origin": a.origin, "session": actor.session},
+            {"kind": "noquestion", "line": line, "aim": a.key, "origin": a.origin, "session": actor.session,
+             "why": why},
             sort_keys=True)})
         res["report"] = oid
 
