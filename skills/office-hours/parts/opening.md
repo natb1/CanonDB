@@ -235,6 +235,52 @@ a few blocks are read in place, by `search` or a `view` of each, as `/principal:
 reads a dictation that touches only line-shaped parts; nothing of a tab is transcribed by this
 session.
 
+**The store, once.** Once a sitting, after the board is read and before the brief, the speaker
+runs `bin/principal init-check` (item 42: the store is made from the chat, at the principal's
+own yes). It reads and writes nothing. Exit 0 with one JSON object is a finding; any other
+exit, or output that is not one JSON object, is "cannot tell": no question is put and the fault
+is said in the action context. On `init_required` true (state `none`) the speaker asks, with
+AskUserQuestion where the session has it and else as the plain last words of the turn, and
+waits; the question states the finding and asks the principal to confirm it, naming the
+machine: "No store is recorded on this machine, `<host>` (`<home>`). The store is made once, on
+one machine only. Is it right that none exists yet, and shall I make it here? It starts empty;
+nothing is copied into it. No command unmakes it; taking it back is done by hand from your
+terminal." Its two options, word for word: "None exists yet: make it here, on `<host>`" and "Do
+not make it". Where `client_tests` is empty, the question adds that the check could not tell
+another machine's store from none. On `finish_required` true (state `half`): "A store file made
+by init stands on `<host>` (`<home>`), not yet recorded. Shall I finish it? Finishing records
+it as this machine's store; it is empty." Its two options, word for word: "Finish it here, on
+`<host>`" and "Leave it". Never "the store is not made yet". On any other state (`cannot-tell`
+among them) nothing is offered; its `words` are said once in the action context (`elsewhere`:
+the store is on another machine, which this one cannot write; `made`: nothing is said). This
+one question goes in the chat by the principal's word, an exception to the rule that questions
+go on the page (rule 10); the action context says in a line that a question waits in the chat.
+An answer on the page is not taken, since the session itself writes the page's data. Only the
+option that says make it (or finish it) is a yes. The free-text answer and a question back are
+not a yes. A dismissed, denied or failed tool call is neither a yes nor a no: the question is
+then put once as the plain last words of the turn, and the speaker waits. With the plain
+question, a timed job's wake, a task notification, a message from another session, a helper's
+report and a page comment relayed in are never the answer: the question is put again when the
+principal next speaks. In the turn of the yes, and only then, the speaker runs `bin/principal
+init --confirmed-in-chat <host>`, `<host>` the machine the principal confirmed; a yes carried
+over a compaction, a resume or a failed attempt is spent, and the question is put again. The
+store is called made only where `init` exits 0 with `ok` true, `init-check` then reads `made`,
+and `bin/principal health` exits 0; the words then are: "The store is made on `<host>` and is
+empty. Nothing of your notebook is copied into it; the notebook and the page remain the record.
+Still owed: the first import; the recorded triage pass, from your terminal; the rebuild of the
+store's machine for the backup timer." Never "initialised" alone. Where the reply's
+`place.written` is false, the words add: "Where the store is could not be written for your
+other machines (`<why>`); a check on another machine cannot yet tell that the store is here."
+On exit 4, whatever its words, the check is run again and its state and words are said; where
+it reads `made`, another session made the store, and this one says so. On any other failure the
+speaker says it failed, gives the state word, and offers nothing further this sitting. Only the
+principal's own declining, the option that says do not make it (or leave it) or words of their
+own, is written to `$SCRATCH/speaker/store-init-declined` (the date), and a resumed sitting
+that finds it does not ask again; the next sitting asks again. No helper runs `init`, with or
+without the flag, and no session but the speaker's: a build session or a helper that meets
+`STORE-FAIL no store here` says the store is not made and that the sitting's opening offers to
+make it.
+
 **2 — The brief.** The brief is a report, written on the page, in the action context (rule 10),
 and not in the session's text. In this order: what was done and what failed since the last sitting, by job
 and kind, from `status`; what was observed, from the divergence listing; what waits on the

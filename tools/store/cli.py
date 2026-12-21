@@ -8,6 +8,7 @@ import importlib
 import importlib.util
 import json
 import os
+import socket
 import sys
 
 if __package__ in (None, ''):
@@ -55,7 +56,7 @@ def terminal_only(a):
 
 
 def by_hand():
-    """`init` is run by hand, once (DESIGN §2): refused with no terminal on stdin, unless PRINCIPAL_HOME names a home
+    """`init` without `--confirmed-in-chat` is run by hand, once (DESIGN §2): refused with no terminal on stdin, unless PRINCIPAL_HOME names a home
     of its own other than the default one (the tests' temporary homes). A gate, not a wall (DESIGN §9)."""
     try:
         tty = os.isatty(0)
@@ -67,8 +68,42 @@ def by_hand():
         raise core.Refused('init is run by hand, from a terminal')
 
 
+def chat_confirmed(env=None):
+    """`init --confirmed-in-chat HOST` (item 42): the sitting's opening runs it after the user's own yes in the chat.
+    Code cannot see the yes; it refuses what it can see (G2, G6, G7). Refused, exit 4, nothing made."""
+    env = os.environ if env is None else env
+    call = env.get("PRINCIPAL_CALL")
+    if call:
+        try:
+            rec = journal_find_call(call)
+        except (OSError, ValueError) as e:
+            raise core.Refused('init from the chat: the call record cannot be read (%s)' % type(e).__name__)
+        if not rec:
+            raise core.Refused('init from the chat: the call record is not found')
+        if rec.get('agent_id') or rec.get('kind'):
+            raise core.Refused('init from the chat is the speaking session\'s alone, never a helper\'s or a kind\'s')
+
+
+def confirmed_host(host):
+    """G6: the host the user confirmed must be this one."""
+    here = socket.gethostname()
+    if host != here:
+        raise core.Refused('init from the chat: the confirmed host %r is not this machine, %r' % (host, here))
+
+
+def offered(check):
+    """G7: with the flag, init only where the check offers it."""
+    if not (check.get('init_required') or check.get('finish_required')):
+        raise core.Refused('init from the chat is not offered here: %s (%s)' % (check.get('state'), check.get('words')))
+
+
+def journal_find_call(call):
+    from store import journal
+    return journal.find_call(call)
+
+
 def need_store():
-    """Every command but init, restore and hook needs a store here."""
+    """Every command but init, init-check, restore and hook needs a store here."""
     conn = core.open_store(mode='ro')
     conn.close()
 
@@ -77,7 +112,10 @@ def parser():
     p = Parser(prog='principal')
     sub = p.add_subparsers(dest='cmd')
     sub.required = True
-    sub.add_parser('init')
+    # no abbreviation: the gate's G5 matches the whole flag, so `--conf HOST` must not reach it
+    s = sub.add_parser('init', allow_abbrev=False)
+    s.add_argument('--confirmed-in-chat', dest='confirmed_host', metavar='HOST')
+    sub.add_parser('init-check')
     sub.add_parser('health')
     s = sub.add_parser('failed'); s.add_argument('--all', action='store_true')
     s = sub.add_parser('role'); s.add_argument('kind')
@@ -146,9 +184,19 @@ def run(args, runner=None):
     from store import reads, view
     from store import journal
     c = args.cmd
+    if c == 'init-check':
+        return core.init_check()
     if c == 'init':
-        by_hand()
-        return core.init()
+        if args.confirmed_host is not None:
+            confirmed_host(args.confirmed_host)
+            chat_confirmed()
+            offered(core.init_check())
+            res = core.init(mode='chat')
+        else:
+            by_hand()
+            res = core.init(mode='terminal')
+        res['place'] = core.write_place()
+        return res
     if c == 'restore':
         terminal_only(actor())
         return core.restore(args.file)

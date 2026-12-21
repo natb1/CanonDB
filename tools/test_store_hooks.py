@@ -152,6 +152,28 @@ class T1Pre(Base):
         self.assertIn("STORE FAULT", p.stdout.decode())
 
 
+class T1bInit(Base):
+    """Item 42, `init-check` reads, and `init` writes no journal line of its call; neither is a store
+    write the post hook judges, so neither raises "never started"."""
+
+    def test_init_check_and_a_refused_init_are_silent(self):
+        for command, code in (("principal init-check", 0), ("principal init", 4)):
+            with self.subTest(command=command):
+                self.n += 1
+                p, out = self.run_call(command)
+                self.assertEqual(p.returncode, code, p.stderr)
+                self.assertNotIn("never started", self.words(out))
+                self.assertEqual(self.words(out), "", out)
+                with self.subTest("the call is recorded as no write"):
+                    rec = [c for c in journal.calls(self.h).read() if c and c.get("command") == command]
+                    self.assertTrue(rec)
+                    self.assertFalse(rec[-1].get("writes"))
+
+    def test_init_still_runs_alone(self):
+        self.assertIsNotNone(hook.write_shape("true; principal init"))
+        self.assertIsNone(hook.write_shape("principal init-check; true"))
+
+
 class T2StorePaths(Base):
     def test_agent_denied(self):
         db = paths.db(self.h)

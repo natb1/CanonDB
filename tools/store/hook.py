@@ -42,7 +42,10 @@ from . import journal, paths, roles  # noqa: E402
 HOOK_BUSY_MS = 200
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KINDS_PY = os.path.join(ROOT, "hooks", "kinds.py")
-STORE_WRITES = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns", "init"})
+STORE_WRITES = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns"})
+# rule 1 (first command, alone) binds these; `init` is among them but writes no journal line of its call (it makes,
+# finishes or refuses the store), so it is no write the post hook judges (item 42). `init-check` reads.
+ALONE = STORE_WRITES | {"init"}
 # `principal` as a word or a path's last part, then its subcommand (proto/mend/principal.py's WRITES, widened)
 INVOKE = re.compile(r"(?:^|(?<=[\s;&|(`$/'\"]))principal(?:\.py)?(?=[\s'\"]|$)['\"]?(?:\s+['\"]?([A-Za-z][\w-]*))?")
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|[^\s;&|]*)\s+")
@@ -141,7 +144,7 @@ def _program_at(command: str, i: int, start: int) -> bool:
 def write_shape(command: str):
     """None when the call may run; else why it is refused (rule 1)."""
     inv = invocations(command)
-    writes = [(s, sub) for s, sub in inv if sub in STORE_WRITES]
+    writes = [(s, sub) for s, sub in inv if sub in ALONE]
     if len(writes) > 1:
         return "more than one store write in one call (%s); one write a call: a batch is many ops in one write" % (
             ", ".join(sub for _, sub in writes))

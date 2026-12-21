@@ -151,39 +151,316 @@ def open_store(home=None, mode="rw", busy_ms=None) -> sqlite3.Connection:
     return c
 
 
-def init(home=None) -> dict:
-    """Make the one store, by hand, once. Refuses when state.json names a store id or the file exists."""
+INIT_META = frozenset({"schema_version", "store_id", "init_mode", "init_at", "host"})
+INIT_MODES = ("terminal", "chat")
+PLACE_FILE = "store-place.json"                  # in the registry's served root: where the store is (item 42, B1.5)
+
+
+def default_home() -> str:
+    return os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude", "principal"))
+
+
+def init(home=None, mode="terminal") -> dict:
+    """Make the one store, once (DESIGN §2, item 42): from a terminal, or from the sitting's opening at the user's
+    yes in the chat (`mode="chat"`). Refuses when state.json names a store id or a file stands that init did not
+    make; a file init made and did not record (`half`) is finished."""
+    if mode not in INIT_MODES:
+        raise ValueError(mode)
     _umask()
     os.makedirs(paths.home(home), mode=0o700, exist_ok=True)
     with state_lock(home):
-        return _init(home)
+        res = _init(home, mode)
+    _verify_made(home)
+    return res
 
 
-def _init(home):
+def _fsync_dir(d):
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _rm_init_temps(home):
+    d = paths.store_dir(home)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for f in names:
+        if f.startswith("principal.db.init-"):
+            _rm(os.path.join(d, f))
+
+
+def _ro_immutable(path):
+    """A read of a closed file that makes nothing beside it (no -shm, no -wal)."""
+    return sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, isolation_level=None)
+
+
+def made_by_init(path) -> tuple[str | None, str]:
+    """(store id, "") where the file holds exactly what init writes and no more (item 42); else
+    (None, why). A file with any other row (a `settling` row above all) is never adopted; nor one with a
+    non-empty -wal or -journal beside it, whose rows the immutable read below would not see."""
+    for suffix in ("-wal", "-journal"):
+        try:
+            if os.path.getsize(path + suffix) > 0:
+                return None, f"a {suffix} file stands beside it"
+        except OSError:
+            pass
+    try:
+        c = _ro_immutable(path)
+    except sqlite3.Error as e:
+        return None, f"unreadable: {e}"
+    try:
+        if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            return None, "fails its integrity check"
+        meta = dict(c.execute("SELECT k, v FROM meta").fetchall())
+        if set(meta) - INIT_META or not meta.get("store_id"):
+            return None, "its meta is not init's"
+        if str(meta.get("schema_version")) != str(paths.SCHEMA_VERSION):
+            return None, f"schema {meta.get('schema_version')} is not this CLI's {paths.SCHEMA_VERSION}"
+        if meta.get("host") and meta["host"] != socket.gethostname():
+            return None, f"it was made on {meta['host']!r}"
+        owners = [r[0] for r in c.execute("SELECT id FROM principal")]
+        if owners != [DEFAULT_OWNER]:
+            return None, "its principal rows are not init's"
+        for (tbl,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+            if tbl in ("meta", "principal"):
+                continue
+            if c.execute(f'SELECT 1 FROM "{tbl}" LIMIT 1').fetchone():
+                return None, f"it holds rows of {tbl}"
+        return meta["store_id"], ""
+    except sqlite3.Error as e:
+        return None, f"not a store: {e}"
+    finally:
+        c.close()
+
+
+def _build(tmp, store_id, mode):
+    """The new store, built whole in `tmp` and closed (a WAL file linked before close is empty)."""
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    c = sqlite3.connect(tmp, isolation_level=None)
+    try:
+        with open(SCHEMA_FILE) as fh:
+            c.executescript(fh.read())
+        c.execute("BEGIN")
+        c.execute("INSERT INTO meta(k, v) VALUES('schema_version', ?), ('store_id', ?), ('init_mode', ?), "
+                  "('init_at', ?), ('host', ?)",
+                  (str(paths.SCHEMA_VERSION), store_id, mode, now(), socket.gethostname()))
+        c.execute("INSERT INTO principal(id) VALUES(?)", (DEFAULT_OWNER,))
+        c.execute("COMMIT")
+    finally:
+        c.close()
+    got, why = made_by_init(tmp)
+    if got != store_id or os.path.exists(tmp + "-wal"):
+        raise StoreFail(f"the new store did not read back whole ({why or 'a -wal stands beside it'})")
+    with open(tmp, "rb") as fh:
+        os.fsync(fh.fileno())
+
+
+def _init(home, mode="terminal"):
     st = _state_for_merge(home)
     dbp = paths.db(home)
-    if st.get("store_id") or os.path.exists(dbp):
+    if st.get("store_id"):
         raise Refused("a store is already known here; init makes the store once")
     h = paths.home(home)
     for d in (h, paths.store_dir(home), paths.backup_dir(home), paths.payload_dir(home)):
         os.makedirs(d, mode=0o700, exist_ok=True)
         os.chmod(d, 0o700)
-    journal.journal(home).make()
-    journal.calls(home).make()
-    store_id = uuid.uuid4().hex
-    fd = os.open(dbp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-    os.close(fd)
-    c = _connect(dbp, "rw", 10000)
-    with open(SCHEMA_FILE) as fh:
-        c.executescript(fh.read())
-    c.execute("BEGIN")
-    c.execute("INSERT INTO meta(k, v) VALUES('schema_version', ?), ('store_id', ?)", (str(paths.SCHEMA_VERSION), store_id))
-    c.execute("INSERT INTO principal(id) VALUES(?)", (DEFAULT_OWNER,))
-    c.execute("COMMIT")
-    c.close()
+    _rm_init_temps(home)
+    if os.path.exists(dbp):
+        store_id, why = made_by_init(dbp)          # `half`: linked, not recorded
+        if not store_id:
+            raise Refused(f"a store file stands here that init did not make ({why}); `principal restore` from "
+                          "your terminal, or remove it yourself")
+        finished = True
+    else:
+        store_id = uuid.uuid4().hex
+        tmp = f"{dbp}.init-{os.getpid()}"
+        _build(tmp, store_id, mode)
+        try:
+            os.link(tmp, dbp)
+        except FileExistsError:
+            _rm(tmp)
+            raise Refused("a store is already known here; init makes the store once")
+        _fsync_dir(paths.store_dir(home))
+        _rm_init_temps(home)
+        finished = False
+    if _fault("kill_after_link"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    for slots in (journal.journal(home), journal.calls(home)):
+        if not slots.ok():
+            try:
+                slots.make()
+            except OSError as e:                     # said, not a traceback; the state stays `half`
+                raise StoreFail(f"{slots.path} cannot be made ({e.strerror or e}); the store stays half made")
     host = socket.gethostname()
     merge_state({"store_id": store_id, "host": host}, home, defaults={"docs_frozen": False})
-    return {"ok": True, "store_id": store_id, "host": host, "db": dbp}
+    meta = _meta_of(dbp)
+    return {"ok": True, "store_id": store_id, "host": host, "db": dbp, "finished": finished,
+            "init_mode": meta.get("init_mode"), "init_at": meta.get("init_at")}
+
+
+def _meta_of(dbp) -> dict:
+    c = _ro_immutable(dbp)
+    try:
+        return dict(c.execute("SELECT k, v FROM meta").fetchall())
+    finally:
+        c.close()
+
+
+def _verify_made(home):
+    """Before init says ok: the store opens as every command opens it, and both slot files are whole."""
+    c = open_store(home, mode="ro")
+    c.close()
+    for slots in (journal.journal(home), journal.calls(home)):
+        if not slots.ok():
+            raise StoreFail(f"{slots.path} is not whole after init")
+
+
+# ---------------------------------------------------------------- init-check and the store's place (item 42)
+
+def _served(st: dict):
+    root = st.get("served_root") if isinstance(st, dict) else None
+    if not isinstance(root, str) or not root:
+        return None
+    return {"root": root, "require_mount": st.get("require_mount")}
+
+
+def _hstate():
+    from hypo import state as hstate          # tools/ is on the path wherever store is
+    return hstate
+
+
+def read_place(st: dict):
+    """The store's place as the served root records it, or None (no served root, down, or no file)."""
+    got = _served(st)
+    if not got:
+        return None
+    try:
+        if _hstate().served_down(got):
+            return None
+        with open(os.path.join(got["root"], PLACE_FILE)) as fh:
+            place = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return place if isinstance(place, dict) else None
+
+
+def write_place(home=None) -> dict:
+    """Write where the store is into the served root (B1.5), where state.json names one that is up and local."""
+    st = read_state(home) or {}
+    got = _served(st)
+    if not got:
+        return {"written": False, "why": "no served root is named"}
+    hs = _hstate()
+    why = hs.served_down(got)
+    if why:
+        return {"written": False, "why": why}
+    if hs.on_network(got["root"]):
+        return {"written": False, "why": "the served root stands on a network filesystem"}
+    p = os.path.join(got["root"], PLACE_FILE)
+    tmp = p + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"host": st.get("host"), "store_id": st.get("store_id"), "at": now()}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, p)
+    except OSError as e:
+        return {"written": False, "why": str(e)}
+    return {"written": True, "path": p}
+
+
+def _count(d, prefix, suffix=""):
+    try:
+        return sum(1 for f in os.listdir(d) if f.startswith(prefix) and f.endswith(suffix))
+    except OSError:
+        return 0
+
+
+def init_check(home=None, env=None) -> dict:
+    """What `principal init-check` prints (item 42): the state of the store here and whether init may be offered.
+    Reads only; makes no directory and no file where no store stands."""
+    env = os.environ if env is None else env
+    host = socket.gethostname()
+    h = os.path.realpath(paths.home(home))
+    dbp = paths.db(home)
+    out = {"host": host, "home": h, "default_home": h == default_home(),
+           "backups": _count(paths.backup_dir(home), "principal-", ".db"),
+           "aside": _count(paths.store_dir(home), "principal.db.aside-"),
+           "store_host": None, "init_required": False, "finish_required": False}
+
+    def done(state, words):
+        out["state"], out["words"] = state, words
+        return out
+
+    sp = paths.state_json(home)
+    st = read_state(home)
+    if os.path.exists(sp) and st is None:
+        return done("unreadable", f"{sp} stands and cannot be read as a JSON object; nothing is offered")
+    st = st or {}
+    got = _served(st)
+    down = None
+    if got:
+        try:
+            down = _hstate().served_down(got)
+        except Exception as e:                    # any failure to tell is read as down
+            down = f"the served root {got['root']} cannot be tested: {e}"
+    place = read_place(st)
+    tests = []                                    # the client tests that could run here
+    if st.get("host"):
+        tests.append("state")
+    if env.get("PRINCIPAL_STORE_HOST"):
+        tests.append("setting")
+    if place:
+        tests.append("place")
+    if got and not down:
+        tests.append("served_root")
+    out["client_tests"] = tests
+    other = None
+    if st.get("host") and st["host"] != host:
+        other = st["host"]
+    elif env.get("PRINCIPAL_STORE_HOST") and env["PRINCIPAL_STORE_HOST"] != host:
+        other = env["PRINCIPAL_STORE_HOST"]
+    elif place and place.get("host") and place["host"] != host:
+        other = place["host"]
+    elif _served(st):
+        try:
+            if _hstate().on_network(_served(st)["root"]):
+                other = "the machine that serves " + _served(st)["root"]
+        except OSError:
+            pass
+    if other:
+        out["store_host"] = other
+        return done("elsewhere", f"the store is on {other}; this machine cannot write it")
+    out["store_host"] = (place or {}).get("host") or st.get("host")
+    exists = os.path.exists(dbp)
+    known = st.get("store_id") or (place or {}).get("store_id")
+    if st.get("store_id") and exists:
+        return done("made", f"the store is made on {host}")
+    if known and not exists:
+        return done("missing", "the store id is known here and the file is gone; `principal restore <backup>` from "
+                    "your terminal, or, to start again, remove the keys store_id and host from state.json by hand "
+                    "(no command does it); nothing is offered")
+    if exists:
+        sid, why = made_by_init(dbp)
+        if sid:
+            out["finish_required"] = out["default_home"]
+            return done("half", f"a store file made by init stands on {host} ({h}), not yet recorded")
+        return done("unregistered", f"a store file stands here that init did not make ({why}); `principal restore` "
+                    "from your terminal, or remove it yourself")
+    if out["backups"] or out["aside"]:
+        return done("restorable", "no store is recorded, but a backup or a file set aside stands; `principal "
+                    "restore <backup>` from your terminal; nothing is offered")
+    if got and down:
+        return done("cannot-tell", f"the served root {got['root']} is named here and cannot be read now ({down}); "
+                    "where the store is cannot be read, so nothing is offered")
+    out["init_required"] = out["default_home"]
+    return done("none", f"no store is recorded on this machine, {host} ({h})")
 
 
 # ---------------------------------------------------------------- the transaction

@@ -596,5 +596,100 @@ class LinkTest(Gate):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertNotIn("shadow imported", done.stdout + done.stderr)
 
+
+class HelperInitTest(Gate):
+    """G5 (item 42): a turn with an `agent_id` running the init flag is denied; a main thread,
+    the confined interviewer among them (`agent_type`, no `agent_id`), gets no opinion."""
+
+    def call(self, agent, agent_id, command):
+        c = {"cwd": self.project, "tool_name": "Bash", "tool_input": {"command": command}}
+        if agent is not None:
+            c["agent_type"] = agent
+        if agent_id is not None:
+            c["agent_id"] = agent_id
+        return self.run_hook(None, command, raw=json.dumps(c).encode())
+
+    def deny(self, got):
+        self.assertEqual(got.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", got)
+        return got["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def test_a_main_thread_gets_no_opinion(self):
+        for agent in (None, "principal:interviewer"):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.call(agent, None, "bin/principal init --confirmed-in-chat host1"), {})
+
+    def test_a_helper_running_the_flag_is_denied(self):
+        for agent in ("general-purpose", "principal:recorder", "principal:coordinator", None):
+            for command in ("bin/principal init --confirmed-in-chat host1",
+                            "python3 tools/store/cli.py init --confirmed-in-chat host1",
+                            '"$P" init --confirmed-in-chat host1',
+                            "true; PRINCIPAL_HOME=/x principal init --confirmed-in-chat=host1"):
+                with self.subTest(agent=agent, command=command):
+                    self.assertIn("a helper may not make the store", self.deny(self.call(agent, "a1", command)))
+
+    def test_a_helper_with_a_quoted_or_escaped_flag_is_denied(self):
+        """Quotes and a backslash inside the flag split it for a text match, not for the shell."""
+        for command in ('bin/principal init --confirmed-in-"chat" host1',
+                        "bin/principal init --confirmed-in-ch\\at host1",
+                        "bin/principal init --confirmed-in-'chat'=host1"):
+            with self.subTest(command=command):
+                self.assertIn("a helper may not make the store", self.deny(self.call("general-purpose", "a1", command)))
+                raw = json.dumps({"agent_id": "a1", "tool_input": {"command": command}}).encode()[:-2]
+                self.deny(self.run_hook(None, "", raw=raw))           # the same, unparsed
+
+    def test_a_helper_without_the_flag_is_left_to_the_kinds(self):
+        self.assertEqual(self.call("general-purpose", "a1", "PRINCIPAL_HOME=/tmp/x bin/principal init"), {})
+        self.assertEqual(self.call("general-purpose", "a1", "bin/principal init-check"), {})
+
+    def test_a_kind_with_no_shell_running_the_check_is_still_denied(self):
+        for kind in NO_SHELL:
+            with self.subTest(kind=kind):
+                why = self.deny(self.call("principal:" + kind, "a1", "bin/principal init-check"))
+                self.assertIn("runs nothing in the shell", why)
+
+    def test_unparsed_input_with_both_is_denied(self):
+        raw = b'{"agent_id": "a1", "tool_input": {"command": "principal init --confirmed-in-chat host1"'
+        got = self.run_hook(None, "", raw=raw)
+        self.deny(got)
+        raw = b'{"tool_input": {"command": "principal init --confirmed-in-chat host1"'
+        self.assertEqual(self.run_hook(None, "", raw=raw), {})
+
+    def test_a_decision_that_throws_denies_a_helper(self):
+        """main's fail-closed path (G5, F4): where `decide` raises, a helper's call holding the flag is denied, any
+        other unconfined call gets no opinion. In-process, `decide` patched to raise."""
+        import importlib.util
+        import io
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("kind_bash_gate_v", GATE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def boom(*a, **k):
+            raise RuntimeError("boom")
+        for call, want in ((
+                {"agent_id": "a1", "agent_type": "general-purpose",
+                 "tool_input": {"command": "principal init --confirmed-in-chat host1"}}, "deny"),
+                ({"tool_input": {"command": "principal init --confirmed-in-chat host1"}}, None)):
+            raw = json.dumps(call).encode()
+            stdin = mock.Mock(); stdin.buffer = io.BytesIO(raw)
+            with mock.patch.object(mod, "decide", boom), mock.patch.object(sys, "stdin", stdin), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                mod.main()
+            got = json.loads(out.getvalue())
+            self.assertEqual(got.get("hookSpecificOutput", {}).get("permissionDecision"), want, got)
+
+    def test_the_interviewer_may_ask_the_user(self):
+        """B2.2: the speaker puts the init question with AskUserQuestion; both copies of the kind carry it."""
+        lines = []
+        for path in (os.path.join(ROOT, "agents", "interviewer.md"),
+                     os.path.join(ROOT, ".claude", "agents", "interviewer.md")):
+            with open(path, encoding="utf-8") as fh:
+                tools = [ln for ln in fh.read().splitlines() if ln.startswith("tools:")]
+            self.assertEqual(len(tools), 1, path)
+            self.assertIn("AskUserQuestion", [t.strip() for t in tools[0][len("tools:"):].split(",")], path)
+            lines.append(tools[0])
+        self.assertEqual(lines[0], lines[1])
+
+
 if __name__ == "__main__":
     unittest.main()

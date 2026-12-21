@@ -92,7 +92,7 @@ below is the short form of one stated in full in the part named after it, and th
 binds only as far as the full text does: where the two seem to differ, the part is read and it
 stands. A section named in bold is found by **The parts**; "rule N" alone is a rule of the round
 (procedure 3), "ground rule N" one of **Ground rules**, and "step N" or "procedure N" a step of
-the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_ROOT}/tools/`.
+the procedure. In every part, `tools/` is the plugin's own, at `${CLAUDE_PLUGIN_ROOT}/tools/`, and `bin/` its own, at `${CLAUDE_PLUGIN_ROOT}/bin/`.
 
 **The arrangement** (`arrangement.md`). One session speaks, one kind writes the notebook, the
 board holds the work, the kinds of helper are fixed, and an act is one of four kinds. Questions,
@@ -182,7 +182,8 @@ the work in hand, the timed jobs and the backup's time, under a served root wher
    process will change from now on without starting the mechanism in the same round, a change
    to the skill's text or tools through a pull request, and it says the process has not
    changed until that is merged and loaded; a note in its own memory is not the mechanism.
-10. Every ask of the principal is an action on the page, in order, and anything that needs the
+10. Every ask of the principal is an action on the page, in order (but the one question of
+    **The store, once** (`opening.md`), which is asked in the chat and answered there), and anything that needs the
     principal's attention, every explanation and report among it, is on the page; where the page
     is in use, what is only in the session's text has not been presented. The session's printed
     text is a log of operations in the fewest words that identify each, never repeating what the

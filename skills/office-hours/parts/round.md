@@ -232,8 +232,9 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
    plugin loaded again. A note in the speaker's own memory is not the mechanism. Run the
    confined way, where it can brief no build, the change is named to the principal as an open
    note of kind `change`, and the process is said not to have changed until that lands.
-10. **Every ask of the principal is an action on the page, in order.** The speaker never leaves
-    an ask only in the session's text. Anything that needs the principal's attention is on the
+10. **Every ask of the principal is an action on the page, in order.** The one exception is the
+    question of **The store, once** (`opening.md`), which is asked in the chat and answered there.
+    The speaker never leaves an ask only in the session's text. Anything that needs the principal's attention is on the
     page: an action, a result the principal should know, an error, a helper's finding, a thing
     owed by the principal; where the page is in use, what is only in the session's text has not
     been presented. Every explanation, every answer to a question of the principal's, and every
