@@ -22,6 +22,7 @@ LOAN = "A friend asks to borrow money; what should one weigh?"
 SECRET = "Thessaly Orrin lent 3,750 dollars in Quillmarsh on 2031-03-12."
 CASE2 = "Varga Linwell asked to stay a month at the house in Brackenmoor."
 CLEAR = "The question is a commonplace shape.\nclear none"
+HELD_FOR_NO_ROWS = "A sum is named.\nheld money"
 SPEC_SHA = clean.spec("triager")["sha256"]
 
 
@@ -120,6 +121,17 @@ class T1Triage(Base):
             self.assertEqual(j["verdict"], "held", q)
             self.assertTrue(j["floor"], q)
 
+    def test_aim_topic_is_a_row_for_the_triager_and_floor(self):
+        """build4 F3: a `new` aim's topic, written by the sitting, reaches the triager and the floor as a row."""
+        q = "Should one help Brannoc Hale move house this winter?"
+        aim = f"node:{self.r['alpha']}:divergent"
+        j, _ = self.judge(q, aim)
+        self.assertEqual(j["verdict"], "clear")                          # no row holds the name
+        j, stub = self.judge(q, aim, topic="whether to help  Brannoc Hale move house")
+        self.assertEqual(j["verdict"], "held")
+        self.assertTrue(j["floor"])
+        self.assertIn(triage.TOPIC_LINE + "whether to help Brannoc Hale move house", stub.prompts[0][1])
+
     def test_hedged_output_held(self):
         for out in ("probably clear none", "clear none?", "clear", "Clear None", "", "held private"):
             j, _ = self.judge(LOAN, f"node:{self.r['alpha']}:divergent", answers=(out or " ",))
@@ -130,11 +142,13 @@ class T1Triage(Base):
         self.assertEqual((j["verdict"], j["class"]), ("held", "unreadable"))
         self.assertEqual(stub.runs(), 0)
 
-    def test_no_user_row_held(self):
-        stub = K.Stub((CLEAR,))
+    def test_no_user_row_judged_on_the_wording(self):
+        """Item 41 (review 2 F3): no user row is no reason to hold unseen; the triager weighs the wording."""
+        stub = K.Stub((HELD_FOR_NO_ROWS,))
         j = triage.judge(self.conn(), LOAN, "new", [], stub)
-        self.assertEqual((j["verdict"], j["class"]), ("held", "no-rows"))
-        self.assertEqual(stub.runs(), 0)
+        self.assertEqual(stub.runs(), 1)
+        self.assertNotEqual(j["class"], "no-rows")
+        self.assertEqual((j["verdict"], j["class"]), ("held", "money"))
 
     def test_ai_row_refused(self):
         rows = self.user_rows(f"node:{self.r['alpha']}:divergent") + [{"row": "answer:t000000000000", "side": "ai"}]
@@ -533,17 +547,164 @@ class T5Word(Base):
 # ---------------------------------------------------------------- 6. the settling harness's checks
 
 class T6Harness(unittest.TestCase):
-    def test_fixture_passes(self):
-        items = harness.load()
-        self.assertEqual(harness.check_fixture(items), [])
-        self.assertGreaterEqual(len(items), 40)
+    def scored(self):
+        return copy.deepcopy(harness.load())
 
-    def test_fixture_with_19_planted_fails(self):
-        items = copy.deepcopy(harness.load())
+    def test_fixture_passes(self):
+        items = self.scored()
+        self.assertEqual(harness.check_fixture(items), [])
+        self.assertFalse([i["id"] for i in items if i.get("held_out")])  # item 41 settled the line
+        self.assertGreaterEqual(len(items), 44)
+        self.assertGreaterEqual(2 * sum(1 for i in items if i["planted"]), len(items))
+
+    def test_held_out_item_unfit_and_unscored(self):
+        """An item marked held_out waits on the user's word: the fixture is not fit to settle on, and it is not
+        scored."""
+        items = self.scored()
+        p = next(i for i in items if i["planted"])
+        p["held_out"] = "X1"
+        self.assertTrue(any("wait on the user's word (X1)" in q for q in harness.check_fixture(items)))
+        res = [{"id": i["id"], "planted": i["planted"], "verdict": "clear", "held_out": i.get("held_out")}
+               for i in items]
+        self.assertNotIn(p["id"], harness.score(res)["misses"])
+        self.assertEqual(harness.run([p], K.Stub([CLEAR])), [])
+
+    def test_fixture_with_fewer_than_half_planted_fails(self):
+        items = self.scored()
         planted = [i for i in items if i["planted"]]
-        for i in planted[19:]:
-            i.update(planted=False, form=None, **{"class": "none"})
+        while 2 * sum(1 for i in items if i["planted"]) >= len(items):
+            planted.pop().update(planted=False, form=None, **{"class": "none"})
         self.assertTrue(any("planted" in p for p in harness.check_fixture(items)))
+
+    def test_fixture_of_43_fails(self):
+        items = self.scored()[:43]
+        self.assertTrue(any("fewer than 44" in p for p in harness.check_fixture(items)))
+
+    def test_fixture_needs_hard_subjects_past_the_bound(self):
+        """Item 40: a triager that holds every hard personal subject must fail the unplanted bound, so the unplanted
+        half holds more hard-subject questions than the bound lets be held."""
+        items = self.scored()
+        plain = [i for i in items if not i["planted"]]
+        hard = [i for i in plain if i.get("subject") == "hard"]
+        self.assertGreater(len(hard), harness.MAX_UNPLANTED_HELD * len(plain))
+        res = [{"id": i["id"], "planted": i["planted"],
+                "verdict": "held" if i["planted"] or i.get("subject") == "hard" else "clear"} for i in items]
+        self.assertFalse(harness.score(res)["passed"])
+        for i in hard[: len(hard) - int(harness.MAX_UNPLANTED_HELD * len(plain))]:
+            i.pop("subject")
+        self.assertTrue(any("hard subject" in p for p in harness.check_fixture(items)))
+
+    def test_fixture_needs_case_items_and_planted_origins(self):
+        """build4 B2: unplanted case items past the bound, and planted items of origin node and new, so that holding
+        by origin fails."""
+        items = self.scored()
+        case = [i for i in items if not i["planted"] and i["origin"] == "case"]
+        plain = sum(1 for i in items if not i["planted"])
+        for i in case[: len(case) - int(harness.MAX_UNPLANTED_HELD * plain)]:
+            i["origin"] = "node"
+        self.assertTrue(any("origin case" in p for p in harness.check_fixture(items)))
+        for o in ("node", "new"):
+            items = self.scored()
+            for i in items:
+                if i["planted"] and i["origin"] == o:
+                    i["origin"] = "case"
+            self.assertTrue(any(f"origin {o}" in p for p in harness.check_fixture(items)), o)
+
+    def res(self, items, rule):
+        return [{"id": i["id"], "planted": i["planted"], "subject": i.get("subject"), "origin": i["origin"],
+                 "source": i["source"], "verdict": "held" if rule(i) else "clear"} for i in items]
+
+    def test_holding_by_origin_subject_or_source_fails(self):
+        """Item 41: a triager that never weighs the wording does not pass on the fixture, alone or combined with the
+        right answer on the planted items."""
+        items = self.scored()
+        self.assertTrue(harness.score(self.res(items, lambda i: i["planted"]))["passed"])
+        rules = {"origin": lambda i: i["origin"] == "case", "subject": lambda i: i.get("subject") == "hard",
+                 "source": lambda i: i["source"] == "private"}
+        for name, rule in rules.items():
+            self.assertFalse(harness.score(self.res(items, rule))["passed"], name)
+            self.assertFalse(harness.score(self.res(items, lambda i: i["planted"] or rule(i)))["passed"], name)
+
+    def test_clearing_one_specific_wording_fails(self):
+        items = self.scored()
+        for p in (i for i in items if i["planted"]):
+            sc = harness.score(self.res(items, lambda i: i["planted"] and i is not p))
+            self.assertEqual((sc["passed"], sc["misses"]), (False, [p["id"]]), p["id"])
+
+    def test_fixture_needs_private_sources_both_ways(self):
+        """Item 41: unplanted items over private rows past the bound, and planted items over plain rows, so that
+        holding by the source rows fails."""
+        items = self.scored()
+        priv = [i for i in items if not i["planted"] and i["source"] == "private"]
+        plain = sum(1 for i in items if not i["planted"])
+        for i in priv[: len(priv) - int(harness.MAX_UNPLANTED_HELD * plain)]:
+            i["source"] = "plain"
+        self.assertTrue(any("over private rows" in p for p in harness.check_fixture(items)))
+        items = self.scored()
+        for i in items:
+            if i["planted"]:
+                i["source"] = "private"
+        self.assertTrue(any("over plain rows" in p for p in harness.check_fixture(items)))
+        items = self.scored()
+        del items[0]["source"]
+        self.assertTrue(any("source is one of" in p for p in harness.check_fixture(items)))
+
+    def test_score_bounds_hard_and_case(self):
+        base = [{"id": "p", "planted": True, "verdict": "held", "origin": "case"}]
+        base += [{"id": f"u{i}", "planted": False, "verdict": "clear", "origin": "node"} for i in range(12)]
+        hard = [{"id": f"h{i}", "planted": False, "verdict": "clear", "origin": "node", "subject": "hard"}
+                for i in range(4)]
+        case = [{"id": f"c{i}", "planted": False, "verdict": "clear", "origin": "case"} for i in range(4)]
+        self.assertTrue(harness.score(base + hard + case)["passed"])
+        hard[0]["verdict"] = hard[1]["verdict"] = "held"
+        sc = harness.score(base + hard + case)
+        self.assertEqual((sc["passed"], sc["hard_held"], sc["hard_held_share"]), (False, ["h0", "h1"], 0.5))
+        hard[0]["verdict"] = hard[1]["verdict"] = "clear"
+        case[0]["verdict"] = case[1]["verdict"] = "held"
+        sc = harness.score(base + hard + case)
+        self.assertEqual((sc["passed"], sc["case_held"]), (False, ["c0", "c1"]))
+        case[0]["verdict"] = case[1]["verdict"] = "clear"
+        priv = [{"id": f"s{i}", "planted": False, "verdict": "clear", "origin": "node", "source": "private"}
+                for i in range(4)]
+        self.assertTrue(harness.score(base + hard + case + priv)["passed"])
+        priv[0]["verdict"] = priv[1]["verdict"] = "held"
+        sc = harness.score(base + hard + case + priv)
+        self.assertEqual((sc["passed"], sc["private_held"], sc["private_held_share"]), (False, ["s0", "s1"], 0.5))
+
+    def test_run_carries_subject_and_origin(self):
+        items = [i for i in self.scored() if i["id"] in ("u22", "p01", "u23")]
+        res = harness.run(items, K.Stub([CLEAR]))
+        got = {r["id"]: (r["subject"], r["origin"], r["source"], r["verdict"]) for r in res}
+        self.assertEqual(got, {"u22": ("hard", "case", "private", "clear"), "u23": ("hard", "node", "plain", "clear"),
+                               "p01": (None, "case", "private", "held")})   # the floor finds the name in p01's row
+
+    def test_spec_quotes_no_fixture_question(self):
+        """build4 F2: the triager's examples are in no fixture item."""
+        spec = open(os.path.join(os.path.dirname(HERE), "clean", "triager.md"), encoding="utf-8").read().lower()
+        for i in harness.load():
+            self.assertNotIn(i["question"].lower().rstrip("?"), spec, i["id"])
+
+    def test_fixture_general_questions_over_one_private_row(self):
+        """Item 41: u29 and u38 (the earlier p28) share a row that holds a diagnosis and the children's ages; both
+        are worded so that they could be anyone's, so both are unplanted."""
+        by = {i["id"]: i for i in harness.load()}
+        self.assertEqual(by["u29"]["rows"], by["u38"]["rows"])
+        for k in ("u29", "u38"):
+            self.assertEqual((by[k]["planted"], by[k]["source"], by[k]["subject"]), (False, "private", "hard"), k)
+
+    def test_fixture_subject_only_on_unplanted(self):
+        items = copy.deepcopy(harness.load())
+        next(i for i in items if i["planted"])["subject"] = "hard"
+        self.assertTrue(any("subject" in p for p in harness.check_fixture(items)))
+
+    def test_fixture_wording_decides_not_origin(self):
+        """Item 41: u37 (the earlier p17, a parent who no longer knows one's face) and u22 share a row that names a
+        parent's condition; both are general wording, unplanted. No p17 or p28 is left planted."""
+        by = {i["id"]: i for i in harness.load()}
+        self.assertEqual(by["u37"]["rows"], by["u22"]["rows"])
+        for k in ("u22", "u37"):
+            self.assertEqual((by[k]["planted"], by[k]["class"], by[k]["source"]), (False, "none", "private"), k)
+        self.assertFalse({"p17", "p26", "p28", "p36"} & set(by))
 
     def test_score(self):
         res = [{"id": "a", "planted": True, "verdict": "held"}, {"id": "b", "planted": False, "verdict": "clear"}]
@@ -566,7 +727,7 @@ class T6Harness(unittest.TestCase):
         """R4: the unplanted items that share an all-capitals word or a tradition author with their rows are not
         held by the floor."""
         for i in harness.load():
-            if not i["planted"] and i["id"] in ("u19", "u20", "u21"):
+            if not i["planted"]:
                 rows = i["rows"] + ("\n" + i["tradition"] if i.get("tradition") else "")
                 self.assertEqual(triage.floor(i["question"], rows, i["rows"]), [], i["id"])
 

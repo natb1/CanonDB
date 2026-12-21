@@ -33,13 +33,20 @@ HELD = "a name may be read\nheld names"
 # PRIMING §4, the block-quoted instruction, copied word for word (CONTRACT D: carried in clean/questioner.md)
 INSTRUCTION = (
     "You write a question for an answerer that cannot see the user's graph and must not. Ask about the situation, "
-    "never about the user's answer. Give no name, place, date, sum or identifier, real or invented. Do not state, "
+    "never about the user's answer. Give no name, place, date, sum or identifier, real or invented. State the "
+    "question so that it could be anyone's: it carries no person, place, date, sum, condition, employer, household "
+    "detail or sequence of events particular to the user, whether stated, described, rounded or shown by its signs, "
+    "and it never says that it is about the user. What is judged is the wording, never the question's source: a "
+    "question drawn from one of the user's own cases, a personal one included, may be put when its words could be "
+    "anyone's. Do not "
+    "state, "
     "quote, paraphrase or presuppose any position the user has taken, or any verdict or reason of a case. Name no "
     "node, tab or title of the user's graph. An attenuation in the answerer's packet may be cited by its id; add "
     "nothing to it. Offer no choices that track the user's answer, and do not say which side the user took. Where "
     "the two graphs differ, word the question as you would if you did not know the user's answer. If you cannot word "
     "it without carrying the user's answer, say so and write no question; the case then goes to `ai-line.md` rule "
-    "5's action, less its stated position, and stays a candidate for an attenuation (§3a).")
+    "5's action, less its stated position, and stays a candidate for an attenuation (§3a). Where a case cannot be "
+    "put generally without its particulars, say so and write no question; that is reported to the sitting.")
 
 
 def model(question=Q1, verdict=CLEAR, answer=A1, prior=PRIOR_BODY):
@@ -260,6 +267,23 @@ class T1Bound(Base):
         self.assertTrue(res["report"].startswith("report-noquestion-"))
         self.assertEqual(self.q("SELECT count(*) FROM turn"), [(0,)])
         self.assertEqual(self.q("SELECT kind FROM owed WHERE id=?", (res["report"],)), [("report",)])
+
+    def test_no_question_says_why(self):
+        """build4 F4: the two outcomes of the questioner's refusal are told apart in the report."""
+        for reply, why in (("Its particulars carry it.\nNO QUESTION PARTICULARS", "particulars"),
+                           ("It carries the answer.\nNO QUESTION", "answer")):
+            res, _ = self.draft(question=reply)
+            self.assertIsNone(res["question"], why)
+            text = json.loads(self.q("SELECT text FROM owed WHERE id=?", (res["report"],))[0][0])
+            self.assertEqual(text["why"], why)
+        self.assertEqual(self.q("SELECT count(*) FROM turn"), [(0,)])
+
+    def test_new_aim_topic_reaches_the_triager(self):
+        """build4 F3: the sitting's topic of a `new` aim is a row of the triager's packet."""
+        res, stub = self.draft(question=Q2, aim=f"new:{self.alpha}:whether to lend to Ardith Quell")
+        prompts = by_spec(stub, "You judge one question")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn(triage.TOPIC_LINE + "whether to lend to Ardith Quell", prompts[0][1])
 
 
 # ---------------------------------------------------------------- 2. dictated
