@@ -425,3 +425,223 @@ class TMends(Base):
             os.close(slave)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(os.path.join(fake, ".claude", "principal", "store", "principal.db")))
+
+
+class TInitChat(unittest.TestCase):
+    """Item 42: init from the chat, at the principal's yes (G2, G6, G7). The
+    flag runs with HOME=<tmp> and PRINCIPAL_HOME unset, never against ~; no model."""
+    STRIP = ("PRINCIPAL_HOME", "PRINCIPAL_CALL", "PRINCIPAL_STORE_HOST", "CLAUDE_CONFIG_DIR", "PRINCIPAL_FAULT")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="principal-chat-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fake = os.path.join(self.tmp, "fakehome")
+        os.makedirs(self.fake)
+        self.h = os.path.join(self.fake, ".claude", "principal")
+        self.host = __import__("socket").gethostname()
+
+    def env(self, **kw):
+        env = {k: v for k, v in os.environ.items() if k not in self.STRIP}
+        env["HOME"] = self.fake
+        env.update(kw)
+        return env
+
+    def run_bin(self, *args, **kw):
+        return subprocess.run([BIN, *args], input=b"", capture_output=True, env=self.env(**kw), timeout=60)
+
+    def js(self, r):
+        return json.loads(r.stdout.decode().strip().splitlines()[-1])
+
+    def check(self, **kw):
+        r = self.run_bin("init-check", **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return self.js(r)
+
+    def db(self):
+        return os.path.join(self.h, "store", "principal.db")
+
+    def half(self):
+        """A store linked and not recorded (a crash after the link), in the default home of the fake HOME."""
+        code = ("import os, sys; sys.path.insert(0, %r); from store import core; core.init(%r, mode='chat')"
+                % (HERE, self.h))
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=60,
+                           env=self.env(PRINCIPAL_FAULT="kill_after_link"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertTrue(os.path.exists(self.db()))
+
+    def test_init_chat_confirmed(self):
+        self.assertTrue(self.check()["init_required"])
+        r = self.run_bin("init", "--confirmed-in-chat", self.host)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = self.js(r)
+        self.assertEqual((got["init_mode"], got["host"]), ("chat", self.host))
+        self.assertFalse(got["place"]["written"])                   # no served root named in a fresh home
+        c = sqlite3.connect(self.db())
+        try:
+            meta = dict(c.execute("SELECT k, v FROM meta"))
+        finally:
+            c.close()
+        self.assertEqual((meta["init_mode"], meta["host"]), ("chat", self.host))
+        ck = self.check()
+        self.assertEqual((ck["state"], ck["init_required"]), ("made", False))
+        self.assertEqual(self.run_bin("health").returncode, 0)
+        r = self.run_bin("init", "--confirmed-in-chat", self.host)  # once only
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_init_chat_other_host_refused(self):
+        r = self.run_bin("init", "--confirmed-in-chat", "not-" + self.host)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, ".claude")))
+        r = self.run_bin("init", "--confirmed-in-chat")              # a bare flag is a usage error
+        self.assertEqual(r.returncode, 64, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, ".claude")))
+
+    def test_init_flag_not_abbreviated(self):
+        """The gate's G5 matches the whole flag; an abbreviation would pass it, so the CLI takes none."""
+        for flag in ("--confirmed-in", "--conf", "--c"):
+            r = self.run_bin("init", flag, self.host)
+            self.assertEqual(r.returncode, 64, (flag, r.stderr))
+            self.assertFalse(os.path.exists(os.path.join(self.fake, ".claude")), flag)
+
+    def test_init_chat_call_unreadable(self):
+        r = self.run_bin("init", "--confirmed-in-chat", self.host, PRINCIPAL_CALL="c0123456789ab")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertTrue(r.stderr.startswith(b"REFUSED"), r.stderr)
+        self.assertFalse(os.path.exists(self.db()))
+
+    def test_init_chat_half_helper_refused(self):
+        """Only the `half` state can hold a call record before init; this is no cover for "a helper may never
+        initialise", which is G5's (test_kind_bash_gate)."""
+        self.half()
+        journal.calls(self.h).make()
+        helper = journal.record_call({"session": "s", "agent_id": "a1", "kind": None}, home=self.h)
+        kinded = journal.record_call({"session": "s", "agent_id": None, "kind": "recorder"}, home=self.h)
+        main = journal.record_call({"session": "s", "agent_id": None, "kind": None}, home=self.h)
+        for cid in (helper, kinded, "c0000000000ff"):
+            with self.subTest(call=cid):
+                r = self.run_bin("init", "--confirmed-in-chat", self.host, PRINCIPAL_CALL=cid)
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.h, "state.json")))
+        self.assertEqual(self.check()["state"], "half")
+        self.assertTrue(self.check()["finish_required"])
+        r = self.run_bin("init", "--confirmed-in-chat", self.host, PRINCIPAL_CALL=main)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.js(r)["finished"])
+        self.assertEqual(self.check()["state"], "made")
+
+    def test_init_chat_not_offered(self):
+        own = os.path.join(self.tmp, "own")
+        r = self.run_bin("init", "--confirmed-in-chat", self.host, PRINCIPAL_HOME=own)
+        self.assertEqual(r.returncode, 4, r.stderr)                 # a home of its own: no offer from the chat
+        self.assertFalse(os.path.exists(os.path.join(own, "store", "principal.db")))
+        os.makedirs(os.path.join(self.h, "store", "backup"))
+        open(os.path.join(self.h, "store", "backup", "principal-2026-01-01.db"), "w").close()
+        r = self.run_bin("init", "--confirmed-in-chat", self.host)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertFalse(os.path.exists(self.db()))
+        r = self.run_bin("init", "--confirmed-in-chat", self.host, PRINCIPAL_STORE_HOST="other-than-" + self.host)
+        self.assertEqual(r.returncode, 4, r.stderr)
+
+    def test_init_check(self):
+        got = self.check()
+        self.assertEqual((got["state"], got["init_required"], got["default_home"], got["host"]),
+                         ("none", True, True, self.host))
+        self.assertEqual(got["home"], os.path.realpath(self.h))
+        self.assertFalse(os.path.exists(os.path.join(self.fake, ".claude")))     # no directory made
+        self.assertEqual(got["client_tests"], [])
+        # a served root named here and down (mount not mounted, or not standing) cannot tell
+        os.makedirs(self.h)
+        notmount = os.path.join(self.tmp, "notmount")
+        os.makedirs(notmount)
+        for st in ({"served_root": os.path.join(notmount, "s"), "require_mount": notmount},
+                   {"served_root": os.path.join(self.tmp, "absent")}):
+            with self.subTest(st=st):
+                with open(os.path.join(self.h, "state.json"), "w") as fh:
+                    json.dump(st, fh)
+                got = self.check()
+                self.assertEqual((got["state"], got["init_required"], got["client_tests"]),
+                                 ("cannot-tell", False, []))
+                r = self.run_bin("init", "--confirmed-in-chat", self.host)
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertFalse(os.path.exists(self.db()))
+        served = os.path.join(self.tmp, "served-up")
+        os.makedirs(served)
+        with open(os.path.join(self.h, "state.json"), "w") as fh:
+            json.dump({"served_root": served}, fh)
+        got = self.check()
+        self.assertEqual((got["state"], got["client_tests"]), ("none", ["served_root"]))
+        shutil.rmtree(self.h)
+        own = self.check(PRINCIPAL_HOME=os.path.join(self.tmp, "own"))
+        self.assertEqual((own["state"], own["init_required"], own["default_home"]), ("none", False, False))
+        other = self.check(PRINCIPAL_STORE_HOST="other-than-" + self.host)
+        self.assertEqual((other["state"], other["init_required"], other["store_host"]),
+                         ("elsewhere", False, "other-than-" + self.host))
+        os.makedirs(self.h)
+        with open(os.path.join(self.h, "state.json"), "w") as fh:        # the registry names another store host
+            json.dump({"host": "other-than-" + self.host}, fh)
+        got = self.check()
+        self.assertEqual((got["state"], got["init_required"], got["store_host"]),
+                         ("elsewhere", False, "other-than-" + self.host))
+        self.assertEqual(self.run_bin("init", "--confirmed-in-chat", self.host).returncode, 4)
+        self.assertFalse(os.path.exists(self.db()))
+        with open(os.path.join(self.h, "state.json"), "w") as fh:
+            fh.write('{"projects": ')
+        self.assertEqual((self.check()["state"], self.check()["init_required"]), ("unreadable", False))
+        os.remove(os.path.join(self.h, "state.json"))
+        os.makedirs(os.path.join(self.h, "store", "backup"))
+        bk = os.path.join(self.h, "store", "backup", "principal-2026-01-01.db")
+        open(bk, "w").close()
+        got = self.check()
+        self.assertEqual((got["state"], got["init_required"], got["backups"]), ("restorable", False, 1))
+        os.remove(bk)
+        aside = os.path.join(self.h, "store", "principal.db.aside-20260101T000000")
+        open(aside, "w").close()
+        self.assertEqual(self.check()["state"], "restorable")
+        os.remove(aside)
+        self.assertEqual(self.run_bin("init", "--confirmed-in-chat", self.host).returncode, 0)
+        self.assertEqual((self.check()["state"], self.check()["init_required"]), ("made", False))
+        os.rename(self.db(), self.db() + ".gone")
+        got = self.check()
+        self.assertEqual((got["state"], got["init_required"]), ("missing", False))
+        os.rename(self.db() + ".gone", self.db())
+        with open(os.path.join(self.h, "state.json")) as fh:
+            st = json.load(fh)
+        st.pop("store_id")
+        with open(os.path.join(self.h, "state.json"), "w") as fh:
+            json.dump(st, fh)
+        self.assertEqual(self.check()["state"], "half")           # a file init made, not recorded
+        c = sqlite3.connect(self.db())
+        try:
+            c.execute("INSERT INTO meta(k, v) VALUES('restored', '{}')")
+            c.commit()
+        finally:
+            c.close()
+        got = self.check()
+        self.assertEqual((got["state"], got["init_required"], got["finish_required"]),
+                         ("unregistered", False, False))
+
+    def test_init_check_served_root(self):
+        """The store's place: written by init into a local served root; a place naming another host,
+        or a served root on a network filesystem, is `elsewhere`. In-process, the network test mocked."""
+        from unittest import mock
+        served = os.path.join(self.tmp, "served")
+        os.makedirs(served)
+        os.makedirs(self.h)
+        with open(os.path.join(self.h, "state.json"), "w") as fh:
+            json.dump({"served_root": served}, fh)
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            self.assertEqual(core.init_check()["state"], "none")
+            with mock.patch("hypo.state.on_network", return_value="cifs"):
+                got = core.init_check()
+                self.assertEqual((got["state"], got["init_required"]), ("elsewhere", False))
+            with open(os.path.join(served, core.PLACE_FILE), "w") as fh:
+                json.dump({"host": "other-than-" + self.host, "store_id": "x"}, fh)
+            got = core.init_check()
+            self.assertEqual((got["state"], got["store_host"]), ("elsewhere", "other-than-" + self.host))
+            os.remove(os.path.join(served, core.PLACE_FILE))
+            core.init(mode="chat")
+            place = core.write_place()
+            self.assertTrue(place["written"], place)
+            with open(os.path.join(served, core.PLACE_FILE)) as fh:
+                self.assertEqual(json.load(fh)["host"], self.host)
+            self.assertEqual(core.init_check()["state"], "made")

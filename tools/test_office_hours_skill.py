@@ -1266,6 +1266,28 @@ class ResumeTest(unittest.TestCase):
                       "next run follows (a bell check) or precedes (a seal)",
                       flat(os.path.join(PARTS, "opening.md")))
 
+    def test_the_store_once_question(self):
+        """Item 42 as the judge mended it: the options, the act no command undoes, the
+        place unwritten, any refusal checked again, a failed tool call no no, and the chat exception in rule 10."""
+        opening = flat(os.path.join(PARTS, "opening.md"))
+        for words in ('"None exists yet: make it here, on `<host>`"', '"Do not make it"',
+                      '"Finish it here, on `<host>`"', '"Leave it"',
+                      "No command unmakes it; taking it back is done by hand from your terminal.",
+                      "Finishing records it as this machine's store; it is empty.",
+                      "Where `client_tests` is empty",
+                      "Where the reply's `place.written` is false",
+                      "On exit 4, whatever its words, the check is run again",
+                      "A dismissed, denied or failed tool call is neither a yes nor a no",
+                      "Only the principal's own declining",
+                      "the action context says in a line that a question waits in the chat"):
+            self.assertIn(words, opening)
+        self.assertNotIn("a dismissed or denied tool call and silence are a no", opening)
+        self.assertNotIn("no served root and no `PRINCIPAL_STORE_HOST`", opening)
+        self.assertIn("in order.** The one exception is the question of **The store, once** (`opening.md`), "
+                      "which is asked in the chat and answered there.", flat(os.path.join(PARTS, "round.md")))
+        self.assertIn("in order (but the one question of **The store, once** (`opening.md`), which is asked in "
+                      "the chat and answered there)", flat(SKILL))
+
     def test_one_hand_over(self):
         for words in ("One entry is the hand-over, `tools/inhand.py handover`, shown first: "
                       "exactly one, rewritten whole at each batch point and whenever what it "

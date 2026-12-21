@@ -51,7 +51,7 @@ KINDS = {
     "coordinator": {"tools": [spawns(*LEAVES), "Read", "Bash", "Write"],
                     "disallowedTools": WRITES, "model": "sonnet"},
     "interviewer": {"tools": docs("read", "guide", "update", "create", "batch")
-                    + ["ArtifactData", "ArtifactComments", spawns("coordinator"), "Bash", "Read",
+                    + ["ArtifactData", "ArtifactComments", spawns("coordinator"), "AskUserQuestion", "Bash", "Read",
                        "Skill", "Write"],
                     "disallowedTools": docs("delete"), "model": "fable"},
     "grader": {"tools": ["Read"], "disallowedTools": EVERY + ["Agent"],

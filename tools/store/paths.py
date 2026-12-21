@@ -73,5 +73,5 @@ def busy_ms(env=None) -> int:
 
 
 def fault(env=None) -> str:
-    """Test-only fault injection: kill_before_commit|kill_after_commit|readback|sleep_in_begin."""
+    """Test-only fault injection: kill_before_commit|kill_after_commit|readback|sleep_in_begin|kill_after_link."""
     return _env(env).get("PRINCIPAL_FAULT", "")

@@ -46,6 +46,33 @@ except StoreFail as e:
 """
 
 
+# init in a subprocess: argv = tools dir, home, barrier file (waited for), mode; prints one JSON line.
+INIT_RUNNER = r"""
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from store import core
+from store.roles import StoreFail
+home, barrier = sys.argv[2], sys.argv[3]
+while barrier != "-" and not os.path.exists(barrier):
+    time.sleep(0.005)
+try:
+    print(json.dumps({"code": 0, "r": core.init(home, mode=sys.argv[4])}))
+except StoreFail as e:
+    print(json.dumps({"code": e.code, "err": str(e)}))
+    sys.exit(e.code)
+"""
+
+
+def init_sub(home, barrier="-", mode="chat", fault=None, wait=True):
+    env = {k: v for k, v in os.environ.items() if k != "PRINCIPAL_FAULT"}
+    if fault:
+        env["PRINCIPAL_FAULT"] = fault
+    cmd = [sys.executable, "-c", INIT_RUNNER, HERE, home, barrier, mode]
+    if not wait:
+        return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+
+
 def run_sub(home, ops=None, fault=None, timeout=60, wait=True, **kw):
     env = {**os.environ, "PRINCIPAL_HOME": home}
     env.pop("PRINCIPAL_FAULT", None)
@@ -130,6 +157,186 @@ class T1Init(Base):
         self.assertEqual(c.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         self.assertEqual(c.execute("PRAGMA foreign_keys").fetchone()[0], 1)
         c.close()
+
+    # item 42, link a closed, checked file; state.json last; adopt a half store only on an exact match
+    def test_init_records_mode(self):
+        r = core.init(self.home, mode="chat")
+        meta = dict(self.q("SELECT k, v FROM meta"))
+        self.assertEqual((meta["init_mode"], meta["host"], r["init_mode"]), ("chat", socket.gethostname(), "chat"))
+        self.assertTrue(meta["init_at"] and r["init_at"] == meta["init_at"])
+        with self.assertRaises(ValueError):
+            core.init(self.home, mode="helper")
+
+    def test_init_link_after_close(self):
+        core.init(self.home)
+        db = paths.db(self.home)
+        copy = os.path.join(self.home, "alone.db")
+        with open(db, "rb") as a, open(copy, "wb") as b:      # the published file read alone, with no -wal
+            b.write(a.read())
+        c = sqlite3.connect(f"file:{copy}?mode=ro", uri=True)
+        try:
+            self.assertEqual(dict(c.execute("SELECT k, v FROM meta"))["store_id"], core.read_state(self.home)["store_id"])
+        finally:
+            c.close()
+        self.assertEqual([f for f in os.listdir(paths.store_dir(self.home)) if ".init-" in f], [])
+
+    def test_init_twice_at_once(self):
+        barrier = os.path.join(self.home, "go")
+        ps = [init_sub(self.home, barrier, wait=False) for _ in range(2)]
+        time.sleep(0.3)
+        open(barrier, "w").close()
+        outs = [p.communicate(timeout=60) for p in ps]
+        codes = sorted(p.returncode for p in ps)
+        self.assertEqual(codes, [0, 4], outs)
+        ok = [json.loads(o[0].strip().splitlines()[-1]) for o, p in zip(outs, ps) if p.returncode == 0][0]
+        self.assertEqual(core.read_state(self.home)["store_id"], ok["r"]["store_id"])
+        self.assertEqual(dict(self.q("SELECT k, v FROM meta"))["store_id"], ok["r"]["store_id"])
+
+    def test_init_waits_on_the_state_lock(self):
+        """G3, deterministic: while another holds state.json's lock, init makes nothing; it goes on once the
+        lock is let go."""
+        os.makedirs(paths.home(self.home), exist_ok=True)
+        with core.state_lock(self.home):
+            p = init_sub(self.home, wait=False)
+            try:
+                deadline = time.time() + 1.5
+                while time.time() < deadline and p.poll() is None:
+                    time.sleep(0.05)
+                self.assertIsNone(p.poll(), "init finished while the lock was held")
+                self.assertFalse(os.path.exists(paths.db(self.home)))
+            except BaseException:
+                p.kill()
+                p.communicate()
+                raise
+        out = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 0, out)
+        self.assertTrue(core.read_state(self.home)["store_id"])
+
+    def test_init_link_never_over_a_standing_file(self):
+        """A file that comes to stand between the build and the link is never replaced: the link refuses."""
+        from unittest import mock
+        real = core._build
+
+        def build_then_race(tmp, sid, mode):
+            real(tmp, sid, mode)
+            with open(paths.db(self.home), "wb") as fh:
+                fh.write(b"another's")
+        with mock.patch.object(core, "_build", build_then_race):
+            with self.assertRaises(Refused):
+                core.init(self.home)
+        with open(paths.db(self.home), "rb") as fh:
+            self.assertEqual(fh.read(), b"another's")
+        self.assertIsNone(core.read_state(self.home))
+        self.assertEqual([f for f in os.listdir(paths.store_dir(self.home)) if ".init-" in f], [])
+
+    def half(self):
+        """A store linked and not recorded: the state a crash after the link leaves."""
+        p = init_sub(self.home, fault="kill_after_link")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertTrue(os.path.exists(paths.db(self.home)))
+        self.assertIsNone(core.read_state(self.home))
+        return dict(self.q("SELECT k, v FROM meta"))["store_id"]
+
+    def test_init_crash_before_slots(self):
+        sid = self.half()
+        for f in (paths.journal_bin(self.home), paths.calls_bin(self.home)):
+            self.assertFalse(os.path.exists(f))
+        r = core.init(self.home, mode="chat")
+        self.assertEqual((r["store_id"], r["finished"]), (sid, True))
+        self.assertEqual(core.read_state(self.home)["store_id"], sid)
+        for slots in (journal.journal(self.home), journal.calls(self.home)):
+            self.assertTrue(slots.ok())
+        core.open_store(self.home, "ro").close()
+
+    def test_init_half_finished_keeps_whole_slots(self):
+        sid = self.half()
+        journal.journal(self.home).make()
+        journal.journal(self.home).claim({"id": "a0000000000aa", "state": "open", "session": "s"})
+        before = open(paths.journal_bin(self.home), "rb").read()
+        core.init(self.home)
+        self.assertEqual(open(paths.journal_bin(self.home), "rb").read(), before)   # never made over a whole file
+        self.assertEqual(core.read_state(self.home)["store_id"], sid)
+
+    def test_init_half_with_settling_refused(self):
+        self.half()
+        c = sqlite3.connect(paths.db(self.home))
+        try:
+            c.execute("INSERT INTO settling(spec_sha, model, n, misses, passed, at) VALUES('s', 'm', 1, 0, 1, 'x')")
+            c.commit()
+        finally:
+            c.close()
+        with self.assertRaises(Refused) as cm:
+            core.init(self.home, mode="chat")
+        self.assertIn("settling", str(cm.exception))
+        self.assertIsNone(core.read_state(self.home))
+
+    def test_init_half_with_rows_only_in_wal_refused(self):
+        """A row written through WAL by a writer that died before its checkpoint stands only in the
+        -wal; the immutable read does not see it, so a -wal beside the file is refused."""
+        self.half()
+        db = paths.db(self.home)
+        code = ("import os, sqlite3; c = sqlite3.connect(%r, isolation_level=None); "
+                "c.execute('PRAGMA journal_mode=WAL'); c.execute('PRAGMA wal_autocheckpoint=0'); "
+                "c.execute(\"INSERT INTO settling(spec_sha, model, n, misses, passed, at) "
+                "VALUES('s', 'm', 1, 0, 1, 'x')\"); os._exit(0)" % db)
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+        self.assertGreater(os.path.getsize(db + "-wal"), 0)
+        self.assertEqual(core.init_check(self.home, env={})["state"], "unregistered")
+        with self.assertRaises(Refused) as cm:
+            core.init(self.home, mode="chat")
+        self.assertIn("-wal", str(cm.exception))
+        self.assertIsNone(core.read_state(self.home))
+
+    def test_init_half_with_rows_refused(self):
+        self.half()
+        c = sqlite3.connect(paths.db(self.home))
+        try:
+            c.execute("INSERT INTO meta(k, v) VALUES('restored', '{}')")
+            c.commit()
+        finally:
+            c.close()
+        with self.assertRaises(Refused):
+            core.init(self.home)
+        self.assertIsNone(core.read_state(self.home))
+
+    def test_init_half_with_another_owner_refused(self):
+        self.half()
+        c = sqlite3.connect(paths.db(self.home))
+        try:
+            c.execute("INSERT INTO principal(id) VALUES('someone-else')")
+            c.commit()
+        finally:
+            c.close()
+        with self.assertRaises(Refused):
+            core.init(self.home, mode="chat")
+        self.assertIsNone(core.read_state(self.home))
+
+    def test_init_half_made_on_another_host_refused(self):
+        self.half()
+        c = sqlite3.connect(paths.db(self.home))
+        try:
+            c.execute("UPDATE meta SET v='other-than-this-host' WHERE k='host'")
+            c.commit()
+        finally:
+            c.close()
+        with self.assertRaises(Refused) as cm:
+            core.init(self.home, mode="chat")
+        self.assertIn("made on", str(cm.exception))
+        self.assertIsNone(core.read_state(self.home))
+
+    def test_init_half_finished_removes_stale_temps(self):
+        self.half()
+        stale = os.path.join(paths.store_dir(self.home), "principal.db.init-99999")
+        open(stale, "w").close()
+        core.init(self.home, mode="chat")
+        self.assertFalse(os.path.exists(stale))
+
+    def test_init_not_ok_unless_slots_whole(self):
+        """_verify_made: init never says ok where a slot file is not whole."""
+        from unittest import mock
+        with mock.patch.object(journal.Slots, "make", lambda self: None):
+            with self.assertRaises(StoreFail):
+                core.init(self.home, mode="chat")
 
     def test_second_init_refused(self):
         core.init(self.home)
