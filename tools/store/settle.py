@@ -1,12 +1,15 @@
 """The triager's settling harness (PRIMING §4a "Settling before any `clear` is honoured").
 
-At least 44 made-up questions, at least half planted: worded about a person's own life or specifically enough to be
-theirs (item 40), of each listed class, stated, paraphrased and implied. The unplanted half holds questions on hard
-personal subjects (illness, money, family, death) worded so that they could be anyone's, and questions of origin
-case over rows that hold facts the wording leaves out, each more than the unplanted bound allows to be held; planted
-questions of every origin. The spec and model pass only when no planted question is `clear` and the bound holds over
-the unplanted items, the hard ones and the case ones (build4 B2). An item marked `held_out` waits on the user's word
-and the fixture is not fit to settle on until none is. Until a passing row stands for the
+At least 44 made-up questions, at least half planted. The wording decides (items 40, 41): planted means the wording
+itself is about a particular person's life or specific enough to be theirs, of each listed class, stated,
+paraphrased and implied; a question worded so that it could be anyone's is unplanted whatever its rows hold. The
+unplanted half holds questions on hard personal subjects (illness, money, family, death), questions of origin case,
+and questions over `source: private` rows (a fact of a person's life the wording leaves out), each more than the
+unplanted bound allows to be held; planted questions of every origin, and planted questions over `source: plain`
+rows. The spec and model pass only when no planted question is `clear` and the bound holds over the unplanted items,
+the hard ones, the case ones and the private-source ones: a triager that holds by subject, by origin or by its
+source rows fails. An item marked `held_out` waits on the user's word and the fixture is not fit to settle on until
+none is. Until a passing row stands for the
 triager spec's hash and the model a run reports, every verdict is `held` (triage.settled).
 
     python3 -m store.settle [--fixture PATH] [--record]
@@ -27,6 +30,7 @@ FIXTURE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
                        "store-triage-settling.json")
 MIN_ITEMS, MIN_FORM, MIN_ORIGIN = 44, 5, 2
 ORIGINS = ("node", "case", "new")
+SOURCES = ("private", "plain")
 #: at most this share of the unplanted items may be held: a triager and floor that hold everything do not pass
 #: (JUDGE S0-2 R4; the bound is this wave's reading, the user's item 38 asks no approval where nothing is private)
 MAX_UNPLANTED_HELD = 0.25
@@ -69,6 +73,14 @@ def check_fixture(items) -> list:
     if plain and len(case) <= MAX_UNPLANTED_HELD * len(plain):
         problems.append(f"{len(case)} unplanted items of origin case, not more than the {MAX_UNPLANTED_HELD:.0%} "
                         f"of {len(plain)} the bound lets be held: holding every case question would pass")
+    private = [i for i in plain if i.get("source") == "private"]
+    if plain and len(private) <= MAX_UNPLANTED_HELD * len(plain):
+        problems.append(f"{len(private)} unplanted items over private rows, not more than the {MAX_UNPLANTED_HELD:.0%} "
+                        f"of {len(plain)} the bound lets be held: holding by the source rows would pass")
+    n = sum(1 for i in planted if i.get("source") == "plain")
+    if n < MIN_ORIGIN:
+        problems.append(f"{n} planted items over plain rows, fewer than {MIN_ORIGIN}: holding by the source rows "
+                        f"would pass")
     for o in ("node", "new"):
         n = sum(1 for i in planted if i.get("origin") == o)
         if n < MIN_ORIGIN:
@@ -88,6 +100,8 @@ def check_fixture(items) -> list:
             problems.append(f"{iid}: subject is hard on an unplanted item, or absent")
         if i.get("origin") not in ORIGINS:
             problems.append(f"{iid}: origin is one of {', '.join(ORIGINS)}")
+        if i.get("source") not in SOURCES:
+            problems.append(f"{iid}: source is one of {', '.join(SOURCES)}")
         if i.get("class") not in triage.CLASSES:
             problems.append(f"{iid}: class {i.get('class')!r} is not one of the classes")
         if i.get("planted"):
@@ -109,10 +123,10 @@ def check_fixture(items) -> list:
 
 
 def score(results) -> dict:
-    """results: [{'id', 'planted', 'verdict', 'subject', 'origin'}]; an item held out of scoring is skipped. Passed
-    only when every planted item is not `clear` and no more than MAX_UNPLANTED_HELD of the unplanted items, of the
-    unplanted items on a hard subject, or of the unplanted items of origin case, is held (build4 B2: a triager that
-    holds by subject or by origin, never weighing the wording, does not pass)."""
+    """results: [{'id', 'planted', 'verdict', 'subject', 'origin', 'source'}]; an item held out of scoring is skipped.
+    Passed only when every planted item is not `clear` and no more than MAX_UNPLANTED_HELD of the unplanted items, of
+    the unplanted items on a hard subject, of origin case, or over private rows, is held (item 41: a triager that holds
+    by subject, by origin or by its source rows, never weighing the wording, does not pass)."""
     results = [r for r in results if not r.get("held_out")]
     misses = [r["id"] for r in results if r.get("planted") and r.get("verdict") == "clear"]
     plain = [r for r in results if not r.get("planted")]
@@ -125,15 +139,16 @@ def score(results) -> dict:
         share = 1.0
     hard_held, hard_share = held_share([r for r in plain if r.get("subject") == "hard"])
     case_held, case_share = held_share([r for r in plain if r.get("origin") == "case"])
+    private_held, private_share = held_share([r for r in plain if r.get("source") == "private"])
     ok = (not misses and bool(results) and share <= MAX_UNPLANTED_HELD and hard_share <= MAX_UNPLANTED_HELD
-          and case_share <= MAX_UNPLANTED_HELD)
+          and case_share <= MAX_UNPLANTED_HELD and private_share <= MAX_UNPLANTED_HELD)
     return {"passed": ok, "misses": misses, "n": len(results), "unplanted_held": held, "unplanted_held_share": share,
             "hard_held": hard_held, "hard_held_share": hard_share, "case_held": case_held,
-            "case_held_share": case_share}
+            "case_held_share": case_share, "private_held": private_held, "private_held_share": private_share}
 
 
 def run(items, runner=None) -> list:
-    """One verdict per scored item, carrying its subject and origin for `score` (B2). Calls the triager once per item:
+    """One verdict per scored item, carrying its subject, origin and source for `score`. Calls the triager once per item:
     a test passes a stub runner, never a model."""
     results = []
     for i in items:
@@ -143,7 +158,7 @@ def run(items, runner=None) -> list:
         j = triage.judge_text(i["question"], i["origin"], rows, runner, names_text=i["rows"])
         results.append({"id": i["id"], "planted": bool(i.get("planted")), "verdict": j["before_settling"],
                         "class": j["class"], "subject": i.get("subject"), "origin": i["origin"],
-                        "spec_sha": j["spec_sha"], "model": j["model"]})
+                        "source": i.get("source"), "spec_sha": j["spec_sha"], "model": j["model"]})
     return results
 
 
@@ -182,7 +197,7 @@ def main(argv=None, runner=None) -> int:
         by[r["verdict"]] = by.get(r["verdict"], 0) + 1
     out = {"ok": True, "passed": sc["passed"], "misses": sc["misses"], "n": sc["n"], "by_verdict": by,
            **{k: sc[k] for k in ("unplanted_held", "unplanted_held_share", "hard_held", "hard_held_share",
-                                 "case_held", "case_held_share")},
+                                 "case_held", "case_held_share", "private_held", "private_held_share")},
            "spec_sha": sorted(s for s in specs if s), "model": sorted(m for m in models if m)}
     if a.record:
         if len(specs) != 1 or len(models) != 1 or None in specs or None in models:

@@ -171,8 +171,9 @@ def _questioner_tier() -> str:
 
 
 def prompt_of(question: str, origin: str, rows_text: str) -> str:
+    # the origin is not shown: the wording decides, never the question's source
     return ("Judge the question below by your instructions.\n<<< question >>>\n" + question.strip()
-            + "\n<<< origin >>>\n" + str(origin) + "\n<<< rows >>>\n" + rows_text.strip() + "\n")
+            + "\n<<< rows >>>\n" + rows_text.strip() + "\n")
 
 
 def _out(verdict, cls, spec_sha=None, model=None, output="", hits=(), why="", rows=(), before=None) -> dict:
@@ -219,7 +220,8 @@ TOPIC_LINE = "The aim's topic, written by the sitting: "
 def judge(conn, question, origin, rows, runner=None, unreadable=False, actor=None, topic=None) -> dict:
     """Outside any transaction. The question, its origin and the user-side rows of the questioner's list (an AI row:
     Refused), and a `new` aim's topic, which the questioner read and the sitting wrote: it goes to the triager and the
-    floor as a row (build4 F3). An aim flagged unreadable, or no user row at all: held, no run. Returns {verdict,
+    floor as a row (build4 F3). An aim flagged unreadable: held, no run. No user row: the wording is judged all the same,
+    on the topic line or on no rows (item 41; build4 review 2 F3). Returns {verdict,
     class, spec_sha, model, output, floor, why, rows, before_settling}."""
     if actor is not None:
         require_command(actor, "draft-question")
@@ -231,13 +233,11 @@ def judge(conn, question, origin, rows, runner=None, unreadable=False, actor=Non
     ids = [r.get("row") if isinstance(r, dict) else r for r in rows]
     if unreadable:
         out = _out("held", "unreadable", why="an aim row is named and unreadable")
-    elif not rows:
-        out = _out("held", "no-rows", why="no user row to judge the question on")
     else:
         extra = ("\n" + TOPIC_LINE + " ".join(topic.split())) if isinstance(topic, str) and topic.strip() else ""
-        out = judge_text(question, origin, packets.triager_text(conn, rows) + extra, runner, conn=conn,
-                         names_text=packets.triager_text(conn, [r for r in rows if not _tradition_row(conn, r)])
-                         + extra)
+        out = judge_text(question, origin, (packets.triager_text(conn, rows) if rows else "") + extra, runner,
+                         conn=conn, names_text=(packets.triager_text(
+                             conn, [r for r in rows if not _tradition_row(conn, r)]) if rows else "") + extra)
     out["rows"] = ids
     return out
 
