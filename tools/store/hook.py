@@ -42,7 +42,8 @@ from . import journal, paths, roles  # noqa: E402
 HOOK_BUSY_MS = 200
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KINDS_PY = os.path.join(ROOT, "hooks", "kinds.py")
-STORE_WRITES = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns"})
+STORE_WRITES = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns",
+                          "first-import"})
 # rule 1 (first command, alone) binds these; `init` is among them but writes no journal line of its call (it makes,
 # finishes or refuses the store), so it is no write the post hook judges (item 42). `init-check` reads.
 ALONE = STORE_WRITES | {"init"}

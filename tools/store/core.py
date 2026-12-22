@@ -613,9 +613,10 @@ def _fault(name):
 
 
 def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], retry=None, sealed=False,
-            home=None) -> dict:
+            home=None, client_id=None) -> dict:
     """DESIGN §5 steps 1-9. Returns the ack {ok, seq, client_id[, earlier, same_payload]}; raises StoreFail,
-    Stale or Refused with the journal line left open (failed, stale, refused, unconfirmed)."""
+    Stale or Refused with the journal line left open (failed, stale, refused, unconfirmed). `client_id`: a first
+    attempt's id given by the caller (`first-import` names it in its report before the attempt, item 43 B4.2)."""
     _umask()
     if isinstance(payload, str):
         payload = payload.encode()
@@ -633,7 +634,7 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if slot is None:
             raise StoreFail(f"no journal line {aid} to retry")
     else:
-        aid = "a" + uuid.uuid4().hex[:12]
+        aid = client_id or "a" + uuid.uuid4().hex[:12]
         slot = j.claim({"id": aid, **me})
         if slot is None:
             raise StoreFail("journal full: no struck or withdrawn line to reuse")

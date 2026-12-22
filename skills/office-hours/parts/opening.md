@@ -243,10 +243,14 @@ is said in the action context. On `init_required` true (state `none`) the speake
 AskUserQuestion where the session has it and else as the plain last words of the turn, and
 waits; the question states the finding and asks the principal to confirm it, naming the
 machine: "No store is recorded on this machine, `<host>` (`<home>`). The store is made once, on
-one machine only. Is it right that none exists yet, and shall I make it here? It starts empty;
-nothing is copied into it. No command unmakes it; taking it back is done by hand from your
-terminal." Its two options, word for word: "None exists yet: make it here, on `<host>`" and "Do
-not make it". Where `client_tests` is empty, the question adds that the check could not tell
+one machine only. Is it right that none exists yet, and shall I make it here and then copy your
+notebook into it? The notebook and the page stay the record until the store is checked and in
+use. No command unmakes it; taking it back is done by hand from your terminal." Its two options, word for word: "None
+exists yet: make it here, on `<host>`, and import" and "Do not make it" (item 43: one yes covers
+the store and its first import; wanting the store and not the copy is the free text, a no). Where
+`init-check`'s `ai_side` is not 0 (a count of the AI's own tabs, or null where the notebook file
+cannot be read), the question adds: "The copy cannot run yet: the AI's own record has no fetch
+from the chat; until it has, the store stays empty". Where `client_tests` is empty, the question adds that the check could not tell
 another machine's store from none. On `finish_required` true (state `half`): "A store file made
 by init stands on `<host>` (`<home>`), not yet recorded. Shall I finish it? Finishing records
 it as this machine's store; it is empty." Its two options, word for word: "Finish it here, on
@@ -266,9 +270,11 @@ init --confirmed-in-chat <host>`, `<host>` the machine the principal confirmed; 
 over a compaction, a resume or a failed attempt is spent, and the question is put again. The
 store is called made only where `init` exits 0 with `ok` true, `init-check` then reads `made`,
 and `bin/principal health` exits 0; the words then are: "The store is made on `<host>` and is
-empty. Nothing of your notebook is copied into it; the notebook and the page remain the record.
-Still owed: the first import; the recorded triage pass, from your terminal; the rebuild of the
-store's machine for the backup timer." Never "initialised" alone. Where the reply's
+empty; your notebook is copied into it next. The notebook and the page remain the record.
+(Where `ai_side` is not 0, in place of "your notebook is copied into it next": "The copy cannot
+run yet: the AI's own record has no fetch from the chat; until it has, the store stays empty.")
+Still owed: the recorded triage pass, from your terminal; the rebuild of the store's machine for
+the backup timer." Never "initialised" alone. Where the reply's
 `place.written` is false, the words add: "Where the store is could not be written for your
 other machines (`<why>`); a check on another machine cannot yet tell that the store is here."
 On exit 4, whatever its words, the check is run again and its state and words are said; where
@@ -280,6 +286,42 @@ that finds it does not ask again; the next sitting asks again. No helper runs `i
 without the flag, and no session but the speaker's: a build session or a helper that meets
 `STORE-FAIL no store here` says the store is not made and that the sitting's opening offers to
 make it.
+
+**The first import, at the same yes.** The same yes covers the store's first import (item 43),
+and nothing past it: no later import, no `import-turns`, no page state, lines or local records,
+no `restore`, `backup` or `settle --record`, and no `import`, `export` or `compare` of their own;
+those stay the principal's terminal's. Nor is the guard passed another way: no `import` through
+a pseudo-terminal, no `tools/store` called from Python; the principal's words grant the path, not
+the passing of the guard. `init-check`'s `first_import.state` says where it stands, and the
+speaker acts on `offered` and nothing else: on any other state nothing is fetched and
+`first-import` is not run. On `not-covered` whose `why` begins `ai-side`, the words, once a
+sitting in the action context: "The copy of your notebook into the store waits: the AI's own
+record cannot be fetched from the chat yet. The store is still empty." On `offered` the speaker
+says in the action context, before the command, that it runs under the yes that made the store.
+The fetch is the opening's own read, into a directory of the import's own: the `fetch` job of
+every tab the document lists; then `tools/page.py $SCRATCH/coordinator/views/<job id>/*.json -o
+$SCRATCH/first-import/tabs --outlines $SCRATCH/first-import/outlines`; then `tools/read.py
+$SCRATCH/coordinator/lists/<job id>/doc-<document id>.json $SCRATCH/first-import/tabs -o
+$SCRATCH/first-import/graph.json`, with no `--scope` and no `--project`; never `$SCRATCH/graph.json`,
+`$SCRATCH/tabs` or `$SCRATCH/outlines`. No helper is given a path under `first-import/` (the gate
+denies it); `shares.py`, `residue.py`, `divergence.py`, `check.py` and the brief never take that
+path, and the session never reads that graph, the export or the report. Then, alone in its call,
+`bin/principal first-import --confirmed-in-chat <host> --graph $SCRATCH/first-import/graph.json
+--work $SCRATCH/first-import`, which removes that directory whatever its exit. The command reads
+the AI's own tabs from the project's `.principal/notebook.json` itself and refuses where it lists
+any. On exit
+0 the words are: "Your notebook is copied into the store on `<host>`: T tabs, N of yours, M of
+the AI's own, R of tradition, E edges; the comparison found 0 differing fields. Not copied: the
+page's state, the lines, the session's local records, the record of the blind answers. The
+notebook and the page remain the record." After any other exit the speaker runs `init-check`
+again and says what `first_import` reads: "the store is still empty" only on `offered`; on
+`checked-differing`, "The copy differs from the notebook in D fields; the store is not the record
+and S1 is not passed; taking the copy back is done by hand from your terminal"; on
+`committed-unchecked`, never "copied": the import stands and its check did not finish, and the
+`why` says whether `first-import` run again finishes it or the check is the terminal's. A
+`STORE OWED` line the hook prints after a refused `first-import` is left (the next `first-import`
+withdraws it) or withdrawn, never retried with `principal write --retry`. The import comes before
+any prior is drawn. No helper runs `first-import`, and no session but the speaker's.
 
 **2 — The brief.** The brief is a report, written on the page, in the action context (rule 10),
 and not in the session's text. In this order: what was done and what failed since the last sitting, by job
