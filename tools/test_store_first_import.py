@@ -26,6 +26,21 @@ HOST = socket.gethostname()
 S = "sess-fi"
 STRIP = ("PRINCIPAL_HOME", "PRINCIPAL_CALL", "PRINCIPAL_STORE_HOST", "CLAUDE_CONFIG_DIR", "PRINCIPAL_FAULT")
 # the record's tables: each must be empty at the first import; with ALLOWED, every table of the schema (F1)
+# build7: the import fetch's lift (`gather`) needs transcripts and a board; these tests of the store's side run the
+# command with `gather` handed a made-up graph file in its place, in a process of their own (FI_TEST_GRAPH)
+RUNNER = """import json, os, sys
+sys.path.insert(0, %r)
+from store import cli, first_import
+def fake(jobs, nb, env, home, adir, rep, cwd=None, now=None):
+    with open(os.environ["FI_TEST_GRAPH"], "rb") as fh:
+        payload = fh.read()
+    G = json.loads(payload)
+    ai = set(json.loads(os.environ.get("FI_TEST_AI", "[]")))
+    return payload, G, ai, sum(1 for q in G.get("questions", []) if isinstance(q, dict) and q.get("tab") in ai)
+first_import.gather = fake
+sys.exit(cli.main(sys.argv[1:]))
+""" % HERE
+JOBS = ("--jobs", "s1-imp-1-copy")
 RECORD = frozenset({"project", "node", "thesis", "edge", "application", "item", "alias", "owed", "proposal", "line",
                     "line_round", "page_doc", "doc", "seal", "turn", "turn_text", "verdict", "case", "case_node",
                     "prediction"})
@@ -81,19 +96,21 @@ class Base(unittest.TestCase):
         env.update(kw)
         return env
 
-    def run_fi(self, graph=None, call="mint", host=HOST, ai=None, work=None, extra=(), **kw):
+    def run_fi(self, graph=None, call="mint", host=HOST, ai=(), jobs=JOBS, extra=(), **kw):
         if call == "mint":
             call = self.call()
-        args = [BIN, "first-import"]
+        args = [sys.executable, "-c", RUNNER, "first-import"]
         if host is not None:
             args += ["--confirmed-in-chat", host]
-        args += ["--graph", graph or self.graph()]
-        if ai is not False:
-            args += ["--ai-root", ai or self.ai]
-        if work:
-            args += ["--work", work]
+        args += list(jobs)
+        kw.setdefault("FI_TEST_GRAPH", graph or self.graph())
+        kw.setdefault("FI_TEST_AI", json.dumps(list(ai)))
         return subprocess.run(args + list(extra), input=b"", capture_output=True, env=self.env(call, **kw),
                               timeout=60, cwd=self.proj)
+
+    def fetch_left(self):
+        d = os.path.join(first_import.s1_dir(self.h), first_import.FETCH)
+        return os.listdir(d) if os.path.isdir(d) else []
 
     def js(self, r):
         return json.loads(r.stdout.decode().strip().splitlines()[0])
@@ -129,19 +146,17 @@ class Base(unittest.TestCase):
 class TFirst(Base):
     def test_happy_path_and_once_only(self):
         self.assertEqual(self.check()["state"], "offered")
-        work = os.path.join(self.fi, "views")
         g = self.graph()
-        r = self.run_fi(graph=g, work=work)
+        r = self.run_fi(graph=g)
         self.assertEqual(r.returncode, 0, r.stderr)
         got = self.js(r)
         self.assertTrue(got["ok"])
         self.assertTrue(got["compare"]["ok"])
         self.assertEqual(got["tabs_read"], 5)
-        self.assertEqual(got["sides"], {"user": 4, "ai": 0, "tradition": 1})
+        self.assertEqual(got["sides"], {"user": 4, "ai": "ok", "tradition": 1})      # N3: no count of the AI's
         self.assertEqual(got["tables"]["node"], 5)
         self.assertTrue(got["removed"])
-        self.assertFalse(os.path.exists(g))
-        self.assertFalse(os.path.exists(work))
+        self.assertEqual(self.fetch_left(), [])                                       # §2: the lift's directory
         s1 = first_import.s1_dir(self.h)
         self.assertEqual(oct(os.stat(s1).st_mode & 0o777), "0o700")
         self.assertFalse(os.path.exists(first_import.export_path(self.h)))           # F12: removed on ok
@@ -202,15 +217,15 @@ class TSpeaker(Base):
 class THostAndArgs(Base):
     def test_host(self):
         self.refused(self.run_fi(host="not-" + HOST))                                # I2
-        r = subprocess.run([BIN, "first-import", "--graph", self.graph(), "--ai-root", self.ai, "--confirmed-in-chat"],
+        r = subprocess.run([BIN, "first-import", "--jobs", "j", "--confirmed-in-chat"],
                            input=b"", capture_output=True, env=self.env(self.call()), timeout=60)
         self.assertEqual(r.returncode, 64, r.stderr)
         self.refused(self.run_fi(host=None), 64)
-        r = self.run_fi(ai=False)                     # R6: --ai-root is optional; the command reads the project's file
-        self.assertEqual(r.returncode, 0, r.stderr)
+        for gone in (["--graph", "g"], ["--work", "w"], ["--ai-root", "r"]):           # build7: the flags went
+            self.refused(self.run_fi(extra=gone), 64)
 
     def test_flag_not_abbreviated(self):
-        r = subprocess.run([BIN, "first-import", "--conf", HOST, "--graph", self.graph(), "--ai-root", self.ai],
+        r = subprocess.run([BIN, "first-import", "--conf", HOST, "--jobs", "j"],
                            input=b"", capture_output=True, env=self.env(self.call()), timeout=60)
         self.assertEqual(r.returncode, 64, r.stderr)
 
@@ -294,21 +309,25 @@ class TGraph(Base):
                 g[key] = val
                 self.refused(self.run_fi(graph=self.graph(g)))
 
-    def test_path_refused(self):
-        other = self.write(os.path.join(self.tmp, "scratch", "graph.json"), graph_user_only())
-        self.refused(self.run_fi(graph=other))
-        self.assertTrue(os.path.exists(other))
-        self.refused(self.run_fi(work=os.path.join(self.tmp, "scratch", "tabs")))
-
-    def test_ai_side_refused(self):
+    def test_ai_side_lands_on_side_ai(self):
+        """build7 B3: the AI's tab, mapped from the key, lands on side ai; the count is never printed. A mutant
+        that hands import_graph no AI tabs is refused (ai-side) and rolled back."""
         with open(FIXTURE) as fh:
             whole = json.load(fh)
-        for ai in ({"ai_root": ["ai-one"]},                                          # a bare node id
-                   {"ai_root": [{"node": "n-ai", "tab": "tab-ai"}]},                  # the AI's tab: no fetch yet
-                   {"ai_root": [{"node": "n-ai", "tab": "tab-elsewhere"}]}):         # a tab G does not list
-            with self.subTest(ai=ai):
-                r = self.run_fi(graph=self.graph(whole), ai=self.write(self.ai, ai))
-                self.refused(r)
+        r = self.run_fi(graph=self.graph(whole), ai=["tab-ai"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.js(r)["sides"], {"user": 4, "ai": "ok", "tradition": 1})
+        self.assertEqual(self.count("SELECT count(*) FROM node WHERE side='ai'"), 1)
+        self.assertEqual(self.js(r)["tables"]["node"], 5)                             # the user's and tradition's
+
+    def test_ai_count_mismatch_rolls_back(self):
+        with open(FIXTURE) as fh:
+            whole = json.load(fh)
+        mutant = RUNNER.replace("return payload, G, ai,", "return payload, G, set(),")
+        args = [sys.executable, "-c", mutant, "first-import", "--confirmed-in-chat", HOST, *JOBS]
+        r = subprocess.run(args, input=b"", capture_output=True, timeout=60, cwd=self.proj,
+                           env=self.env(self.call(), FI_TEST_GRAPH=self.graph(whole), FI_TEST_AI='["tab-ai"]'))
+        self.refused(r)
         self.assertIn("ai-side", r.stderr.decode())
 
 
@@ -371,7 +390,13 @@ class TAfterCommit(Base):
         self.assertTrue(got["compare"]["ok"])
         self.assertEqual(self.imports(), 1)
         self.assertEqual(self.check()["state"], "checked-ok")
-        self.assertFalse(os.path.exists(g))
+
+    def test_resume_needs_no_jobs(self):
+        """F5: where the import stands, --jobs is neither required nor read."""
+        self.assertNotEqual(self.run_fi(PRINCIPAL_FAULT="kill_after_commit").returncode, 0)
+        r = self.run_fi(jobs=())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.js(r)["resumed"])
 
     def test_resume_records_state(self):
         """F9 on the resume: a run killed after its commit and before state.json was written records the key on
@@ -462,13 +487,24 @@ class THook(Base):
 
     def test_alone_and_a_write(self):
         self.assertIn("first-import", hook.STORE_WRITES)
-        why = hook.write_shape("principal health; principal first-import --graph g --ai-root r")
+        why = hook.write_shape("principal health; principal first-import --jobs j")
         self.assertIn("not the first command", why)
 
     def test_refused_attempt_owed_once_with_call(self):
         g = graph_user_only()
         g["questions"].append(copy.deepcopy(g["questions"][1]))                       # a duplicate id: refused
-        cmd = "%s first-import --confirmed-in-chat %s --graph %s --ai-root %s" % (BIN, HOST, self.graph(g), self.ai)
+        # a `principal` of the test's own, which runs the command with the made-up graph in place of the lift
+        runner = self.write(os.path.join(self.tmp, "runner.py"), {})
+        with open(runner, "w") as fh:
+            fh.write(RUNNER)
+        fake = os.path.join(self.tmp, "bin", "principal")
+        os.makedirs(os.path.dirname(fake))
+        with open(fake, "w") as fh:
+            fh.write('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, runner))
+        os.chmod(fake, 0o755)
+        self.henv["FI_TEST_GRAPH"] = self.graph(g)
+        self.henv["FI_TEST_AI"] = "[]"
+        cmd = "%s first-import --confirmed-in-chat %s --jobs s1-imp-1-copy" % (fake, HOST)
         pre = self.ev("pre", tool_name="Bash", tool_input={"command": cmd}, tool_use_id="tu1", cwd=self.tmp)
         new = pre["hookSpecificOutput"]["updatedInput"]["command"]
         self.assertTrue(new.startswith("PRINCIPAL_CALL="))
@@ -485,30 +521,22 @@ class THook(Base):
 
 
 class TMends(Base):
-    """The judge's mends of build6: B1 (a), R1, R2, R3, R4, R5, R6."""
+    """The judge's mends of build6 that stand after build7: R1, R5; B1 (a) as build7 reads it."""
 
     MARK = "ZZMARKZZ"
 
     def nb(self, ai_root):
         return self.write(self.ai, {"ai_root": ai_root})
 
-    def state(self):
-        return first_import.state(self.h, env={"CLAUDE_PROJECT_DIR": self.proj}, cwd=self.proj)
+    def state(self, root=None):
+        return first_import.state(self.h, env={"CLAUDE_PROJECT_DIR": self.proj}, cwd=self.proj, root=root)
 
-    def gone(self, g, work):
-        self.assertFalse(os.path.exists(g))
-        self.assertFalse(os.path.exists(work))
-
-    # B1 (a)
-    def test_b1_state_reads_the_ai_side(self):
+    def test_b1_state_offers_with_an_ai_side(self):
+        """build7: a key that lists the AI's tabs is offered (the import fetch copies them); a key not read is not."""
         self.nb([{"node": "n-ai", "tab": "tab-ai"}])
         st = self.state()
-        self.assertEqual(st["state"], "not-covered")
-        self.assertTrue(st["why"].startswith("ai-side:"), st)
+        self.assertEqual(st["state"], "offered", st)
         self.assertEqual(st["ai_side"], 1)
-        self.assertEqual(self.check()["state"], "not-covered")                       # through init-check too
-        self.nb([])
-        self.assertEqual(self.state()["state"], "offered")
         with open(self.ai, "w") as fh:
             fh.write("{not json")
         st = self.state()
@@ -522,12 +550,13 @@ class TMends(Base):
                            cwd=self.proj)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.js(r)["ai_side"], 2)
+        self.assertEqual(self.js(r)["fetch_left"], 0)
 
     # R1
     def test_r1_a_held_lock_refuses_and_touches_nothing(self):
         import fcntl
         d = first_import.s1_dir(self.h)
-        os.makedirs(d, exist_ok=True)
+        os.makedirs(os.path.join(d, first_import.FETCH, "fabcdefabcdef"), exist_ok=True)
         for p, b in ((first_import.report_path(self.h), b'{"x": 1}\n'), (first_import.imported_path(self.h), b"{}")):
             with open(p, "wb") as fh:
                 fh.write(b)
@@ -535,64 +564,16 @@ class TMends(Base):
         fd = os.open(os.path.join(d, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            g = self.graph()
-            r = self.run_fi(graph=g)
+            r = self.run_fi()
             self.refused(r)
             self.assertIn("another first-import is running", r.stderr.decode())
-            self.assertTrue(os.path.exists(g))                                       # not its to remove
+            self.assertEqual(self.fetch_left(), ["fabcdefabcdef"])                    # F5: the other's dir stands
         finally:
             os.close(fd)
         after = [open(p, "rb").read() for p in (first_import.report_path(self.h), first_import.imported_path(self.h))]
         self.assertEqual(before, after)
-
-    # R2
-    def test_r2_work_the_graphs_own_directory_goes(self):
-        g = self.graph()
-        tabs = self.write(os.path.join(self.fi, "tabs", "t.md"), {"text": 1})
-        r = self.run_fi(graph=g, work=self.fi)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(os.path.exists(self.fi))
-        self.assertFalse(os.path.exists(tabs))
-
-    # R3
-    def test_r3_refusals_after_i1_and_i8_remove_the_copy(self):
-        whole = graph_user_only()
-        bad = dict(whole, unread=[{"name": "x", "tab": "tab-x"}])
-        for name, prep, g in (("I7", lambda: None, bad), ("I9", lambda: self.nb([{"node": "n", "tab": "t"}]), None)):
-            with self.subTest(name=name):
-                prep()
-                gp = self.graph(g)
-                self.refused(self.run_fi(graph=gp, work=self.fi))
-                self.gone(gp, self.fi)
-                self.nb([])
-        self.assertEqual(self.run_fi(work=self.fi).returncode, 0)                    # the first import
-        gp = self.graph()
-        r = self.run_fi(graph=gp, work=self.fi)                                      # I3: not the first
-        self.assertEqual(r.returncode, 4)
-        self.gone(gp, self.fi)
-        gp = self.graph()
-        r = self.run_fi(graph=gp, work=self.fi, call=None)                           # I1: removes nothing
-        self.assertEqual(r.returncode, 4)
-        self.assertTrue(os.path.exists(gp))
-        self.assertTrue(os.path.isdir(self.fi))
-
-    # R4
-    def test_r4_no_removal_through_a_symlink(self):
-        victim = os.path.join(self.tmp, "victim")
-        os.makedirs(os.path.join(victim, "keep"))
-        with open(os.path.join(victim, "keep", "f"), "w") as fh:
-            fh.write("x")
-        g = self.graph()
-        os.symlink(victim, os.path.join(self.fi, "link"))
-        self.refused(self.run_fi(graph=g, work=os.path.join(self.fi, "link", "keep")))
-        self.assertTrue(os.path.exists(os.path.join(victim, "keep", "f")))
-        self.refused(self.run_fi(graph=g, work=os.path.join(self.fi, "link")))
-        self.assertTrue(os.path.exists(os.path.join(victim, "keep", "f")))
-        real = self.write(os.path.join(self.tmp, "elsewhere", "first-import", "graph.json"), graph_user_only())
-        os.remove(g)
-        os.symlink(real, g)
-        self.refused(self.run_fi(graph=g))
-        self.assertTrue(os.path.exists(real))
+        self.assertEqual(self.run_fi().returncode, 0)                                # F5: stale removed after the lock
+        self.assertEqual(self.fetch_left(), [])
 
     # R5
     def test_r5_malformed_graphs_exit_4_without_a_traceback(self):
@@ -615,19 +596,7 @@ class TMends(Base):
                 self.assertNotIn(M, out)
                 self.assertNotIn(M, json.dumps(journal.lines(home=self.h)))
                 self.assertEqual(self.check()["state"], "offered")
-
-    # R6
-    def test_r6_ai_root_is_the_projects_own_file(self):
-        with open(FIXTURE) as fh:
-            whole = json.load(fh)
-        self.nb([{"node": "ai-one", "tab": "tab-ai"}])
-        empty = self.write(os.path.join(self.tmp, "nb.json"), {"ai_root": []})
-        r = self.run_fi(graph=self.graph(whole), ai=empty)                           # the judge's case
-        self.refused(r)
-        self.assertIn("ai-side", r.stderr.decode())
-        self.refused(self.run_fi(graph=self.graph(whole), ai=False))                 # no --ai-root: the file itself
-        self.nb([])
-        self.refused(self.run_fi(ai=empty))                                          # another file, even an empty one
+                self.assertEqual(self.fetch_left(), [])
 
 
 if __name__ == "__main__":

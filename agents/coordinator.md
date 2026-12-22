@@ -1,7 +1,7 @@
 ---
 name: coordinator
 description: Drains one awaited job off the board, holding the lease the speaking session took for it: starts the helper its mapping names for each runnable job the awaited one waits on and then that job, one at a time and at most five, marks each done or failed through the board's gate tool, stops at the first failure, and hands back one line a job. Launched only by the sitting's entry point, in the foreground, with the lease's token, the awaited job's id, the sitting's scratch directory and the plugin's tools directory. Never delegate to it for anything else.
-tools: Agent(principal:clean-reader, principal:grader, principal:recorder, principal:fetcher, principal:checker, principal:reviewer, principal:comparer, principal:ai-recorder, principal:question-reader), Read, Bash, Write
+tools: Agent(principal:clean-reader, principal:grader, principal:recorder, principal:fetcher, principal:checker, principal:reviewer, principal:comparer, principal:ai-recorder, principal:question-reader, principal:import-fetcher), Read, Bash, Write
 disallowedTools: mcp__claude_ai_Claude_Docs__update, mcp__claude_ai_Claude_Docs__batch, mcp__claude_ai_Claude_Docs__create, mcp__claude_ai_Claude_Docs__delete, mcp__Claude_Docs__update, mcp__Claude_Docs__batch, mcp__Claude_Docs__create, mcp__Claude_Docs__delete
 omitClaudeMd: true
 model: sonnet
@@ -78,6 +78,7 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
    | `review` | reviewer | `full` | the address in `notebook`, and the paths in `rows` and `owed` |
    | `compare` | comparer | `full` | the address in `notebook`, the path of the file in `index`, the line's index, and the path of the filtered views' manifest |
    | `place` | ai-recorder | `mid` | the path in `rows`, the path of the file in `index`, the line's index, and the address in `notebook` |
+   | `copy` | import-fetcher | `small` | the address in `notebook`, and the node ids the file in `nodes` lists, one a line, which you read |
    | `lead` | question-reader | `full` | the path in `question`, a question's `question.md` in a line's directory, and the path of the filtered views' manifest |
 
    A job whose inputs lack what its row names, a `seal` whose `question` is not a file
@@ -129,6 +130,13 @@ shell gate refuses anything else. The modes you run, `<awaited id>`, `<job id>`,
    yours or the fetcher's. Where either run exits other than 0, which it does where its
    transcript is not found or where a tab or the tab list it read was not saved whole, or the
    first saves no tab list, `fail` the job with `--reason helper` instead.
+   A `copy` is the store's first import, and is never lifted: no `views.py` run, no reply
+   file, no list. With `status: ok` and the import fetcher's id, which the harness names in the
+   Agent call's result as for a fetch, its result file holds `helper`, `status` and `tabs` (the
+   count of node lines it reported) and nothing else, and `done` takes no `--helper`; where the
+   result names no id, or the reply says `status: failed`, `fail` the job with `--reason
+   helper`. The import fetcher's reply is node ids and words of its reading, never a tab's
+   name or text: pass none of it on.
 6. Drop the lease, and stop.
 
 ## What you hand back

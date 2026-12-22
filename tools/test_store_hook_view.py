@@ -234,9 +234,13 @@ class T6HooksJson(unittest.TestCase):
                                            "Stop", "SessionStart"})
 
     def test_live_files_unchanged(self):
-        for f in ("hooks/hooks.json", ".claude-plugin/plugin.json"):
-            p = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", f], cwd=ROOT)
-            self.assertEqual(p.returncode, 0, f)
+        p = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", ".claude-plugin/plugin.json"], cwd=ROOT)
+        self.assertEqual(p.returncode, 0, ".claude-plugin/plugin.json")
+        # build7 B2: hooks.json gains the launch gate; the store's own hook stays out of it
+        with open(os.path.join(ROOT, "hooks", "hooks.json")) as fh:
+            live = fh.read()
+        for word in ("store-hooks", "principal hook", "tools/store", "cli.py"):
+            self.assertNotIn(word, live)
         with open(os.path.join(ROOT, ".claude-plugin", "plugin.json")) as fh:
             self.assertNotIn("store-hooks", fh.read())
 

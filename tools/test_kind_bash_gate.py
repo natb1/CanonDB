@@ -46,6 +46,8 @@ class Gate(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT")}
         self.env["HOME"] = self.home
+        # build7: the gate writes the speaker's permit under the store's home; never the real one
+        self.env["PRINCIPAL_HOME"] = os.path.join(self.home, "principal")
 
     def run_hook(self, agent, command, tool="Bash", cwd=None, raw=None, gate=GATE, env=None):
         c = {"cwd": cwd or self.project, "tool_name": tool,
@@ -688,9 +690,9 @@ class HelperInitTest(Gate):
                 with self.subTest(agent=agent, command=command):
                     self.assertIn("a helper may not import into the store",
                                   self.deny(self.call(agent, "a1", command)))
-        for agent in (None, "principal:interviewer"):
-            with self.subTest(main=agent):
-                self.assertEqual(self.call(agent, None, "bin/principal first-import --graph g --ai-root r"), {})
+        # build7 B1 (b2): a main thread that is not the interviewer is denied the command
+        self.assertIn("speaking session's", self.deny(self.call(None, None, "bin/principal first-import --jobs j")))
+        self.assertEqual(self.call(None, None, "grep -n first-import notes.md"), {})
         raw = b'{"agent_id": "a1", "tool_input": {"command": "principal first-import --graph g"'
         self.assertIn("a helper may not import", self.deny(self.run_hook(None, "", raw=raw)))
         raw = b'{"tool_input": {"command": "principal first-import --graph g"'
@@ -700,6 +702,49 @@ class HelperInitTest(Gate):
         self.assertIn("a helper may not import", self.deny(self.call("general-purpose", "a1", real)))
         raw = b'{"agent_id": "a1", "tool_input": {"command": "principal first-\\import --confirmed-in-chat h"'
         self.assertIn("a helper may not import", self.deny(self.run_hook(None, "", raw=raw)))
+
+    def permits(self):
+        d = os.path.join(self.env["PRINCIPAL_HOME"], "store", "s1", "permits")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def speak(self, command, agent="principal:interviewer", agent_id=None, session="sess1"):
+        c = {"cwd": self.project, "tool_name": "Bash", "tool_input": {"command": command},
+             "session_id": session}
+        if agent is not None:
+            c["agent_type"] = agent
+        if agent_id is not None:
+            c["agent_id"] = agent_id
+        return self.run_hook(None, command, raw=json.dumps(c).encode())
+
+    def test_b1_the_interviewer_s_first_import_writes_one_permit(self):
+        """build7 B1 (b2): the interviewer's main thread running `principal first-import` alone gets no opinion
+        and a permit of its session under the store; fails with the permit reverted."""
+        os.makedirs(os.path.join(self.env["PRINCIPAL_HOME"], "store"))
+        self.assertEqual(self.speak("bin/principal first-import --confirmed-in-chat h --jobs a-b-1-copy"), {})
+        got = self.permits()
+        self.assertEqual(len(got), 1)
+        self.assertTrue(got[0].startswith("sess1."))
+        with open(os.path.join(self.env["PRINCIPAL_HOME"], "store", "s1", "permits", got[0])) as fh:
+            rec = json.load(fh)
+        self.assertEqual((rec["session"], rec["agent_type"]), ("sess1", "principal:interviewer"))
+
+    def test_b1_no_permit_for_a_helper_another_main_thread_or_a_compound(self):
+        os.makedirs(os.path.join(self.env["PRINCIPAL_HOME"], "store"))
+        self.assertIn("a helper may not import", self.deny(self.speak(
+            "bin/principal first-import --jobs j", agent="principal:coordinator", agent_id="a1")))
+        self.assertIn("speaking session's", self.deny(self.speak("bin/principal first-import --jobs j",
+                                                                  agent=None)))
+        self.assertIn("speaking session's", self.deny(self.speak("bin/principal first-import --jobs j",
+                                                                  agent="general-purpose")))
+        self.assertIn("alone", self.deny(self.speak("bin/principal first-import --clean; true")))
+        self.assertIn("alone", self.deny(self.speak("X=1 bin/principal first-import --clean")))
+        self.assertIn("cannot be read", self.deny(self.speak("bin/principal first-import --clean",
+                                                             session="../x")))
+        self.assertEqual(self.permits(), [])
+
+    def test_b1_no_store_no_permit(self):
+        self.assertEqual(self.speak("bin/principal first-import --clean"), {})
+        self.assertEqual(self.permits(), [])
 
     def test_the_interviewer_may_ask_the_user(self):
         """B2.2: the speaker puts the init question with AskUserQuestion; both copies of the kind carry it."""

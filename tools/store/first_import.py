@@ -7,8 +7,17 @@ command. Nothing else loosens: `import`, `import-turns`, `export`, `compare`, `b
 
 Guards (IMPORT-DESIGN §4): I1 the speaker only (`speaker_only`), I2 host (cli.confirmed_host), I3 first only and I4
 empty and chat-made (`why_not_first`, run read-only before and again as the first statement of the attempt), I7 not
-whole, I8 path, I9 side (`check_graph`). What is printed holds counts and class words, never an id or a value of the
-graph (F2, F3); the full words go to `store/s1/report.json` (0600) only.
+whole, I8 the jobs, I9 side. What is printed holds counts and class words, never an id or a value of the graph (F2,
+F3); the full words go to `store/s1/report.json` (0600) only.
+
+build7 (AIFETCH-DESIGN): the notebook, both sides, is read for this command alone by `copy` jobs of the board, each
+run by an import fetcher (agents/import-fetcher.md) whose reads stay in its transcript. `--plan` cuts the opening's
+tab list into those jobs; `--jobs` lifts each fetcher's reads in-process into `store/s1/fetch/<attempt>/`, builds the
+graph there with page.py and read.py, imports it with the AI's tabs mapped from `.principal/notebook.json` (read
+once), and on every exit removes that directory, the plan's files, the run's own payload and imported bytes where
+nothing committed, and every import fetcher's transcript; `--clean` does that removal alone. I1 holds where the
+store's hook mints no call record by a one-use permit the loaded bash gate writes for the interviewer's main thread
+(`take_permit`); `state()` reads `offered` only where one of the two can be had (`record_source`).
 """
 from __future__ import annotations
 
@@ -18,9 +27,15 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
+import signal
 import socket
 import sqlite3
+import subprocess
+import sys
+import time
+import unicodedata
 import uuid
 
 from . import core, journal, paths, transfer
@@ -37,6 +52,19 @@ FIELD_WORDS = frozenset(transfer.RAW_COLS + transfer.ENC_COLS + transfer.THESIS_
                         + transfer.APP_COLS + transfer.LISTS)
 FIXED_FIELDS = frozenset({"questions (ids)", "questions (order)"})
 STATE_KEY = "first_import"
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(TOOLS)
+FETCH = "fetch"                  # store/s1/fetch/<attempt>: the import's own directory (build7 §2)
+PERMITS = "permits"              # store/s1/permits: the bash gate's one-use permits (B1 (b2))
+PERMIT_AGE = 30                  # seconds a permit stands
+STALE = 3600                     # F4: the oldest copy job done no longer ago than this
+JOB_TABS = 10                    # §4: tabs a copy job reads at most
+COPY = "copy"                    # the board's kind of the import fetch
+FETCHER = "import-fetcher"
+PLAN_DIR = ("coordinator", "import-plan")
+WRITERS = ("record", "place", "compare")                          # judge R1: the comparer holds `update`
+ATTEMPT = re.compile(r"f[0-9a-f]{12}\Z")
+REPLY_LINE = re.compile(r"^\S+ (?:\d+|-|none) (?:complete|saved|incomplete\b.*)$")
 
 
 class Differing(Refused):
@@ -99,7 +127,11 @@ def speaker_only(env=None, home=None) -> dict:
     env = os.environ if env is None else env
     call = env.get("PRINCIPAL_CALL")
     if not call:
-        raise Refused("first-import is the speaking session's, through the store hook; no call record (no hook)")
+        permit = take_permit(env, home)                           # B1 (b2): the loaded bash gate's permit
+        if permit:
+            return permit
+        raise Refused("first-import is the speaking session's: no call record (no hook) and no permit of the "
+                      "bash gate for this session within %d s" % PERMIT_AGE)
     try:
         rec = journal.find_call(call, home)
     except (OSError, ValueError) as e:
@@ -120,6 +152,82 @@ def speaker_only(env=None, home=None) -> dict:
                   "agent type is refused")
 
 
+def permits_dir(home=None):
+    return os.path.join(s1_dir(home), PERMITS)
+
+
+def take_permit(env=None, home=None, now=None) -> dict | None:
+    """B1 (b2): the newest unused permit of this session (`CLAUDE_CODE_SESSION_ID`) not older than PERMIT_AGE
+    seconds, which the bash gate wrote for the interviewer's main-thread `principal first-import` call; marked used
+    (renamed `.used`) before it is returned, so it is taken once. None where there is none."""
+    env = os.environ if env is None else env
+    session = env.get("CLAUDE_CODE_SESSION_ID")
+    if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}", session):
+        return None
+    d = permits_dir(home)
+    now = time.time() if now is None else now
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return None
+    best = None
+    for name in names:
+        if not (name.startswith(session + ".") and name.endswith(".json")):
+            continue
+        p = os.path.join(d, name)
+        if os.path.islink(p):
+            continue
+        try:
+            with open(p, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        at = rec.get("at") if isinstance(rec, dict) else None
+        if rec.get("session") != session or not isinstance(at, (int, float)) or not 0 <= now - at <= PERMIT_AGE:
+            continue
+        if best is None or at > best[1].get("at"):
+            best = (p, rec)
+    if best is None:
+        return None
+    try:
+        os.replace(best[0], best[0][:-len(".json")] + ".used")    # once: a second taker finds it gone
+    except OSError:
+        return None
+    rec = best[1]
+    return {"session": session, "agent_id": None, "agent_type": rec.get("agent_type"), "kind": None,
+            "command": rec.get("command"), "permit": True}
+
+
+def record_source(root=ROOT) -> str | None:
+    """B1 (a): how I1 can pass in this installation: `store-hook` where the plugin's hooks/hooks.json names the
+    store's `principal hook pre`, `permit` where it names kind-bash-gate.py under Bash and that gate writes permits
+    (PERMIT_VERSION); None where neither, and then nothing is offered."""
+    try:
+        with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        pre = cfg["hooks"]["PreToolUse"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    cmds = []
+    for entry in pre if isinstance(pre, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        for h in entry.get("hooks") or []:
+            if isinstance(h, dict) and isinstance(h.get("command"), str):
+                cmds.append((str(entry.get("matcher") or ""), h["command"]))
+    if any("principal" in c and " hook pre" in c for _, c in cmds):
+        return "store-hook"
+    gate = os.path.join(root, "hooks", "kind-bash-gate.py")
+    if any("Bash" in m.split("|") and "kind-bash-gate.py" in c for m, c in cmds):
+        try:
+            with open(gate, encoding="utf-8") as fh:
+                if "PERMIT_VERSION = " in fh.read():
+                    return "permit"
+        except OSError:
+            return None
+    return None
+
+
 def _interviewer(agent_type, env) -> bool:
     if not isinstance(agent_type, str) or not agent_type:
         return False
@@ -136,25 +244,6 @@ def _interviewer(agent_type, env) -> bool:
 
 
 # ---------------------------------------------------------------- I7, I8, I9: the graph file
-
-def check_path(graph, work=None):
-    """I8 (B2.2, R4): the graph file stands under `first-import/`, never the opening's own G; `--work` is the real
-    directory of the graph file or lies inside it; neither is a symlink, and both are read through `realpath`, so
-    the removal never follows a link out. Returns the real (graph, work)."""
-    for p in (graph, work):
-        if p is not None and os.path.islink(os.path.normpath(os.path.abspath(p))):
-            raise Refused("first-import: --graph and --work may not be symlinks")
-    g = os.path.realpath(graph)
-    if not g.endswith(os.sep + GRAPH_TAIL):
-        raise Refused("first-import: --graph must be the import's own file, .../first-import/graph.json")
-    if work is None:
-        return g, None
-    w = os.path.realpath(work)
-    top = os.path.dirname(g)
-    if w != top and not w.startswith(top + os.sep):
-        raise Refused("first-import: --work must be the graph file's own directory or lie inside it")
-    return g, w
-
 
 def notebook_ai(env=None, cwd=None) -> tuple:
     """B1 (a), R6: the AI's own record as the nearest `.principal/notebook.json` names it under `ai_root`, read
@@ -182,23 +271,8 @@ def ai_side(env=None, cwd=None):
         return None
 
 
-def check_ai(ai_root=None, env=None, cwd=None) -> None:
-    """I9 (B3, B1 (a), R6): refused where the notebook file lists any tab of the AI's own record, or cannot be
-    read; `--ai-root`, where given, must be that same file (its real path)."""
-    try:
-        path, n = notebook_ai(env, cwd)
-    except (OSError, ValueError) as e:
-        raise Refused("first-import: ai-side: the notebook file cannot be read (%s)" % type(e).__name__)
-    if ai_root is not None and (path is None or os.path.realpath(ai_root) != path):
-        raise Refused("first-import: ai-side: --ai-root is not the project's own .principal/notebook.json")
-    if n:
-        raise Refused("first-import: ai-side: the AI's own record has %d tab(s); a fetch of them from the chat is "
-                      "not built, and a terminal import cannot add them to a store that is not empty; nothing "
-                      "written" % n)
-
-
 def check_graph(G) -> dict:
-    """I7 (B1): refused where G is not whole. (I9 is `check_ai`, before the graph is read.)"""
+    """I7 (B1): refused where G is not whole (unread tabs, a scope)."""
     if not isinstance(G, dict) or not isinstance(G.get("questions"), list):
         raise Refused("first-import: not-whole: the graph file holds no questions list")
     unread = G.get("unread") or []
@@ -234,10 +308,11 @@ def why_not_first(c, own_seq=None, st=None) -> str | None:
     return None
 
 
-def state(home=None, env=None, cwd=None) -> dict:
+def state(home=None, env=None, cwd=None, root=None) -> dict:
     """`init-check`'s `first_import` (B4.1, F6): offered | not-covered | committed-unchecked | checked-ok |
-    checked-differing. `offered` only where the notebook file lists no tab of the AI's own record (B1 (a)): else
-    `not-covered`, why `ai-side: ...`, so nothing is fetched. Read-only."""
+    checked-differing. `offered` only where the notebook file can be read (any count of the AI's tabs: build7) and
+    I1 can pass here (`record_source`, B1 (a)): else `not-covered`, why `ai-side: ...` or `no-speaker-record: ...`,
+    so nothing is fetched. Read-only."""
     st = core.read_state(home) or {}
     try:
         c = core.open_store(home, "ro")
@@ -271,11 +346,31 @@ def state(home=None, env=None, cwd=None) -> dict:
     if n is None:
         return {"state": "not-covered", "seq": None, "ai_side": None,
                 "why": "ai-side: the notebook file cannot be read; nothing is fetched"}
-    if n:
+    if not (record_source() if root is None else record_source(root)):       # B1 (a)
         return {"state": "not-covered", "seq": None, "ai_side": n,
-                "why": "ai-side: %d tab(s) of the AI's own record, which have no fetch from the chat yet; nothing "
-                       "is fetched and the store stays empty" % n}
-    return {"state": "offered", "seq": None, "ai_side": 0, "why": "a chat-made, empty store on this host"}
+                "why": "no-speaker-record: this installation loads neither the store's hook nor the bash gate's "
+                       "permit, so first-import cannot pass its speaker check; nothing is fetched"}
+    return {"state": "offered", "seq": None, "ai_side": n, "why": "a chat-made, empty store on this host"}
+
+
+def fetch_left(home=None, env=None) -> int:
+    """`init-check`'s `fetch_left`: directories under store/s1/fetch, import fetchers' transcripts and, where no
+    import stands, the whole copies a killed run left (`_copies_left`), all still on disk, which
+    `first-import --clean` removes."""
+    n = 0
+    try:
+        n += len(os.listdir(os.path.join(s1_dir(home), FETCH)))
+    except OSError:
+        pass
+    try:
+        n += len(_hviews().import_fetchers(os.environ if env is None else env))
+    except Exception:  # noqa: BLE001 - a count, never a fault
+        pass
+    try:
+        n += _copies_left(home)
+    except Exception:  # noqa: BLE001
+        pass
+    return n
 
 
 # ---------------------------------------------------------------- what is printed
@@ -301,24 +396,29 @@ def safe_compare(res: dict) -> dict:
             "missing": res.get("missing"), "counts_equal": res.get("counts_equal"), "fields": fields}
 
 
-def store_counts(home=None) -> dict:
-    """Counts from the store itself (B3.4, F3): per table, per side, per edge kind, applications by a fixed set."""
+def store_counts(home=None, ai_ok=True) -> dict:
+    """Counts from the store itself (B3.4, F3), of the sides `user` and `tradition` only (build7 N3, PRIMING §2 P4
+    F3: no count read from the AI's rows reaches the sitting): per table, per side, per edge kind, applications by a
+    fixed set; the side `ai` as `ok` where its count equals the questions on the AI's tabs (checked in the attempt)."""
     c = core.open_store(home, "ro")
+    mine = "(SELECT rid FROM node WHERE side IS NOT 'ai')"
     try:
-        sides = {s: 0 for s in ("user", "ai", "tradition")}
-        for s, n in c.execute("SELECT side, count(*) FROM node GROUP BY side"):
+        sides = {s: 0 for s in ("user", "tradition")}
+        for s, n in c.execute("SELECT side, count(*) FROM node WHERE side IS NOT 'ai' GROUP BY side"):
             sides[s if s in sides else "other"] = sides.get(s if s in sides else "other", 0) + n
+        sides["ai"] = "ok" if ai_ok else "differs"
         edges = {k: 0 for k, _ in transfer.EDGE_KINDS}
-        for k, n in c.execute("SELECT kind, count(*) FROM edge GROUP BY kind"):
+        for k, n in c.execute("SELECT kind, count(*) FROM edge WHERE src IN %s GROUP BY kind" % mine):
             edges[k if k in edges else "other"] = edges.get(k if k in edges else "other", 0) + n
         apps = {s: 0 for s in STANDINGS}
-        for s, n in c.execute("SELECT standing, count(*) FROM application GROUP BY standing"):
+        for s, n in c.execute("SELECT standing, count(*) FROM application WHERE node IN %s GROUP BY standing" % mine):
             w = transfer.dec(s) if s is not None else "-"
             w = w if w in apps else "other"
             apps[w] = apps.get(w, 0) + n
-        tables = {t: c.execute('SELECT count(*) FROM "%s"' % t).fetchone()[0]
-                  for t in ("node", "thesis", "edge", "application", "item", "project", "doc")}
-        loose = c.execute("SELECT count(*) FROM node WHERE loose=1").fetchone()[0]
+        tables = {"node": c.execute("SELECT count(*) FROM node WHERE side IS NOT 'ai'").fetchone()[0]}
+        for t, col in (("thesis", "node"), ("edge", "src"), ("application", "node"), ("item", "node")):
+            tables[t] = c.execute('SELECT count(*) FROM "%s" WHERE %s IN %s' % (t, col, mine)).fetchone()[0]
+        loose = c.execute("SELECT count(*) FROM node WHERE loose=1 AND side IS NOT 'ai'").fetchone()[0]
     finally:
         c.close()
     return {"tables": tables, "sides": sides, "edges": edges, "applications_by_standing": apps, "loose": loose}
@@ -326,8 +426,14 @@ def store_counts(home=None) -> dict:
 
 # ---------------------------------------------------------------- faults
 
+CLASSES = ("not-whole", "ai-side", "duplicate-ids", "edge-to-unknown-node", "id-in-use", "not-first", "store-fault")
+
+
 def classify(msg: str) -> str:
     m = msg or ""
+    head = m.split(" (attempt ", 1)[0].strip()                    # core.attempt adds the attempt's id
+    if head in CLASSES:                                           # F3: a Classed refusal's message is its word
+        return head
     if "not-whole" in m:
         return "not-whole"
     if "ai-side" in m:
@@ -387,24 +493,6 @@ def _withdraw_earlier(actor, home=None) -> int:
     return n
 
 
-def _remove(graph, work) -> dict:
-    """B2.4: the graph file and the work directory go on every exit after the attempt was made."""
-    why = []
-    for p in (graph, work):
-        if not p:
-            continue
-        try:
-            if os.path.isdir(p) and not os.path.islink(p):
-                shutil.rmtree(p)
-            elif os.path.lexists(p):
-                os.unlink(p)
-        except OSError as e:
-            why.append("%s: %s" % (os.path.basename(p), e.strerror or type(e).__name__))
-    return {"removed": not why, **({"why": "; ".join(why)} if why else {})}
-
-
-# ---------------------------------------------------------------- the check (export, compare)
-
 def _check(rep: dict, home=None) -> dict:
     try:
         exp = transfer.export_graph(export_path(home), home=home)
@@ -439,6 +527,513 @@ def _reply(rep, cmp_, removal, home=None, **kw) -> dict:
     return out
 
 
+def _hviews():
+    if TOOLS not in sys.path:
+        sys.path.insert(0, TOOLS)
+    from hypo import views
+    return views
+
+
+def _hmods():
+    if TOOLS not in sys.path:
+        sys.path.insert(0, TOOLS)
+    from hypo import board, brief, read, state as hstate, views
+    return board, brief, read, hstate, views
+
+
+class Fault(Refused):
+    """A refusal of the import fetch by its class word and a count (F3): the message never holds an id or a
+    name; `detail`, which may, goes to the report only."""
+
+    def __init__(self, word, n=None, detail=""):
+        super().__init__("first-import %s%s; nothing imported; `principal init-check` says what stands"
+                         % (word, "" if n is None else ": %d" % n))
+        self.cls_word = word
+        self.detail = detail or word
+
+
+# ---------------------------------------------------------------- the notebook's key, read once (F1)
+
+def read_notebook(env=None, cwd=None) -> dict:
+    """`.principal/notebook.json`, found as the gates find it and read once: its bytes' sha256, the trailing id of
+    its `artifact`, and the `ai_root` entries (each `{tab, node}` or a bare node id)."""
+    path, _ = notebook_ai(env, cwd)
+    if path is None:
+        raise Fault("ai-side", detail="no .principal/notebook.json")
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        d = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise Fault("ai-side", detail="notebook.json: %s" % type(e).__name__)
+    if not isinstance(d, dict):
+        raise Fault("ai-side", detail="notebook.json is not an object")
+    entries = d.get("ai_root") or []
+    if not isinstance(entries, list):
+        raise Fault("ai-side", detail="ai_root is not a list")
+    art = d.get("artifact")
+    doc = _hviews().trailing_id(art) if isinstance(art, str) and art else ""
+    return {"sha256": hashlib.sha256(raw).hexdigest(), "document": doc, "entries": entries}
+
+
+def tab_meta(lst: dict) -> dict:
+    """{tab id: (subtabOf, the body's node id)} of a lifted tab list (I7 compares these across jobs, F1)."""
+    value = lst.get("value", lst) if isinstance(lst, dict) else {}
+    tabs = value.get("tabs", {}) if isinstance(value, dict) else {}
+    out = {}
+    for f in (lst.get("files") or []) if isinstance(lst, dict) else []:
+        if not isinstance(f, dict) or not isinstance(f.get("id"), str):
+            continue
+        body = f.get("content", {}).get("id") if isinstance(f.get("content"), dict) else None
+        meta = tabs.get(f["id"]) if isinstance(tabs.get(f["id"]), dict) else {}
+        out[f["id"]] = (meta.get("subtabOf"), body)
+    return out
+
+
+def _chain(tab, meta) -> list:
+    seen, out, cur = set(), [], meta.get(tab, (None, None))[0]
+    while cur and cur not in seen:
+        seen.add(cur)
+        out.append(cur)
+        cur = meta.get(cur, (None, None))[0]
+    return out
+
+
+def map_ai(entries, lst) -> list:
+    """F1, B3: the key's entries as tab ids of this tab list, in the key's order. A `{tab, node}` entry's tab must be
+    listed and its node, where given, that tab's body; a bare entry is a node id (hooks/kinds.py `_ai_entries` reads
+    it so) and maps to the tab whose body it is, never to a tab of that id. Every mapped tab
+    but the first stands under the first; every tab under a mapped tab is mapped (B3.5). Else Fault `ai-side`."""
+    meta = tab_meta(lst)
+    by_body = {body: t for t, (_, body) in meta.items() if body}
+    mapped = []
+    for e in entries:
+        tab = None
+        if isinstance(e, dict):
+            tab, node = e.get("tab"), e.get("node")
+            if tab is not None:
+                if tab not in meta or (node and meta[tab][1] != node):
+                    raise Fault("ai-side", detail="an ai_root entry's tab is not listed or its node is not its body")
+            else:
+                tab = by_body.get(node)
+        elif isinstance(e, str):
+            tab = by_body.get(e)                                  # a bare entry is a node id, as the gates read it
+        if not tab:
+            raise Fault("ai-side", detail="an ai_root entry names no tab of the list")
+        if tab not in mapped:
+            mapped.append(tab)
+    if mapped:
+        first, mset = mapped[0], set(mapped)
+        if any(first not in _chain(t, meta) for t in mapped[1:]):
+            raise Fault("ai-side", detail="a tab of the key does not stand under the AI's root")
+        if any(t not in mset and mset.intersection(_chain(t, meta)) for t in meta):
+            raise Fault("ai-side", n=sum(1 for t in meta if t not in mset and mset.intersection(_chain(t, meta))),
+                        detail="tabs under the AI's record that the key does not list")
+    return mapped
+
+
+# ---------------------------------------------------------------- the plan (§4, F6)
+
+def _plan_dir(out, env) -> str:
+    """F6: the plan's directory, `<scratch root>/.../coordinator/import-plan`, under a root the gates recognise, no
+    component a link; its real path, or Fault `plan-path`."""
+    if not isinstance(out, str) or not out:
+        raise Fault("plan-path")
+    a = os.path.abspath(out)
+    cur = a
+    while cur != os.path.dirname(cur):
+        if os.path.islink(cur):
+            raise Fault("plan-path", detail="a component of the plan's path is a link")
+        cur = os.path.dirname(cur)
+    from . import hook
+    parts = hook.kinds_mod().below_scratch(os.path.realpath(a), env)
+    if not parts or tuple(parts[-2:]) != PLAN_DIR:
+        raise Fault("plan-path", detail="not <scratch root>/.../coordinator/import-plan")
+    return os.path.realpath(a)
+
+
+def _sha(path) -> str:
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> dict:
+    """`first-import --plan DOCLIST --out DIR --sitting S`: the opening's lifted tab list cut into `copy` jobs (list
+    order, at most JOB_TABS tabs a job, side-pure), written as `<n>.nodes` (body node ids), the board's `jobs.json`
+    and `plan.json` (its files and their sha256) in DIR. No store write. Prints counts and the jobs file."""
+    env = os.environ if env is None else env
+    speaker_only(env, home)                                       # I1
+    st = state(home, env, cwd)
+    if st.get("state") != "offered":
+        raise Refused("first-import --plan: the first import is not offered (%s, %s); nothing planned"
+                      % (st.get("state"), str(st.get("why") or "").split(":", 1)[0][:40]))
+    nb = read_notebook(env, cwd)
+    m = re.fullmatch(r"doc-(.+)\.json", os.path.basename(doclist or ""))
+    if not m or m.group(1) != nb["document"]:
+        raise Fault("other-document")
+    try:
+        with open(doclist, encoding="utf-8") as fh:
+            lst = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise Fault("not-whole", detail="the tab list: %s" % type(e).__name__)
+    if not re.fullmatch(r"[a-z0-9]+", sitting or "") or not re.fullmatch(r"[a-z0-9]+", batch):
+        raise Refused("first-import --plan: --sitting is [a-z0-9]+")
+    mapped = set(map_ai(nb["entries"], lst))
+    _, _, hread, _, _ = _hmods()
+    value = lst.get("value", lst)
+    reserved = hread.reserved(value.get("tabs", {}) if isinstance(value, dict) else {})
+    meta = tab_meta(lst)
+    _list_faults(lst, value, reserved, meta)                      # judge R4: before any helper reads a tab
+    order = [t for t in meta if t not in reserved and meta[t][1]]
+    groups = []
+    for t in order:
+        side = t in mapped
+        if not groups or groups[-1][0] != side or len(groups[-1][1]) >= JOB_TABS:
+            groups.append((side, []))
+        groups[-1][1].append(t)
+    d = _plan_dir(out, env)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    art = None
+    for p in places_notebook(env, cwd):
+        art = p
+    files, jobs = {}, []
+    for n, (_, tabs) in enumerate(groups, 1):
+        name = "%d.nodes" % n
+        path = os.path.join(d, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(meta[t][1] + "\n" for t in tabs))
+        files[name] = _sha(path)
+        jid = "%s-%s-%d-%s" % (sitting, batch, n, COPY)
+        jobs.append({"id": jid, "sitting": sitting, "batch": batch, "row": str(n), "kind": COPY, "tier": "small",
+                     "inputs": {"notebook": art or "", "nodes": path}})
+    jpath = os.path.join(d, "jobs.json")
+    with open(jpath, "w", encoding="utf-8") as fh:
+        json.dump(jobs, fh, indent=1)
+    files["jobs.json"] = _sha(jpath)
+    pl = {"at": journal.now(), "document": nb["document"], "sitting": sitting, "jobs": [j["id"] for j in jobs],
+          "files": files, "tabs": len(order)}
+    with open(os.path.join(d, "plan.json"), "w", encoding="utf-8") as fh:
+        json.dump(pl, fh, indent=1)
+    return {"ok": True, "jobs": len(jobs), "tabs": len(order), "jobs_file": jpath}
+
+
+def _list_faults(lst, value, reserved, meta):
+    """Judge R4: what the tab list alone shows `gather` will refuse, refused at the plan by the same class word,
+    so no fetch of both sides runs for nothing: a tab of `value.tabs` with no entry in `files` or no body
+    (`not-whole`), a name `bad_name` refuses (`tab-name`), names equal after folding (`duplicate-names`)."""
+    tabs = value.get("tabs", {}) if isinstance(value, dict) else {}
+    nobody = [t for t in (tabs if isinstance(tabs, dict) else {}) if t not in reserved and not meta.get(t, (0, 0))[1]]
+    nobody += [t for t in meta if t not in reserved and not meta[t][1] and t not in nobody]
+    if nobody:
+        raise Fault("not-whole", len(nobody), detail="a listed tab has no body in the list")
+    names = _hviews().doc_names(lst)
+    every = [names.get(meta[t][1], t) for t in meta if t not in reserved]
+    bad = [n for n in every if _hviews().bad_name(n)]
+    if bad:
+        raise Fault("tab-name", len(bad))
+    folded = collections.Counter(_same(n) for n in every)
+    dup = sum(1 for _, c in folded.items() if c > 1)
+    if dup:
+        raise Fault("duplicate-names", dup)
+
+
+def places_notebook(env, cwd):
+    """The notebook's address, `artifact` of `.principal/notebook.json`, for the jobs' inputs (one item, or none)."""
+    path, _ = notebook_ai(env, cwd)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            art = json.load(fh).get("artifact")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+    return [art] if isinstance(art, str) and art else []
+
+
+def _read_plan(d) -> dict:
+    """plan.json of a checked plan directory, each of its files present with its sha256; else Fault."""
+    try:
+        with open(os.path.join(d, "plan.json"), encoding="utf-8") as fh:
+            pl = json.load(fh)
+        for name, sha in (pl.get("files") or {}).items():
+            if "/" in name or name in ("", ".", "..") or _sha(os.path.join(d, name)) != sha:
+                raise Fault("plan-changed")
+    except (OSError, ValueError, AttributeError) as e:
+        raise Fault("plan-changed", detail=type(e).__name__)
+    return pl
+
+
+def _remove_plan(d, pl) -> bool:
+    """F6: the plan's files by name, plan.json, then rmdir; never a tree."""
+    ok = True
+    for name in list((pl or {}).get("files") or {}) + ["plan.json"]:
+        if "/" in name or name in ("", ".", ".."):
+            continue
+        try:
+            if os.path.lexists(os.path.join(d, name)):
+                os.unlink(os.path.join(d, name))
+        except OSError:
+            ok = False
+    try:
+        os.rmdir(d)
+    except OSError:
+        ok = False
+    return ok
+
+
+# ---------------------------------------------------------------- the lift (§2, §4)
+
+def _parse_time(v):
+    import datetime
+    try:
+        return datetime.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _last_text(lines) -> str:
+    text = ""
+    for line in lines:
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        msg = m.get("message") if isinstance(m, dict) else None
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        parts = msg.get("content")
+        if isinstance(parts, str):
+            text = parts
+        elif isinstance(parts, list):
+            t = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text")
+            if t.strip():
+                text = t
+    return text
+
+
+def reply_shape(lines) -> bool:
+    """N10: the helper's last words are the reply's shape: `tab list ...`, `<node> <rev> <word>` lines,
+    `status: ok`, and nothing else."""
+    rows = [r.strip() for r in _last_text(lines).strip().splitlines() if r.strip()]
+    if len(rows) < 2 or not rows[0].startswith("tab list") or rows[-1] != "status: ok":
+        return False
+    return all(REPLY_LINE.match(r) for r in rows[1:-1])
+
+
+def _same(name) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def gather(jobs, nb, env, home, adir, rep, cwd=None, now=None) -> tuple:
+    """I7, I8, F4, F8: the `copy` jobs' reads, lifted in-process from each import fetcher's transcript into `adir`,
+    and the graph page.py and read.py build there. Returns (payload bytes, G, the AI's tab ids, the count of
+    questions on them). Every refusal a Fault by its class word; every tool's words captured into `rep`."""
+    hboard, hbrief, hread, hstate, hviews = _hmods()
+    now = time.time() if now is None else now
+    try:
+        where = hstate.where(hbrief.project_root(cwd or os.getcwd(), env), env)
+    except (hstate.Refused, OSError) as e:
+        raise Fault("jobs", detail="the board cannot be found: %s" % type(e).__name__)
+    found = hboard.load(os.path.join(where, hboard.FILE))
+    if found.problems:
+        raise Fault("jobs", detail="the board has problems")
+    if not jobs or len(set(jobs)) != len(jobs):
+        raise Fault("jobs", detail="--jobs names no job, or one twice")
+    J = []
+    for jid in jobs:
+        j = found.jobs.get(jid)
+        if not isinstance(j, dict) or j.get("kind") != COPY or j.get("state") != "done":
+            raise Fault("jobs", detail="%s is not a done copy job" % jid)
+        J.append(j)
+    dirs = {os.path.dirname(str((j.get("inputs") or {}).get("nodes") or "")) for j in J}
+    if len(dirs) != 1:
+        raise Fault("plan-path", detail="the jobs name more than one plan")
+    pdir = _plan_dir(dirs.pop(), env)                             # F6: before anything is read or removed
+    pl = _read_plan(pdir)
+    rep["plan_dir"] = pdir
+    if sorted(pl.get("jobs") or []) != sorted(jobs):
+        raise Fault("jobs", detail="the jobs are not the plan's")
+    helpers = [(j.get("result") or {}).get("helper") for j in J]
+    if len(set(map(str, helpers))) != len(helpers):
+        raise Fault("helper-twice")
+    if any((j.get("result") or {}).get("status") != "ok" for j in J):
+        raise Fault("not-whole", detail="a copy job's status is not ok")
+    times = [_parse_time(j.get("updated")) for j in J]
+    if any(t is None for t in times) or now - min(times) > STALE:
+        raise Fault("fetch-stale")
+    start = min(_parse_time(j.get("created")) or 0 for j in J)
+    late = [w for w in found.jobs.values() if w.get("kind") in WRITERS and w.get("state") in ("claimed", "done")
+            and (_parse_time(w.get("updated")) or 0) >= start]
+    if late:
+        raise Fault("written-during-fetch", len(late))
+    lists, metas, views_, per_job = [], [], {}, []
+    for j, helper in zip(J, helpers):
+        try:
+            t = hviews.helper_transcript(str(helper), env)
+        except ValueError:
+            raise Fault("not-import-fetch", detail="no transcript")
+        if not hviews.import_fetch(t):
+            raise Fault("not-import-fetch")
+        with open(t, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        lifted = hviews.lift(lines, hviews.tool_results_of(t))
+        if lifted.errors:
+            rep.setdefault("lift_errors", []).extend(lifted.errors)
+            raise Fault("fetch-not-whole", len(lifted.errors))
+        if not reply_shape(lines):
+            raise Fault("reply-shape")
+        docs = [(k[1], v) for k, v in lifted.saved.items() if k[0] == "project"]
+        if len(docs) != 1:
+            raise Fault("not-whole", detail="a job read %d tab lists" % len(docs))
+        if docs[0][0] != nb["document"] or docs[0][0] != pl.get("document"):
+            raise Fault("other-document")
+        lists.append(docs[0][1])
+        metas.append(tab_meta(docs[0][1]))
+        with open(str((j.get("inputs") or {}).get("nodes")), encoding="utf-8") as fh:
+            want = [x.strip() for x in fh if x.strip()]
+        if len(want) > JOB_TABS:
+            raise Fault("not-whole", detail="a job of more than %d tabs" % JOB_TABS)
+        got = [k[1] for k in lifted.saved if k[0] == "node"]
+        if sorted(got) != sorted(want):
+            raise Fault("not-whole", detail="a job read other tabs than its own")
+        for k in got:
+            if k in views_:
+                raise Fault("not-whole", detail="a tab read twice")
+            views_[k] = lifted.saved[("node", k)]
+        per_job.append(got)
+    if any(m != metas[0] for m in metas[1:]):                     # F1: the list did not change between jobs
+        raise Fault("not-whole", detail="the tab list changed between jobs")
+    lst, meta = lists[0], metas[0]
+    mapped = map_ai(nb["entries"], lst)
+    body_tab = {body: t for t, (_, body) in meta.items() if body}
+    for got in per_job:                                           # F4 mixed-job
+        sides = {body_tab.get(n) in set(mapped) for n in got}
+        if len(sides) > 1:
+            raise Fault("mixed-job")
+    value = lst.get("value", lst)
+    tabs = value.get("tabs", {}) if isinstance(value, dict) else {}
+    reserved = hread.reserved(tabs)
+    listed = [t for t in meta if t not in reserved and meta[t][1]]
+    if sorted(views_) != sorted(meta[t][1] for t in listed):
+        raise Fault("not-whole", abs(len(listed) - len(views_)), detail="the tabs read are not the list's")
+    names = hviews.doc_names(lst)
+    every = [names.get(meta[t][1], t) for t in meta if t not in reserved]
+    bad = [n for n in every if hviews.bad_name(n)]
+    if bad:
+        raise Fault("tab-name", len(bad))
+    folded = collections.Counter(_same(n) for n in every)
+    dup = sum(1 for _, c in folded.items() if c > 1)
+    if dup:
+        raise Fault("duplicate-names", dup)
+    vdir = os.path.join(adir, "views")
+    os.makedirs(vdir, mode=0o700)
+    for node, v in views_.items():
+        with open(os.path.join(vdir, names.get(node, node) + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(v, fh, ensure_ascii=False)
+    with open(os.path.join(adir, "doc.json"), "w", encoding="utf-8") as fh:
+        json.dump(lst, fh, ensure_ascii=False)
+    steps = rep.setdefault("steps", [])
+    page = [sys.executable, os.path.join(TOOLS, "page.py")] + sorted(
+        os.path.join(vdir, f) for f in os.listdir(vdir)) + ["-o", os.path.join(adir, "tabs")]
+    readc = [sys.executable, os.path.join(TOOLS, "read.py"), os.path.join(adir, "doc.json"),
+             os.path.join(adir, "tabs"), "-o", os.path.join(adir, "graph.json")]
+    for argv in (page, readc):                                    # F3: every word captured, none printed
+        r = subprocess.run(argv, capture_output=True, cwd=adir, timeout=600, stdin=subprocess.DEVNULL)
+        steps.append({"tool": os.path.basename(argv[1]), "rc": r.returncode,
+                      "out": r.stdout.decode("utf-8", "replace")[-4000:],
+                      "err": r.stderr.decode("utf-8", "replace")[-4000:]})
+        if r.returncode != 0:
+            raise Fault("tab-unparsed", detail="%s exited %d" % (os.path.basename(argv[1]), r.returncode))
+    with open(os.path.join(adir, "graph.json"), "rb") as fh:
+        payload = fh.read()
+    G = json.loads(payload)
+    Q = [q for q in G.get("questions") or [] if isinstance(q, dict)]
+    if len(Q) < len(listed):                                      # F8
+        raise Fault("tab-unparsed", len(listed) - len(Q))
+    mset = set(mapped)
+    expect = sum(1 for q in Q if q.get("tab") in mset)
+    return payload, G, mset, expect
+
+
+# ---------------------------------------------------------------- removal (§2, F2, F5, F6)
+
+def _committed(aid, home=None) -> bool:
+    if not aid:
+        return False
+    try:
+        c = core.open_store(home, "ro")
+    except StoreFail:
+        return False
+    try:
+        return bool(c.execute("SELECT 1 FROM txn WHERE kind='import' AND client_id=?", (aid,)).fetchone())
+    finally:
+        c.close()
+
+
+def remove_fetchers(env) -> int:
+    """F2 (2): every import fetcher's transcript (found by its sidecar, any session), its sidecar and the saved-read
+    files it names. Returns how many could not be removed."""
+    hviews = _hviews()
+    left = 0
+    for t in hviews.import_fetchers(env):
+        for p in hviews.saved_reads(t) + [t, hviews.sidecar(t)]:
+            try:
+                if os.path.lexists(p) and not os.path.isdir(p):
+                    os.unlink(p)
+            except OSError:
+                left += 1
+    return left
+
+
+def remove_fetch(home=None, only=None) -> bool:
+    """store/s1/fetch/<attempt> (all of them where `only` is None): the import's own directory."""
+    base = os.path.join(s1_dir(home), FETCH)
+    ok = True
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return True
+    for n in names:
+        p = os.path.join(base, n)
+        if only is not None and p != only:
+            continue
+        try:
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            else:
+                os.unlink(p)
+        except OSError:
+            ok = False
+    return ok
+
+
+def _cleanup(rep, env, home, adir, aid, actor) -> dict:
+    """§2, F2, F6: on every exit after the lock: the attempt's directory, the plan's files by name, the run's own
+    journal line and imported bytes where no import of its id stands, every import fetcher's transcript."""
+    why = []
+    if adir and not remove_fetch(home, adir):
+        why.append("fetch")
+    pdir = rep.get("plan_dir")
+    if pdir:
+        try:
+            pl = _read_plan(pdir)
+        except Fault:
+            pl = None
+        if not _remove_plan(pdir, pl):
+            why.append("plan")
+    if aid and not _committed(aid, home):
+        j = journal.journal(home)
+        _, line = j.find(aid)
+        if line is not None and line.get("state") not in journal.REUSABLE:
+            try:
+                core.withdraw(aid, "first-import removed its own copy", actor, home=home)
+            except (Refused, StoreFail):
+                pass
+        core._rm(paths.payload_file(aid, home))
+        core._rm(imported_path(home))
+    if remove_fetchers(env):
+        why.append("transcripts")
+    return {"removed": not why, **({"why": ", ".join(why)} if why else {})}
+
+
 # ---------------------------------------------------------------- the command
 
 @contextlib.contextmanager
@@ -458,15 +1053,91 @@ def _lock(home=None):
         os.close(fd)
 
 
-def first_import(graph, ai_root=None, work=None, env=None, home=None, cwd=None) -> dict:
+@contextlib.contextmanager
+def _stoppable():
+    """A stop by the harness (SIGTERM) or a hang-up unwinds as an interrupt does, so every `finally` below runs;
+    a second signal during the removal is ignored."""
+    def stop(signum, frame):
+        for s in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        raise KeyboardInterrupt("signal %d" % signum)
+    old = {}
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            old[s] = signal.signal(s, stop)
+        except (ValueError, OSError):                            # not the main thread
+            pass
+    try:
+        yield
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def _no_import(home=None) -> bool:
+    try:
+        c = core.open_store(home, "ro")
+    except StoreFail:
+        return False
+    try:
+        return c.execute("SELECT 1 FROM txn WHERE kind='import' LIMIT 1").fetchone() is None
+    finally:
+        c.close()
+
+
+def _copies_left(home=None) -> int:
+    """Whole copies of the graph a killed run left where no import stands: payload files of import lines whose
+    writer is dead, and imported.json."""
+    if not _no_import(home):
+        return 0
+    n = int(os.path.exists(imported_path(home)))
+    for r in journal.lines(open_only=True, home=home):
+        if r.get("kind") == "import" and r.get("state") in ("refused", "failed", "open") and not journal.alive(r) \
+                and os.path.exists(paths.payload_file(r.get("id"), home)):
+            n += 1
+    return n
+
+
+def clean(env=None, home=None) -> dict:
+    """`first-import --clean`: under the lock, in any state, every store/s1/fetch/* and every import fetcher's
+    transcript and the used permits; and, only where no import txn stands (the resume needs them), the whole copies
+    a killed run left (the payload files of import lines refused, failed or open with a dead writer,
+    `imported.json`) and `report.json` (judge B2, R3, N10)."""
     env = os.environ if env is None else env
     rec = speaker_only(env, home)                                 # I1
-    graph, work = check_path(graph, work)                         # I8, R4: real paths
-    with _lock(home):                                             # R1: a refused second run removes nothing
+    with _stoppable(), _lock(home):
+        ok = remove_fetch(home)
+        left = remove_fetchers(env)
+        if _no_import(home):
+            _withdraw_earlier(Actor(kind="import", session=rec.get("session") or "unknown", call=None,
+                                    agent_id=None, terminal=False), home)
+            core._rm(imported_path(home))
+            core._rm(report_path(home))
+        _sweep_permits(home)
+    return {"ok": ok and not left, "fetch_left": fetch_left(home, env)}
+
+
+def _sweep_permits(home=None):
+    """N10: the used permits (`.used`); an unused one may be the next command's."""
+    d = permits_dir(home)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        if n.endswith(".used"):
+            core._rm(os.path.join(d, n))
+
+
+def first_import(jobs=None, env=None, home=None, cwd=None) -> dict:
+    env = os.environ if env is None else env
+    rec = speaker_only(env, home)                                 # I1
+    with _stoppable(), _lock(home):                               # R1: a refused second run removes nothing
+        remove_fetch(home)                                        # F5: stale attempts, only under the lock
         try:
-            return _first_import(rec, graph, ai_root, work, env, home, cwd)
+            return _first_import(rec, jobs, env, home, cwd)
         finally:
-            _remove(graph, work)                                  # R3: every exit after I1 and I8 removes the copy
+            remove_fetchers(env)                                  # F2 (2): on every exit after the lock
 
 
 def _malformed(e):
@@ -474,7 +1145,7 @@ def _malformed(e):
                    % type(e).__name__)
 
 
-def _first_import(rec, graph, ai_root, work, env, home, cwd) -> dict:
+def _first_import(rec, jobs, env, home, cwd) -> dict:
     actor = Actor(kind="import", session=rec.get("session") or "unknown", call=env.get("PRINCIPAL_CALL"),
                   agent_id=None, terminal=False)
     st = core.read_state(home) or {}
@@ -486,7 +1157,7 @@ def _first_import(rec, graph, ai_root, work, env, home, cwd) -> dict:
         why = None if mine else why_not_first(c, None, st)
     finally:
         c.close()
-    if mine:                                                      # B4.2: resumable for its check only
+    if mine:                                                      # B4.2, F5: resumable for its check; no --jobs
         if isinstance(rep.get("compare"), dict):
             raise Refused("first-import: not the first: the first import is made and checked (seq %s)" % mine[0])
         rep["seq"] = mine[0]
@@ -495,45 +1166,66 @@ def _first_import(rec, graph, ai_root, work, env, home, cwd) -> dict:
         try:
             cmp_ = _check(rep, home)
         finally:
-            removal = _remove(graph, work)
+            removal = {"removed": not remove_fetchers(env)}
         return _finish(rep, cmp_, removal, home, resumed=True)
     if why:
         raise Refused("first-import: not the first: %s" % why)
-    check_ai(ai_root, env, cwd)                                   # I9, B1 (a), R6: before the graph is read
-    try:
-        with open(graph, "rb") as fh:                             # F8: read once
-            payload = fh.read()
-        G = json.loads(payload)
-    except RecursionError as e:                                   # R5
-        raise _malformed(e)
-    except (OSError, ValueError) as e:
-        raise Refused("first-import: not-whole: the graph file cannot be read as JSON (%s)" % type(e).__name__)
-    try:
-        shape = check_graph(G)                                    # I7
-    except StoreFail:
-        raise
-    except Exception as e:  # noqa: BLE001 - R5: a shape the checks did not foresee
-        raise _malformed(e)
-    _withdraw_earlier(actor, home)                                # F7
-    aid = "a" + uuid.uuid4().hex[:12]
-    sha = hashlib.sha256(payload).hexdigest()
-    rep = {"client_id": aid, "graph_sha256": sha, "at": journal.now(), "tabs_read": shape["tabs_read"],
-           "call": actor.call, "session": actor.session}
-    write_report(rep, home)
-    _write0600(imported_path(home), payload)
-
-    def guard(t):
-        w = why_not_first(t.c, t.seq, core.read_state(home) or {})
-        if w:
-            raise Refused("not the first: %s" % w)
-
-    confirmed_late = False
+    if not jobs:
+        raise Refused("first-import: --jobs names the done copy jobs of the plan; nothing imported")
+    st_ = state(home, env, cwd)
+    if st_.get("state") != "offered":
+        raise Refused("first-import: the first import is not offered (%s, %s); nothing imported"
+                      % (st_.get("state"), str(st_.get("why") or "").split(":", 1)[0][:40]))
+    adir = os.path.join(s1_dir(home), FETCH, "f" + uuid.uuid4().hex[:12])
+    os.makedirs(adir, mode=0o700)
+    os.chmod(os.path.dirname(adir), 0o700)
+    rep = {"at": journal.now(), "call": actor.call, "session": actor.session, "attempt_dir": os.path.basename(adir)}
+    aid = None
+    cmp_ = None
     try:
         try:
-            ack = transfer.import_graph(graph, ai_root=None, actor=actor, home=home, guard=guard, client_id=aid,
-                                        payload=payload)
+            nb = read_notebook(env, cwd)                          # F1: read once
+            rep["notebook_sha256"] = nb["sha256"]
+            payload, G, ai_tabs, expect = gather(jobs, nb, env, home, adir, rep, cwd)
+            shape = check_graph(G)                                # I7
+        except Fault as e:
+            rep["fault"] = {"class": e.cls_word, "words": e.detail}
+            write_report(rep, home)
+            raise
+        except Refused as e:
+            rep["fault"] = {"class": classify(str(e)), "words": str(e)}
+            write_report(rep, home)
+            raise Fault(classify(str(e)), detail=str(e))
+        except Exception as e:  # noqa: BLE001 - F3: no word of a tab leaves on a shape not foreseen
+            rep["fault"] = {"class": "malformed", "words": "%s: %s" % (type(e).__name__, e)}
+            write_report(rep, home)
+            raise Fault("malformed (%s)" % type(e).__name__)
+        _withdraw_earlier(actor, home)                            # F7
+        aid = "a" + uuid.uuid4().hex[:12]
+        sha = hashlib.sha256(payload).hexdigest()
+        rep.update({"client_id": aid, "graph_sha256": sha, "tabs_read": shape["tabs_read"]})
+        write_report(rep, home)
+        _write0600(imported_path(home), payload)
+
+        def guard(t):
+            w = why_not_first(t.c, t.seq, core.read_state(home) or {})
+            if w:
+                raise Refused("not the first: %s" % w)
+
+        confirmed_late = False
+        details = []
+
+        def classed(msg):                                         # F3: the words to the report, the word onward
+            details.append(msg)
+            return classify(msg)
+
+        try:
+            ack = transfer.import_graph(None, ai_root=None, actor=actor, home=home, guard=guard, client_id=aid,
+                                        payload=payload, ai_tabs=ai_tabs, expect_ai=expect, classify=classed)
             seq = ack["seq"]
         except Refused as e:                                      # Refused is a StoreFail: caught first
+            if details:
+                e.detail = details[-1]
             raise _fault(rep, aid, e, G, home, Refused)
         except StoreFail as e:
             seq = _late(aid, home)                                # B4.3
@@ -547,8 +1239,11 @@ def _first_import(rec, graph, ai_root, work, env, home, cwd) -> dict:
         _ensure_state(rep, seq, home)                             # F9
         cmp_ = _check(rep, home)
     finally:
-        removal = _remove(graph, work)
+        removal = _cleanup(rep, env, home, adir, aid, actor)
         rep["removal"] = removal
+        if "fault" not in rep:                                    # judge R3: the tools' words only for a fault
+            rep["steps"] = [{"tool": x.get("tool"), "rc": x.get("rc")} for x in rep.get("steps") or []]
+            rep.pop("lift_errors", None)
         try:
             write_report(rep, home)
         except OSError:
@@ -602,12 +1297,12 @@ def _late(aid, home=None):
 
 def _fault(rep, aid, e, G, home, cls, word=None):
     """F2: the class word and counts only; the full words to the report; the journal line's cause the class."""
-    word = word or classify(str(e))
+    word = word or getattr(e, "cls_word", None) or classify(str(e))
     try:
         counts = fault_counts(G)
     except Exception:  # noqa: BLE001 - R5: a malformed graph gives no counts
         counts = {}
-    rep["fault"] = {"class": word, "words": str(e)}
+    rep["fault"] = {"class": word, "words": getattr(e, "detail", None) or str(e)}
     write_report(rep, home)
     _set_cause(aid, word, home)
     tail = ""

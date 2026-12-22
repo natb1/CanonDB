@@ -10,6 +10,7 @@
     "clean-reader": null,
     "question-reader": null,
     "fetcher": null,
+    "import-fetcher": null,
     "checker": null,
     "coordinator": null,
     "recorder": null,

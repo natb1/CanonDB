@@ -79,6 +79,8 @@ KINDS: dict[str, dict] = {
     "ai-recorder": _k(AI, {"ai", "attenuation", "report"}),
     "structure-reader": _k(ALL_READ, {"proposal"}),
     "fetcher": _k(USER, ()),
+    # build7: the import fetch reads the notebook for `first-import` alone; of the store it reads and writes nothing
+    "import-fetcher": _k((), ()),
     "coordinator": _k((), {"job"}),
     "checker": _k((), {"job"}),
     # added by the contract: the user's own terminal (reads all, moves nothing, writes all) and the importer (B2)

@@ -1179,6 +1179,9 @@
         "tools/store/ask.py",
         "tools/store/bound.py",
         "tools/store/clean.py",
+        "agents/import-fetcher.md",
+        ".claude/agents/import-fetcher.md",
+        "hooks/launch-gate.py",
         "tools/store/first_import.py",
         "tools/store/packets.py",
         "tools/store/settle.py",
@@ -1187,6 +1190,7 @@
         "tools/test_store_ask.py",
         "tools/test_store_bound.py",
         "tools/test_store_first_import.py",
+        "tools/test_store_import_fetch.py",
         "tools/test_store_packets.py",
         "tools/test_store_triage.py"
       ],

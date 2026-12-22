@@ -4,6 +4,17 @@ Read this part at the opening, before relying on a tool, a gate or a helper's re
 
 What no tool decides. Hold these by reading.
 
+- **The store's first import reads both graphs, and some of its walls are words.** The import
+  fetcher reads every tab, the AI's own record too, for `principal first-import` alone. Its reads
+  land in `store/s1/fetch/<attempt>`, which stands for one run of that command; at S1 no loaded
+  gate refuses the speaker's shell or any helper's `Read` that directory: the wall is that no one
+  is handed its path. The fetchers' transcripts, their sidecars and the saved reads they name are
+  removed by every run of the command and by `--clean`, but not while a fetcher still runs; the
+  coordinator's own transcript keeps the replies, node ids and words of reading, never a tab's
+  name or text unless a fetcher strays and summarises, which nothing scripted can stop. A small
+  model holds each graph in turn. The copy is not of one instant: another session writing the
+  notebook between two reads is seen only where it breaks an edge. An AI root made while the key
+  `ai_root` is unset is copied as the user's.
 - **The speaker is not a clean context.** It has heard the principal, so the record's answer it
   would draw is not the record's, and agreement between readers is no evidence the record is
   right: two clean readers that draw the same answer have read the same words. The principal's

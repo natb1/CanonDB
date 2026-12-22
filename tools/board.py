@@ -181,6 +181,21 @@ def where(env=None) -> str:
     return os.path.join(home, board.FILE)
 
 
+def _copy_offered(what: str) -> None:
+    """L1 (build7): a `copy` job, the import fetch of the store's first import,
+    is added or claimed only while `principal init-check` reads the first import
+    `offered`; never after it is made, nor where it cannot be run."""
+    try:
+        from store import first_import
+        st = first_import.state()
+    except Exception as exc:  # noqa: BLE001 - a state not read is no offer
+        raise board.Refused(["a copy job is %s only while the store's first import is "
+                             "offered; the state cannot be read (%s)" % (what, type(exc).__name__)])
+    if st.get("state") != "offered":
+        raise board.Refused(["a copy job is %s only while the store's first import is "
+                             "offered; it reads %s" % (what, st.get("state"))])
+
+
 def _change(found: board.Board, args, now: str):
     """The board to write and the lines to print, for a writing mode."""
     m = args.mode
@@ -191,11 +206,27 @@ def _change(found: board.Board, args, now: str):
         new = board.import_export(found, args.export, args.versions, now)
         return new, ["imported %d job(s)" % len(new.jobs)]
     if m == "add":
-        new, added = board.add(found, _file(args.jobs, "jobs"), now)
+        given = _file(args.jobs, "jobs")
+        if isinstance(given, list) and any(isinstance(j, dict) and j.get("kind") == board.COPY
+                                           for j in given):
+            _copy_offered("added")
+        new, added = board.add(found, given, now)
         return new, ["added %s" % jid for jid in added]
     if m == "claim":
+        if (found.jobs.get(args.id) or {}).get("kind") == board.COPY:
+            _copy_offered("claimed")
         return board.claim(found, args.id, args.by, now, args.lease), ["claimed %s" % args.id]
     if m == "done":
+        if args.helper:
+            try:
+                fetcher = views.import_fetch(views.helper_transcript(args.helper, os.environ))
+            except (OSError, ValueError):
+                fetcher = False
+            if fetcher:
+                # build7 V1: an import fetcher's transcript is never scanned or lifted here
+                raise board.Refused(["--helper names an import fetcher, whose reads only "
+                                     "`principal first-import` lifts; a copy job is done "
+                                     "with no --helper"])
         new = board.done(found, args.id, args.by, _file(args.result, "result"), now,
                          args.lease)
         kind = found.jobs[args.id].get("kind")

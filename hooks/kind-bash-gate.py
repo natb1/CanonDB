@@ -9,7 +9,11 @@ carries an `agent_id` (any helper, of this plugin or not) is denied a
 command holding `--confirmed-in-chat`, the flag with which `principal
 init` makes the store at the principal's yes in the chat (item 42, G5),
 or the word `first-import`, the store's first import at the same yes
-(item 43, G5b). That rule only denies or falls through to the kinds' rules; quotes and
+(item 43, G5b). A main thread (no `agent_id`) whose command runs `principal
+first-import` is denied unless the turn is this plugin's interviewer and the
+command stands alone; for the interviewer the gate writes a one-use permit
+under the store's `s1/permits`, by which the command knows its speaker, the
+store's own hook not being loaded (build7 B1). That rule only denies or falls through to the kinds' rules; quotes and
 backslashes inside the flag do not split it, but it does not stop a
 script file, the flag built from a variable, or the store's code called
 from Python. Every other turn gets no opinion, the main thread (which
@@ -131,7 +135,7 @@ except BaseException:  # no rule is no decision: the call is blocked
 CHECKER = "checker"
 COORDINATOR = "coordinator"
 #: the kinds that run nothing in the shell
-NO_SHELL = ("ai-recorder", "clean-reader", "comparer", "fetcher", "grader", "question-reader",
+NO_SHELL = ("ai-recorder", "clean-reader", "comparer", "fetcher", "grader", "import-fetcher", "question-reader",
             "recorder", "reviewer")
 CONFINED = (CHECKER, COORDINATOR) + NO_SHELL
 
@@ -546,6 +550,76 @@ def helper_init(call) -> dict:
     return None
 
 
+#: build7 B1 (b2): the store's own hook, which mints a call record, is not
+#: loaded, so this gate, which is, writes the speaker's record of a
+#: first-import: a one-use permit `principal first-import` takes within
+#: PERMIT_AGE seconds (tools/store/first_import.py `take_permit`). The
+#: command's state check reads this version to know the permit is had here.
+PERMIT_VERSION = 1
+INTERVIEWER = "interviewer"
+SPEAKER_IMPORT = ("first-import is the speaking session's, run as the interviewer: a main "
+                  "session started as no interviewer may not run it")
+SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
+
+
+def first_import_alone(command) -> bool:
+    """Whether a command is `principal first-import …` alone: its first word a
+    program named `principal`, by any path, the second `first-import`, and no
+    operator, expansion or pattern anywhere."""
+    if not isinstance(command, str):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if len(words) < 2 or os.path.basename(words[0]) != "principal" or words[1] != FIRST_IMPORT:
+        return False
+    return not any(ch in command for ch in OPERATORS | {"$", "`", "\\"})
+
+
+def speaker_permit(call, env, plugin, own: str = AGENTS) -> dict:
+    """B1 (b2): for a main-thread call (no `agent_id`) whose command names
+    `first-import`: where it is the interviewer's, alone, a permit is written
+    under the store's `s1/permits` and no opinion is given; any other main
+    thread is denied. None where the command does not name the word."""
+    tool_input = call.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if call.get("agent_id") or not isinstance(command, str) or FIRST_IMPORT not in command:
+        return None
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    if not any(os.path.basename(a) == "principal" and b == FIRST_IMPORT
+               for a, b in zip(words, words[1:])):
+        return None                               # the word, not the command: no opinion
+    if KINDS.kind_of(call.get("agent_type"), (INTERVIEWER,), plugin, call.get("cwd"), env,
+                     own) != INTERVIEWER:
+        return _answer("deny", SPEAKER_IMPORT)
+    if not first_import_alone(command):
+        return _answer("deny", "first-import runs alone in its call: `principal "
+                               "first-import …` and nothing else")
+    session = call.get("session_id")
+    if not isinstance(session, str) or not SESSION.match(session):
+        return _answer("deny", "first-import: the session's id cannot be read; nothing is run")
+    store = os.path.join(KINDS.store_home(env), "store")
+    if not os.path.isdir(store):
+        return {}                                 # no store: the command says so itself
+    where = os.path.join(store, "s1", "permits")
+    try:
+        os.makedirs(where, mode=0o700, exist_ok=True)
+        import time
+        at = time.time()
+        path = os.path.join(where, "%s.%d.json" % (session, int(at * 1e6)))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"session": session, "at": at, "agent_type": call.get("agent_type"),
+                       "command": command[:400], "version": PERMIT_VERSION}, fh)
+    except OSError:
+        return _answer("deny", "first-import: the speaker's permit cannot be written; nothing is run")
+    return {}
+
+
 def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
     """The permission decision for one Bash call, as the hook's JSON output;
     an empty object for every turn that is not a confined kind."""
@@ -556,6 +630,9 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
     if held:
         return held
     plugin = KINDS.plugin_name() if plugin is None else plugin
+    permit = speaker_permit(call, env, plugin, own)
+    if permit is not None:
+        return permit
     cwd = call.get("cwd")
     kind = kind_of(call.get("agent_type"), plugin, cwd, env, own)
     if not kind:

@@ -108,7 +108,12 @@ PAIRS = {"review": "record", "grade": "seal"}
 ID_LIMIT = 200
 
 KINDS = ("seal", "state", "grade", "remedy", "record", "check", "review", "fetch",
-         "turn", "compare", "line", "observe", "place", "probe", "lead")
+         "turn", "compare", "line", "observe", "place", "probe", "lead", "copy")
+#: the import fetch (build7): a job of the store's first import, whose helper,
+#: the import fetcher, reads the notebook for `principal first-import` alone
+COPY = "copy"
+#: what a `copy` job's result holds, and nothing else (V2): no views, no list
+COPY_RESULT = ("helper", "status", "tabs")
 TIERS = ("full", "mid", "small")
 FULL = "full"
 STATES = ("queued", "claimed", "done", "failed", "waiting")
@@ -218,6 +223,21 @@ def inputs_problems(value) -> List[str]:
 
 def result_problems(value) -> List[str]:
     return _values("result", value, allow_fingerprint=True)
+
+
+def copy_result_problems(jid: str, result) -> List[str]:
+    """V2 (build7): a `copy` job's result holds `helper`, `status` and `tabs`
+    and nothing else; no view of the notebook, and no list of it, reaches the
+    board."""
+    if not isinstance(result, dict):
+        return []
+    extra = sorted(set(result) - set(COPY_RESULT), key=str)
+    out = ["job %s is a copy: its result holds %s and nothing else, not %s"
+           % (jid, ", ".join(COPY_RESULT), ", ".join(map(repr, extra)))] if extra else []
+    missing = [k for k in COPY_RESULT if k not in result]
+    if missing:
+        out.append("job %s is a copy: its result lacks %s" % (jid, ", ".join(missing)))
+    return out
 
 
 def job_id(sitting: str, batch: str, row: str, kind: str) -> str:
@@ -877,6 +897,8 @@ def done(board: Board, jid: str, by, result, now: str, token: Optional[str] = No
     _holder(board, by, token, reasons)
     _under(job, by, token, reasons)
     reasons.extend(result_problems(result))
+    if job.get("kind") == COPY:
+        reasons.extend(copy_result_problems(jid, result))
     if reasons:
         raise Refused(reasons)
     return _with(board, {jid: _set(job, state=DONE, result=dict(result), updated=now)},

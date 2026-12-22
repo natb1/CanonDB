@@ -18,14 +18,14 @@ HOOKS = os.path.join(ROOT, "hooks")
 #: it decides for
 GATES = {
     "kind-bash-gate.py": ("Bash", {"command": "curl https://example.invalid"},
-                          ("checker", "coordinator", "fetcher", "reviewer")),
+                          ("checker", "coordinator", "fetcher", "import-fetcher", "reviewer")),
     "kind-write-gate.py": ("Write", {"file_path": "/etc/x"},
-                           ("checker", "coordinator", "fetcher", "reviewer")),
+                           ("checker", "coordinator", "fetcher", "import-fetcher", "reviewer")),
     "reader-gate.py": ("Read", {"file_path": "/etc/passwd"}, ("clean-reader",)),
     "notebook-gate.py": ("mcp__claude_ai_Claude_Docs__update",
                          {"container": {"kind": "project", "id": "x" * 32},
                           "ref": {"object": "node", "id": "b"}, "payload": {}},
-                         ("checker", "coordinator", "fetcher", "reviewer")),
+                         ("checker", "coordinator", "fetcher", "import-fetcher", "reviewer")),
 }
 
 
