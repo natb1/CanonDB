@@ -7,8 +7,9 @@ Bash call of every turn in a project that has the plugin. It decides for
 this plugin's kinds, and on one thing for every helper: a turn that
 carries an `agent_id` (any helper, of this plugin or not) is denied a
 command holding `--confirmed-in-chat`, the flag with which `principal
-init` makes the store at the principal's yes in the chat (item 42, G5).
-That rule only denies or falls through to the kinds' rules; quotes and
+init` makes the store at the principal's yes in the chat (item 42, G5),
+or the word `first-import`, the store's first import at the same yes
+(item 43, G5b). That rule only denies or falls through to the kinds' rules; quotes and
 backslashes inside the flag do not split it, but it does not stop a
 script file, the flag built from a variable, or the store's code called
 from Python. Every other turn gets no opinion, the main thread (which
@@ -516,6 +517,14 @@ HELPER_INIT = ("a helper may not make the store: init from the chat is the speak
                "principal's own yes")
 
 
+#: the first import, at the same yes (item 43, G5b); a helper never runs it. G5b is broad on purpose: it denies
+#: every helper command that holds the word, a path under `$SCRATCH/first-import/` among them, so no helper reads
+#: the import's own copy of the notebook (a wall worth keeping, judge N4)
+FIRST_IMPORT = "first-import"
+HELPER_IMPORT = ("a helper may not import into the store: the first import is the speaking session's, at the "
+                 "principal's own yes")
+
+
 def helper_init(call) -> dict:
     """G5 (item 42): a deny where a turn with an `agent_id` (a helper) runs a
     command holding the init flag, wherever it stands in the command; else
@@ -530,6 +539,8 @@ def helper_init(call) -> dict:
     except (TypeError, ValueError):
         text = str(tool_input)
     text = re.sub(r"[\\'\"]", "", text)           # quotes and backslashes split no flag
+    if FIRST_IMPORT in text:                      # G5b (item 43); first: the command holds the init flag too
+        return _answer("deny", HELPER_IMPORT)
     if CHAT_INIT in text:
         return _answer("deny", HELPER_INIT)
     return None
@@ -572,7 +583,8 @@ AGENT = re.compile(rb'"agent_type"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
 def raw_helper_init(raw: bytes) -> bool:
-    return b'"agent_id"' in raw and CHAT_INIT.encode() in re.sub(rb"[\\'\"]", b"", raw)
+    bare = re.sub(rb"[\\'\"]", b"", raw)
+    return b'"agent_id"' in raw and (CHAT_INIT.encode() in bare or FIRST_IMPORT.encode() in bare)
 
 
 def unparsed(raw: bytes) -> dict:
@@ -580,7 +592,8 @@ def unparsed(raw: bytes) -> dict:
     kinds by any name, or holds both `"agent_id"` and the init flag (G5),
     no opinion otherwise."""
     if raw_helper_init(raw):
-        return _answer("deny", HELPER_INIT)
+        bare = re.sub(rb"[\\'\"]", b"", raw)
+        return _answer("deny", HELPER_IMPORT if FIRST_IMPORT.encode() in bare else HELPER_INIT)
     found = AGENT.search(raw)
     if not found:
         return {}

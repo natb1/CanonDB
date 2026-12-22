@@ -678,6 +678,29 @@ class HelperInitTest(Gate):
             got = json.loads(out.getvalue())
             self.assertEqual(got.get("hookSpecificOutput", {}).get("permissionDecision"), want, got)
 
+    def test_g5b_a_helper_running_first_import_is_denied(self):
+        """G5b (item 43): the word `first-import` in a helper's command is denied; a main thread gets no opinion;
+        unparsed input with both is denied. Fails with G5b reverted."""
+        for agent in ("general-purpose", "principal:recorder", None):
+            for command in ("bin/principal first-import --graph x/first-import/graph.json --ai-root r",
+                            "true; principal first-\\import --graph g",
+                            'python3 tools/store/cli.py "first-import" --graph g'):
+                with self.subTest(agent=agent, command=command):
+                    self.assertIn("a helper may not import into the store",
+                                  self.deny(self.call(agent, "a1", command)))
+        for agent in (None, "principal:interviewer"):
+            with self.subTest(main=agent):
+                self.assertEqual(self.call(agent, None, "bin/principal first-import --graph g --ai-root r"), {})
+        raw = b'{"agent_id": "a1", "tool_input": {"command": "principal first-import --graph g"'
+        self.assertIn("a helper may not import", self.deny(self.run_hook(None, "", raw=raw)))
+        raw = b'{"tool_input": {"command": "principal first-import --graph g"'
+        self.assertEqual(self.run_hook(None, "", raw=raw), {})
+        # N4: the real command holds the init flag too: the import's reason, parsed or not
+        real = "bin/principal first-import --confirmed-in-chat h --graph x/first-import/graph.json"
+        self.assertIn("a helper may not import", self.deny(self.call("general-purpose", "a1", real)))
+        raw = b'{"agent_id": "a1", "tool_input": {"command": "principal first-\\import --confirmed-in-chat h"'
+        self.assertIn("a helper may not import", self.deny(self.run_hook(None, "", raw=raw)))
+
     def test_the_interviewer_may_ask_the_user(self):
         """B2.2: the speaker puts the init question with AskUserQuestion; both copies of the kind carry it."""
         lines = []

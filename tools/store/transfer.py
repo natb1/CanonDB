@@ -18,6 +18,7 @@ import collections
 import hashlib
 import json
 import os
+import sqlite3
 
 from . import core, paths
 from .roles import Actor, Refused
@@ -144,10 +145,13 @@ def _incoming_terms(Q):
     return raised
 
 
-def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None) -> dict:
-    """One attempt of kind `import`: every row of the graph file, or none."""
-    with open(graph, "rb") as fh:
-        payload = fh.read()
+def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, guard=None, client_id=None,
+                 payload: bytes | None = None) -> dict:
+    """One attempt of kind `import`: every row of the graph file, or none. `first-import` (item 43) passes the bytes
+    it read once (`payload`), its own `guard(t)` run as the first statement of apply, and the attempt id it named."""
+    if payload is None:
+        with open(graph, "rb") as fh:
+            payload = fh.read()
     G = json.loads(payload)
     Q = G.get("questions")
     if not isinstance(Q, list):
@@ -161,6 +165,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None) -> 
            "sides": collections.Counter()}
 
     def apply(t: core.Txn):
+        if guard is not None:
+            guard(t)
         ids = [q.get("id") for q in Q]
         if any(not isinstance(i, str) or not i for i in ids):
             raise Refused("a question has no id")
@@ -180,6 +186,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None) -> 
             rid[q["id"]] = t.node(OWNER, q["id"])["rid"]
             out["nodes"] += 1
             out["sides"][side] += 1
+            if out["nodes"] == 1 and core._fault("import_after_first_node"):
+                raise sqlite3.OperationalError("injected fault after the first node")
             if loose:
                 out["loose"].append(q["id"])
         for q in Q:
@@ -222,7 +230,7 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None) -> 
                 raise Refused("the graph file's top-level doc is in use in this store")
             t.put("doc", {"owner": OWNER, "kind": TOP_DOC[0], "id": TOP_DOC[1]}, {"body": _j(top), "seq": t.seq})
 
-    ack = core.attempt("import", actor, payload, apply, home=home)
+    ack = core.attempt("import", actor, payload, apply, home=home, client_id=client_id)
     return {**ack, "nodes": out["nodes"], "sides": dict(out["sides"]), "edges": dict(out["edges"]),
             "applications": out["applications"], "items": out["items"], "loose": out["loose"]}
 

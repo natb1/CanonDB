@@ -116,6 +116,10 @@ def parser():
     s = sub.add_parser('init', allow_abbrev=False)
     s.add_argument('--confirmed-in-chat', dest='confirmed_host', metavar='HOST')
     sub.add_parser('init-check')
+    # item 43: the first import, at the same yes; no abbreviation, as init's flag
+    s = sub.add_parser('first-import', allow_abbrev=False)
+    s.add_argument('--confirmed-in-chat', dest='confirmed_host', metavar='HOST', required=True)
+    s.add_argument('--graph', required=True); s.add_argument('--ai-root'); s.add_argument('--work')
     sub.add_parser('health')
     s = sub.add_parser('failed'); s.add_argument('--all', action='store_true')
     s = sub.add_parser('role'); s.add_argument('kind')
@@ -185,7 +189,16 @@ def run(args, runner=None):
     from store import journal
     c = args.cmd
     if c == 'init-check':
-        return core.init_check()
+        res = core.init_check()
+        from store import first_import
+        if res.get('state') == 'made':
+            res['first_import'] = first_import.state()
+        else:
+            res['first_import'] = {'state': 'not-covered', 'seq': None, 'why': 'no store made here'}
+        # B1 (c): the count of the AI's own tabs the notebook file lists (None: it cannot be read), so the
+        # question can say that the copy cannot run yet
+        res['ai_side'] = first_import.ai_side()
+        return res
     if c == 'init':
         if args.confirmed_host is not None:
             confirmed_host(args.confirmed_host)
@@ -206,6 +219,11 @@ def run(args, runner=None):
         if not h.get('ok'):
             raise core.StoreFail('health: %s' % json.dumps(h, sort_keys=True, default=str))
         return h
+    if c == 'first-import':
+        # item 43: the one yes that made the store covers its first import; every other import stays terminal only
+        confirmed_host(args.confirmed_host)
+        from store import first_import
+        return first_import.first_import(args.graph, args.ai_root, work=args.work)
     a = actor()
     if c == 'failed':
         session = None if args.all else a.session
@@ -311,7 +329,10 @@ def main(argv=None, runner=None):
     except Usage as e:
         return fail(USAGE, str(e))
     except core.StoreFail as e:
-        return fail(getattr(e, 'code', 2), str(e) or type(e).__name__)
+        code = fail(getattr(e, 'code', 2), str(e) or type(e).__name__)
+        if isinstance(getattr(e, 'reply', None), dict):
+            out(e.reply)                    # first-import's summary after a differing compare (counts only)
+        return code
     out(res if isinstance(res, dict) else {'ok': True, 'result': res})
     return 0
 

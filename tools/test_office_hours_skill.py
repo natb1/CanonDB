@@ -1270,7 +1270,7 @@ class ResumeTest(unittest.TestCase):
         """Item 42 as the judge mended it: the options, the act no command undoes, the
         place unwritten, any refusal checked again, a failed tool call no no, and the chat exception in rule 10."""
         opening = flat(os.path.join(PARTS, "opening.md"))
-        for words in ('"None exists yet: make it here, on `<host>`"', '"Do not make it"',
+        for words in ('"None exists yet: make it here, on `<host>`, and import"', '"Do not make it"',
                       '"Finish it here, on `<host>`"', '"Leave it"',
                       "No command unmakes it; taking it back is done by hand from your terminal.",
                       "Finishing records it as this machine's store; it is empty.",
@@ -1287,6 +1287,45 @@ class ResumeTest(unittest.TestCase):
                       "which is asked in the chat and answered there.", flat(os.path.join(PARTS, "round.md")))
         self.assertIn("in order (but the one question of **The store, once** (`opening.md`), which is asked in "
                       "the chat and answered there)", flat(SKILL))
+
+    def test_the_first_import_at_the_same_yes(self):
+        """Item 43: the import's own directory, never taken by a listing tool (B2.3); acts on `offered` only; the
+        words never infer from the exit (B4.1, F14); nothing past the first import (F13)."""
+        opening = flat(os.path.join(PARTS, "opening.md"))
+        for words in ("and the speaker acts on `offered` and nothing else",
+                      "never `$SCRATCH/graph.json`, `$SCRATCH/tabs` or `$SCRATCH/outlines`",
+                      # B1 (b): nothing fetched but on `offered`; the words on `ai-side`
+                      "on any other state nothing is fetched and `first-import` is not run",
+                      "\"The copy of your notebook into the store waits: the AI's own record cannot be fetched "
+                      "from the chat yet. The store is still empty.\"",
+                      # B1 (c): the question and the words after init
+                      "the question adds: \"The copy cannot run yet: the AI's own record has no fetch from the "
+                      "chat; until it has, the store stays empty\"",
+                      "in place of \"your notebook is copied into it next\": \"The copy cannot run yet: the AI's "
+                      "own record has no fetch from the chat; until it has, the store stays empty.\"",
+                      # R2: the fetch as commands, the whole directory removed
+                      "`tools/page.py $SCRATCH/coordinator/views/<job id>/*.json -o $SCRATCH/first-import/tabs "
+                      "--outlines $SCRATCH/first-import/outlines`",
+                      "`tools/read.py $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json "
+                      "$SCRATCH/first-import/tabs -o $SCRATCH/first-import/graph.json`, with no `--scope` and no "
+                      "`--project`",
+                      "--work $SCRATCH/first-import`",
+                      "No helper is given a path under `first-import/` (the gate denies it)",
+                      # N5, N6, N11
+                      "never retried with `principal write --retry`",
+                      "that it runs under the yes that made the store",
+                      "The import comes before any prior is drawn.",
+                      "`shares.py`, `residue.py`, `divergence.py`, `check.py` and the brief never take that path",
+                      "\"the store is still empty\" only on `offered`",
+                      "on `committed-unchecked`, never \"copied\"",
+                      "Not copied: the page's state, the lines, the session's local records, the record of the "
+                      "blind answers.",
+                      "no `import` through a pseudo-terminal, no `tools/store` called from Python",
+                      "No helper runs `first-import`, and no session but the speaker's."):
+            self.assertIn(words, opening)
+        for gone in ("where the key `ai_root` lists any tab, the command refuses", "under item 43",
+                     "until the switch", "--work $SCRATCH/first-import/views"):
+            self.assertNotIn(gone, opening)
 
     def test_one_hand_over(self):
         for words in ("One entry is the hand-over, `tools/inhand.py handover`, shown first: "
