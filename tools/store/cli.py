@@ -119,7 +119,12 @@ def parser():
     # item 43: the first import, at the same yes; no abbreviation, as init's flag
     s = sub.add_parser('first-import', allow_abbrev=False)
     s.add_argument('--confirmed-in-chat', dest='confirmed_host', metavar='HOST', required=True)
-    s.add_argument('--graph', required=True); s.add_argument('--ai-root'); s.add_argument('--work')
+    # build7: the import fetch's three forms, one at a time; the graph is built by the command itself
+    g = s.add_mutually_exclusive_group()   # none: the resume of a committed import (F5)
+    g.add_argument('--jobs', nargs='+', metavar='JOB')
+    g.add_argument('--plan', metavar='DOCLIST')
+    g.add_argument('--clean', action='store_true')
+    s.add_argument('--out', metavar='DIR'); s.add_argument('--sitting'); s.add_argument('--batch', default='imp')
     sub.add_parser('health')
     s = sub.add_parser('failed'); s.add_argument('--all', action='store_true')
     s = sub.add_parser('role'); s.add_argument('kind')
@@ -195,9 +200,9 @@ def run(args, runner=None):
             res['first_import'] = first_import.state()
         else:
             res['first_import'] = {'state': 'not-covered', 'seq': None, 'why': 'no store made here'}
-        # B1 (c): the count of the AI's own tabs the notebook file lists (None: it cannot be read), so the
-        # question can say that the copy cannot run yet
+        # the count of the AI's own tabs the notebook file lists (None: it cannot be read); build7 copies them
         res['ai_side'] = first_import.ai_side()
+        res['fetch_left'] = first_import.fetch_left()          # build7: what `first-import --clean` removes
         return res
     if c == 'init':
         if args.confirmed_host is not None:
@@ -223,7 +228,13 @@ def run(args, runner=None):
         # item 43: the one yes that made the store covers its first import; every other import stays terminal only
         confirmed_host(args.confirmed_host)
         from store import first_import
-        return first_import.first_import(args.graph, args.ai_root, work=args.work)
+        if args.clean:
+            return first_import.clean()
+        if args.plan:
+            if not args.out or not args.sitting:
+                raise Usage('first-import --plan DOCLIST --out DIR --sitting S')
+            return first_import.plan(args.plan, args.out, args.sitting, batch=args.batch)
+        return first_import.first_import(args.jobs)
     a = actor()
     if c == 'failed':
         session = None if args.all else a.session

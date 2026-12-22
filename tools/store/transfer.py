@@ -145,10 +145,23 @@ def _incoming_terms(Q):
     return raised
 
 
+class Classed(Refused):
+    """build7 F3: a refusal whose message is a class word alone; the words that name ids stand in `detail`, which
+    the journal never holds."""
+
+    def __init__(self, word, detail=""):
+        super().__init__(word)
+        self.cls_word = word
+        self.detail = detail
+
+
 def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, guard=None, client_id=None,
-                 payload: bytes | None = None) -> dict:
+                 payload: bytes | None = None, ai_tabs=None, expect_ai=None, classify=None) -> dict:
     """One attempt of kind `import`: every row of the graph file, or none. `first-import` (item 43) passes the bytes
-    it read once (`payload`), its own `guard(t)` run as the first statement of apply, and the attempt id it named."""
+    it read once (`payload`), its own `guard(t)` run as the first statement of apply, and the attempt id it named;
+    build7: the AI's tab ids mapped from the notebook's key (`ai_tabs`, never a path, F1), the count of questions it
+    computed on those tabs apart from this function (`expect_ai`: any other count on side `ai` rolls back), and
+    `classify(msg) -> word`, which makes every refusal of apply a `Classed` one (F3)."""
     if payload is None:
         with open(graph, "rb") as fh:
             payload = fh.read()
@@ -156,7 +169,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
     Q = G.get("questions")
     if not isinstance(Q, list):
         raise Refused("the graph file holds no questions list")
-    ai_nodes, ai_tabs = _ai_root(ai_root)
+    ai_nodes, root_tabs = _ai_root(ai_root)
+    ai_tabs = set(root_tabs) | set(ai_tabs or ())
     actor = actor or IMPORT_ACTOR
     if actor.kind != "import":
         raise Refused("an import runs as actor kind import")
@@ -165,6 +179,16 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
            "sides": collections.Counter()}
 
     def apply(t: core.Txn):
+        if classify is None:
+            return _apply(t)
+        try:
+            return _apply(t)
+        except Classed:
+            raise
+        except Refused as e:
+            raise Classed(classify(str(e)), str(e))
+
+    def _apply(t: core.Txn):
         if guard is not None:
             guard(t)
         ids = [q.get("id") for q in Q]
@@ -229,6 +253,9 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
             if t.row("doc", {"owner": OWNER, "kind": TOP_DOC[0], "id": TOP_DOC[1]}) is not None:
                 raise Refused("the graph file's top-level doc is in use in this store")
             t.put("doc", {"owner": OWNER, "kind": TOP_DOC[0], "id": TOP_DOC[1]}, {"body": _j(top), "seq": t.seq})
+        if expect_ai is not None and out["sides"]["ai"] != expect_ai:
+            raise Refused("ai-side: %d node(s) on side ai, %d question(s) on the AI's tabs"
+                          % (out["sides"]["ai"], expect_ai))
 
     ack = core.attempt("import", actor, payload, apply, home=home, client_id=client_id)
     return {**ack, "nodes": out["nodes"], "sides": dict(out["sides"]), "edges": dict(out["edges"]),

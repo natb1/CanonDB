@@ -33,7 +33,10 @@ harness names in the Agent call's result: the file
 ``agent-<id>.jsonl`` under this session's ``subagents`` directory of the
 project, found as ``hypo/views.py`` says. Where the id is not letters and
 digits, the session's id is not given, or no such file or more than one is
-found, the run is refused before anything is written, and exits 1.
+found, the run is refused before anything is written, and exits 1. A
+transcript, by either form, whose sidecar (``agent-<id>.meta.json``) names an
+``import-fetcher`` is refused the same way, nothing written and no name
+printed: its reads are lifted by ``principal first-import`` alone.
 
 A read the harness saved to a file, being too large for the conversation,
 is read from that file only by the harness's line at its fixed place in
@@ -250,6 +253,12 @@ def main(argv=None) -> int:
         except ValueError as exc:
             print("ERROR helper: %s; nothing was written" % exc, file=sys.stderr)
             return 1
+    if views.import_fetch(args.transcript):
+        # build7 V1: an import fetcher's reads are lifted by `principal first-import`
+        # alone, into the store's own directory; never here, by either form
+        print("ERROR transcript: an import fetcher's reads are never lifted here; nothing "
+              "was written", file=sys.stderr)
+        return 1
     called, same = {}, {}
     try:
         if args.names:

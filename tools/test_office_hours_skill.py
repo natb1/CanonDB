@@ -1289,42 +1289,53 @@ class ResumeTest(unittest.TestCase):
                       "the chat and answered there)", flat(SKILL))
 
     def test_the_first_import_at_the_same_yes(self):
-        """Item 43: the import's own directory, never taken by a listing tool (B2.3); acts on `offered` only; the
-        words never infer from the exit (B4.1, F14); nothing past the first import (F13)."""
+        """Item 43, build7: the import fetch's commands; acts on `offered` only; the words never infer from the
+        exit (B4.1, F14); nothing past the first import (F13); no count of the AI's rows said."""
         opening = flat(os.path.join(PARTS, "opening.md"))
-        for words in ("and the speaker acts on `offered` and nothing else",
-                      "never `$SCRATCH/graph.json`, `$SCRATCH/tabs` or `$SCRATCH/outlines`",
-                      # B1 (b): nothing fetched but on `offered`; the words on `ai-side`
-                      "on any other state nothing is fetched and `first-import` is not run",
-                      "\"The copy of your notebook into the store waits: the AI's own record cannot be fetched "
-                      "from the chat yet. The store is still empty.\"",
-                      # B1 (c): the question and the words after init
-                      "the question adds: \"The copy cannot run yet: the AI's own record has no fetch from the "
-                      "chat; until it has, the store stays empty\"",
-                      "in place of \"your notebook is copied into it next\": \"The copy cannot run yet: the AI's "
-                      "own record has no fetch from the chat; until it has, the store stays empty.\"",
-                      # R2: the fetch as commands, the whole directory removed
-                      "`tools/page.py $SCRATCH/coordinator/views/<job id>/*.json -o $SCRATCH/first-import/tabs "
-                      "--outlines $SCRATCH/first-import/outlines`",
-                      "`tools/read.py $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json "
-                      "$SCRATCH/first-import/tabs -o $SCRATCH/first-import/graph.json`, with no `--scope` and no "
-                      "`--project`",
-                      "--work $SCRATCH/first-import`",
-                      "No helper is given a path under `first-import/` (the gate denies it)",
-                      # N5, N6, N11
+        for words in ("The speaker acts on `offered` and nothing else",
+                      # build7 B1 (a): nothing planned, added, claimed or launched but on `offered`
+                      "on any other state nothing is planned, added, claimed or launched and `first-import` is "
+                      "not run",
+                      "\"The copy of your notebook into the store waits: this installation cannot yet check that "
+                      "the copy is run by the speaking session. The store is still empty.\"",
+                      # build7 F5: the stale removal first
+                      "where `init-check`'s `fetch_left` is not 0, `bin/principal first-import --confirmed-in-chat "
+                      "<host> --clean` runs first, alone in its call, before anything else of the import",
+                      # build7 §4: the plan, the copy jobs, the import
+                      "--plan $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json --out "
+                      "$SCRATCH/coordinator/import-plan --sitting <sitting>`",
+                      "`tools/board.py add --jobs $SCRATCH/coordinator/import-plan/jobs.json`",
+                      "--confirmed-in-chat <host> --jobs <job id>...`, every `copy` job of the plan, run with a Bash "
+                      "timeout of 600000 ms",
+                      "the AI's own record copied whole",
+                      "\"N tabs of the notebook carry the name of another; nothing was copied\"",
+                      "The session never reads those views, the graph, the export or the report; no tab's name or "
+                      "word reaches it.",
                       "never retried with `principal write --retry`",
                       "that it runs under the yes that made the store",
+                      # verify: the bash gate refuses `$` in a first-import command, so paths are written out
+                      "the bash gate refuses a `first-import` command holding `$`, so `$SCRATCH` below stands for the "
+                      "sitting's scratch path",
                       "The import comes before any prior is drawn.",
-                      "`shares.py`, `residue.py`, `divergence.py`, `check.py` and the brief never take that path",
                       "\"the store is still empty\" only on `offered`",
                       "on `committed-unchecked`, never \"copied\"",
                       "Not copied: the page's state, the lines, the session's local records, the record of the "
                       "blind answers.",
                       "no `import` through a pseudo-terminal, no `tools/store` called from Python",
-                      "No helper runs `first-import`, and no session but the speaker's."):
+                      "No helper runs `first-import`, and no session but the speaker's.",
+                      # build7 judge R1, R5
+                      "No `record`, `place` or `compare` job is claimed, and the speaker itself writes nothing to "
+                      "the notebook, between step 3 and this.",
+                      "where its `fetch_left` is not 0, `bin/principal first-import --confirmed-in-chat <host> "
+                      "--clean` runs at once, alone in its call",
+                      "If the call is moved to the background, the speaker waits for its end; it never stops it and "
+                      "never starts a second (a second is refused by the lock, exit 4, and removes nothing), and runs "
+                      "`init-check` only after it ended.",
+                      "the same command is run again at once; it stood before the lock and removed nothing."):
             self.assertIn(words, opening)
         for gone in ("where the key `ai_root` lists any tab, the command refuses", "under item 43",
-                     "until the switch", "--work $SCRATCH/first-import/views"):
+                     "until the switch", "--work $SCRATCH/first-import", "The copy cannot run yet",
+                     "$SCRATCH/first-import/graph.json", "M of the AI's own"):
             self.assertNotIn(gone, opening)
 
     def test_one_hand_over(self):

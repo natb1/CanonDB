@@ -783,6 +783,101 @@ def helper_transcript(helper: str, env) -> str:
     return next(iter(found))
 
 
+# --- the import fetch (build7 B3): the kind of a helper, read from its transcript
+#
+# The harness writes ``agent-<id>.meta.json`` beside each helper's transcript,
+# naming its ``agentType``; it stands while the helper runs, before the Agent
+# call returns. The board names a helper only once its job is done, so the kind
+# is read here, from the transcript's own sidecar, never from the board.
+
+#: the kind whose reads are lifted by ``principal first-import`` alone, never
+#: by ``views.py`` or the board
+IMPORT_FETCHER = "import-fetcher"
+
+
+def sidecar(transcript: str) -> str:
+    """The sidecar of a helper's transcript: ``agent-<id>.meta.json`` beside it."""
+    stem = transcript[:-len(".jsonl")] if transcript.endswith(".jsonl") else transcript
+    return stem + ".meta.json"
+
+
+def helper_kind(transcript: str) -> Optional[str]:
+    """The ``agentType`` the sidecar of a helper's transcript names, or None
+    where there is no sidecar or it cannot be read."""
+    try:
+        with open(sidecar(os.path.realpath(transcript)), encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    kind = meta.get("agentType") if isinstance(meta, dict) else None
+    return kind if isinstance(kind, str) else None
+
+
+def import_fetch(transcript: str) -> bool:
+    """Whether a transcript is an import fetcher's, by any plugin's name: its
+    sidecar's ``agentType`` ends in ``import-fetcher``."""
+    kind = helper_kind(transcript)
+    return bool(kind) and (kind == IMPORT_FETCHER or kind.endswith(":" + IMPORT_FETCHER))
+
+
+def import_fetchers(env) -> List[str]:
+    """Every import fetcher's transcript under ``<config>/projects/*/*/subagents/``,
+    any session, found by its sidecar; links passed over."""
+    out: List[str] = []
+    projects = os.path.join(config_home(env), "projects")
+    for d in _dirs(projects):
+        for s in _dirs(d):
+            sub = os.path.join(s, "subagents")
+            if os.path.islink(sub) or not os.path.isdir(sub):
+                continue
+            for name in sorted(os.listdir(sub)):
+                if not (name.startswith("agent-") and name.endswith(".meta.json")):
+                    continue
+                path = os.path.join(sub, name[:-len(".meta.json")] + ".jsonl")
+                if not os.path.islink(path) and import_fetch(path):
+                    out.append(path)
+    return out
+
+
+def _dirs(path: str) -> List[str]:
+    try:
+        names = sorted(os.listdir(path))
+    except OSError:
+        return []
+    return [os.path.join(path, n) for n in names
+            if not os.path.islink(os.path.join(path, n)) and os.path.isdir(os.path.join(path, n))]
+
+
+def saved_reads(transcript: str) -> List[str]:
+    """The saved-read files a transcript's tool results name that ``lift``
+    would read: for each ``tool_result`` part, the path ``side_file`` finds at
+    the harness's own place, kept where ``admitted`` under the session's
+    ``tool-results`` directory by the name the harness gives it. A path that
+    only stands in a result's text (a tab's words) is never one (judge R2)."""
+    root = tool_results_of(transcript)
+    out: List[str] = []
+    try:
+        with open(transcript, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        message = row.get("message") if isinstance(row, dict) else None
+        if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+            continue
+        for part in message["content"]:
+            if not isinstance(part, dict) or part.get("type") != "tool_result":
+                continue
+            path, named = side_file(part.get("content"), str(part.get("tool_use_id") or ""))
+            if path and admitted(path, root, named) is None and path not in out:
+                out.append(path)
+    return out
+
+
 # --- the filtered views: the notebook as a guarded reader may hold it -------
 #
 # A failed prediction's note may carry the sealed text, as a last part opening

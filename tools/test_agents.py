@@ -33,7 +33,7 @@ EVERY = docs("read", "update", "batch", "create", "delete", "export", "query", "
 #: what the three guarded kinds are denied: every read of the notebook live
 LIVE = docs("read", "query", "export")
 LEAVES = ("clean-reader", "grader", "recorder", "fetcher", "checker", "reviewer", "comparer",
-          "ai-recorder", "question-reader")
+          "ai-recorder", "question-reader", "import-fetcher")
 
 #: the frontmatter of each kind, field for field
 KINDS = {
@@ -41,6 +41,8 @@ KINDS = {
                      "model": "fable"},
     "fetcher": {"tools": READS, "disallowedTools": WRITES + ["Agent"],
                 "model": "haiku"},
+    "import-fetcher": {"tools": READS, "disallowedTools": WRITES + ["Agent"],
+                       "model": "haiku"},
     "recorder": {"tools": docs("read", "guide", "update") + ["Read"],
                  "disallowedTools": docs("batch", "create", "delete") + ["Agent"],
                  "model": "sonnet"},
@@ -497,6 +499,21 @@ class BodyTest(unittest.TestCase):
         self.assertIn("send no entry after it", body)
         self.assertIn("read the tab back", body)
         self.assertNotIn("<job id>:<row>", body)
+
+    def test_a_copy_job_is_never_lifted(self):
+        """build7 B3: the coordinator lifts nothing of an import fetcher, and hands on none of its reply."""
+        body = flat(self.bodies["coordinator"])
+        for words in ("A `copy` is the store's first import, and is never lifted: no `views.py` run, no reply "
+                      "file, no list.",
+                      "its result file holds `helper`, `status` and `tabs` (the count of node lines it reported) "
+                      "and nothing else, and `done` takes no `--helper`",
+                      "| `copy` | import-fetcher | `small` |"):
+            self.assertIn(words, body)
+        mine = flat(self.bodies["import-fetcher"])
+        for words in ("into the empty store, for its first import",
+                      "Nothing of what you read goes in your reply: no name of a tab, no word of one",
+                      "exactly `status: ok` or `status: failed`"):
+            self.assertIn(words, mine)
 
     def test_the_fetcher_reads_a_whole_view_unless_told_otherwise(self):
         body = self.bodies["fetcher"]

@@ -21,6 +21,9 @@ no launch's description goes on it: a launch is described by its job's id alone.
 | `compare` | `full` | `comparer` | `notebook`, `index`: the line's index, `$SCRATCH/lines/<line>/index` | `reply`: the redraw signals and counts, `fingerprint` |
 | `place` | `mid` | `ai-recorder` | `notebook`, `rows`: the rows file, `index`: the line's index, `$SCRATCH/lines/<line>/index` | `reply`: the recorder's report, `fingerprint` |
 | `lead` | `full` | `question-reader` | `notebook`, `question`: the question's file, `$SCRATCH/lines/<line>/<n>/question.md`, `question_fingerprint`: its SHA-256 | `reply`: the verdict and the reason, `fingerprint` |
+| `copy` | `small` | `import-fetcher` | `notebook`, `nodes`: a file of body node ids, one a line, which `principal first-import --plan` wrote under `$SCRATCH/coordinator/import-plan/` | `helper`, `status`, `tabs` (a count), and nothing else |
+
+A `copy` job is the store's first import, added and claimed only while `principal init-check` reads the first import `offered`: an import fetcher's reads are never lifted, no `views.py` run, no reply file; its result file holds `helper`, `status` and `tabs` and nothing else, and `principal first-import --jobs` alone lifts them.
 
 The coordinator runs every kind the table gives a helper, every `review` among them and every
 `compare`, and passes over the rest; `probe`, `observe` and `turn` the speaker claims and marks done
