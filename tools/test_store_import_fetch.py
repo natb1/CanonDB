@@ -71,6 +71,8 @@ class Fetch(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="principal-if-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        first_import.PAGE_PART_BUILT = True                       # build8 judge B1: the fetch's own tests
+        self.addCleanup(setattr, first_import, "PAGE_PART_BUILT", False)
         self.home = os.path.join(self.tmp, "home")
         self.ph = os.path.join(self.tmp, "ph")
         core.init(home=self.ph, mode="chat")
@@ -449,6 +451,43 @@ class TPlanPath(Fetch):
         self.assertTrue(os.path.exists(os.path.join(victim, "1.nodes")))
 
 
+class TMend8(Fetch):
+    """build8 judge B1 and R4, in-process: the plan waits for the page part; an unforeseen shape is a class word."""
+
+    def test_plan_waits_for_the_page_part(self):
+        first_import.PAGE_PART_BUILT = False
+        with self.assertRaises(first_import.Fault) as cm:
+            self.plan()
+        self.assertEqual(cm.exception.cls_word, "page-not-captured")
+        self.assertFalse(os.path.exists(self.plan_dir))
+
+    def test_plan_unreadable_state_is_a_class_word(self):
+        d = os.path.join(self.tmp, "state-shut")
+        os.makedirs(d)
+        core.merge_state({"projects": {"pX": d}}, self.ph)
+        os.chmod(d, 0)
+        self.addCleanup(os.chmod, d, 0o700)
+        with self.assertRaises(first_import.Fault) as cm:
+            self.plan()
+        self.assertEqual(cm.exception.cls_word, "local-malformed (state)")
+        self.assertNotIn(self.tmp, str(cm.exception))
+        base = os.path.join(first_import.s1_dir(self.ph), first_import.FETCH)
+        self.assertEqual(os.listdir(base) if os.path.isdir(base) else [], [])
+
+    def test_plan_unforeseen_shape_is_a_class_word(self):
+        from store import s1local
+        real = s1local.sweep
+
+        def odd(*a, **k):
+            raise TypeError("a value at %s" % self.tmp)
+        s1local.sweep = odd
+        self.addCleanup(setattr, s1local, "sweep", real)
+        with self.assertRaises(first_import.Fault) as cm:
+            self.plan()
+        self.assertEqual(cm.exception.cls_word, "malformed (TypeError)")
+        self.assertNotIn(self.tmp, str(cm.exception))
+
+
 class TClean(Fetch):
     def test_clean_and_fetch_left(self):
         self.fetched()
@@ -681,6 +720,7 @@ class TVerify(Fetch):
 CHILD = """import json, sys
 sys.path.insert(0, sys.argv[1])
 from store import first_import
+first_import.PAGE_PART_BUILT = True
 fn = sys.argv[2]
 try:
     if fn == "clean":

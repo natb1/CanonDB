@@ -1183,6 +1183,7 @@
         ".claude/agents/import-fetcher.md",
         "hooks/launch-gate.py",
         "tools/store/first_import.py",
+        "tools/store/s1local.py",
         "tools/store/packets.py",
         "tools/store/settle.py",
         "tools/store/triage.py",
@@ -1192,6 +1193,7 @@
         "tools/test_store_first_import.py",
         "tools/test_store_import_fetch.py",
         "tools/test_store_packets.py",
+        "tools/test_store_s1local.py",
         "tools/test_store_triage.py"
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3240",

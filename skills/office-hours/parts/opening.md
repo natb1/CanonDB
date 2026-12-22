@@ -283,8 +283,16 @@ without the flag, and no session but the speaker's: a build session or a helper 
 make it.
 
 **The first import, at the same yes.** The same yes covers the store's first import (item 43),
-and nothing past it: no later import, no `import-turns`, no page state, lines or local records,
-no `restore`, `backup` or `settle --record`, and no `import`, `export` or `compare` of their own;
+and, in the same run, the session's local records and the history of past rounds (items 44, 45:
+the board, the work in hand, the launches, the progress records, the unwritten notes, the rows
+files, the lines' lead and place files, the sealed predictions, the answers, the grades and the
+blind draws' provenance); the page's state and the lines are covered too and go in the same run.
+Until their copy is built the first import waits, the notebook with it: where `init-check` says
+`offered` and its `page_part` is `not-built`, nothing is planned, added or launched and
+`first-import` is not run, and the words, once a sitting in the action context: "The copy into
+the store waits: the page's state and the open lines cannot yet be read for it, and the one copy
+takes them with the notebook. The store is still empty." Nothing past it: no later import, no
+`import-turns` of its own, no `restore`, `backup` or `settle --record`, and no `import`, `export` or `compare` of their own;
 those stay the principal's terminal's. Nor is the guard passed another way: no `import` through
 a pseudo-terminal, no `tools/store` called from Python; the principal's words grant the path, not
 the passing of the guard. `init-check`'s `first_import.state` says where it stands. At every
@@ -317,7 +325,8 @@ the speaking session itself, never a helper, with every path written out: the ba
 4. Once every `copy` job is done, within the hour: `bin/principal first-import
    --confirmed-in-chat <host> --jobs <job id>...`, every `copy` job of the plan, run with a Bash
    timeout of 600000 ms. No `record`, `place` or `compare` job is claimed, and the speaker itself
-   writes nothing to the notebook, between step 3 and this. If the call is moved to the
+   writes nothing to the notebook, between step 3 and this. No grade, seal or answer is written
+   and no sitting opened or closed between the plan and the import. If the call is moved to the
    background, the speaker waits for its end; it never stops it and never starts a second (a
    second is refused by the lock, exit 4, and removes nothing), and runs `init-check` only after
    it ended. A refusal of the speaker's own (`REFUSED … no call record (no hook) and no permit of
@@ -327,9 +336,15 @@ the speaking session itself, never a helper, with every path written out: the ba
 On exit
 0 the words are: "Your notebook is copied into the store on `<host>`: T tabs, N of yours, R of
 tradition, the AI's own record copied whole, E edges; the comparison found 0 differing fields.
-Not copied: the page's state, the lines, the session's local records, the record of the blind
-answers. The notebook and the page remain the record." A refusal's class word is said as it
-stands; on `duplicate-names: N`: "N tabs of the notebook carry the name of another; nothing was
+Copied with it: the session's local records and the history of past rounds, your answers as the
+sitting restated them. Not copied: the records `local.left` counts that are not derived copies;
+where `local.history` counts `grade-unread`, that many grades could not be read and stand
+ungraded; where its `redraw` is `some`, some of the AI's own answers were drawn with text that was
+not blind, and are marked to be drawn again. The notebook and the
+page remain the record." A refusal's class word is said as it stands (of the local records:
+`sitting-gone`, `local-locked`, `local-malformed (<class>)`, `local-unclassed`, `local-in-use`,
+`history-unpaired`, `history-path`, `seal-moved`; on `local-locked` the same command is run
+again once a minute later); on `duplicate-names: N`: "N tabs of the notebook carry the name of another; nothing was
 copied", and the copy waits on a further design. After any other exit the speaker runs
 `init-check` again; where its `fetch_left` is not 0, `bin/principal first-import
 --confirmed-in-chat <host> --clean` runs at once, alone in its call; and it says what

@@ -38,8 +38,11 @@ def fake(jobs, nb, env, home, adir, rep, cwd=None, now=None):
     ai = set(json.loads(os.environ.get("FI_TEST_AI", "[]")))
     return payload, G, ai, sum(1 for q in G.get("questions", []) if isinstance(q, dict) and q.get("tab") in ai)
 first_import.gather = fake
+first_import.PAGE_PART_BUILT = True   # build8 judge B1: these tests are of the store's side
 sys.exit(cli.main(sys.argv[1:]))
 """ % HERE
+#: build8 judge B1: the runner as shipped, the page part not built
+RUNNER_SHIPPED = RUNNER.replace("first_import.PAGE_PART_BUILT = True", "pass")
 JOBS = ("--jobs", "s1-imp-1-copy")
 RECORD = frozenset({"project", "node", "thesis", "edge", "application", "item", "alias", "owed", "proposal", "line",
                     "line_round", "page_doc", "doc", "seal", "turn", "turn_text", "verdict", "case", "case_node",
@@ -96,10 +99,10 @@ class Base(unittest.TestCase):
         env.update(kw)
         return env
 
-    def run_fi(self, graph=None, call="mint", host=HOST, ai=(), jobs=JOBS, extra=(), **kw):
+    def run_fi(self, graph=None, call="mint", host=HOST, ai=(), jobs=JOBS, extra=(), runner=None, **kw):
         if call == "mint":
             call = self.call()
-        args = [sys.executable, "-c", RUNNER, "first-import"]
+        args = [sys.executable, "-c", runner or RUNNER, "first-import"]
         if host is not None:
             args += ["--confirmed-in-chat", host]
         args += list(jobs)

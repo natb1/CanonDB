@@ -1319,8 +1319,18 @@ class ResumeTest(unittest.TestCase):
                       "The import comes before any prior is drawn.",
                       "\"the store is still empty\" only on `offered`",
                       "on `committed-unchecked`, never \"copied\"",
-                      "Not copied: the page's state, the lines, the session's local records, the record of the "
-                      "blind answers.",
+                      "Copied with it: the session's local records and the history of past rounds, your answers as "
+                      "the sitting restated them. Not copied: the records `local.left` counts",
+                      # build8 judge B1: the first import waits for the page part, the notebook with it
+                      "Until their copy is built the first import waits, the notebook with it: where `init-check` "
+                      "says `offered` and its `page_part` is `not-built`, nothing is planned, added or launched and "
+                      "`first-import` is not run",
+                      "\"The copy into the store waits: the page's state and the open lines cannot yet be read for "
+                      "it, and the one copy takes them with the notebook. The store is still empty.\"",
+                      "No grade, seal or answer is written and no sitting opened or closed between the plan and the "
+                      "import",
+                      "`grade-unread`", "its `redraw` is `some`",
+                      "`history-unpaired`, `history-path`, `seal-moved`",
                       "no `import` through a pseudo-terminal, no `tools/store` called from Python",
                       "No helper runs `first-import`, and no session but the speaker's.",
                       # build7 judge R1, R5
@@ -1334,6 +1344,7 @@ class ResumeTest(unittest.TestCase):
                       "the same command is run again at once; it stood before the lock and removed nothing."):
             self.assertIn(words, opening)
         for gone in ("where the key `ai_root` lists any tab, the command refuses", "under item 43",
+                     "the import runs without them", "their copy waits on a further build",
                      "until the switch", "--work $SCRATCH/first-import", "The copy cannot run yet",
                      "$SCRATCH/first-import/graph.json", "M of the AI's own"):
             self.assertNotIn(gone, opening)

@@ -86,14 +86,15 @@ def _read_dir(d, out):
         name = entry["file"]
         if not isinstance(name, str) or not DRAW.fullmatch(name):
             raise Refused(f"the manifest of {os.path.basename(d)} names no draw file")
-        rec, _ = _json(os.path.join(d, name), f"{name} of {os.path.basename(d)}")
+        rec, rraw = _json(os.path.join(d, name), f"{name} of {os.path.basename(d)}")
         ans = rec.get("answer") if isinstance(rec, dict) else None
         if (not isinstance(ans, str) or rec.get("answer_sha256") != _sha(ans.encode("utf-8"))
                 or rec.get("question_sha256") != qsha or rec.get("packet_sha256") != psha
                 or rec.get("index") != entry.get("index")):
             raise Refused(f"{name} of {os.path.basename(d)}: hash does not match its manifest or its answer")
         found.append({"dir": d, "index": entry.get("index"), "question_sha": qsha, "output_sha": rec["answer_sha256"],
-                      "side": side, "why": why, "manifest_sha": _sha(raw)})
+                      "side": side, "why": why, "manifest_sha": _sha(raw), "packet_sha": psha,
+                      "draw_sha": _sha(rraw), "answer": ans})
     return found
 
 
@@ -118,60 +119,110 @@ def import_turns(dirs, actor: Actor | None = None, home=None) -> dict:
 
     def apply(t: core.Txn):
         redraw.clear()
-        by_sha = {}
-        for c in cands:
-            if t.c.execute("SELECT 1 FROM turn WHERE kind='answer' AND question_sha=? AND output_sha=? AND draw_index IS ?",
-                           (c["question_sha"], c["output_sha"], c["index"])).fetchone():
-                raise Refused(f"turns in use: draw {c['index']} of {os.path.basename(c['dir'])} is imported already")
-            by_sha.setdefault(c["output_sha"], c)        # the first kept draw of that answer
-        memo, busy = {}, set()
-
-        def resolve(c):
-            """(blind, packet ids, under, why) of one candidate; a packet turn's blindness first."""
-            if c["id"] in memo:
-                return memo[c["id"]]
-            if c["id"] in busy:
-                return (0, [], [], "packet cycle")
-            busy.add(c["id"])
-            side, why, ids, under, blind = c["side"], c["why"], [], [], 1
-            if side is None:
-                blind = 0
-            else:
-                line = side.get("line") or []
-                graph = int(side.get("answers") or 0) - len(line)
-                if graph > 0:
-                    blind, why = 0, f"packet holds {graph} graph answer(s) with no turn"
-                for e in line:
-                    a = e.get("answer_sha256") if isinstance(e, dict) else None
-                    if a in by_sha:
-                        b, _, u, _ = resolve(by_sha[a])
-                        ids.append(by_sha[a]["id"])
-                        under += u
-                    else:
-                        r = t.c.execute("SELECT id, blind, under FROM turn WHERE kind='answer' AND output_sha=? "
-                                        "ORDER BY seq, id LIMIT 1", (a,)).fetchone()
-                        if r is None:
-                            blind, why = 0, why or "carried answer with no turn"
-                            continue
-                        ids.append(r[0])
-                        b, u = r[1], json.loads(r[2] or "[]")
-                        under += u
-                    if not b:
-                        blind, why = 0, why or "carried answer whose turn is not blind"
-            busy.discard(c["id"])
-            memo[c["id"]] = (blind, ids, sorted(set(under)), why)
-            return memo[c["id"]]
-
-        for c in cands:
-            blind, ids, under, why = resolve(c)
-            t.put("turn", {"id": c["id"]}, {"kind": "answer", "node": None, "question_sha": c["question_sha"],
-                                            "packet": ids, "draw_index": c["index"], "kept": 1,
-                                            "output_sha": c["output_sha"], "blind": blind, "under": under,
-                                            "session": actor.session, "seq": t.seq})
-            if not blind:
-                redraw.append({"dir": c["dir"], "index": c["index"], "turn": c["id"], "why": why})
+        redraw.extend(_put_turns(t, cands, actor.session))
 
     ack = core.attempt("import", actor, payload, apply, home=home)
     return {**ack, "turns": len(cands), "blind": len(cands) - len(redraw), "redraw": redraw,
             "left_out": out["left_out"],
             "note": "questions (draft-question turns) are not imported here: they need approval (B6)"}
+
+
+def _put_turns(t: core.Txn, cands, session, extra=lambda c: {}) -> list:
+    """The candidates' `answer` turns put in `t` (import_turns' resolution of blind, packet and under); the redraw
+    list returned. `extra(c)` gives further columns of a candidate's row (apply_into's `meta`)."""
+    redraw = []
+    by_sha = {}
+    for c in cands:
+        if t.c.execute("SELECT 1 FROM turn WHERE kind='answer' AND question_sha=? AND output_sha=? AND draw_index IS ?",
+                       (c["question_sha"], c["output_sha"], c["index"])).fetchone():
+            raise Refused(f"turns in use: draw {c['index']} of {os.path.basename(c['dir'])} is imported already")
+        by_sha.setdefault(c["output_sha"], c)        # the first kept draw of that answer
+    memo, busy = {}, set()
+
+    def resolve(c):
+        """(blind, packet ids, under, why) of one candidate; a packet turn's blindness first."""
+        if c["id"] in memo:
+            return memo[c["id"]]
+        if c["id"] in busy:
+            return (0, [], [], "packet cycle")
+        busy.add(c["id"])
+        side, why, ids, under, blind = c["side"], c["why"], [], [], 1
+        if side is None:
+            blind = 0
+        else:
+            line = side.get("line") or []
+            graph = int(side.get("answers") or 0) - len(line)
+            if graph > 0:
+                blind, why = 0, f"packet holds {graph} graph answer(s) with no turn"
+            for e in line:
+                a = e.get("answer_sha256") if isinstance(e, dict) else None
+                if a in by_sha:
+                    b, _, u, _ = resolve(by_sha[a])
+                    ids.append(by_sha[a]["id"])
+                    under += u
+                else:
+                    r = t.c.execute("SELECT id, blind, under FROM turn WHERE kind='answer' AND output_sha=? "
+                                    "ORDER BY seq, id LIMIT 1", (a,)).fetchone()
+                    if r is None:
+                        blind, why = 0, why or "carried answer with no turn"
+                        continue
+                    ids.append(r[0])
+                    b, u = r[1], json.loads(r[2] or "[]")
+                    under += u
+                if not b:
+                    blind, why = 0, why or "carried answer whose turn is not blind"
+        busy.discard(c["id"])
+        memo[c["id"]] = (blind, ids, sorted(set(under)), why)
+        return memo[c["id"]]
+
+    for c in cands:
+        blind, ids, under, why = resolve(c)
+        t.put("turn", {"id": c["id"]}, {"kind": "answer", "node": None, "question_sha": c["question_sha"],
+                                        "packet": ids, "draw_index": c["index"], "kept": 1,
+                                        "output_sha": c["output_sha"], "blind": blind, "under": under,
+                                        "session": session, "seq": t.seq, **extra(c)})
+        if not blind:
+            redraw.append({"dir": c["dir"], "index": c["index"], "turn": c["id"], "why": why})
+    return redraw
+
+
+#: the guard `apply_into` asks for (N11). It is a marker, not a capability: any caller can pass it, and the terminal's
+#: import actor is of kind `import` too. What holds is that only `first_import._first_import` passes `then=` to
+#: `transfer.import_graph`, the one path that calls `s1local.apply_into` (build8 judge N1).
+class FirstImportOnly:
+    pass
+
+
+def read_candidates(dirs) -> tuple:
+    """(candidates, left_out) of the out directories, read and checked before any transaction (R2); every refusal
+    raised here is of a manifest or a draw, never of its text. Zero candidates is no fault (R6)."""
+    out = {"left_out": {"no_manifest": 0, "unfinished": 0, "refused_draws": 0, "questions_for_b6": 0}}
+    cands = []
+    for d in dirs:
+        got = _read_dir(d, out)
+        if got:
+            cands.extend(got)
+    for c in cands:
+        c["id"] = "t" + uuid.uuid4().hex[:12]
+    return cands, out["left_out"]
+
+
+def meta_of(c) -> dict:
+    """R6: a draw's provenance kept on its turn: origin, the manifest's and the draw file's sha256, its line and
+    round, the question's and packet's hashes. Never a word of the answer or the question."""
+    rnd = os.path.dirname(os.path.abspath(c["dir"]))
+    return {"origin": "imported", "manifest_sha256": c["manifest_sha"], "draw_sha256": c["draw_sha"],
+            "line": os.path.basename(os.path.dirname(rnd)), "n": os.path.basename(rnd),
+            "question_sha256": c["question_sha"], "packet_sha256": c["packet_sha"]}
+
+
+def apply_into(t: core.Txn, cands, session, guard) -> list:
+    """The first import's turns, inside its one transaction (items 45, R6): each candidate an `answer` turn as
+    import_turns makes it, with `meta`, and its answer in `turn_text` under `output_sha`. Refused unless `guard` is
+    FirstImportOnly and the actor is the import's (N11). Returns the redraw list (for the report only)."""
+    if guard is not FirstImportOnly or t.actor is None or t.actor.kind != "import":
+        raise Refused("apply_into runs inside the first import's own transaction only")
+    for c in cands:
+        if t.row("turn_text", {"sha": c["output_sha"]}) is None:
+            t.put("turn_text", {"sha": c["output_sha"]}, {"body": c["answer"]})
+    return _put_turns(t, cands, session, extra=lambda c: {"meta": meta_of(c)})
