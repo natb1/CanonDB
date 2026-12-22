@@ -33,6 +33,7 @@ import signal
 import socket
 import sqlite3
 import subprocess
+import tempfile
 import sys
 import time
 import unicodedata
@@ -55,6 +56,11 @@ STATE_KEY = "first_import"
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
 FETCH = "fetch"                  # store/s1/fetch/<attempt>: the import's own directory (build7 §2)
+#: build8 judge B1: the page's state (`ordo/*`) and the open lines (`lines/*`) go in the same first import as the
+#: notebook (item 44); until their copy is built the first import waits, the notebook with it (DESIGN §3: "the
+#: notebook waits too"). No flag and no environment variable lifts it: running without them is the user's to say,
+#: as a new item, and this constant then changes in a pull request of its own.
+PAGE_PART_BUILT = False
 PERMITS = "permits"              # store/s1/permits: the bash gate's one-use permits (B1 (b2))
 PERMIT_AGE = 30                  # seconds a permit stands
 STALE = 3600                     # F4: the oldest copy job done no longer ago than this
@@ -434,6 +440,9 @@ def classify(msg: str) -> str:
     head = m.split(" (attempt ", 1)[0].strip()                    # core.attempt adds the attempt's id
     if head in CLASSES:                                           # F3: a Classed refusal's message is its word
         return head
+    w = re.match(r"(?:first-import )?([a-z-]+)(?:: (\d+)| \(([a-z-]+)\))?(?:;|$)", head)
+    if w and w.group(1) in _s1local().WORDS:                      # build8: the local layer's word and count only
+        return w.group(1) + (": " + w.group(2) if w.group(2) else " (%s)" % w.group(3) if w.group(3) else "")
     if "not-whole" in m:
         return "not-whole"
     if "ai-side" in m:
@@ -506,6 +515,9 @@ def _check(rep: dict, home=None) -> dict:
         raise StoreFail("first-import: committed at seq %s; the check did not finish (%s); `principal init-check` "
                         "reads committed-unchecked, and first-import run again finishes it" % (rep.get("seq"),
                                                                                               type(e).__name__))
+    loc = _local_check(rep, home)
+    if loc is not None and not loc["ok"]:
+        res = dict(res, ok=False, differing=(res.get("differing") or 0) + len(loc["differing"]))
     rep["compare"] = res
     rep["export_sha256"] = exp.get("sha256")
     if res.get("ok"):
@@ -516,15 +528,48 @@ def _check(rep: dict, home=None) -> dict:
         rep["kept"] = True
     rep.pop("check_fault", None)
     write_report(rep, home)
-    return safe_compare(res)
+    out = safe_compare(res)
+    if loc is not None:
+        out["local_differing"] = loc["differing"]
+    return out
+
+
+def _local_check(rep, home=None):
+    """build8 R1: the store's rows of this layer read back field for field against the digests the report holds
+    from before the attempt (so a resume needs no source); the board and in-hand list reassembled by the old
+    loaders. Table names only leave."""
+    exp = (rep.get("local") or {}).get("expected")
+    if not isinstance(exp, dict):
+        return None
+    loc = _s1local()
+    c = core.open_store(home, "ro")
+    try:
+        got = loc.actual(c, rep.get("seq"), (rep.get("local") or {}).get("projects") or [])
+    finally:
+        c.close()
+    res = loc.compare(exp, got)
+    rep["local_compare"] = res
+    return res
 
 
 def _reply(rep, cmp_, removal, home=None, **kw) -> dict:
     out = {"ok": bool(cmp_.get("ok")), "seq": rep.get("seq"), "graph_sha256": rep.get("graph_sha256"),
            "tabs_read": rep.get("tabs_read"), **store_counts(home), "compare": cmp_, **removal, **kw}
+    if isinstance((rep.get("local") or {}).get("summary"), dict):
+        out["local"] = rep["local"]["summary"]                    # build8: counts and class words only
     if not cmp_.get("ok"):
         out["kept"] = "the export and the imported bytes stay under the store for your terminal"
     return out
+
+
+def _turns():
+    from . import turns
+    return turns
+
+
+def _s1local():
+    from . import s1local
+    return s1local
 
 
 def _hviews():
@@ -667,6 +712,8 @@ def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> d
     if st.get("state") != "offered":
         raise Refused("first-import --plan: the first import is not offered (%s, %s); nothing planned"
                       % (st.get("state"), str(st.get("why") or "").split(":", 1)[0][:40]))
+    if not PAGE_PART_BUILT:
+        raise Fault("page-not-captured")                          # build8 judge B1
     nb = read_notebook(env, cwd)
     m = re.fullmatch(r"doc-(.+)\.json", os.path.basename(doclist or ""))
     if not m or m.group(1) != nb["document"]:
@@ -684,6 +731,19 @@ def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> d
     reserved = hread.reserved(value.get("tabs", {}) if isinstance(value, dict) else {})
     meta = tab_meta(lst)
     _list_faults(lst, value, reserved, meta)                      # judge R4: before any helper reads a tab
+    chk = None
+    try:
+        base = os.path.join(s1_dir(home), FETCH)                  # build8 judge R7: the checkers' copies here
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        chk = tempfile.mkdtemp(prefix="plan-", dir=base)
+        _s1local().sweep(home, tmp_root=chk)                      # build8 R4: L1-L4, H1, the loaders, read-only
+    except Refused:
+        raise
+    except Exception as e:  # noqa: BLE001 - build8 judge R4: a class word and a type name, never a traceback
+        raise Fault("malformed (%s)" % type(e).__name__)
+    finally:
+        if chk is not None:
+            shutil.rmtree(chk, True)
     order = [t for t in meta if t not in reserved and meta[t][1]]
     groups = []
     for t in order:
@@ -1176,6 +1236,8 @@ def _first_import(rec, jobs, env, home, cwd) -> dict:
     if st_.get("state") != "offered":
         raise Refused("first-import: the first import is not offered (%s, %s); nothing imported"
                       % (st_.get("state"), str(st_.get("why") or "").split(":", 1)[0][:40]))
+    if not PAGE_PART_BUILT:
+        raise Fault("page-not-captured")                          # build8 judge B1: before the attempt directory
     adir = os.path.join(s1_dir(home), FETCH, "f" + uuid.uuid4().hex[:12])
     os.makedirs(adir, mode=0o700)
     os.chmod(os.path.dirname(adir), 0o700)
@@ -1188,6 +1250,10 @@ def _first_import(rec, jobs, env, home, cwd) -> dict:
             rep["notebook_sha256"] = nb["sha256"]
             payload, G, ai_tabs, expect = gather(jobs, nb, env, home, adir, rep, cwd)
             shape = check_graph(G)                                # I7
+            loc = _s1local()
+            sw = loc.sweep(home, payload, tmp_root=adir)          # build8: every local source read before the attempt
+            rep["local"] = {"expected": loc.expected(sw), "files": sw.files, "summary": loc.summary(sw),
+                            "projects": sorted(sw.boards), "turns_left_out": sw.turns_left}
         except Fault as e:
             rep["fault"] = {"class": e.cls_word, "words": e.detail}
             write_report(rep, home)
@@ -1221,7 +1287,8 @@ def _first_import(rec, jobs, env, home, cwd) -> dict:
 
         try:
             ack = transfer.import_graph(None, ai_root=None, actor=actor, home=home, guard=guard, client_id=aid,
-                                        payload=payload, ai_tabs=ai_tabs, expect_ai=expect, classify=classed)
+                                        payload=payload, ai_tabs=ai_tabs, expect_ai=expect, classify=classed,
+                                        then=lambda t: loc.apply_into(t, sw, _turns().FirstImportOnly))
             seq = ack["seq"]
         except Refused as e:                                      # Refused is a StoreFail: caught first
             if details:
@@ -1235,6 +1302,8 @@ def _first_import(rec, jobs, env, home, cwd) -> dict:
         except Exception as e:  # noqa: BLE001 - R5: malformed: the class word and the type name only
             raise _fault(rep, aid, e, G, home, Refused, word="malformed")
         rep["seq"] = seq
+        rep["local"]["redraw"] = sw.redraw                        # build8 judge R8: found by blind=0 and meta.origin
+        rep["local"]["summary"].setdefault("history", {})["redraw"] = "some" if sw.redraw else "none"
         write_report(rep, home)
         _ensure_state(rep, seq, home)                             # F9
         cmp_ = _check(rep, home)

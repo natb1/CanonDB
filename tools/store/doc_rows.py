@@ -77,8 +77,10 @@ def _hypo():
     return progress, readings, smoke
 
 
-def check(kind, id, body) -> None:
-    """Refused, with the old checker's reason, unless `body` is a record of `kind` the old module would load."""
+def check(kind, id, body, tmp_root=None) -> None:
+    """Refused, with the old checker's reason, unless `body` is a record of `kind` the old module would load.
+    `tmp_root`: where the checked copy is written (build8 judge R7: the first import passes a directory under the
+    store's s1/fetch, which `fetch_left` counts and `--clean` removes); the system's temporary directory where None."""
     if not isinstance(body, dict):
         raise Refused(f"a {kind} body is a JSON object, not {type(body).__name__}")
     if kind == "conventions":                            # no old checker: type only
@@ -86,7 +88,7 @@ def check(kind, id, body) -> None:
             raise Refused('a conventions body is {"text": str} and nothing else')
         return
     progress, readings, smoke = _hypo()
-    tmp = tempfile.mkdtemp(prefix="doc-check-")
+    tmp = tempfile.mkdtemp(prefix="doc-check-", dir=tmp_root)
     try:
         if kind == "progress":
             path = progress.path_of(tmp)

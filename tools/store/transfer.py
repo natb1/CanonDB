@@ -156,12 +156,13 @@ class Classed(Refused):
 
 
 def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, guard=None, client_id=None,
-                 payload: bytes | None = None, ai_tabs=None, expect_ai=None, classify=None) -> dict:
+                 payload: bytes | None = None, ai_tabs=None, expect_ai=None, classify=None, then=None) -> dict:
     """One attempt of kind `import`: every row of the graph file, or none. `first-import` (item 43) passes the bytes
     it read once (`payload`), its own `guard(t)` run as the first statement of apply, and the attempt id it named;
     build7: the AI's tab ids mapped from the notebook's key (`ai_tabs`, never a path, F1), the count of questions it
     computed on those tabs apart from this function (`expect_ai`: any other count on side `ai` rolls back), and
-    `classify(msg) -> word`, which makes every refusal of apply a `Classed` one (F3)."""
+    `classify(msg) -> word`, which makes every refusal of apply a `Classed` one (F3). build8: `then(t)`, run last in
+    the same transaction, puts the first import's local records and past rounds (s1local.apply_into)."""
     if payload is None:
         with open(graph, "rb") as fh:
             payload = fh.read()
@@ -256,6 +257,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
         if expect_ai is not None and out["sides"]["ai"] != expect_ai:
             raise Refused("ai-side: %d node(s) on side ai, %d question(s) on the AI's tabs"
                           % (out["sides"]["ai"], expect_ai))
+        if then is not None:
+            then(t)
 
     ack = core.attempt("import", actor, payload, apply, home=home, client_id=client_id)
     return {**ack, "nodes": out["nodes"], "sides": dict(out["sides"]), "edges": dict(out["edges"]),

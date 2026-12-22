@@ -203,6 +203,8 @@ def run(args, runner=None):
         # the count of the AI's own tabs the notebook file lists (None: it cannot be read); build7 copies them
         res['ai_side'] = first_import.ai_side()
         res['fetch_left'] = first_import.fetch_left()          # build7: what `first-import --clean` removes
+        # build8 judge B1: information only; the page's state and the lines go in the same first import
+        res['page_part'] = 'built' if first_import.PAGE_PART_BUILT else 'not-built'
         return res
     if c == 'init':
         if args.confirmed_host is not None:
