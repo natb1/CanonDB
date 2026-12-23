@@ -38,11 +38,23 @@ def fake(jobs, nb, env, home, adir, rep, cwd=None, now=None):
     ai = set(json.loads(os.environ.get("FI_TEST_AI", "[]")))
     return payload, G, ai, sum(1 for q in G.get("questions", []) if isinstance(q, dict) and q.get("tab") in ai)
 first_import.gather = fake
-first_import.PAGE_PART_BUILT = True   # build8 judge B1: these tests are of the store's side
+# build9: these tests are of the store's side; the page part's seams hand back one `ordo` and one `lines` document
+def page_set():
+    from store import s1page
+    ps = s1page.PageSet()
+    ps.add("page_doc", {"owner": s1page.OWNER, "name": "current", "body": '{"t":1}', "rev": 3})
+    ps.add("line", {"owner": s1page.OWNER, "id": "l-a", "state": "open", "body": '{"state":"open"}'})
+    ps.add("doc", {"owner": s1page.OWNER, "kind": s1page.LINE_REV, "id": "l-a", "rev": 4, "body": None})
+    ps.summary = {"ordo": 1, "lines": 1}
+    ps.address_sha256 = "0" * 64
+    return ps
+first_import.page_probe = lambda *a, **k: {"ordo": 1, "lines": 1}
+first_import.page_gather = lambda *a, **k: page_set()
 sys.exit(cli.main(sys.argv[1:]))
 """ % HERE
-#: build8 judge B1: the runner as shipped, the page part not built
-RUNNER_SHIPPED = RUNNER.replace("first_import.PAGE_PART_BUILT = True", "pass")
+#: build9: the runner with the page part's seams as shipped (no capture: `page-not-captured (hook-silent)`)
+RUNNER_SHIPPED = RUNNER.replace("first_import.page_gather = lambda", "_unused = lambda").replace(
+    "first_import.page_probe = lambda", "_unused_probe = lambda")
 JOBS = ("--jobs", "s1-imp-1-copy")
 RECORD = frozenset({"project", "node", "thesis", "edge", "application", "item", "alias", "owed", "proposal", "line",
                     "line_round", "page_doc", "doc", "seal", "turn", "turn_text", "verdict", "case", "case_node",
