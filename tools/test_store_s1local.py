@@ -490,29 +490,26 @@ class Mends(Local):
         self.assertEqual(r.returncode, 0, r.stderr)
         return self.js(r)
 
-    # B1
+    # B1, flipped by build9 PAGE-DELTA §4: the page part is built; with no capture the import is refused
     def test_shipped_waits_for_the_page_part(self):
-        plan = ("--plan", os.path.join(self.tmp, "doc-x.json"), "--out", os.path.join(self.tmp, "o"), "--sitting",
-                "s1")
-        for jobs in (plan, ("--jobs", "s1-imp-1-copy")):
-            with self.subTest(jobs[0]):
-                r = self.run_fi(jobs=jobs, runner=RUNNER_SHIPPED)
-                self.refused_with(r, "page-not-captured")
-                self.assertNotIn("Traceback", r.stderr.decode())
-                ic = self.init_check()
-                self.assertEqual(ic["first_import"]["state"], "offered")
-                self.assertEqual(ic["page_part"], "not-built")
-                self.assertEqual(ic["fetch_left"], 0)
-                self.assertEqual(self.fetch_left(), [])
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, "o")))
+        r = self.run_fi(jobs=("--jobs", "s1-imp-1-copy"), runner=RUNNER_SHIPPED)
+        self.refused_with(r, "page-not-captured (hook-silent)")
+        self.assertNotIn("Traceback", r.stderr.decode())
+        ic = self.init_check()
+        self.assertEqual(ic["first_import"]["state"], "offered")
+        self.assertEqual(ic["page_part"], "built")
+        self.assertEqual(ic["fetch_left"], 0)
+        self.assertEqual(self.fetch_left(), [])
 
-    def test_shipped_value_is_false_by_source(self):
+    def test_shipped_value_is_true_by_source(self):
         import re
         with open(first_import.__file__) as fh:
             src = fh.read()
-        self.assertEqual(re.findall(r"(?m)^PAGE_PART_BUILT = (\w+)$", src), ["False"])
-        self.assertNotIn("PAGE_PART_BUILT", src.split("PAGE_PART_BUILT = False", 1)[1].replace(
-            "if not PAGE_PART_BUILT:", ""))                     # no other line sets or reads it
+        self.assertEqual(re.findall(r"(?m)^PAGE_PART_BUILT = (\w+)$", src), ["True"])
+        rest = src.split("PAGE_PART_BUILT = True", 1)[1]
+        self.assertEqual(rest.count("if not PAGE_PART_BUILT:"), 2)          # the two raises stay
+        self.assertEqual(len(re.findall(r'if not PAGE_PART_BUILT:\n +raise Fault\("page-not-captured"\)', rest)), 2)
+        self.assertNotIn("PAGE_PART_BUILT", rest.replace("if not PAGE_PART_BUILT:", ""))   # no other line
 
     # B2
     def owed_texts(self):

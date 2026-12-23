@@ -71,8 +71,12 @@ class Fetch(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="principal-if-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        first_import.PAGE_PART_BUILT = True                       # build8 judge B1: the fetch's own tests
-        self.addCleanup(setattr, first_import, "PAGE_PART_BUILT", False)
+        from store import s1page                                  # build9: the fetch's own tests; the page part's
+        self.real_probe, real_gather = first_import.page_probe, first_import.page_gather       # seams stubbed
+        self.addCleanup(setattr, first_import, "page_probe", self.real_probe)
+        self.addCleanup(setattr, first_import, "page_gather", real_gather)
+        first_import.page_probe = lambda *a, **k: {"ordo": 0, "lines": 0}
+        first_import.page_gather = lambda *a, **k: s1page.PageSet()
         self.home = os.path.join(self.tmp, "home")
         self.ph = os.path.join(self.tmp, "ph")
         core.init(home=self.ph, mode="chat")
@@ -455,10 +459,10 @@ class TMend8(Fetch):
     """build8 judge B1 and R4, in-process: the plan waits for the page part; an unforeseen shape is a class word."""
 
     def test_plan_waits_for_the_page_part(self):
-        first_import.PAGE_PART_BUILT = False
+        first_import.page_probe = self.real_probe                 # build9: no capture, the probe as shipped
         with self.assertRaises(first_import.Fault) as cm:
             self.plan()
-        self.assertEqual(cm.exception.cls_word, "page-not-captured")
+        self.assertEqual(cm.exception.cls_word, "page-not-captured (hook-silent)")
         self.assertFalse(os.path.exists(self.plan_dir))
 
     def test_plan_unreadable_state_is_a_class_word(self):
@@ -497,6 +501,37 @@ class TClean(Fetch):
         got = first_import.clean(self.env, self.ph)
         self.assertEqual(got["fetch_left"], 0)
         self.assertEqual([n for n in os.listdir(self.subagents)], [])
+
+
+class TMend9(Fetch):
+    """build9 judge R1 and B1 (c), in-process."""
+
+    def test_clean_with_a_scratch_that_does_not_pass_still_cleans(self):
+        from store import s1page
+        self.fetched()                                            # the import fetchers' transcripts stand
+        os.makedirs(os.path.join(first_import.s1_dir(self.ph), first_import.FETCH, "fabcdefabcdef"))
+        out = s1page.check_scratch(os.path.dirname(self.coord), self.env)
+        s1page.open_window(self.ph, SESSION, out)                 # and a window
+        self.assertEqual(first_import.fetch_left(self.ph, self.env), 4)
+        self.permit()
+        with self.assertRaises(first_import.Fault) as cm:
+            first_import.clean(self.env, self.ph, scratch=os.path.join(self.tmp, "not-a-scratch"))
+        self.assertEqual(cm.exception.cls_word, "plan-path")
+        self.assertEqual(first_import.fetch_left(self.ph, self.env), 0)
+        self.assertEqual(os.listdir(self.subagents), [])
+        self.assertFalse(os.path.lexists(out))
+
+    def test_rows_that_cannot_be_digested_are_a_class_word(self):
+        from store import s1page
+
+        def odd(*a, **k):
+            ps = s1page.PageSet()
+            ps.add("page_doc", {"owner": s1page.OWNER, "name": "current", "body": '{"s":"\ud83d"}', "rev": 3})
+            return ps
+        first_import.page_gather = odd
+        jobs = self.fetched()
+        e = self.refused(jobs, "malformed (UnicodeEncodeError)")
+        self.assertNotIn("Traceback", str(e))
 
 
 class TSpeaker(Fetch):
@@ -719,8 +754,9 @@ class TVerify(Fetch):
 
 CHILD = """import json, sys
 sys.path.insert(0, sys.argv[1])
-from store import first_import
-first_import.PAGE_PART_BUILT = True
+from store import first_import, s1page
+first_import.page_probe = lambda *a, **k: {"ordo": 0, "lines": 0}
+first_import.page_gather = lambda *a, **k: s1page.PageSet()
 fn = sys.argv[2]
 try:
     if fn == "clean":

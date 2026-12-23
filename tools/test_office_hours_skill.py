@@ -1300,7 +1300,8 @@ class ResumeTest(unittest.TestCase):
                       "the copy is run by the speaking session. The store is still empty.\"",
                       # build7 F5: the stale removal first
                       "where `init-check`'s `fetch_left` is not 0, `bin/principal first-import --confirmed-in-chat "
-                      "<host> --clean` runs first, alone in its call, before anything else of the import",
+                      "<host> --clean --scratch $SCRATCH` runs first, alone in its call, before anything else of "
+                      "the import",
                       # build7 §4: the plan, the copy jobs, the import
                       "--plan $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json --out "
                       "$SCRATCH/coordinator/import-plan --sitting <sitting>`",
@@ -1319,14 +1320,50 @@ class ResumeTest(unittest.TestCase):
                       "The import comes before any prior is drawn.",
                       "\"the store is still empty\" only on `offered`",
                       "on `committed-unchecked`, never \"copied\"",
-                      "Copied with it: the session's local records and the history of past rounds, your answers as "
-                      "the sitting restated them. Not copied: the records `local.left` counts",
-                      # build8 judge B1: the first import waits for the page part, the notebook with it
-                      "Until their copy is built the first import waits, the notebook with it: where `init-check` "
-                      "says `offered` and its `page_part` is `not-built`, nothing is planned, added or launched and "
-                      "`first-import` is not run",
-                      "\"The copy into the store waits: the page's state and the open lines cannot yet be read for "
-                      "it, and the one copy takes them with the notebook. The store is still empty.\"",
+                      "the session's local records and the history of past rounds, your answers as the sitting "
+                      "restated them. Not copied: the records `local.left` counts",
+                      # build9: the page part is built; the wait stays only where no ArtifactData is held (N7)
+                      "Where the speaker holds no `ArtifactData`, the page cannot be read: no capture, nothing is "
+                      "planned, added or launched, `first-import` is not run, and the notebook waits with the page; "
+                      "the words, once a sitting in the action context: \"The copy into the store waits: the page's "
+                      "state and the open lines cannot be read for it in this session, and the one copy takes them "
+                      "with the notebook. The store is still empty.\"",
+                      # build9 §4: the speaker never reads the page's copy (R1: no cursor file)
+                      "the speaker opens no file of `$SCRATCH/speaker/first-import-page`",
+                      "with `out_dir` set to `$SCRATCH/speaker/first-import-page`; each next `query.cursor` is the "
+                      "value of the tool's own text line `next_cursor: \"<value>\"`",
+                      "the page whose address is the `page` key of `.principal/notebook.json`",
+                      # build9 §0b: the probe, two linked ordo calls and one of lines (R9)
+                      "The probe: `bin/principal first-import --confirmed-in-chat <host> --capture-open --scratch "
+                      "$SCRATCH`, which opens the capture window; then a `list` of `ordo` with `query.limit` 1, the "
+                      "same again with its `next_cursor`, and one `list` of `lines` with `query.limit` 1",
+                      "and `page_left` where a window could not be removed",
+                      # build9 §3b: the time left (N4), limit 1000 (N1), the capture check (R9)
+                      "the speaker says the time left of the hour that began when the first `copy` job was done; "
+                      "where under 20 minutes remain, it says so and stops there, before the window",
+                      "a `list` of `ordo` with `query.limit` 1000, each next with its `next_cursor`, to the end",
+                      # build9 judge R5: what the capture check cannot see, said once before the window
+                      "Else, before the window, the speaker says, once: \"From now until the copy ends, leave the "
+                      "page as it is: a change made on the page itself, or from another session, in these minutes "
+                      "is not seen by the check, and the copy would hold the page as it stood when it was read.\" "
+                      "Then `bin/principal first-import --confirmed-in-chat <host> --capture-open --scratch "
+                      "$SCRATCH`",
+                      "`bin/principal first-import --confirmed-in-chat <host> --capture-check`, which reads the "
+                      "captures and removes nothing. No other tool call between the first `list` and step 6.",
+                      # build9: the exit-0 words carry the page's state and the open lines from `page`
+                      "Copied with it: the page's state, P documents, and the open lines, L; the session's local "
+                      "records",
+                      "(P and L are the `ordo` and `lines` of the reply's `page`.)",
+                      # build9: the page's refusal words (R7, N9, N11)
+                      "of the page: `page-not-captured (<why>)` with its why, `page-capture-shape`, "
+                      "`page-not-whole`, `page-before-fetch`, `page-stale`, `page-written-after-capture`, never said "
+                      "as \"your page was written\", `page-capture-other` with \"another session's capture of the "
+                      "page is open: wait 15 minutes\", `page-moved`, `page-other`, `page-unnamed`)",
+                      # build9: a refusal of any step is a stop (the session's decision)
+                      "A refusal of any step, of the probe, the plan, the capture check or the import, is said and "
+                      "the run stops there: no step is retried",
+                      "with a made-up page of its own, published beforehand and named by the made-up project's "
+                      "`.principal/notebook.json`",
                       "No grade, seal or answer is written and no sitting opened or closed between the plan and the "
                       "import",
                       "`grade-unread`", "its `redraw` is `some`",
@@ -1335,9 +1372,9 @@ class ResumeTest(unittest.TestCase):
                       "No helper runs `first-import`, and no session but the speaker's.",
                       # build7 judge R1, R5
                       "No `record`, `place` or `compare` job is claimed, and the speaker itself writes nothing to "
-                      "the notebook, between step 3 and this.",
+                      "the notebook, between step 4 and this.",
                       "where its `fetch_left` is not 0, `bin/principal first-import --confirmed-in-chat <host> "
-                      "--clean` runs at once, alone in its call",
+                      "--clean --scratch $SCRATCH` runs at once, alone in its call",
                       "If the call is moved to the background, the speaker waits for its end; it never stops it and "
                       "never starts a second (a second is refused by the lock, exit 4, and removes nothing), and runs "
                       "`init-check` only after it ended.",
@@ -1346,8 +1383,19 @@ class ResumeTest(unittest.TestCase):
         for gone in ("where the key `ai_root` lists any tab, the command refuses", "under item 43",
                      "the import runs without them", "their copy waits on a further build",
                      "until the switch", "--work $SCRATCH/first-import", "The copy cannot run yet",
-                     "$SCRATCH/first-import/graph.json", "M of the AI's own"):
+                     "$SCRATCH/first-import/graph.json", "M of the AI's own",
+                     # build9: the page part's wait is struck (kept only as the no-ArtifactData case)
+                     "Until their copy is built the first import waits", "`page_part` is `not-built`",
+                     "cannot yet be read for it", "--confirmed-in-chat <host> --clean`",
+                     "between step 3 and this", "`.cursor-", "\"Your page was written"):
             self.assertNotIn(gone, opening)
+        # build9: one wait sentence only, said once (N7)
+        self.assertEqual(opening.count("\"The copy into the store waits:"), 1)
+        # the order of the steps: probe, plan, copy jobs, capture, capture check, import
+        order = [opening.index(w) for w in (
+            "--capture-open --scratch $SCRATCH`, which opens", "--plan $SCRATCH/coordinator/lists",
+            "`tools/board.py add --jobs", "`query.limit` 1000", "--capture-check`", "--jobs <job id>...`")]
+        self.assertEqual(order, sorted(order))
 
     def test_one_hand_over(self):
         for words in ("One entry is the hand-over, `tools/inhand.py handover`, shown first: "

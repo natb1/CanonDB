@@ -124,7 +124,11 @@ def parser():
     g.add_argument('--jobs', nargs='+', metavar='JOB')
     g.add_argument('--plan', metavar='DOCLIST')
     g.add_argument('--clean', action='store_true')
+    # build9: the page's capture window, opened before the page's lists and checked after them
+    g.add_argument('--capture-open', action='store_true')
+    g.add_argument('--capture-check', action='store_true')
     s.add_argument('--out', metavar='DIR'); s.add_argument('--sitting'); s.add_argument('--batch', default='imp')
+    s.add_argument('--scratch', metavar='SCRATCH')
     sub.add_parser('health')
     s = sub.add_parser('failed'); s.add_argument('--all', action='store_true')
     s = sub.add_parser('role'); s.add_argument('kind')
@@ -230,8 +234,16 @@ def run(args, runner=None):
         # item 43: the one yes that made the store covers its first import; every other import stays terminal only
         confirmed_host(args.confirmed_host)
         from store import first_import
+        if args.scratch is not None and not (args.clean or args.capture_open or args.capture_check):
+            raise Usage('first-import --scratch goes with --capture-open, --capture-check or --clean')
         if args.clean:
-            return first_import.clean()
+            return first_import.clean(scratch=args.scratch)
+        if args.capture_open:
+            if not args.scratch:
+                raise Usage('first-import --capture-open --scratch SCRATCH')
+            return first_import.capture_open(args.scratch)
+        if args.capture_check:
+            return first_import.capture_check(args.scratch)
         if args.plan:
             if not args.out or not args.sitting:
                 raise Usage('first-import --plan DOCLIST --out DIR --sitting S')

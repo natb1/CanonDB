@@ -13,6 +13,8 @@ from . import core, ledger, roles
 from .roles import Refused
 
 OWNER = "principal"
+#: R9 (build8 S1REST §4): the kinds that read a line's body
+BODY_KINDS = ("sitting", "principal")
 
 
 def _rows(conn, sql, args=()):
@@ -162,10 +164,15 @@ def names(conn, actor, project) -> dict:
 
 
 def lines(conn, actor) -> dict:
-    """Open dictation lines (state not closed) and their open rounds: the user's side (PRIMING §3 Reading)."""
+    """Open dictation lines (state not closed) and their open rounds: the user's side (PRIMING §3 Reading). A line's
+    `body` (the page's copy, build8 S1REST §4 R9) goes only to the kinds that hold the sitting's record, `sitting`
+    and `principal`; every other kind reads its id, state and rounds."""
     roles.require_read(actor, "user")
     ls = _rows(conn, "SELECT owner, id, state, body, seq FROM line WHERE state IS NULL OR state <> 'closed'"
                      " ORDER BY owner, id")
+    if getattr(actor, "kind", None) not in BODY_KINDS:
+        for l in ls:
+            l.pop("body", None)
     for l in ls:
         l["rounds"] = _rows(conn, "SELECT id, state, turn, seq FROM line_round WHERE owner=? AND line=?"
                                   " AND (state IS NULL OR state <> 'closed') ORDER BY id", (l["owner"], l["id"]))

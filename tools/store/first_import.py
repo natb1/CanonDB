@@ -57,10 +57,10 @@ TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
 FETCH = "fetch"                  # store/s1/fetch/<attempt>: the import's own directory (build7 §2)
 #: build8 judge B1: the page's state (`ordo/*`) and the open lines (`lines/*`) go in the same first import as the
-#: notebook (item 44); until their copy is built the first import waits, the notebook with it (DESIGN §3: "the
-#: notebook waits too"). No flag and no environment variable lifts it: running without them is the user's to say,
-#: as a new item, and this constant then changes in a pull request of its own.
-PAGE_PART_BUILT = False
+#: notebook (item 44); build9 built their copy (the capture window, `s1page`), so the first import no longer waits.
+#: No flag and no environment variable sets it; the two raises below stay, so a revert of this line alone stops
+#: every import again.
+PAGE_PART_BUILT = True
 PERMITS = "permits"              # store/s1/permits: the bash gate's one-use permits (B1 (b2))
 PERMIT_AGE = 30                  # seconds a permit stands
 STALE = 3600                     # F4: the oldest copy job done no longer ago than this
@@ -376,6 +376,10 @@ def fetch_left(home=None, env=None) -> int:
         n += _copies_left(home)
     except Exception:  # noqa: BLE001
         pass
+    try:
+        n += _s1page().left(home, env)                            # build9 §4: capture windows still standing
+    except Exception:  # noqa: BLE001
+        pass
     return n
 
 
@@ -441,7 +445,7 @@ def classify(msg: str) -> str:
     if head in CLASSES:                                           # F3: a Classed refusal's message is its word
         return head
     w = re.match(r"(?:first-import )?([a-z-]+)(?:: (\d+)| \(([a-z-]+)\))?(?:;|$)", head)
-    if w and w.group(1) in _s1local().WORDS:                      # build8: the local layer's word and count only
+    if w and (w.group(1) in _s1local().WORDS or w.group(1) in _s1page().WORDS):   # build8/9: word and count only
         return w.group(1) + (": " + w.group(2) if w.group(2) else " (%s)" % w.group(3) if w.group(3) else "")
     if "not-whole" in m:
         return "not-whole"
@@ -516,6 +520,9 @@ def _check(rep: dict, home=None) -> dict:
                         "reads committed-unchecked, and first-import run again finishes it" % (rep.get("seq"),
                                                                                               type(e).__name__))
     loc = _local_check(rep, home)
+    pg = _page_check(rep, home)                                   # build9 R1, R2: never skipped
+    if pg["differing"]:
+        loc = {"ok": False, "differing": list((loc or {}).get("differing") or []) + pg["differing"]}
     if loc is not None and not loc["ok"]:
         res = dict(res, ok=False, differing=(res.get("differing") or 0) + len(loc["differing"]))
     rep["compare"] = res
@@ -552,11 +559,34 @@ def _local_check(rep, home=None):
     return res
 
 
+def _page_check(rep, home=None) -> dict:
+    """build9 PAGE-DELTA §3 R1: the page part's rows under the import's seq against the digests the report holds
+    from before the attempt. The page part is part of every first import, so a report without `page.expected` is
+    differing `page`, never skipped (R2). Table names only leave, each as `page.<table>` (the local layer has a
+    `doc` of its own)."""
+    exp = (rep.get("page") or {}).get("expected")
+    if not isinstance(exp, dict):
+        res = {"ok": False, "differing": ["page"]}
+    else:
+        pg = _s1page()
+        c = core.open_store(home, "ro")
+        try:
+            got = pg.actual(c, rep.get("seq"))
+        finally:
+            c.close()
+        cmp_ = pg.compare(exp, got)
+        res = {"ok": cmp_["ok"], "differing": ["page.%s" % t for t in cmp_["differing"]]}
+    rep["page_compare"] = res
+    return res
+
+
 def _reply(rep, cmp_, removal, home=None, **kw) -> dict:
     out = {"ok": bool(cmp_.get("ok")), "seq": rep.get("seq"), "graph_sha256": rep.get("graph_sha256"),
            "tabs_read": rep.get("tabs_read"), **store_counts(home), "compare": cmp_, **removal, **kw}
     if isinstance((rep.get("local") or {}).get("summary"), dict):
         out["local"] = rep["local"]["summary"]                    # build8: counts and class words only
+    if isinstance((rep.get("page") or {}).get("summary"), dict):
+        out["page"] = rep["page"]["summary"]                      # build9 §3: `page: {ordo: N, lines: M}`
     if not cmp_.get("ok"):
         out["kept"] = "the export and the imported bytes stay under the store for your terminal"
     return out
@@ -570,6 +600,64 @@ def _turns():
 def _s1local():
     from . import s1local
     return s1local
+
+
+def _s1page():
+    from . import s1page
+    return s1page
+
+
+# build9 PAGE-DELTA §4: the page part's two seams, module-level so the runners replace them as they replace `gather`
+def page_probe(home, session, address, out_dir, now=None) -> dict:
+    """`--plan`: two linked `ordo` captures and one `lines` capture (s1page.probe)."""
+    return _s1page().probe(home, session, address, out_dir, now)
+
+
+def page_gather(home, session, address, out_dir, copy_done, lock_at):
+    """`--jobs`: every guard of the capture, then its rows (s1page.gather)."""
+    return _s1page().gather(home, session, address, out_dir, copy_done, lock_at)
+
+
+def _page_session(rec, env) -> str | None:
+    """The speaking session the capture window is named by: its call record's (or permit's) session."""
+    s = rec.get("session") if isinstance(rec, dict) else None
+    s = s if isinstance(s, str) and s else env.get("CLAUDE_CODE_SESSION_ID")
+    return s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", s) else None
+
+
+def _page_p4(home, session):
+    """P4 (`page-capture-other`): another session's young window refuses every command; nothing removed."""
+    n = _s1page().foreign_young(home, session or "")
+    if n:
+        raise Fault("page-capture-other", n, detail="another session's capture window stands; wait 15 minutes")
+
+
+def _need_session(session):
+    if session is None:
+        raise Fault("page-not-captured (hook-silent)", detail="no session id names a capture window")
+    return session
+
+
+def _page_remove(home, env, also=()) -> dict:
+    """§4: every window (its `out_dir` first), `also`, then `page/` where empty; never raises."""
+    try:
+        return _s1page().remove_all(home, env, also)
+    except Exception:  # noqa: BLE001 - a removal is counted, never a fault over the command's own outcome
+        try:
+            n = _s1page().left(home, env)
+        except Exception:  # noqa: BLE001
+            n = 1
+        return {"removed": False, "page_left": n}
+
+
+def _page_into(out, pr) -> dict:
+    """The removal's result in a reply: `page_left: N` where not 0, `removed: false` where it did not finish."""
+    if isinstance(out, dict) and isinstance(pr, dict):
+        if pr.get("page_left"):
+            out["page_left"] = pr["page_left"]
+        if not pr.get("removed"):
+            out["removed"] = False
+    return out
 
 
 def _hviews():
@@ -618,7 +706,9 @@ def read_notebook(env=None, cwd=None) -> dict:
         raise Fault("ai-side", detail="ai_root is not a list")
     art = d.get("artifact")
     doc = _hviews().trailing_id(art) if isinstance(art, str) and art else ""
-    return {"sha256": hashlib.sha256(raw).hexdigest(), "document": doc, "entries": entries}
+    pg = d.get("page")                                            # build9 P7: the page's address, read only here
+    page = _hviews().trailing_id(pg) if isinstance(pg, str) and pg.strip() else None
+    return {"sha256": hashlib.sha256(raw).hexdigest(), "document": doc, "entries": entries, "page": page or None}
 
 
 def tab_meta(lst: dict) -> dict:
@@ -705,77 +795,94 @@ def _sha(path) -> str:
 def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> dict:
     """`first-import --plan DOCLIST --out DIR --sitting S`: the opening's lifted tab list cut into `copy` jobs (list
     order, at most JOB_TABS tabs a job, side-pure), written as `<n>.nodes` (body node ids), the board's `jobs.json`
-    and `plan.json` (its files and their sha256) in DIR. No store write. Prints counts and the jobs file."""
-    env = os.environ if env is None else env
-    speaker_only(env, home)                                       # I1
-    st = state(home, env, cwd)
-    if st.get("state") != "offered":
-        raise Refused("first-import --plan: the first import is not offered (%s, %s); nothing planned"
-                      % (st.get("state"), str(st.get("why") or "").split(":", 1)[0][:40]))
-    if not PAGE_PART_BUILT:
-        raise Fault("page-not-captured")                          # build8 judge B1
-    nb = read_notebook(env, cwd)
-    m = re.fullmatch(r"doc-(.+)\.json", os.path.basename(doclist or ""))
-    if not m or m.group(1) != nb["document"]:
-        raise Fault("other-document")
-    try:
-        with open(doclist, encoding="utf-8") as fh:
-            lst = json.load(fh)
-    except (OSError, ValueError) as e:
-        raise Fault("not-whole", detail="the tab list: %s" % type(e).__name__)
-    if not re.fullmatch(r"[a-z0-9]+", sitting or "") or not re.fullmatch(r"[a-z0-9]+", batch):
-        raise Refused("first-import --plan: --sitting is [a-z0-9]+")
-    mapped = set(map_ai(nb["entries"], lst))
-    _, _, hread, _, _ = _hmods()
-    value = lst.get("value", lst)
-    reserved = hread.reserved(value.get("tabs", {}) if isinstance(value, dict) else {})
-    meta = tab_meta(lst)
-    _list_faults(lst, value, reserved, meta)                      # judge R4: before any helper reads a tab
-    chk = None
-    try:
-        base = os.path.join(s1_dir(home), FETCH)                  # build8 judge R7: the checkers' copies here
-        os.makedirs(base, mode=0o700, exist_ok=True)
-        chk = tempfile.mkdtemp(prefix="plan-", dir=base)
-        _s1local().sweep(home, tmp_root=chk)                      # build8 R4: L1-L4, H1, the loaders, read-only
-    except Refused:
-        raise
-    except Exception as e:  # noqa: BLE001 - build8 judge R4: a class word and a type name, never a traceback
-        raise Fault("malformed (%s)" % type(e).__name__)
-    finally:
-        if chk is not None:
-            shutil.rmtree(chk, True)
-    order = [t for t in meta if t not in reserved and meta[t][1]]
-    groups = []
-    for t in order:
-        side = t in mapped
-        if not groups or groups[-1][0] != side or len(groups[-1][1]) >= JOB_TABS:
-            groups.append((side, []))
-        groups[-1][1].append(t)
-    d = _plan_dir(out, env)
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    art = None
-    for p in places_notebook(env, cwd):
-        art = p
-    files, jobs = {}, []
-    for n, (_, tabs) in enumerate(groups, 1):
-        name = "%d.nodes" % n
-        path = os.path.join(d, name)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write("".join(meta[t][1] + "\n" for t in tabs))
-        files[name] = _sha(path)
-        jid = "%s-%s-%d-%s" % (sitting, batch, n, COPY)
-        jobs.append({"id": jid, "sitting": sitting, "batch": batch, "row": str(n), "kind": COPY, "tier": "small",
-                     "inputs": {"notebook": art or "", "nodes": path}})
-    jpath = os.path.join(d, "jobs.json")
-    with open(jpath, "w", encoding="utf-8") as fh:
-        json.dump(jobs, fh, indent=1)
-    files["jobs.json"] = _sha(jpath)
-    pl = {"at": journal.now(), "document": nb["document"], "sitting": sitting, "jobs": [j["id"] for j in jobs],
-          "files": files, "tabs": len(order)}
-    with open(os.path.join(d, "plan.json"), "w", encoding="utf-8") as fh:
-        json.dump(pl, fh, indent=1)
-    return {"ok": True, "jobs": len(jobs), "tabs": len(order), "jobs_file": jpath}
+    and `plan.json` (its files and their sha256) in DIR. No store write. Prints counts and the jobs file.
 
+    build9 PAGE-DELTA §4: I1, the lock, P4, then the plan with the page's probe after the local sweep, and on every
+    exit the capture windows removed (`page_left` in the reply where not 0)."""
+    env = os.environ if env is None else env
+    rec = speaker_only(env, home)                                 # I1: before anything under s1/ (R8)
+    session = _page_session(rec, env)
+    also = []
+    with _stoppable(), _lock(home):
+        _page_p4(home, session)                                   # P4: refused, nothing removed
+        res = None
+        try:
+            st = state(home, env, cwd)
+            if st.get("state") != "offered":
+                raise Refused("first-import --plan: the first import is not offered (%s, %s); nothing planned"
+                              % (st.get("state"), str(st.get("why") or "").split(":", 1)[0][:40]))
+            if not PAGE_PART_BUILT:
+                raise Fault("page-not-captured")                  # build8 judge B1
+            nb = read_notebook(env, cwd)
+            m = re.fullmatch(r"doc-(.+)\.json", os.path.basename(doclist or ""))
+            if not m or m.group(1) != nb["document"]:
+                raise Fault("other-document")
+            try:
+                with open(doclist, encoding="utf-8") as fh:
+                    lst = json.load(fh)
+            except (OSError, ValueError) as e:
+                raise Fault("not-whole", detail="the tab list: %s" % type(e).__name__)
+            if not re.fullmatch(r"[a-z0-9]+", sitting or "") or not re.fullmatch(r"[a-z0-9]+", batch):
+                raise Refused("first-import --plan: --sitting is [a-z0-9]+")
+            mapped = set(map_ai(nb["entries"], lst))
+            _, _, hread, _, _ = _hmods()
+            value = lst.get("value", lst)
+            reserved = hread.reserved(value.get("tabs", {}) if isinstance(value, dict) else {})
+            meta = tab_meta(lst)
+            _list_faults(lst, value, reserved, meta)              # judge R4: before any helper reads a tab
+            chk = None
+            try:
+                base = os.path.join(s1_dir(home), FETCH)          # build8 judge R7: the checkers' copies here
+                os.makedirs(base, mode=0o700, exist_ok=True)
+                chk = tempfile.mkdtemp(prefix="plan-", dir=base)
+                _s1local().sweep(home, tmp_root=chk)              # build8 R4: L1-L4, H1, the loaders, read-only
+            except Refused:
+                raise
+            except Exception as e:  # noqa: BLE001 - build8 judge R4: a class word and a type name, never a traceback
+                raise Fault("malformed (%s)" % type(e).__name__)
+            finally:
+                if chk is not None:
+                    shutil.rmtree(chk, True)
+            order = [t for t in meta if t not in reserved and meta[t][1]]
+            groups = []
+            for t in order:
+                side = t in mapped
+                if not groups or groups[-1][0] != side or len(groups[-1][1]) >= JOB_TABS:
+                    groups.append((side, []))
+                groups[-1][1].append(t)
+            d = _plan_dir(out, env)
+            # build9 §4 (R9): the page's probe, before the plan's files: two linked `ordo` captures and one `lines`
+            # capture saved to `<scratch of --out>/speaker/first-import-page` (else page-capture-shape)
+            pout = os.path.join(os.path.dirname(os.path.dirname(d)), *_s1page().OUT_TAIL)
+            also.append(pout)
+            probed = page_probe(home, _need_session(session), nb["page"], pout)
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            art = None
+            for p in places_notebook(env, cwd):
+                art = p
+            files, jobs = {}, []
+            for n, (_, tabs) in enumerate(groups, 1):
+                name = "%d.nodes" % n
+                path = os.path.join(d, name)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("".join(meta[t][1] + "\n" for t in tabs))
+                files[name] = _sha(path)
+                jid = "%s-%s-%d-%s" % (sitting, batch, n, COPY)
+                jobs.append({"id": jid, "sitting": sitting, "batch": batch, "row": str(n), "kind": COPY,
+                             "tier": "small", "inputs": {"notebook": art or "", "nodes": path}})
+            jpath = os.path.join(d, "jobs.json")
+            with open(jpath, "w", encoding="utf-8") as fh:
+                json.dump(jobs, fh, indent=1)
+            files["jobs.json"] = _sha(jpath)
+            pl = {"at": journal.now(), "document": nb["document"], "sitting": sitting,
+                  "jobs": [j["id"] for j in jobs], "files": files, "tabs": len(order)}
+            with open(os.path.join(d, "plan.json"), "w", encoding="utf-8") as fh:
+                json.dump(pl, fh, indent=1)
+            res = {"ok": True, "jobs": len(jobs), "tabs": len(order), "jobs_file": jpath,
+                   "page": {"ordo": probed.get("ordo"), "lines": probed.get("lines")}}
+        finally:
+            pr = _page_remove(home, env, also)                    # §4: on every exit after P4
+        return _page_into(res, pr)
 
 def _list_faults(lst, value, reserved, meta):
     """Judge R4: what the tab list alone shows `gather` will refuse, refused at the plan by the same class word,
@@ -919,6 +1026,7 @@ def gather(jobs, nb, env, home, adir, rep, cwd=None, now=None) -> tuple:
     times = [_parse_time(j.get("updated")) for j in J]
     if any(t is None for t in times) or now - min(times) > STALE:
         raise Fault("fetch-stale")
+    rep["copy_done"] = max(times)                                 # build9 P0: the page is captured after the copy
     start = min(_parse_time(j.get("created")) or 0 for j in J)
     late = [w for w in found.jobs.values() if w.get("kind") in WRITERS and w.get("state") in ("claimed", "done")
             and (_parse_time(w.get("updated")) or 0) >= start]
@@ -1158,23 +1266,98 @@ def _copies_left(home=None) -> int:
     return n
 
 
-def clean(env=None, home=None) -> dict:
-    """`first-import --clean`: under the lock, in any state, every store/s1/fetch/* and every import fetcher's
-    transcript and the used permits; and, only where no import txn stands (the resume needs them), the whole copies
-    a killed run left (the payload files of import lines refused, failed or open with a dead writer,
-    `imported.json`) and `report.json` (judge B2, R3, N10)."""
+def clean(env=None, home=None, scratch=None) -> dict:
+    """`first-import --clean [--scratch SCRATCH]`: under the lock, in any state, every store/s1/fetch/* and every
+    import fetcher's transcript and the used permits; and, only where no import txn stands (the resume needs them),
+    the whole copies a killed run left (the payload files of import lines refused, failed or open with a dead
+    writer, `imported.json`) and `report.json` (judge B2, R3, N10). build9 §4: after P4, every capture window
+    (unconditionally, not only where no import stands) and, with `--scratch` (checked as `--capture-open` checks
+    it), `<SCRATCH>/speaker/first-import-page`."""
     env = os.environ if env is None else env
     rec = speaker_only(env, home)                                 # I1
     with _stoppable(), _lock(home):
-        ok = remove_fetch(home)
-        left = remove_fetchers(env)
-        if _no_import(home):
-            _withdraw_earlier(Actor(kind="import", session=rec.get("session") or "unknown", call=None,
-                                    agent_id=None, terminal=False), home)
-            core._rm(imported_path(home))
-            core._rm(report_path(home))
-        _sweep_permits(home)
-    return {"ok": ok and not left, "fetch_left": fetch_left(home, env)}
+        try:
+            _page_p4(home, _page_session(rec, env))                   # P4: refused, nothing removed
+            also = []
+            res = None
+            bad = None
+            try:
+                if scratch is not None:
+                    try:
+                        also.append(_s1page().check_scratch(scratch, env))
+                    except Fault as e:                            # build9 judge R1: kept aside, raised after
+                        bad = e                                   # the whole removal; `also` stays empty
+                ok = remove_fetch(home)
+                left = remove_fetchers(env)
+                if _no_import(home):
+                    _withdraw_earlier(Actor(kind="import", session=rec.get("session") or "unknown", call=None,
+                                            agent_id=None, terminal=False), home)
+                    core._rm(imported_path(home))
+                    core._rm(report_path(home))
+                _sweep_permits(home)
+                res = {"ok": ok and not left}
+            finally:
+                pr = _page_remove(home, env, also)
+            if bad is not None:
+                raise bad
+            if not pr.get("removed"):
+                res["ok"] = False
+            _page_into(res, pr)
+        except Refused:
+            raise
+        except Exception as e:  # noqa: BLE001 - build9 judge R2: a class word and a type name, never a traceback
+            raise Fault("malformed (%s)" % type(e).__name__)
+    res["fetch_left"] = fetch_left(home, env)
+    return res
+
+
+def capture_open(scratch, env=None, home=None, cwd=None) -> dict:
+    """`first-import --capture-open --scratch SCRATCH` (PAGE-DELTA §1): I1, the lock, P4, the removal of every
+    window (§4), `SCRATCH` checked (`plan-path`), the state (`offered`), then the window: `<SCRATCH>/speaker/
+    first-import-page` made anew (0700) and `store/s1/page/<session>/` with its nonce. No removal on exit: the
+    window is what the next calls fill."""
+    env = os.environ if env is None else env
+    rec = speaker_only(env, home)                                 # I1
+    session = _page_session(rec, env)
+    pg = _s1page()
+    with _stoppable(), _lock(home):
+        try:
+            _page_p4(home, session)                                   # P4: refused, nothing removed
+            _page_remove(home, env)                               # §4: earlier windows; one of this session's
+            out_dir = pg.check_scratch(scratch, env)              # that stands refuses at open_window (plan-path)
+            st = state(home, env, cwd)
+            if st.get("state") != "offered":
+                raise Refused("first-import --capture-open: the first import is not offered (%s, %s); no window"
+                              % (st.get("state"), str(st.get("why") or "").split(":", 1)[0][:40]))
+            if session is None:
+                raise Fault("plan-path", detail="no session id names the window")
+            pg.open_window(home, session, out_dir)
+        except Refused:
+            raise
+        except Exception as e:  # noqa: BLE001 - build9 judge R2: a class word and a type name, never a traceback
+            raise Fault("malformed (%s)" % type(e).__name__)
+    return {"ok": True, "window": "open", "out_dir": out_dir, "read_seconds": pg.AGE}
+
+
+def capture_check(scratch=None, env=None, home=None, cwd=None) -> dict:
+    """`first-import --capture-check [--scratch SCRATCH]` (PAGE-DELTA §4, R9): I1, the lock, P4, then every guard of
+    §2 but P0 and P2, read-only: nothing is removed, on exit 0 or a refusal (the fetch and the captures stand,
+    counted by `fetch_left`). Prints the page's counts."""
+    env = os.environ if env is None else env
+    rec = speaker_only(env, home)                                 # I1
+    session = _page_session(rec, env)
+    pg = _s1page()
+    with _stoppable(), _lock(home):
+        try:
+            _page_p4(home, session)                               # P4
+            out_dir = pg.check_scratch(scratch, env) if scratch is not None else None
+            nb = read_notebook(env, cwd)
+            counts = pg.check(home, _need_session(session), nb.get("page"), out_dir)
+        except Refused:
+            raise
+        except Exception as e:  # noqa: BLE001 - build9 judge R2: a class word and a type name, never a traceback
+            raise Fault("malformed (%s)" % type(e).__name__)
+    return {"ok": True, "page": {"ordo": counts.get("ordo"), "lines": counts.get("lines")}}
 
 
 def _sweep_permits(home=None):
@@ -1192,12 +1375,23 @@ def _sweep_permits(home=None):
 def first_import(jobs=None, env=None, home=None, cwd=None) -> dict:
     env = os.environ if env is None else env
     rec = speaker_only(env, home)                                 # I1
+    session = _page_session(rec, env)
     with _stoppable(), _lock(home):                               # R1: a refused second run removes nothing
-        remove_fetch(home)                                        # F5: stale attempts, only under the lock
+        lock_at = time.time()                                     # build9 P2: the capture's age at the lock
+        _page_p4(home, session)                                   # P4: refused, nothing removed
+        res = differing = None
         try:
-            return _first_import(rec, jobs, env, home, cwd)
+            remove_fetch(home)                                    # F5: stale attempts, only under the lock
+            try:
+                res = _first_import(rec, jobs, env, home, cwd, session, lock_at)
+            except Differing as e:
+                differing = e
+                raise
+            return res
         finally:
             remove_fetchers(env)                                  # F2 (2): on every exit after the lock
+            pr = _page_remove(home, env)                          # build9 §4: every exit after P4, the resume too
+            _page_into(res if res is not None else getattr(differing, "reply", None), pr)
 
 
 def _malformed(e):
@@ -1205,7 +1399,7 @@ def _malformed(e):
                    % type(e).__name__)
 
 
-def _first_import(rec, jobs, env, home, cwd) -> dict:
+def _first_import(rec, jobs, env, home, cwd, session=None, lock_at=None) -> dict:
     actor = Actor(kind="import", session=rec.get("session") or "unknown", call=env.get("PRINCIPAL_CALL"),
                   agent_id=None, terminal=False)
     st = core.read_state(home) or {}
@@ -1254,6 +1448,11 @@ def _first_import(rec, jobs, env, home, cwd) -> dict:
             sw = loc.sweep(home, payload, tmp_root=adir)          # build8: every local source read before the attempt
             rep["local"] = {"expected": loc.expected(sw), "files": sw.files, "summary": loc.summary(sw),
                             "projects": sorted(sw.boards), "turns_left_out": sw.turns_left}
+            # build9 §4: the page's captures, every guard of §2 (P0 by the copy jobs' done time), before the attempt
+            ps = page_gather(home, _need_session(session), nb.get("page"), None, rep.get("copy_done"),
+                             lock_at)
+            pg = _s1page()
+            page_expected = pg.expected(ps)                       # build9 judge B1 (c): guarded, never a traceback
         except Fault as e:
             rep["fault"] = {"class": e.cls_word, "words": e.detail}
             write_report(rep, home)
@@ -1270,6 +1469,8 @@ def _first_import(rec, jobs, env, home, cwd) -> dict:
         aid = "a" + uuid.uuid4().hex[:12]
         sha = hashlib.sha256(payload).hexdigest()
         rep.update({"client_id": aid, "graph_sha256": sha, "tabs_read": shape["tabs_read"]})
+        rep["page"] = {"expected": page_expected, "address_sha256": ps.address_sha256,   # build9 R1
+                       "summary": dict(ps.summary)}
         write_report(rep, home)
         _write0600(imported_path(home), payload)
 
@@ -1285,10 +1486,15 @@ def _first_import(rec, jobs, env, home, cwd) -> dict:
             details.append(msg)
             return classify(msg)
 
+        def then(t):                                              # one transaction: local, page, then P3 again
+            loc.apply_into(t, sw, _turns().FirstImportOnly)
+            pg.apply_into(t, ps)
+            pg.recheck(home, session, ps)                         # build9 P3 after the last put, before the commit
+
         try:
             ack = transfer.import_graph(None, ai_root=None, actor=actor, home=home, guard=guard, client_id=aid,
                                         payload=payload, ai_tabs=ai_tabs, expect_ai=expect, classify=classed,
-                                        then=lambda t: loc.apply_into(t, sw, _turns().FirstImportOnly))
+                                        then=then)
             seq = ack["seq"]
         except Refused as e:                                      # Refused is a StoreFail: caught first
             if details:

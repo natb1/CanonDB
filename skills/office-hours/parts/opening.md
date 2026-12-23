@@ -286,19 +286,20 @@ make it.
 and, in the same run, the session's local records and the history of past rounds (items 44, 45:
 the board, the work in hand, the launches, the progress records, the unwritten notes, the rows
 files, the lines' lead and place files, the sealed predictions, the answers, the grades and the
-blind draws' provenance); the page's state and the lines are covered too and go in the same run.
-Until their copy is built the first import waits, the notebook with it: where `init-check` says
-`offered` and its `page_part` is `not-built`, nothing is planned, added or launched and
-`first-import` is not run, and the words, once a sitting in the action context: "The copy into
-the store waits: the page's state and the open lines cannot yet be read for it, and the one copy
-takes them with the notebook. The store is still empty." Nothing past it: no later import, no
+blind draws' provenance); the page's state and the lines are covered too and go in the same run,
+read by the speaker's own `list` calls of `ArtifactData` inside a capture window, which a hook
+of the plugin records. Where the speaker holds no `ArtifactData`, the page cannot be read: no
+capture, nothing is planned, added or launched, `first-import` is not run, and the notebook
+waits with the page; the words, once a sitting in the action context: "The copy into the store
+waits: the page's state and the open lines cannot be read for it in this session, and the one
+copy takes them with the notebook. The store is still empty." Nothing past it: no later import, no
 `import-turns` of its own, no `restore`, `backup` or `settle --record`, and no `import`, `export` or `compare` of their own;
 those stay the principal's terminal's. Nor is the guard passed another way: no `import` through
 a pseudo-terminal, no `tools/store` called from Python; the principal's words grant the path, not
 the passing of the guard. `init-check`'s `first_import.state` says where it stands. At every
 opening, where `init-check`'s `fetch_left` is not 0, `bin/principal first-import
---confirmed-in-chat <host> --clean` runs first, alone in its call, before anything else of the
-import. The speaker acts on `offered` and nothing else: on any other state nothing is planned,
+--confirmed-in-chat <host> --clean --scratch $SCRATCH` runs first, alone in its call, before
+anything else of the import. The speaker acts on `offered` and nothing else: on any other state nothing is planned,
 added, claimed or launched and `first-import` is not run. On `not-covered` whose `why` begins
 `no-speaker-record`, the words, once a sitting in the action context: "The copy of your notebook
 into the store waits: this installation cannot yet check that the copy is run by the speaking
@@ -307,25 +308,46 @@ the first command, that it runs under the yes that made the store. The copy read
 notebook, the AI's own record with it, by a function of its own: `copy` jobs on the board, each
 run by an import fetcher, whose reads only `first-import` lifts, into a directory of the store's
 own that it removes on every exit. The session never reads those views, the graph, the export
-or the report; no tab's name or word reaches it. Each command below runs alone in its call, as
-the speaking session itself, never a helper, with every path written out: the bash gate refuses a
-`first-import` command holding `$`, so `$SCRATCH` below stands for the sitting's scratch path:
+or the report; no tab's name or word reaches it. Nor does it read the page's copy: the speaker
+opens no file of `$SCRATCH/speaker/first-import-page`, whose files only the hook and
+`first-import` read. Each command below runs alone in its call, as the speaking session itself,
+never a helper, with every path written out: the bash gate refuses a `first-import` command
+holding `$`, so `$SCRATCH` below stands for the sitting's scratch path. Every `list` below is an
+`ArtifactData` `list` on the page whose address is the `page` key of `.principal/notebook.json`,
+with `out_dir` set to `$SCRATCH/speaker/first-import-page`; each next `query.cursor` is the value
+of the tool's own text line `next_cursor: "<value>"`:
 
 1. The opening's own `fetch` job gives the document's tab list, lifted as
    `$SCRATCH/coordinator/lists/<job id>/doc-<document id>.json`.
-2. `bin/principal first-import --confirmed-in-chat <host> --plan
+2. The probe: `bin/principal first-import --confirmed-in-chat <host> --capture-open --scratch
+   $SCRATCH`, which opens the capture window; then a `list` of `ordo` with `query.limit` 1, the
+   same again with its `next_cursor`, and one `list` of `lines` with `query.limit` 1; no other
+   call of `ArtifactData` between the window and the plan.
+3. `bin/principal first-import --confirmed-in-chat <host> --plan
    $SCRATCH/coordinator/lists/<job id>/doc-<document id>.json --out
    $SCRATCH/coordinator/import-plan --sitting <sitting>`, which prints `jobs`, `tabs` and the
-   jobs file; nothing is written to the store.
-3. `tools/board.py add --jobs $SCRATCH/coordinator/import-plan/jobs.json`, then the coordinator's
+   jobs file, and `page_left` where a window could not be removed (said; the next `--clean`
+   removes it); it reads the probe and removes it; nothing is written to the store.
+4. `tools/board.py add --jobs $SCRATCH/coordinator/import-plan/jobs.json`, then the coordinator's
    drain as for every job: it launches an import fetcher for each `copy` job and marks it done
    with `helper`, `status` and `tabs` alone. The jobs wait on none, so each is the awaited job of a
    coordinator launch of its own: at ten tabs a job, a notebook of some 150 tabs is 15 launches,
    all within the hour.
-4. Once every `copy` job is done, within the hour: `bin/principal first-import
+5. The capture, once every `copy` job is done: the speaker says the time left of the hour that
+   began when the first `copy` job was done; where under 20 minutes remain, it says so and stops
+   there, before the window, and the copy is not run this sitting. Else, before the window, the
+   speaker says, once: "From now until the copy ends, leave the page as it is: a change made on
+   the page itself, or from another session, in these minutes is not seen by the check, and the
+   copy would hold the page as it stood when it was read." Then `bin/principal
+   first-import --confirmed-in-chat <host> --capture-open --scratch $SCRATCH`; a `list` of
+   `ordo` with `query.limit` 1000, each next with its `next_cursor`, to the end (no
+   `next_cursor`), then `lines` the same; then `bin/principal first-import --confirmed-in-chat
+   <host> --capture-check`, which reads the captures and removes nothing. No other tool call
+   between the first `list` and step 6.
+6. Within the hour: `bin/principal first-import
    --confirmed-in-chat <host> --jobs <job id>...`, every `copy` job of the plan, run with a Bash
    timeout of 600000 ms. No `record`, `place` or `compare` job is claimed, and the speaker itself
-   writes nothing to the notebook, between step 3 and this. No grade, seal or answer is written
+   writes nothing to the notebook, between step 4 and this. No grade, seal or answer is written
    and no sitting opened or closed between the plan and the import. If the call is moved to the
    background, the speaker waits for its end; it never stops it and never starts a second (a
    second is refused by the lock, exit 4, and removes nothing), and runs `init-check` only after
@@ -336,18 +358,28 @@ the speaking session itself, never a helper, with every path written out: the ba
 On exit
 0 the words are: "Your notebook is copied into the store on `<host>`: T tabs, N of yours, R of
 tradition, the AI's own record copied whole, E edges; the comparison found 0 differing fields.
-Copied with it: the session's local records and the history of past rounds, your answers as the
-sitting restated them. Not copied: the records `local.left` counts that are not derived copies;
+Copied with it: the page's state, P documents, and the open lines, L; the session's local
+records and the history of past rounds, your answers as the sitting restated them. Not copied:
+the records `local.left` counts that are not derived copies;
 where `local.history` counts `grade-unread`, that many grades could not be read and stand
 ungraded; where its `redraw` is `some`, some of the AI's own answers were drawn with text that was
 not blind, and are marked to be drawn again. The notebook and the
-page remain the record." A refusal's class word is said as it stands (of the local records:
-`sitting-gone`, `local-locked`, `local-malformed (<class>)`, `local-unclassed`, `local-in-use`,
+page remain the record." (P and L are the `ordo` and `lines` of the reply's `page`.) A
+refusal's class word is said as it stands (of the local records: `sitting-gone`,
+`local-locked`, `local-malformed (<class>)`, `local-unclassed`, `local-in-use`,
 `history-unpaired`, `history-path`, `seal-moved`; on `local-locked` the same command is run
-again once a minute later); on `duplicate-names: N`: "N tabs of the notebook carry the name of another; nothing was
-copied", and the copy waits on a further design. After any other exit the speaker runs
+again once a minute later; of the page: `page-not-captured (<why>)` with its why,
+`page-capture-shape`, `page-not-whole`, `page-before-fetch`, `page-stale`,
+`page-written-after-capture`, never said as "your page was written", `page-capture-other` with
+"another session's capture of the page is open: wait 15 minutes", `page-moved`, `page-other`,
+`page-unnamed`); on `duplicate-names: N`: "N tabs of the notebook carry the name of another; nothing was
+copied", and the copy waits on a further design. A refusal of any step, of the probe, the
+plan, the capture check or the import, is said and the run stops there: no step is retried and
+none is run past it but the check after the exit below (the two reruns named above,
+`local-locked` and the refusal that stood before the lock, aside). After any other exit the
+speaker runs
 `init-check` again; where its `fetch_left` is not 0, `bin/principal first-import
---confirmed-in-chat <host> --clean` runs at once, alone in its call; and it says what
+--confirmed-in-chat <host> --clean --scratch $SCRATCH` runs at once, alone in its call; and it says what
 `first_import` reads: "the store is still empty" only on
 `offered`; on `checked-differing`, "The copy differs from the notebook in D fields; the store is
 not the record and S1 is not passed; taking the copy back is done by hand from your terminal";
@@ -357,7 +389,8 @@ the check is the terminal's. A `STORE OWED` line after a refused `first-import` 
 next `first-import` withdraws it) or withdrawn, never retried with `principal write --retry`.
 The import comes before any prior is drawn. No helper runs `first-import`, and no session but
 the speaker's. Owed before the word "copied" is ever said: the first run on a made-up notebook
-in a live session.
+in a live session, with a made-up page of its own, published beforehand and named by the
+made-up project's `.principal/notebook.json`.
 
 **2 — The brief.** The brief is a report, written on the page, in the action context (rule 10),
 and not in the session's text. In this order: what was done and what failed since the last sitting, by job
