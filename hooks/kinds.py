@@ -54,8 +54,9 @@ with no directory named for the sitting (`questions`, `answers`, `replies`,
 it. A directory of that name anywhere else is no kind's.
 
 The served root is read from the state config, `<config home>/principal/
-state.json` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`), as `tools/state.py
-serve` writes it, and only where it is read safely: the file a regular file
+state.json` (`$CLAUDE_CONFIG_DIR`, else `~/.claude`; `$PRINCIPAL_CONFIG_DIR/
+state.json` where that is set and honoured, `principal_config`, and nothing
+where it is set and not), as `tools/state.py serve` writes it, and only where it is read safely: the file a regular file
 of this account that the group and others cannot write, at most a
 megabyte, whole JSON; `served_root` an absolute path with no `..` that
 resolves to a directory of this account that the group and others cannot
@@ -90,6 +91,47 @@ STATE_CONFIG_MAX = 1 << 20
 #: the directories a sitting names in its scratch
 SITTING = ("questions", "answers", "replies", "results", "sealed", "rows", "check",
            "coordinator", "speaker")
+
+
+#: the variable that moves the plugin's state config (`tools/hypo/confdir.py`)
+CONFIG_VAR = "PRINCIPAL_CONFIG_DIR"
+_CONFDIR = []
+
+
+def _confdir():
+    """`tools/hypo/confdir.py`, loaded by path once: the one reader of where
+    the plugin's state config lives; None where it does not load."""
+    if not _CONFDIR:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "principal_confdir", os.path.join(ROOT, "tools", "hypo", "confdir.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:  # noqa: BLE001 - no reader: the variable is never honoured
+            module = None
+        _CONFDIR.append(module)
+    return _CONFDIR[0]
+
+
+def config_moved(env) -> bool:
+    """Whether `PRINCIPAL_CONFIG_DIR` is set (to anything)."""
+    v = env.get(CONFIG_VAR)
+    return isinstance(v, str) and v != ""
+
+
+def principal_config(env) -> str:
+    """The plugin's state config directory as the hooks read it
+    (`confdir.config_dir`, unresolved where the variable is unset); raises
+    ValueError where `PRINCIPAL_CONFIG_DIR` is set and not honoured, and
+    where it is set and the reader does not load. Unset, with or without
+    the reader, `<config home>/principal` as before."""
+    module = _confdir()
+    if module is None:
+        if config_moved(env):
+            raise ValueError("%s: the plugin's tools/hypo/confdir.py does not load" % CONFIG_VAR)
+        return os.path.join(config_home(env), "principal")
+    return module.config_dir(env, real=False)
 
 
 def plugin_name(path: str = PLUGIN) -> str:
@@ -355,14 +397,12 @@ def _own_and_closed(st, mask: int) -> bool:
 def served_sittings(env) -> str:
     """`<served root>/sittings`, resolved, where the state config records a
     served root and is read safely (the module's text says how); '' where
-    not, so that a gate that cannot read it admits nothing more."""
-    base = env.get("CLAUDE_CONFIG_DIR")
-    if not isinstance(base, str) or not base:
-        home = env.get("HOME")
-        if not isinstance(home, str) or not home:
-            home = os.path.expanduser("~")
-        base = os.path.join(home, ".claude")
-    path = os.path.join(base, STATE_CONFIG)
+    not, so that a gate that cannot read it admits nothing more. The state
+    config is `principal_config`'s alone: where that raises, nothing."""
+    try:
+        path = os.path.join(principal_config(env), os.path.basename(STATE_CONFIG))
+    except ValueError:
+        return ""
     try:
         if os.path.islink(path):
             return ""
@@ -401,15 +441,25 @@ def served_down_root(env) -> str:
     required mount not mounted or the root not standing; '' where none is
     recorded, it is up, or the config cannot be read. Read for a refusal
     alone, so it asks nothing of the file's owner or modes: a root named
-    here is only ever refused, never admitted."""
-    base = env.get("CLAUDE_CONFIG_DIR")
-    if not isinstance(base, str) or not base:
-        home = env.get("HOME")
-        if not isinstance(home, str) or not home:
-            home = os.path.expanduser("~")
-        base = os.path.join(home, ".claude")
+    here is only ever refused, never admitted. The default config's."""
+    return _down_root(os.path.join(config_home(env), STATE_CONFIG))
+
+
+def served_down_roots(env) -> list:
+    """`served_down_root` of each state config a refusal reads
+    (`state_configs`): the default one and, where `PRINCIPAL_CONFIG_DIR` is
+    honoured, the moved one."""
+    out = []
+    for path in _config_files(env):
+        root = _down_root(path)
+        if root and root not in out:
+            out.append(root)
+    return out
+
+
+def _down_root(path) -> str:
     try:
-        with open(os.path.join(base, STATE_CONFIG), "rb") as fh:
+        with open(path, "rb") as fh:
             raw = fh.read(STATE_CONFIG_MAX + 1)
         data = json.loads(raw.decode("utf-8")) if len(raw) <= STATE_CONFIG_MAX else None
         if not isinstance(data, dict):
@@ -438,10 +488,36 @@ def config_home(env) -> str:
     return base
 
 
+def _config_files(env) -> list:
+    """The state configs a refusal reads: the default one,
+    `<config home>/principal/state.json`, and, where `PRINCIPAL_CONFIG_DIR`
+    is set and honoured, the moved one beside it. A value not honoured adds
+    nothing: nothing of the plugin's writes there."""
+    out = [os.path.join(config_home(env), STATE_CONFIG)]
+    if config_moved(env):
+        try:
+            moved = os.path.join(principal_config(env), os.path.basename(STATE_CONFIG))
+        except ValueError:
+            return out
+        if moved not in out:
+            out.append(moved)
+    return out
+
+
 def _state_config(env):
-    """The state config as read for a refusal: the data, None where no file
+    """The default state config as read for a refusal (`_read_config`)."""
+    return _read_config(os.path.join(config_home(env), STATE_CONFIG))
+
+
+def state_configs(env) -> list:
+    """Each state config a refusal reads (`_config_files`), as
+    `_read_config` reads it."""
+    return [_read_config(p) for p in _config_files(env)]
+
+
+def _read_config(path):
+    """A state config as read for a refusal: the data, None where no file
     stands, and False where it stands and cannot be read as an object."""
-    path = os.path.join(config_home(env), STATE_CONFIG)
     if not os.path.lexists(path):
         return None
     try:
@@ -459,10 +535,12 @@ def state_places(env) -> list:
     `$STATE`s; a served root's `state/`, where the state config records a
     served root; and every `$STATE` it records. Read for a refusal alone,
     so it asks nothing of the file's owner or modes: a place named here is
-    only ever refused, never admitted."""
-    out = [os.path.join(config_home(env), "principal")]
-    data = _state_config(env)
-    if data:
+    only ever refused, never admitted. The union over the default config
+    and, where `PRINCIPAL_CONFIG_DIR` is honoured, the moved one."""
+    out = [os.path.dirname(p) for p in _config_files(env)]
+    for data in state_configs(env):
+        if not data:
+            continue
         root = data.get("served_root")
         if isinstance(root, str) and os.path.isabs(root) and "\0" not in root:
             out.append(os.path.join(root, "state"))
@@ -501,11 +579,12 @@ def in_state(path, env) -> bool:
         for where, there in ((os.path.normpath(path), top), (_real(path), _real(top))):
             if within_folded(where, there):
                 return True
-    data = _state_config(env)
-    served = data.get("served_root") if data else None
+    configs = state_configs(env)
     stops = set()
-    if isinstance(served, str) and os.path.isabs(served) and "\0" not in served:
-        stops = {os.path.normpath(served), _real(served)}
+    for data in configs:
+        served = data.get("served_root") if data else None
+        if isinstance(served, str) and os.path.isabs(served) and "\0" not in served:
+            stops |= {os.path.normpath(served), _real(served)}
     for start in {os.path.normpath(path), _real(path)}:
         here = start
         while True:
@@ -519,7 +598,7 @@ def in_state(path, env) -> bool:
             if up == here:
                 break
             here = up
-    if _state_config(env) is False:
+    if any(data is False for data in configs):
         if os.path.basename(path) in STATE_FILES:
             return True
         parent = os.path.dirname(os.path.normpath(path))
@@ -531,13 +610,13 @@ def in_state(path, env) -> bool:
 def beneath_down_root(path, env) -> bool:
     """Whether an absolute path stands at or under a served root that is
     down (`served_down_root`), read as written and with its links resolved."""
-    root = served_down_root(env)
-    if not root or not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
+    if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
         return False
-    for where, top in ((os.path.normpath(path), root),
-                       (_real(path), _real(root))):
-        if within(where, top):
-            return True
+    for root in served_down_roots(env):
+        for where, top in ((os.path.normpath(path), root),
+                           (_real(path), _real(root))):
+            if within(where, top):
+                return True
     return False
 
 

@@ -21,6 +21,16 @@ def home(h: str | None = None, env=None) -> str:
     return os.path.abspath(v) if v else os.path.join(os.path.expanduser("~"), ".claude", "principal")
 
 
+def confdir():
+    """`hypo.confdir`, the one reader of where the plugin's state config lives (build10: PRINCIPAL_CONFIG_DIR)."""
+    import sys
+    tools = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    from hypo import confdir as module
+    return module
+
+
 def state_json(h=None):
     return os.path.join(home(h), "state.json")
 

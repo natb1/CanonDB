@@ -318,7 +318,18 @@ def state(home=None, env=None, cwd=None, root=None) -> dict:
     """`init-check`'s `first_import` (B4.1, F6): offered | not-covered | committed-unchecked | checked-ok |
     checked-differing. `offered` only where the notebook file can be read (any count of the AI's tabs: build7) and
     I1 can pass here (`record_source`, B1 (a)): else `not-covered`, why `ai-side: ...` or `no-speaker-record: ...`,
-    so nothing is fetched. Read-only."""
+    so nothing is fetched. Read-only. build10 B2: where PRINCIPAL_CONFIG_DIR is set and not honoured, `not-covered`,
+    why `config: ...`, so the launch gate denies."""
+    cenv = os.environ if env is None else env
+    try:
+        cfg = paths.confdir().config_dir(cenv)
+    except ValueError as e:
+        return {"state": "not-covered", "seq": None, "why": "config: %s" % e}
+    # build10 J2: honoured, it must also be the home this store is read at (`paths.home`)
+    if paths.confdir().moved(cenv) and os.path.realpath(cfg) != os.path.realpath(paths.home(home, env=cenv)):
+        return {"state": "not-covered", "seq": None,
+                "why": "config: PRINCIPAL_CONFIG_DIR %s is not this store's home %s"
+                       % (cfg, paths.home(home, env=cenv))}
     st = core.read_state(home) or {}
     try:
         c = core.open_store(home, "ro")
@@ -359,6 +370,70 @@ def state(home=None, env=None, cwd=None, root=None) -> dict:
     return {"state": "offered", "seq": None, "ai_side": n, "why": "a chat-made, empty store on this host"}
 
 
+#: store/s1/fetch-sessions/<session id>: one empty file per session whose import fetcher the launch gate admitted
+FETCH_SESSIONS = "fetch-sessions"
+#: a session's id, as the bash gate's SESSION reads it (hooks/kind-bash-gate.py)
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
+
+
+def fetch_sessions_dir(home=None):
+    return os.path.join(s1_dir(home), FETCH_SESSIONS)
+
+
+def recorded_sessions(home=None) -> set:
+    """build10 R4: the sessions whose import fetcher launch the gate recorded (`hooks/launch-gate.py`)."""
+    try:
+        names = os.listdir(fetch_sessions_dir(home))
+    except OSError:
+        return set()
+    return {n for n in names if SESSION_ID.match(n)}
+
+
+def swept_sessions(home=None, env=None) -> set:
+    """The sessions whose import fetchers' transcripts this store removes and counts: those recorded and the
+    command's own `CLAUDE_CODE_SESSION_ID`. The shared `projects` directory holds other runs' sessions: never them."""
+    env = os.environ if env is None else env
+    out = recorded_sessions(home)
+    own = env.get("CLAUDE_CODE_SESSION_ID")
+    if isinstance(own, str) and SESSION_ID.match(own):
+        out.add(own)
+    return out
+
+
+def fetch_foreign(home=None, env=None) -> int | None:
+    """`init-check`'s `fetch_foreign`: import fetchers' transcripts of sessions this store did not record, reported
+    and never removed (build10 R4; the user's question 2 is open: `views.foreign_fetchers` is where removal would go).
+    None where it cannot be counted."""
+    env = os.environ if env is None else env
+    try:
+        return len(_hviews().foreign_fetchers(env, swept_sessions(home, env)))
+    except Exception:  # noqa: BLE001 - a count, never a fault
+        return None
+
+
+def _drop_emptied_sessions(home, env):
+    """`--clean`: the record of each session no import fetcher's transcript is left of."""
+    try:
+        left = {os.path.basename(os.path.dirname(os.path.dirname(t)))
+                for t in _hviews().import_fetchers(env, recorded_sessions(home))}
+    except Exception:  # noqa: BLE001 - kept where it cannot be told
+        return
+    for s in recorded_sessions(home) - left:
+        core._rm(os.path.join(fetch_sessions_dir(home), s))
+
+
+def config_where(home=None, env=None) -> dict:
+    """`init-check`'s `config_dir` and `config_is_home` (build10 R5 (ii)): where the plugin's state config is read
+    (`hypo.confdir`) and whether its state.json is this store's. A sitting run on this store reads `true`."""
+    env = os.environ if env is None else env
+    try:
+        cfg = paths.confdir().config_dir(env)
+    except ValueError as e:
+        return {"config_dir": None, "config_is_home": False, "config_why": str(e)}
+    return {"config_dir": cfg, "config_is_home": os.path.realpath(os.path.join(cfg, "state.json"))
+            == os.path.realpath(paths.state_json(home))}
+
+
 def fetch_left(home=None, env=None) -> int:
     """`init-check`'s `fetch_left`: directories under store/s1/fetch, import fetchers' transcripts and, where no
     import stands, the whole copies a killed run left (`_copies_left`), all still on disk, which
@@ -369,7 +444,8 @@ def fetch_left(home=None, env=None) -> int:
     except OSError:
         pass
     try:
-        n += len(_hviews().import_fetchers(os.environ if env is None else env))
+        env = os.environ if env is None else env
+        n += len(_hviews().import_fetchers(env, swept_sessions(home, env)))
     except Exception:  # noqa: BLE001 - a count, never a fault
         pass
     try:
@@ -1040,6 +1116,9 @@ def gather(jobs, nb, env, home, adir, rep, cwd=None, now=None) -> tuple:
             raise Fault("not-import-fetch", detail="no transcript")
         if not hviews.import_fetch(t):
             raise Fault("not-import-fetch")
+        # build10 R4: the transcript's session (the directory it stands in) must be one the launch gate recorded
+        if os.path.basename(os.path.dirname(os.path.dirname(t))) not in recorded_sessions(home):
+            raise Fault("not-import-fetch", detail="the transcript's session is not recorded")
         with open(t, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
         lifted = hviews.lift(lines, hviews.tool_results_of(t))
@@ -1136,12 +1215,13 @@ def _committed(aid, home=None) -> bool:
         c.close()
 
 
-def remove_fetchers(env) -> int:
-    """F2 (2): every import fetcher's transcript (found by its sidecar, any session), its sidecar and the saved-read
-    files it names. Returns how many could not be removed."""
+def remove_fetchers(env, home=None) -> int:
+    """F2 (2): every import fetcher's transcript (found by its sidecar) of a session this store recorded or of the
+    command's own (`swept_sessions`, build10 R4), its sidecar and the saved-read files it names; never another run's.
+    Returns how many could not be removed."""
     hviews = _hviews()
     left = 0
-    for t in hviews.import_fetchers(env):
+    for t in hviews.import_fetchers(env, swept_sessions(home, env)):
         for p in hviews.saved_reads(t) + [t, hviews.sidecar(t)]:
             try:
                 if os.path.lexists(p) and not os.path.isdir(p):
@@ -1197,7 +1277,7 @@ def _cleanup(rep, env, home, adir, aid, actor) -> dict:
                 pass
         core._rm(paths.payload_file(aid, home))
         core._rm(imported_path(home))
-    if remove_fetchers(env):
+    if remove_fetchers(env, home):
         why.append("transcripts")
     return {"removed": not why, **({"why": ", ".join(why)} if why else {})}
 
@@ -1288,7 +1368,8 @@ def clean(env=None, home=None, scratch=None) -> dict:
                     except Fault as e:                            # build9 judge R1: kept aside, raised after
                         bad = e                                   # the whole removal; `also` stays empty
                 ok = remove_fetch(home)
-                left = remove_fetchers(env)
+                left = remove_fetchers(env, home)
+                _drop_emptied_sessions(home, env)                 # build10 R4: records with nothing left
                 if _no_import(home):
                     _withdraw_earlier(Actor(kind="import", session=rec.get("session") or "unknown", call=None,
                                             agent_id=None, terminal=False), home)
@@ -1389,7 +1470,7 @@ def first_import(jobs=None, env=None, home=None, cwd=None) -> dict:
                 raise
             return res
         finally:
-            remove_fetchers(env)                                  # F2 (2): on every exit after the lock
+            remove_fetchers(env, home)                            # F2 (2): on every exit after the lock
             pr = _page_remove(home, env)                          # build9 §4: every exit after P4, the resume too
             _page_into(res if res is not None else getattr(differing, "reply", None), pr)
 
@@ -1420,7 +1501,7 @@ def _first_import(rec, jobs, env, home, cwd, session=None, lock_at=None) -> dict
         try:
             cmp_ = _check(rep, home)
         finally:
-            removal = {"removed": not remove_fetchers(env)}
+            removal = {"removed": not remove_fetchers(env, home)}
         return _finish(rep, cmp_, removal, home, resumed=True)
     if why:
         raise Refused("first-import: not the first: %s" % why)

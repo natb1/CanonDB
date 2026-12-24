@@ -85,7 +85,8 @@ where a served root is set, served from that root and backed up with it, nothing
 Where it is, is recorded outside every repository, in `<config home>/principal/state.json` keyed
 by the notebook and project `.principal/notebook.json` names, so that every checkout and worktree
 of the project finds the same, beside the open sitting's `$SCRATCH` and id, the config home being
-`$CLAUDE_CONFIG_DIR` or else `~/.claude`; `tools/state.py where` prints it, and refuses where none
+`$CLAUDE_CONFIG_DIR` or else `~/.claude` (`$PRINCIPAL_CONFIG_DIR` in place of `<config home>/principal`
+where it is set, which is honoured only at the store's own home); `tools/state.py where` prints it, and refuses where none
 is set and where the one recorded is gone, which is lost and restored, never made again empty;
 `tools/state.py set <an absolute directory>`, or `--default` for `<config home>/principal/state/<the
 project's name>`, or `<the served root>/state/<the project's name>` where a served root is set, records it once, outside every checkout and outside the project, makes it with

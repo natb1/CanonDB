@@ -8,7 +8,8 @@ Not a hook: `hooks.json` names none of it. Each of `brief-session.py`,
 Where the brief lives. `tools/brief.py install` writes it, and these hooks
 read it, at `<config home>/principal/brief/<the project's name>`, the
 config home being `$CLAUDE_CONFIG_DIR` where it is set and `~/.claude`
-otherwise, and the name the one `tools/state.py` gives the project, by the
+otherwise (`$PRINCIPAL_CONFIG_DIR/brief/…` where that is set and honoured,
+`config_note`), and the name the one `tools/state.py` gives the project, by the
 notebook it names (`hypo.brief.brief_dir`): outside every repository, so
 that no `git add` stages it and no public checkout holds a sentence of the
 notebook, and keyed by the project, so that every worktree of it finds the
@@ -106,6 +107,25 @@ def side_for(agent, cwd, env, table=None, own: str = AGENTS, main: bool = True):
     if name in names:
         return table["kinds"].get(names[name])
     return table["no_kind"]
+
+
+def config_note(env):
+    """(the line a session's start says, refused): where
+    `PRINCIPAL_CONFIG_DIR` is unset, ('', False); where it is honoured, the
+    line naming the moved state config, and False; where it is set and not
+    honoured, the line saying why no brief is given, and True, and then
+    nothing is read or written (`hypo.confdir`)."""
+    from hypo import confdir
+    if not confdir.moved(env):
+        return "", False
+    try:
+        where_ = confdir.config_dir(env, real=True)
+    except ValueError as exc:
+        return "No brief: PRINCIPAL_CONFIG_DIR %s." % exc, True
+    if confdir.is_default(where_, env):                  # build10 J3: the default itself moves nothing
+        return "", False
+    return ("(Say to the user in the first reply: the plugin's state config is %s (PRINCIPAL_CONFIG_DIR), "
+            "not the default.)" % where_), False
 
 
 def where(cwd, env):

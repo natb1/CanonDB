@@ -820,10 +820,11 @@ def import_fetch(transcript: str) -> bool:
     return bool(kind) and (kind == IMPORT_FETCHER or kind.endswith(":" + IMPORT_FETCHER))
 
 
-def import_fetchers(env) -> List[str]:
-    """Every import fetcher's transcript under ``<config>/projects/*/*/subagents/``,
-    any session, found by its sidecar; links passed over."""
-    out: List[str] = []
+def _all_import_fetchers(env) -> List[tuple]:
+    """(session, transcript) of every import fetcher under
+    ``<config>/projects/*/<session>/subagents/``, found by its sidecar;
+    links passed over."""
+    out: List[tuple] = []
     projects = os.path.join(config_home(env), "projects")
     for d in _dirs(projects):
         for s in _dirs(d):
@@ -835,8 +836,26 @@ def import_fetchers(env) -> List[str]:
                     continue
                 path = os.path.join(sub, name[:-len(".meta.json")] + ".jsonl")
                 if not os.path.islink(path) and import_fetch(path):
-                    out.append(path)
+                    out.append((os.path.basename(s), path))
     return out
+
+
+def import_fetchers(env, sessions) -> List[str]:
+    """Every import fetcher's transcript under
+    ``<config>/projects/*/<session>/subagents/`` of a session in
+    ``sessions`` (required: the sessions the store recorded and its own,
+    build10 R4), found by its sidecar; links passed over. The shared
+    ``projects`` directory holds other runs' sessions too: never theirs."""
+    keep = set(sessions)
+    return [p for s, p in _all_import_fetchers(env) if s in keep]
+
+
+def foreign_fetchers(env, sessions) -> List[str]:
+    """The import fetchers' transcripts of sessions not in ``sessions``:
+    reported (`init-check`'s ``fetch_foreign``), never removed. Removal, if
+    it is ever wanted, is added here and nowhere else."""
+    keep = set(sessions)
+    return [p for s, p in _all_import_fetchers(env) if s not in keep]
 
 
 def _dirs(path: str) -> List[str]:

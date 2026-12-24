@@ -33,7 +33,8 @@ graph (and a line): `fresh` and exit 0, else what moved and exit 1.
 
 `install` writes the session's brief where the harness loads it from, the
 brief's directory, `where` prints: under the user's Claude configuration
-(`$CLAUDE_CONFIG_DIR`, else `~/.claude`), at
+(`$CLAUDE_CONFIG_DIR`, else `~/.claude`; `$PRINCIPAL_CONFIG_DIR` in place of
+its `principal/` where that is set and honoured, `hypo/confdir.py`), at
 `principal/brief/<the project's path, every character but a letter or digit
 made ->`, outside every repository, so that no `git add` reaches it and no
 public checkout holds a sentence of the notebook. It copies the graph there

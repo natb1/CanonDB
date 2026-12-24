@@ -259,6 +259,13 @@ def main(argv) -> int:
         call = b.call(raw)
         if not isinstance(call, dict):
             return 0
+        # PRINCIPAL_CONFIG_DIR: said once, in the first part, to the speaking
+        # session; set and not honoured, nothing is read or written
+        note, refused = b.config_note(os.environ)
+        if note and which == "1" and speaking(b, call):
+            sys.stdout.write(note + "\n")
+        if refused:
+            return 0
         root, directory = b.where(call.get("cwd") or os.getcwd(), os.environ)
         if not root:
             return 0
