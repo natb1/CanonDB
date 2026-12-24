@@ -68,6 +68,21 @@ def by_hand():
         raise core.Refused('init is run by hand, from a terminal')
 
 
+def config_refused(env=None):
+    """build10 B2: where PRINCIPAL_CONFIG_DIR is set and not honoured (`hypo.confdir`: not this store's own home
+    with a store standing there), why; every command but `hook` is then refused, exit 4, before anything is read or
+    made. None where it is unset or honoured."""
+    env = os.environ if env is None else env
+    try:
+        cfg = paths.confdir().config_dir(env)
+    except ValueError as e:
+        return str(e)
+    # build10 J2: honoured, it must also be the home this command runs on (`paths.home`), not the reader's alone
+    if paths.confdir().moved(env) and os.path.realpath(cfg) != os.path.realpath(paths.home(env=env)):
+        return 'PRINCIPAL_CONFIG_DIR %s is not this command\'s store home %s' % (cfg, paths.home(env=env))
+    return None
+
+
 def chat_confirmed(env=None):
     """`init --confirmed-in-chat HOST` (item 42): the sitting's opening runs it after the user's own yes in the chat.
     Code cannot see the yes; it refuses what it can see (G2, G6, G7). Refused, exit 4, nothing made."""
@@ -207,6 +222,10 @@ def run(args, runner=None):
         # the count of the AI's own tabs the notebook file lists (None: it cannot be read); build7 copies them
         res['ai_side'] = first_import.ai_side()
         res['fetch_left'] = first_import.fetch_left()          # build7: what `first-import --clean` removes
+        # build10 R4: import fetchers' transcripts of sessions this store did not record: counted, never removed
+        res['fetch_foreign'] = first_import.fetch_foreign()
+        # build10 R5 (ii): where the plugin's state config is, and whether it is this store's own
+        res.update(first_import.config_where())
         # build8 judge B1: information only; the page's state and the lines go in the same first import
         res['page_part'] = 'built' if first_import.PAGE_PART_BUILT else 'not-built'
         return res
@@ -349,6 +368,9 @@ def main(argv=None, runner=None):
         return e.code or 0
     if args.cmd == 'hook':
         return hook(args.event)
+    why = config_refused()
+    if why:
+        return fail(4, 'local-malformed (state): %s' % why)
     try:
         res = run(args, runner)
     except Usage as e:

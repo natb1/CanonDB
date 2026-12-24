@@ -8,7 +8,9 @@ kept in `$STATE`, a directory that outlives every session and is backed up
 outlives the session too, from the sitting's opening to its close. Where
 both are is recorded in a small config file outside every repository,
 `<config home>/principal/state.json`, the config home being
-`$CLAUDE_CONFIG_DIR` where set and `~/.claude` otherwise:
+`$CLAUDE_CONFIG_DIR` where set and `~/.claude` otherwise, or
+`$PRINCIPAL_CONFIG_DIR/state.json` where that is set and honoured (`principal`,
+`hypo.confdir`; then nothing of the default config is shared, `shared`):
 
     {"projects": {"<project>": "<the state directory>"},
      "sittings": {"<project>": {"id": "<the sitting's id>",
@@ -79,8 +81,60 @@ class Refused(ValueError):
     pass
 
 
+def principal(env) -> str:
+    """The plugin's state config directory (`hypo.confdir`), or Refused
+    saying why `PRINCIPAL_CONFIG_DIR` is not honoured: never the default
+    after a refusal."""
+    try:
+        return brief.principal_dir(env)
+    except ValueError as exc:
+        raise Refused(str(exc))
+
+
 def config_path(env) -> str:
-    return os.path.join(brief.config_home(env), "principal", CONFIG)
+    return os.path.join(principal(env), CONFIG)
+
+
+def shared(path: str, env) -> Optional[str]:
+    """With `PRINCIPAL_CONFIG_DIR` set, the place of the default config that
+    ``path`` is in, above or equal to: its `principal/`, its served root's
+    `state/` and `sittings/`, each `$STATE` it records; None where none, and
+    always None where the variable is unset. The default config is read for
+    this refusal alone; where it stands and cannot be read, every path is
+    refused, since what it names cannot be told."""
+    from . import confdir
+    if not confdir.moved(env) or not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    try:                                     # build10 J3: the variable naming the default itself moves nothing
+        if confdir.is_default(confdir.config_dir(env, real=True), env):
+            return None
+    except ValueError:
+        pass
+    base = confdir.default_dir(env, real=True)
+    places = [base]
+    try:
+        data = _read(os.path.join(base, CONFIG))
+    except Refused:
+        return "the default state config %s, which cannot be read" % os.path.join(base, CONFIG)
+    root = data.get("served_root")
+    if isinstance(root, str) and os.path.isabs(root):
+        places += [os.path.join(root, SERVED_STATE), os.path.join(root, SERVED_SITTINGS)]
+    places += [p for p in data["projects"].values() if isinstance(p, str) and os.path.isabs(p)]
+    for place in places:
+        for a, b in ((os.path.normpath(path), os.path.normpath(place)),
+                     (os.path.realpath(path), os.path.realpath(place))):
+            if a == b or a.startswith(b.rstrip(os.sep) + os.sep) \
+                    or b.startswith(a.rstrip(os.sep) + os.sep):
+                return place
+    return None
+
+
+def unshared(path: str, env, what: str) -> None:
+    """Refused where ``path`` is `shared` with the default config."""
+    place = shared(path, env)
+    if place:
+        raise Refused("%s %s is in, above or at %s, a place of the default state config; "
+                      "with PRINCIPAL_CONFIG_DIR set nothing of it is shared" % (what, path, place))
 
 
 def project_key(root: str) -> str:
@@ -111,7 +165,7 @@ def default_dir(root: str, env) -> str:
     got = served_or_none(env)
     if got:
         return os.path.join(got["root"], SERVED_STATE, project_name(root))
-    return os.path.join(brief.config_home(env), "principal", "state", project_name(root))
+    return os.path.join(principal(env), "state", project_name(root))
 
 
 def _read(path: str) -> Dict[str, object]:
@@ -218,6 +272,7 @@ def where(root: Optional[str], env) -> str:
     if not found:
         raise Refused("no state directory is recorded for %s in %s; set one with "
                       "tools/state.py set" % (root, config_path(env)))
+    unshared(found, env, "the state directory")
     return found
 
 
@@ -328,6 +383,7 @@ def served(env) -> Optional[dict]:
     data = _read(config_path(env))
     if "served_root" not in data:
         return None
+    unshared(data["served_root"], env, "the served root")
     return {"root": data["served_root"], "require_mount": data.get("require_mount")}
 
 
@@ -424,8 +480,10 @@ def serve(directory: str, mount: Optional[str], env, project: Optional[str] = No
             raise Refused("the served root %s is not at or under the required mount %s"
                           % (directory, mount))
     real = os.path.realpath(directory)
+    unshared(real, env, "the served root")
     home = env.get("HOME") or os.path.expanduser("~")
-    for kept in (os.path.realpath(os.path.join(home, ".claude")), brief.config_home(env)) \
+    for kept in (os.path.realpath(os.path.join(home, ".claude")), brief.config_home(env),
+                 principal(env)) \
             + ((os.path.realpath(project),) if project else ()):
         if _inside(real, kept) or _inside(kept, real):
             raise Refused("the served root %s is in or above %s" % (real, kept))
@@ -551,6 +609,7 @@ def record(root: str, directory: str, env) -> str:
         raise Refused("the state directory is named by an absolute path")
     got = guard(env)
     real = os.path.realpath(directory)
+    unshared(real, env, "the state directory")
     if _inside(real, root):
         raise Refused("the state directory %s is inside the project" % real)
     probe = real
@@ -624,6 +683,7 @@ def _scratch_ok(scratch: str, root: str, env) -> None:
                       "sitting's scratch survives the session" % scratch)
     if _inside(scratch, root):
         raise Refused("the scratch %s is inside the project" % scratch)
+    unshared(scratch, env, "the scratch")
     if under_served(scratch, served_or_none(env)):
         probe = os.path.realpath(scratch)
         while not os.path.exists(probe) and os.path.dirname(probe) != probe:
@@ -720,6 +780,7 @@ def adopt_record(root: str, record: dict, env) -> dict:
         raise Refused("the copy's record names no state directory")
     if _inside(home, root):
         raise Refused("the copy's record names a state directory inside the project")
+    unshared(home, env, "the state directory")               # build10 J1
     if isinstance(open_, dict) and isinstance(open_.get("scratch"), str):
         _scratch_ok(open_["scratch"], root, env)
 

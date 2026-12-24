@@ -99,6 +99,9 @@ class Fetch(unittest.TestCase):
                         CLAUDE_PROJECT_DIR=self.project)
         self.subagents = os.path.join(self.home, ".claude", "projects", "-p", SESSION, "subagents")
         os.makedirs(self.subagents)
+        # build10 R4: the launch gate records the session whose import fetchers it admits (TLaunchGate tests it)
+        os.makedirs(first_import.fetch_sessions_dir(self.ph))
+        open(os.path.join(first_import.fetch_sessions_dir(self.ph), SESSION), "w").close()
         self.tabs = json.loads(json.dumps(TABS))
         self.n = 0
 
@@ -209,7 +212,7 @@ class Fetch(unittest.TestCase):
         """§2, F2: no fetch directory, no import fetcher's transcript, no file under the home with a graph in it."""
         d = os.path.join(first_import.s1_dir(self.ph), first_import.FETCH)
         self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
-        self.assertEqual(hviews.import_fetchers(self.env), [])
+        self.assertEqual(hviews.import_fetchers(self.env, [SESSION]), [])
         for n in os.listdir(self.subagents):                    # what is left is no import fetcher's
             if n.endswith(".jsonl"):
                 self.assertFalse(hviews.import_fetch(os.path.join(self.subagents, n)))
@@ -220,6 +223,67 @@ class Fetch(unittest.TestCase):
 
 
 class TCopy(Fetch):
+    def test_build10_a_transcript_of_a_session_not_recorded_is_not_lifted(self):
+        """build10 R4: gather lifts only from a session the launch gate recorded; fails with the check reverted."""
+        jobs = self.fetched()
+        os.unlink(os.path.join(first_import.fetch_sessions_dir(self.ph), SESSION))
+        e = self.refused(jobs, "not-import-fetch")
+        self.assertEqual(e.detail, "the transcript's session is not recorded")
+
+    def other_fetcher(self, session):
+        """An import fetcher's transcript of ``session``, recorded by the launch gate as another launch of this store."""
+        sub = os.path.join(self.home, ".claude", "projects", "-p", session, "subagents")
+        os.makedirs(sub, exist_ok=True)
+        path = os.path.join(sub, "agent-o1.jsonl")
+        with open(path, "w") as fh:
+            fh.write("{}\n")
+        with open(path[:-len(".jsonl")] + ".meta.json", "w") as fh:
+            json.dump({"agentType": "principal:import-fetcher"}, fh)
+        open(os.path.join(first_import.fetch_sessions_dir(self.ph), session), "w").close()
+        return path
+
+    def outside_env(self):
+        """The process environment with no PRINCIPAL_HOME: what the store reads comes from ``home`` alone."""
+        return mock.patch.dict(os.environ, {k: v for k, v in self.env.items() if k != "PRINCIPAL_HOME"}, clear=True)
+
+    def test_build10_every_exit_removes_the_recorded_sessions_fetchers(self):
+        """build10 R4 (verify): a refused run removes the fetchers of every session this store recorded, read from
+        the store it was handed (`remove_fetchers(env, home)` in first_import's finally), not only its own."""
+        jobs = self.fetched()
+        other = self.other_fetcher("rec-9")
+        os.unlink(os.path.join(first_import.fetch_sessions_dir(self.ph), SESSION))
+        with self.outside_env():
+            self.refused(jobs, "not-import-fetch")
+        self.assertFalse(os.path.exists(other))
+        open(os.path.join(first_import.fetch_sessions_dir(self.ph), SESSION), "w").close()
+        jobs = self.fetched()
+        with self.outside_env():
+            self.assertTrue(self.run_fi(jobs)["compare"]["ok"])
+        other = self.other_fetcher("rec-7")                      # "not the first", after the lock: the finally alone
+        with self.outside_env(), self.assertRaises(Refused) as cm:
+            self.run_fi(jobs)
+        self.assertIn("not the first", str(cm.exception))
+        self.assertFalse(os.path.exists(other))
+
+    def test_build10_clean_removes_recorded_fetchers_and_drops_emptied_records(self):
+        """build10 R4 (verify): `--clean` removes a recorded session's fetcher through the store it was handed and
+        drops the records of the sessions with nothing left."""
+        other = self.other_fetcher("rec-9")
+        open(os.path.join(first_import.fetch_sessions_dir(self.ph), "rec-8"), "w").close()
+        self.permit()
+        with self.outside_env():
+            got = first_import.clean(self.env, self.ph)
+        self.assertTrue(got["ok"], got)
+        self.assertFalse(os.path.exists(other))
+        self.assertEqual(first_import.recorded_sessions(self.ph), set())
+
+    def test_build10_drop_keeps_a_record_with_a_fetcher_left(self):
+        """build10 R4 (verify): only the records of sessions no fetcher's transcript is left of are dropped."""
+        self.other_fetcher("rec-1")
+        open(os.path.join(first_import.fetch_sessions_dir(self.ph), "rec-2"), "w").close()
+        first_import._drop_emptied_sessions(self.ph, self.env)
+        self.assertEqual(first_import.recorded_sessions(self.ph), {"rec-1"})
+
     def test_end_to_end_both_sides(self):
         self.assertEqual(first_import.state(self.ph, self.env, self.project)["state"], "offered")
         got = self.plan()
@@ -731,9 +795,9 @@ class TVerify(Fetch):
                 self.run_fi(jobs)
         self.assertEqual(first_import.state(self.ph, self.env, self.project)["state"], "committed-unchecked")
         self.transcript("h9", ["n1"])                       # a fetcher's transcript left after the commit
-        self.assertTrue(hviews.import_fetchers(self.env))
+        self.assertTrue(hviews.import_fetchers(self.env, [SESSION]))
         self.assertTrue(self.run_fi(None)["ok"])
-        self.assertEqual(hviews.import_fetchers(self.env), [])
+        self.assertEqual(hviews.import_fetchers(self.env, [SESSION]), [])
 
     def test_l1_claim_refused_once_committed(self):
         jobs = self.fetched()
@@ -827,7 +891,7 @@ class TJudge(Fetch):
         d = os.path.join(first_import.s1_dir(self.ph), first_import.FETCH)
         # the fetch directory, two transcripts, the payload file, imported.json
         self.assertEqual(first_import.fetch_left(self.ph, self.env),
-                         len(os.listdir(d)) + len(hviews.import_fetchers(self.env)) + 2)
+                         len(os.listdir(d)) + len(hviews.import_fetchers(self.env, [SESSION])) + 2)
         self.assertEqual(first_import._copies_left(self.ph), 2)
         self.permit()
         got = first_import.clean(self.env, self.ph)
@@ -979,17 +1043,42 @@ class TLaunchGate(unittest.TestCase):
 
     def test_who_and_when(self):
         coord = self.call("principal:import-fetcher", "principal:coordinator", "a1")
+        coord["session_id"] = SESSION                                                 # build10 R4: the call's id
         self.assertTrue(self.denied(self.run_gate(coord)))                           # no store: not offered
         core.init(home=self.ph, mode="chat")
         self.assertEqual(self.run_gate(coord), {})                                    # offered: allowed
+        self.assertEqual(first_import.recorded_sessions(self.ph), {SESSION})         # and recorded
         for c in (self.call("principal:import-fetcher"),                              # the main thread
                   self.call("import-fetcher", "principal:interviewer"),               # the interviewer
                   self.call("x:import-fetcher", "principal:recorder", "a2"),          # another helper
                   self.call("Principal:Import-Fetcher", "principal:recorder", "a3")):  # judge N1: any case
-            self.assertTrue(self.denied(self.run_gate(c)), c)
+            c["session_id"] = "1b2c3d4e-0000-4000-8000-0000000000aa"                # build10 verify: a readable id,
+            self.assertTrue(self.denied(self.run_gate(c)), c)                         # so the denial is L2's own
+        self.assertEqual(first_import.recorded_sessions(self.ph), {SESSION})         # none of them recorded
         self.assertEqual(self.run_gate(self.call("principal:fetcher")), {})          # no opinion on others
         self.assertTrue(self.denied(self.run_gate(None, raw=b'{"tool_input": {"subagent_type": "import-fetcher"')))
         self.assertEqual(self.run_gate(None, raw=b'{"tool_input": {"subagent_type": "fetcher"'), {})
+
+    def test_build10_the_launch_records_its_session_or_is_denied(self):
+        core.init(home=self.ph, mode="chat")
+        other = "1b2c3d4e-0000-4000-8000-000000000001"
+        for sid in (SESSION, other):                                                  # two launches: both kept
+            c = self.call("principal:import-fetcher", "principal:coordinator", "a1")
+            c["session_id"] = sid
+            self.assertEqual(self.run_gate(c), {})
+        self.assertEqual(first_import.recorded_sessions(self.ph), {SESSION, other})
+        for sid in (None, "../x", "", "a/b", 7):                                     # no id, or not an id: denied
+            c = self.call("principal:import-fetcher", "principal:coordinator", "a1")
+            if sid is not None:
+                c["session_id"] = sid
+            self.assertTrue(self.denied(self.run_gate(c)), sid)
+        self.assertEqual(sorted(os.listdir(first_import.fetch_sessions_dir(self.ph))), sorted([SESSION, other]))
+        shutil.rmtree(first_import.fetch_sessions_dir(self.ph))                       # a record that cannot be made
+        with open(first_import.fetch_sessions_dir(self.ph), "w"):
+            pass
+        c = self.call("principal:import-fetcher", "principal:coordinator", "a1")
+        c["session_id"] = SESSION
+        self.assertTrue(self.denied(self.run_gate(c)))
 
 
 if __name__ == "__main__":

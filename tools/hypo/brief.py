@@ -813,6 +813,22 @@ def config_home(env) -> str:
     return os.path.realpath(base)
 
 
+def principal_dir(env) -> str:
+    """The plugin's state config directory, `hypo.confdir.config_dir` in the
+    hypo tools' form: `<config home, resolved>/principal` where
+    `PRINCIPAL_CONFIG_DIR` is unset, the value where it is honoured; else
+    `confdir.ConfigDirRefused` (a ValueError), never the default."""
+    from . import confdir
+    return confdir.config_dir(env, real=True)
+
+
+def _principal_or_refused(env) -> str:
+    try:
+        return principal_dir(env)
+    except ValueError as exc:
+        raise Refused([str(exc)])
+
+
 def project_root(cwd: Optional[str], env) -> Optional[str]:
     """The project the brief is for: `CLAUDE_PROJECT_DIR` where it holds a
     notebook file, else the nearest of the cwd and its ancestors that does."""
@@ -868,7 +884,8 @@ def _placed(where: str, root: str) -> str:
 
 
 def brief_dir(root: str, env) -> str:
-    """`<config home>/principal/brief/<the project's name>`, the name
+    """`<config home>/principal/brief/<the project's name>` (`principal_dir`:
+    `$PRINCIPAL_CONFIG_DIR/brief/…` where that is honoured), the name
     `hypo.state.project_name` gives the project, by the notebook its
     `.principal/notebook.json` names (else its root's real path): under the
     user's Claude configuration, beside nothing of any repository, and one
@@ -876,7 +893,7 @@ def brief_dir(root: str, env) -> str:
     Every write goes here. Refused where it would stand in a checkout or in
     the project itself."""
     from . import state  # state reads this module's places; imported here, not above
-    return _placed(os.path.join(config_home(env), "principal", "brief",
+    return _placed(os.path.join(_principal_or_refused(env), "brief",
                                 state.project_name(root)), root)
 
 
@@ -884,7 +901,7 @@ def checkout_dir(root: str, env) -> str:
     """Where the brief stood before it was keyed by the project: named after
     the checkout's path (`slug`), one to a checkout. Read only, where
     `brief_dir` holds no brief (`read_dir`)."""
-    return _placed(os.path.join(config_home(env), "principal", "brief", slug(root)), root)
+    return _placed(os.path.join(_principal_or_refused(env), "brief", slug(root)), root)
 
 
 def installed(directory: Optional[str]) -> bool:

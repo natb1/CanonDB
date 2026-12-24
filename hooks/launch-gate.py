@@ -84,6 +84,28 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
         return _answer("deny", REFUSED)
     if not offered(env, cwd if isinstance(cwd, str) and cwd else None):
         return _answer("deny", REFUSED + "; it is not offered now")
+    return record_session(call.get("session_id"), env)
+
+
+#: a session's id, as the bash gate's SESSION reads it
+SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
+
+
+def record_session(session, env) -> dict:
+    """build10 R4: an admitted launch records its session, one empty file
+    `<store home>/store/s1/fetch-sessions/<session id>`, so that the first
+    import removes and lifts the transcripts of the sessions it recorded
+    alone, never another run's in the shared `projects` directory. An id
+    that does not read as one, or a record that cannot be made, denies."""
+    if not isinstance(session, str) or not SESSION.match(session):
+        return _answer("deny", REFUSED + "; the session's id cannot be read")
+    where = os.path.join(KINDS.store_home(env), "store", "s1", "fetch-sessions")
+    try:
+        os.makedirs(where, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(where, session), os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+    except OSError:
+        return _answer("deny", REFUSED + "; the launch cannot be recorded")
     return {}
 
 

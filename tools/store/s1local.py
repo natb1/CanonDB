@@ -180,10 +180,14 @@ def sweep(home=None, graph_bytes: bytes | None = None, tmp_root=None) -> Sweep:
     sw = Sweep()
     sw.tmp_root = tmp_root
     h = paths.home(home)
-    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
-    if cfg and os.path.realpath(os.path.join(cfg, "principal", "state.json")) != \
-            os.path.realpath(paths.state_json(home)):
-        raise _fault("local-malformed (state)", detail="the sitting's state.json is not the store's")
+    confdir = paths.confdir()
+    if os.environ.get("CLAUDE_CONFIG_DIR") or confdir.moved():
+        try:                                                    # build10: the one reader of the state config
+            cfg = confdir.config_dir()
+        except ValueError as e:
+            raise _fault("local-malformed (state)", detail="PRINCIPAL_CONFIG_DIR: %s" % e)
+        if os.path.realpath(os.path.join(cfg, "state.json")) != os.path.realpath(paths.state_json(home)):
+            raise _fault("local-malformed (state)", detail="the sitting's state.json is not the store's")
     st = core.read_state(home) or {}
     projects = st.get("projects") or {}
     sittings = st.get("sittings") or {}

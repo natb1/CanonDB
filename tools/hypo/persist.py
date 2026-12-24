@@ -104,7 +104,12 @@ class Refused(ValueError):
 
 
 def config_path(env) -> str:
-    return os.path.join(brief.config_home(env), "principal", CONFIG)
+    """`<the plugin's state config directory>/persist.json`; Refused where
+    `PRINCIPAL_CONFIG_DIR` is set and not honoured (`hypo.confdir`)."""
+    try:
+        return os.path.join(brief.principal_dir(env), CONFIG)
+    except ValueError as exc:
+        raise Refused(str(exc))
 
 
 def _inside(path: str, root: str) -> bool:

@@ -602,6 +602,11 @@ def speaker_permit(call, env, plugin, own: str = AGENTS) -> dict:
     session = call.get("session_id")
     if not isinstance(session, str) or not SESSION.match(session):
         return _answer("deny", "first-import: the session's id cannot be read; nothing is run")
+    try:                                          # build10 B2: before any permit is written
+        KINDS.principal_config(env)
+    except Exception as exc:  # noqa: BLE001 - ValueError, or no reader: no permit
+        return _answer("deny", "first-import: PRINCIPAL_CONFIG_DIR is not honoured (%s); nothing "
+                               "is run" % exc)
     store = os.path.join(KINDS.store_home(env), "store")
     if not os.path.isdir(store):
         return {}                                 # no store: the command says so itself
