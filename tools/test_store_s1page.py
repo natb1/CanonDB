@@ -206,8 +206,8 @@ class Guards(Page):
         self.assertIsNone(rows[("line", jd({"owner": "principal", "id": "l-b"}))]["state"])
         rev = rows[("doc", jd({"owner": "principal", "kind": "line-rev", "id": "l-a"}))]
         self.assertEqual((rev["rev"], rev["body"]), (4, None))
-        self.assertEqual(s1page.check(self.h, S, ADDR, self.out, now=self.now), {"ordo": 3, "lines": 2})
-        self.assertEqual(s1page.probe(self.h, S, ADDR, self.out, now=self.now), {"ordo": 3, "lines": 2})
+        for fn in (s1page.check, s1page.probe):
+            self.assertEqual(fn(self.h, S, ADDR, self.out, now=self.now), {"ordo": 3, "lines": 2, "harness_extra": 0})
 
     def test_empty_pageset(self):
         ps = s1page.PageSet()
@@ -287,7 +287,8 @@ class Guards(Page):
             return ps
         s1page._rows = spy
         self.addCleanup(setattr, s1page, "_rows", real)
-        self.assertEqual(s1page.check(self.h, S, ADDR, self.out, now=self.now), {"ordo": 3, "lines": 2})
+        self.assertEqual(s1page.check(self.h, S, ADDR, self.out, now=self.now),
+                         {"ordo": 3, "lines": 2, "harness_extra": 0})
         self.assertEqual([ps.summary for ps in seen], [{"ordo": 3, "lines": 2}])
         self.gather()
         self.assertEqual(len(seen), 2)
@@ -295,6 +296,38 @@ class Guards(Page):
     def test_shape_input_extra(self):
         self.whole()
         self.get("ordo", "current", 3, input_extra=["__x"])
+        self.shape()
+
+    def test_harness_extra_is_accepted_and_counted_once(self):
+        """2026-12-24: names of the harness's own keys refuse nothing; a record without the field has none."""
+        self.whole()                                              # these records hold no `harness_extra`
+        self.assertEqual(self.gather().harness_extra, 0)
+        self.get("ordo", "current", 3, harness_extra=[])
+        self.get("ordo", "current", 3, harness_extra=["__artifactA", "__artifactB"])
+        self.get("ordo", "current", 3, harness_extra=["__artifactB"])
+        ps = self.gather()
+        self.assertEqual((ps.harness_extra, ps.summary), (2, {"ordo": 3, "lines": 2}))
+        for fn in (s1page.check, s1page.probe):                   # the same count before the commit, no name
+            self.assertEqual(fn(self.h, S, ADDR, self.out, now=self.now), {"ordo": 3, "lines": 2, "harness_extra": 2})
+
+    def test_shape_input_extra_beside_harness_extra(self):
+        self.whole()
+        self.get("ordo", "current", 3, input_extra=["__x"], harness_extra=["__artifactA"])
+        self.shape()
+
+    def test_shape_harness_extra_malformed(self):
+        self.whole()
+        r = self.get("ordo", "current", 3)
+        for bad in (None, "__artifactA", {"__artifactA": 1}, [1], ["__x"], ["__artifacX"], ["__Artifactx"],
+                    ["__artifactA", "where"]):
+            with self.subTest(bad=bad):
+                self.rec("c", dict(r, harness_extra=bad))
+                self.shape()
+
+    def test_shape_harness_extra_on_a_write(self):
+        self.whole()
+        r = self.write_rec(self.opened + 1)
+        self.rec("w", dict(r, harness_extra=[]))
         self.shape()
 
     def test_shape_doc_id_on_a_list(self):

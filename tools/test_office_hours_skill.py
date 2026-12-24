@@ -1357,6 +1357,12 @@ class ResumeTest(unittest.TestCase):
                       "$SCRATCH`",
                       "`bin/principal first-import --confirmed-in-chat <host> --capture-check`, which reads the "
                       "captures and removes nothing. No other tool call between the first `list` and step 6.",
+                      # build12 judge: the harness's unknown keys, with the measured count; never an assurance (F1)
+                      "K today is 1 (`__artifactDisplayTarget` on every list); another K: say it, go on, and "
+                      "re-measure HOOK-SHAPE after the run.",
+                      "\"The harness sent K input keys of its own with the page's reads that the plugin did not know; "
+                      "they were noted and not refused; the plugin cannot tell what they did, so P and L are to be "
+                      "read against the page.\"",
                       # build9: the exit-0 words carry the page's state and the open lines from `page`
                       "Copied with it: the page's state, P documents, and the open lines, L; the session's local "
                       "records",
@@ -1394,7 +1400,8 @@ class ResumeTest(unittest.TestCase):
                      # build9: the page part's wait is struck (kept only as the no-ArtifactData case)
                      "Until their copy is built the first import waits", "`page_part` is `not-built`",
                      "cannot yet be read for it", "--confirmed-in-chat <host> --clean`",
-                     "between step 3 and this", "`.cursor-", "\"Your page was written"):
+                     "between step 3 and this", "`.cursor-", "\"Your page was written",
+                     "they were noted, and changed nothing"):
             self.assertNotIn(gone, opening)
         # build9: one wait sentence only, said once (N7)
         self.assertEqual(opening.count("\"The copy into the store waits:"), 1)
