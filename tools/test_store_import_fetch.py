@@ -1080,6 +1080,60 @@ class TLaunchGate(unittest.TestCase):
         c["session_id"] = SESSION
         self.assertTrue(self.denied(self.run_gate(c)))
 
+    def test_build11_the_interviewer_starts_the_coordinator_alone(self):
+        """The interviewer's main thread is denied every launch but principal:coordinator;
+        a helper's launches and another session's are not touched. Fails with the rule reverted."""
+        iv = "principal:interviewer"
+        for target in ("principal:fetcher", "principal:recorder", "principal:import-fetcher",
+                       "coordinator", "Principal:Coordinator", "x:coordinator", " principal:coordinator"):
+            self.assertTrue(self.denied(self.run_gate(self.call(target, iv))), target)
+        missing = self.call("principal:coordinator", iv)
+        del missing["tool_input"]["subagent_type"]
+        self.assertTrue(self.denied(self.run_gate(missing)))                         # no subagent_type
+        number = self.call(7, iv)
+        self.assertTrue(self.denied(self.run_gate(number)))                          # not a string
+        self.assertEqual(self.run_gate(self.call("principal:coordinator", iv)), {})  # its one launch
+        dup = (b'{"tool_name": "Agent", "agent_type": "principal:interviewer", "cwd": %s, '
+               b'"tool_input": {"subagent_type": "principal:fetcher", "subagent_type": '
+               b'"principal:coordinator", "prompt": "p"}}' % json.dumps(self.project).encode())
+        self.assertTrue(self.denied(self.run_gate(None, raw=dup)))                   # duplicate keys
+        for name in ("x:coordinator", " Principal:Coordinator "):                    # build11 judge F2: an escaped
+            esc = (b'{"tool_name": "Agent", "agent_type": "principal:interviewer", "cwd": %s, '  # key hides the
+                   b'"tool_input": {"subagent_typ\\u0065": %s, "prompt": "p"}}'      # name from the raw check, so
+                   % (json.dumps(self.project).encode(), json.dumps(name).encode()))  # only the exact compare
+            self.assertTrue(self.denied(self.run_gate(None, raw=esc)), name)        # denies these
+        bad = (b'{"tool_name": "Agent", "agent_type": "principal:interviewer", '
+               b'"tool_input": {"subagent_type": "principal:coordinator"')
+        self.assertTrue(self.denied(self.run_gate(None, raw=bad)))                   # does not parse
+        self.assertEqual(self.run_gate(self.call("principal:fetcher", "principal:coordinator", "a1")), {})
+        self.assertEqual(self.run_gate(self.call("principal:fetcher", iv, "a9")), {})  # a helper's turn
+        self.assertEqual(self.run_gate(self.call("principal:fetcher")), {})          # not the interviewer
+        self.assertEqual(self.run_gate(self.call("principal:fetcher", "other:interviewer")), {})
+
+    def test_build11_judge_the_launch_gate_is_registered_on_every_launch(self):
+        """build11 judge F1: hooks.json's PreToolUse holds an Agent|Task entry that runs
+        hooks/launch-gate.py; without it the interviewer's wide list is no bound."""
+        with open(os.path.join(ROOT, "hooks", "hooks.json")) as fh:
+            pre = json.load(fh)["hooks"]["PreToolUse"]
+        found = [e for e in pre if e.get("matcher") == "Agent|Task"
+                 and any(h.get("type") == "command"
+                         and h.get("command") == 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/launch-gate.py"'
+                         for h in e.get("hooks", []))]
+        self.assertEqual(len(found), 1, pre)
+
+    def test_build11_verify_a_read_that_raises_for_the_interviewer_fails_closed(self):
+        """build11 verify: where reading the interviewer's turn raises (a cwd with a NUL byte
+        makes the bare name's project lookup raise), the launch is denied; fails with the
+        interviewer dropped from main's exception path."""
+        c = self.call("principal:fetcher", "interviewer")
+        c["cwd"] = self.project + "\x00x"
+        self.assertTrue(self.denied(self.run_gate(c)))
+        c["agent_type"] = "principal:recorder"                                       # not the speaker
+        self.assertEqual(self.run_gate(c), {})
+        # the bare name in a project that uses the plugin is the interviewer (kinds.kind_of)
+        self.assertTrue(self.denied(self.run_gate(self.call("principal:fetcher", "interviewer"))))
+        self.assertEqual(self.run_gate(self.call("principal:coordinator", "interviewer")), {})
+
 
 if __name__ == "__main__":
     unittest.main()

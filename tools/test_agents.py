@@ -53,7 +53,7 @@ KINDS = {
     "coordinator": {"tools": [spawns(*LEAVES), "Read", "Bash", "Write"],
                     "disallowedTools": WRITES, "model": "sonnet"},
     "interviewer": {"tools": docs("read", "guide", "update", "create", "batch")
-                    + ["ArtifactData", "ArtifactComments", spawns("coordinator"), "AskUserQuestion", "Bash", "Read",
+                    + ["ArtifactData", "ArtifactComments", spawns("coordinator", *LEAVES), "AskUserQuestion", "Bash", "Read",
                        "Skill", "Write"],
                     "disallowedTools": docs("delete"), "model": "fable"},
     "grader": {"tools": ["Read"], "disallowedTools": EVERY + ["Agent"],
@@ -237,7 +237,7 @@ class FrontmatterTest(unittest.TestCase):
                               if t.startswith("Agent")], kind)
 
     def test_who_starts_helpers_starts_only_the_plugin_s_kinds(self):
-        for kind, may in (("coordinator", LEAVES), ("interviewer", ("coordinator",))):
+        for kind, may in (("coordinator", LEAVES), ("interviewer", ("coordinator",) + LEAVES)):
             tools = listed(dict(self.defs[kind][0])["tools"])
             agents = [t for t in tools if t.startswith("Agent")]
             self.assertEqual(agents, [spawns(*may)], kind)
@@ -578,6 +578,26 @@ class BodyTest(unittest.TestCase):
         # the review's B2: dictate's check after a write in place, and no more
         self.assertNotIn("`<tools>/verify.py", body)
         self.assertIn("It does not run `verify.py`", body)
+
+    def test_build11_the_interviewer_s_list_covers_what_its_coordinator_starts(self):
+        """The harness lets a helper start only the kinds the main agent's own
+        Agent(...) list names; fails if the interviewer's list (either copy) is
+        narrowed back to the coordinator, or the copies differ."""
+        def agents(path):
+            fields, _ = split(path)
+            found = [t for t in listed(dict(fields)["tools"]) if t.startswith("Agent(")]
+            self.assertEqual(len(found), 1, path)
+            return {n.strip() for n in found[0][len("Agent("):-1].split(",")}
+        for kind in ("interviewer", "coordinator"):
+            with open(os.path.join(PLUGIN, kind + ".md"), "rb") as a, \
+                    open(os.path.join(PROJECT, kind + ".md"), "rb") as b:
+                self.assertEqual(a.read(), b.read(), kind)
+        for where in (PLUGIN, PROJECT):
+            wanted = {"principal:coordinator"} | agents(os.path.join(where, "coordinator.md"))
+            self.assertLessEqual(wanted, agents(os.path.join(where, "interviewer.md")), where)
+        body = flat(self.bodies["interviewer"])
+        self.assertIn("you still start the coordinator alone, and the plugin's launch gate "
+                      "refuses you any other launch", body)
 
     def test_the_interviewer_starts_the_coordinator_alone(self):
         body = flat(self.bodies["interviewer"])

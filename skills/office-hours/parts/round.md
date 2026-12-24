@@ -199,7 +199,7 @@ bind every action, and so does rule 4's tradition on a new fact and its recordin
    example is invented. The reviewer reads the pull request for such a fact as well as for its
    faults. Run the open way, the speaker briefs both directly, with
    what each must read and must not;
-   run the confined way, it can start neither, and the work is named to the principal as an
+   run the confined way, the launch gate lets it start neither, and the work is named to the principal as an
    open note of kind `change`. The principal has given leave to merge pull requests unless the principal says otherwise, and asked that a needed reload of the plugin or a skill be given as an action after the merge. So, run the open way, in this order: the pull request's checks
    pass; the full tier's adversarial review of it returns, with no blocker left open; the
    speaker reads the pull request's whole text, title, body, comments, reviews and review
