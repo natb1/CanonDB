@@ -12,7 +12,17 @@ import reads `offered` (`principal init-check`, tools/store/first_import.py
 the store's first import and nothing else, so a launch by the main thread,
 by the interviewer, by any other helper, or once the first import is made or
 cannot run, is denied. A state that cannot be read, and input that does not
-parse and names the kind, are denied too. Every other launch gets no opinion.
+parse and names the kind, are denied too.
+
+A second rule (build11) holds the interviewer to the coordinator. A helper may
+start only the kinds the session's own tools list names, so the interviewer's
+list names every kind the coordinator starts; this gate gives back the bound
+that list gave: a launch by a main thread (no `agent_id`) whose turn is this
+plugin's interviewer is denied unless its `subagent_type` is exactly this
+plugin's coordinator, `<plugin>:coordinator`, and every `subagent_type` its raw
+input names is that too. Input that does not parse and names the interviewer
+is denied. A helper's launches, and a session not started as the interviewer,
+are not touched by it. Every other launch gets no opinion.
 """
 
 from __future__ import annotations
@@ -30,8 +40,11 @@ TOOLS = os.path.join(ROOT, "tools")
 
 FETCHER = "import-fetcher"
 COORDINATOR = "coordinator"
+INTERVIEWER = "interviewer"
 REFUSED = ("an import fetcher is launched by the sitting's coordinator alone, for a copy "
            "job, while the store's first import is offered")
+SPEAKER = ("the interviewer starts the coordinator alone, by the plugin's name; the "
+           "coordinator starts every other kind")
 
 
 def _sibling(name: str, file: str):
@@ -69,15 +82,33 @@ def offered(env, cwd) -> bool:
         return False
 
 
-def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
+def speaker_launch(call, target, raw, env, plugin, own) -> dict:
+    """build11: a main thread that is this plugin's interviewer launches its
+    coordinator, by the plugin's name, and nothing else; None where the rule
+    does not apply."""
+    if call.get("agent_id") or KINDS.kind_of(call.get("agent_type"), (INTERVIEWER,), plugin,
+                                             call.get("cwd"), env, own) != INTERVIEWER:
+        return None
+    wanted = plugin + ":" + COORDINATOR if plugin else None
+    if not wanted or target != wanted:
+        return _answer("deny", SPEAKER)
+    if raw is not None and any(KINDS.spelled(m) != wanted for m in NAMED.findall(raw)):
+        return _answer("deny", SPEAKER)              # a second subagent_type, or one escaped
+    return {}
+
+
+def decide(call, env=None, plugin=None, own: str = AGENTS, raw=None) -> dict:
     if not isinstance(call, dict):
         return {}
     env = os.environ if env is None else env
     given = call.get("tool_input")
     target = given.get("subagent_type") if isinstance(given, dict) else None
+    plugin = KINDS.plugin_name() if plugin is None else plugin
+    speaker = speaker_launch(call, target, raw, env, plugin, own)
+    if speaker:
+        return speaker
     if not isinstance(target, str) or not KINDS.named_any(target.strip().casefold(), (FETCHER,)):
         return {}
-    plugin = KINDS.plugin_name() if plugin is None else plugin
     cwd = call.get("cwd")
     if not call.get("agent_id") or KINDS.kind_of(call.get("agent_type"), (COORDINATOR,), plugin,
                                                  cwd, env, own) != COORDINATOR:
@@ -114,6 +145,8 @@ NAMED = re.compile(rb'"subagent_type"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
 def unparsed(raw: bytes) -> dict:
+    if INTERVIEWER.encode() in raw:                  # build11: the speaker's turn, unread
+        return _answer("deny", "the call cannot be read; nothing is launched")
     found = NAMED.search(raw)
     if found and KINDS.named_any(KINDS.spelled(found.group(1)).strip().casefold(), (FETCHER,)):
         return _answer("deny", "the call cannot be read; nothing is launched")
@@ -133,10 +166,10 @@ def main() -> int:
         print(json.dumps(unparsed(raw)))
         return 0
     try:
-        decision = decide(call)
+        decision = decide(call, raw=raw)
     except Exception:  # pragma: no cover - a launch of the kind fails closed
         decision = _answer("deny", "the call cannot be read; nothing is launched") \
-            if FETCHER.encode() in raw else {}
+            if FETCHER.encode() in raw or INTERVIEWER.encode() in raw else {}
     print(json.dumps(decision))
     return 0
 

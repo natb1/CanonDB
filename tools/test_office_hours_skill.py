@@ -583,6 +583,13 @@ class SentenceTest(unittest.TestCase):
         self.assertNotIn("a reviewer only for a `review` job it claimed itself", self.skill)
         self.assertIn("One coordinator runs at a time", self.skill)
 
+    def test_build11_the_launch_gate_holds_the_confined_speaker_to_the_coordinator(self):
+        """The interviewer's tools list now names every kind, so the text says the gate holds it."""
+        self.assertIn("It starts no helper but the coordinator, and the plugin's launch gate "
+                      "holds it to that.", self.skill)
+        self.assertIn("run the confined way, the launch gate lets it start neither", self.skill)
+        self.assertNotIn("it can start neither", self.skill)
+
     def test_the_coordinator_confirms_its_claim_before_a_helper_starts(self):
         self.assertIn("A claim is made under the board's lock, against the job's state as "
                       "it stands then: where it lands the job is the coordinator's, and where it "

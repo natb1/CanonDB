@@ -51,7 +51,7 @@ the open way.
 
 - **The confined way.** The session was started as the interviewer kind, by ground rule 1's
   command line, and the guard on the notebook binds it as that kind. It starts no helper but the
-  coordinator.
+  coordinator, and the plugin's launch gate holds it to that.
 - **The open way.** An ordinary session may run a sitting too. It runs it as the confined way
   does, and in it the speaker may also brief helpers directly for work the kinds do not carry,
   building and research outside the notebook, by rule 9 of the round (procedure 3); it never
