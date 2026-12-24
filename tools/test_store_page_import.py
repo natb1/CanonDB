@@ -117,8 +117,8 @@ class P(Base):
             out.append({"id": i, "version": v, "sha256": sha(raw), "bytes": len(raw)})
         r = {"v": 1, "kind": "capture", "at": began + 0.3, "began": began, "tool_use_id": self.tid(), "url": URL,
              "action": "list", "collection": coll, "cursor_in": cursor_in, "input_extra": [], "doc_id_in": False,
-             "out_dir": self.out, "saved_dir": self.out, "next_cursor": next_cursor, "skipped": 0, "found": None,
-             "docs": out, "problems": []}
+             "out_dir": self.out, "saved_dir": os.path.join(self.out, coll), "next_cursor": next_cursor,
+             "skipped": 0, "found": None, "docs": out, "problems": []}
         r.update(kw)
         self.rec("c", r)
         return r

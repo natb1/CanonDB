@@ -144,7 +144,8 @@ class Base(unittest.TestCase):
 
     def list_call(self, coll="ordo", docs=(("current", 3),), out=None, cursor=None, next_cursor=None,
                   skipped=(), saved_dir=None, extra_files=(), data=None, **kw):
-        """A list with `out_dir`: each doc saved, the payload naming each file."""
+        """A list with `out_dir`: each doc saved, the payload naming each file and, as the tool does, the
+        directory they lie in (`<out_dir>/<collection>`)."""
         out = out or self.out
         files, dl = [], []
         for ident, version in docs:
@@ -159,7 +160,7 @@ class Base(unittest.TestCase):
             query["cursor"] = cursor
         ti = dict(HARNESS, action="list", url=URL, collection=coll, query=query, out_dir=out)
         db = {"op": "list", "collection": coll, "docs": dl,
-              "saved": {"dir": saved_dir or out, "files": files, "skipped": list(skipped)}}
+              "saved": {"dir": saved_dir or os.path.join(out, coll), "files": files, "skipped": list(skipped)}}
         if next_cursor is not None:
             db["next_cursor"] = next_cursor
         return self.call(ti, {"db_read": db}, **kw)
@@ -370,7 +371,7 @@ class TReads(Base):
         self.assertEqual((rec["v"], rec["kind"], rec["action"], rec["collection"], rec["url"], rec["cursor_in"],
                           rec["next_cursor"], rec["doc_id_in"], rec["input_extra"], rec["skipped"], rec["found"]),
                          (1, "capture", "list", "ordo", URL, None, "c2", False, [], 0, None))
-        self.assertEqual((rec["out_dir"], rec["saved_dir"]), (self.out, self.out))
+        self.assertEqual((rec["out_dir"], rec["saved_dir"]), (self.out, os.path.join(self.out, "ordo")))
         self.assertAlmostEqual(rec["began"], rec["at"] - 0.3, places=6)
         self.assertLessEqual(rec["at"], time.time())
         names = {"c-%s.json" % h(c["tool_use_id"])}
@@ -399,6 +400,7 @@ class TReads(Base):
         self.run_hook(c)
         rec = self.record("c", c["tool_use_id"])
         self.assertEqual((rec["collection"], rec["problems"], len(rec["docs"])), ("lines", [], 1))
+        self.assertEqual(rec["saved_dir"], os.path.join(self.out, "lines"))
 
     def test_another_collection_writes_nothing(self):
         self.window()
@@ -559,15 +561,26 @@ class TBodies(Base):
         rec = self.one(self.list_call(docs=(("x~y", 1),)))
         self.assertEqual(rec["problems"], ["id"])
 
-    def test_a_link_at_the_collection_directory_is_file(self):
+    def test_a_link_at_the_collection_directory_is_out_dir(self):
         self.window()
         elsewhere = os.path.join(self.tmp, "elsewhere")
         self.save("ordo", "current", {"m": MARK}, out=elsewhere)
         os.symlink(os.path.join(elsewhere, "ordo"), os.path.join(self.out, "ordo"))
         rec = self.one(self.list_call())
-        self.assertEqual(rec["problems"], ["file"])
-        self.no_body(rec, "file")
+        self.assertEqual((rec["problems"], rec["docs"]), (["out-dir"], []))
+        self.no_body(rec, "out-dir")
         self.assertIsNone(self.marker_in(self.ph))
+
+    def test_a_file_outside_the_collection_directory_is_file(self):
+        self.window()
+        c = self.list_call()
+        for top, coll in ((os.path.join(self.tmp, "elsewhere"), "ordo"), (self.out, "lines")):
+            p, _ = self.save(coll, "current", out=top)
+            c["tool_use_id"] = self.tid()
+            c["tool_response"]["db_read"]["saved"]["files"][0]["path"] = p
+            rec = self.one(c)
+            self.assertEqual(rec["problems"], ["file"])
+            self.no_body(rec, "file")
 
     def test_a_link_at_the_file_is_file(self):
         self.window()
@@ -626,8 +639,29 @@ class TBodies(Base):
         self.window()
         other = os.path.join(self.tmp, "other")
         os.makedirs(other, mode=0o700)
-        rec = self.one(self.list_call(saved_dir=other))
-        self.assertEqual((rec["problems"], rec["saved_dir"]), (["out-dir"], other))
+        for saved in (other, self.out, os.path.join(self.out, "lines"), os.path.join(self.out, "ordo", "x"),
+                      os.path.join(other, "ordo")):         # the window's own out_dir is not where the files lie
+            with self.subTest(saved=os.path.basename(saved)):
+                rec = self.one(self.list_call(saved_dir=saved))
+                self.assertEqual((rec["problems"], rec["docs"], rec["saved_dir"]), (["out-dir"], [], saved))
+                self.no_body(rec, "out-dir")
+
+    def test_a_relative_saved_dir_is_out_dir(self):
+        self.window()
+        c = self.list_call(saved_dir="ordo")                # resolved from the hook's own directory, it would hold
+        self.run_hook(c, cwd=self.out)
+        rec = self.record("c", c["tool_use_id"])
+        self.assertEqual((rec["problems"], rec["saved_dir"]), (["out-dir"], None))
+        self.no_body(rec, "out-dir")
+
+    def test_an_out_dir_named_through_a_link_above_it_is_captured(self):
+        """Both directories are compared resolved; a link at the collection's directory is refused all the same."""
+        self.window()
+        via = os.path.join(self.tmp, "via")
+        os.symlink(os.path.dirname(self.out), via)
+        rec = self.one(self.list_call(out=os.path.join(via, os.path.basename(self.out))))
+        self.assertEqual((rec["problems"], len(rec["docs"])), ([], 1))
+        self.assertEqual((rec["out_dir"], rec["saved_dir"]), (self.out, os.path.join(self.out, "ordo")))
 
     def test_the_window_s_out_dir_elsewhere_is_out_dir(self):
         other = os.path.join(self.tmp, "other")

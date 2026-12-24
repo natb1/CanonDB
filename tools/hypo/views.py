@@ -877,7 +877,7 @@ def saved_reads(transcript: str) -> List[str]:
     out: List[str] = []
     try:
         with open(transcript, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+            lines = fh.read().split("\n")   # not splitlines: a line may hold a raw U+2028
     except OSError:
         return out
     for line in lines:

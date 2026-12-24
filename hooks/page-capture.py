@@ -27,7 +27,10 @@ written, and no file but `window.json` is read before the window holds.
 - An accepted read writes a `c-` record (PACKAGES.md "The seam"). A list with
   `out_dir` reads each file the tool saved, bound to the payload's id,
   version and size and to the window's `out_dir`, and copies its bytes to
-  `b-<sha256>.json`; no body in the payload is ever copied.
+  `b-<sha256>.json`; no body in the payload is ever copied. The directory the
+  tool reports (`saved.dir`) is the one the files lie in,
+  `<out_dir>/<collection>`; any other, `out_dir` itself included, is the
+  problem `out-dir`.
 - An input key the caller could have sent and the read does not take is named
   in `input_extra`, and the import refuses it. A top-level key beginning
   `__artifact` is never refused: it is taken as the harness's own because the
@@ -386,7 +389,8 @@ def list_bodies(tool_input: dict, db: dict, w: dict, rec: dict) -> list:
         raise Problem("out-dir")
     saved = db["saved"]
     real = os.path.realpath(out_in)
-    if not os.path.isabs(saved["dir"]) or real != os.path.realpath(saved["dir"]) or real != w["out_dir"]:
+    held = os.path.join(real, tool_input["collection"])         # where the tool saves; one of COLLECTIONS (run)
+    if not os.path.isabs(saved["dir"]) or os.path.realpath(saved["dir"]) != held or real != w["out_dir"]:
         raise Problem("out-dir")
     try:
         st = os.lstat(out_in)

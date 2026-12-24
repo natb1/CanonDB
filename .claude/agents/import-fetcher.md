@@ -48,10 +48,12 @@ of it back.
 A first line, `tab list` and `complete`, `saved`, or `incomplete` with the reason the read gave;
 then one line per node, in the order you were handed them: the node id as handed, the revision
 the read returned (`-` for a read `saved`), and `complete`, `saved`, or `incomplete` with the
-reason the read gave. Nothing of what you read goes in your reply: no name of a tab, no word of
-one, no summary, no judgment of it. Then one last line, exactly `status: ok` or `status: failed`,
-and nothing after it: `status: failed` where the tab list or any node handed was refused, does
-not exist, or is `incomplete`; `status: ok` where every line says `complete` or `saved`.
+reason the read gave, the three separated by one space each. Nothing of what you read goes in
+your reply: no name of a tab, no word of one, no summary, no judgment of it. Then one last line,
+exactly `status: ok` or `status: failed`, and nothing after it: `status: failed` where the tab
+list or any node handed was refused, does not exist, or is `incomplete`; `status: ok` where every
+line says `complete` or `saved`. These lines are the whole of the report you hand back, however
+the harness has you deliver it: nothing stands before them, between them or after them.
 
 ## What you refuse
 
