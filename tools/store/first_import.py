@@ -70,7 +70,8 @@ FETCHER = "import-fetcher"
 PLAN_DIR = ("coordinator", "import-plan")
 WRITERS = ("record", "place", "compare")                          # judge R1: the comparer holds `update`
 ATTEMPT = re.compile(r"f[0-9a-f]{12}\Z")
-REPLY_LINE = re.compile(r"^\S+ (?:\d+|-|none) (?:complete|saved|incomplete\b.*)$")
+REPLY_LINE = re.compile(r"^\S+[ \t]+(?:\d+|-|none)[ \t]+(?:complete|saved|incomplete\b.*)$")
+HANDBACK = "SubagentHandback"    # the harness's tool a helper delivers its report by
 
 
 class Differing(Refused):
@@ -1033,8 +1034,12 @@ def _parse_time(v):
         return None
 
 
-def _last_text(lines) -> str:
-    text = ""
+def _handed_back(lines) -> str:
+    """What the helper handed back: the `message` of its last `SubagentHandback` call where it made one ("" where
+    that is not a str), whatever text stands before it; "" where the helper wrote words after that call (a run can go
+    on past it, and which of the two reached the caller is not known); else (a harness without that tool) its last
+    non-empty text."""
+    text, handed, late = "", None, False
     for line in lines:
         try:
             m = json.loads(line)
@@ -1046,17 +1051,27 @@ def _last_text(lines) -> str:
         parts = msg.get("content")
         if isinstance(parts, str):
             text = parts
+            late = late or (handed is not None and bool(parts.strip()))
         elif isinstance(parts, list):
             t = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text")
             if t.strip():
                 text = t
-    return text
+            for p in parts:
+                if not isinstance(p, dict):
+                    continue
+                if p.get("type") == "tool_use" and p.get("name") == HANDBACK:
+                    given = p.get("input")
+                    said = given.get("message") if isinstance(given, dict) else None
+                    handed, late = said if isinstance(said, str) else "", False
+                elif p.get("type") == "text" and handed is not None and str(p.get("text", "")).strip():
+                    late = True
+    return text if handed is None else "" if late else handed
 
 
 def reply_shape(lines) -> bool:
-    """N10: the helper's last words are the reply's shape: `tab list ...`, `<node> <rev> <word>` lines,
-    `status: ok`, and nothing else."""
-    rows = [r.strip() for r in _last_text(lines).strip().splitlines() if r.strip()]
+    """N10: what the helper handed back is the reply's shape: `tab list ...`, `<node> <rev> <word>` lines (spaces or
+    tabs between the three), `status: ok`, and nothing else."""
+    rows = [r.strip() for r in _handed_back(lines).strip().splitlines() if r.strip()]
     if len(rows) < 2 or not rows[0].startswith("tab list") or rows[-1] != "status: ok":
         return False
     return all(REPLY_LINE.match(r) for r in rows[1:-1])
@@ -1121,7 +1136,7 @@ def gather(jobs, nb, env, home, adir, rep, cwd=None, now=None) -> tuple:
         if os.path.basename(os.path.dirname(os.path.dirname(t))) not in recorded_sessions(home):
             raise Fault("not-import-fetch", detail="the transcript's session is not recorded")
         with open(t, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+            lines = fh.read().split("\n")                         # not splitlines: a line may hold a raw U+2028
         lifted = hviews.lift(lines, hviews.tool_results_of(t))
         if lifted.errors:
             rep.setdefault("lift_errors", []).extend(lifted.errors)

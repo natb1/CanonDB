@@ -67,6 +67,71 @@ def said(text):
                                                         "content": [{"type": "text", "text": text}]}})
 
 
+def handed(message, *before):
+    """A helper's report by the harness's tool (Claude Code 2.1.357), after any text of the same message."""
+    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": t} for t in before] + [
+        {"type": "tool_use", "id": "hb", "name": "SubagentHandback", "input": {"message": message}}]}})
+
+
+class ReplyShape(unittest.TestCase):
+    """What a fetcher handed back, read from its transcript."""
+    GOOD = "tab list complete\nn1 3 complete\nn2 - saved\nstatus: ok"
+    BAD = "I have read them all."
+
+    def shape(self, *lines):
+        return first_import.reply_shape(list(lines))
+
+    def test_the_hand_back_is_the_reply(self):
+        self.assertTrue(self.shape(handed(self.GOOD)))                              # no final text at all
+        self.assertTrue(self.shape(said(self.BAD), handed(self.GOOD)))              # narration, then the hand-back
+        self.assertTrue(self.shape(handed(self.GOOD, self.BAD)))                    # both in one message
+        self.assertFalse(self.shape(said(self.GOOD), handed(self.BAD)))             # the text is never read instead
+        self.assertTrue(self.shape(handed(self.BAD), handed(self.GOOD)))            # the last of two
+        self.assertFalse(self.shape(handed(self.GOOD), handed(self.BAD)))
+
+    def test_words_after_the_hand_back_are_no_reply(self):
+        """A run can go on past the call; which of the two reached the caller is not known, so neither is taken."""
+        def plain(text):                                                            # a content that is a str
+            return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": text}})
+        for after in (said, plain):
+            with self.subTest(after=after.__name__):
+                self.assertFalse(self.shape(handed(self.GOOD), after(self.BAD)))
+                self.assertFalse(self.shape(handed(self.BAD), after(self.GOOD)))
+                self.assertFalse(self.shape(handed(self.GOOD), after(self.GOOD)))
+                self.assertTrue(self.shape(handed(self.GOOD), after(self.BAD), handed(self.GOOD)))
+                self.assertTrue(self.shape(handed(self.GOOD), after(" \n")))         # blank: no words
+        one = json.loads(handed(self.GOOD))                                         # after it in the same message
+        one["message"]["content"].append({"type": "text", "text": self.BAD})
+        self.assertFalse(self.shape(json.dumps(one)))
+
+    def test_a_hand_back_whose_message_is_no_str_is_no_reply(self):
+        for message in (None, 7, [self.GOOD], {"text": self.GOOD}):
+            with self.subTest(message=type(message).__name__):
+                self.assertFalse(self.shape(said(self.GOOD), handed(message)))
+        self.assertFalse(self.shape(handed(self.GOOD), handed(None)))
+
+    def test_only_an_assistant_s_call_of_that_tool_is_a_hand_back(self):
+        self.assertTrue(self.shape(said(self.GOOD), handed(self.BAD).replace("SubagentHandback", "Other")))
+        self.assertTrue(self.shape(said(self.GOOD), handed(self.BAD).replace('"role": "assistant"', '"role": "user"')))
+        self.assertTrue(self.shape(said(self.GOOD), handed(self.BAD).replace('"tool_use"', '"other"')))
+
+    def test_without_a_hand_back_the_last_text_is_the_reply(self):
+        self.assertTrue(self.shape(said(self.BAD), said(self.GOOD)))
+        self.assertFalse(self.shape(said(self.GOOD), said(self.BAD)))
+        self.assertFalse(self.shape())
+
+    def test_spaces_or_tabs_between_the_fields_and_nothing_else(self):
+        def row(r):
+            return self.shape(said("tab list\tcomplete\n%s\nstatus: ok" % r))
+        for r in ("n1 3 complete", "n1\t3\tcomplete", "n1  3 \t saved", "\tn1 -\tsaved ", "n1\tnone\tincomplete: cut"):
+            self.assertTrue(row(r), r)
+        for r in ("n1,3,complete", "n1\u00a03\u00a0complete", "n1\t3complete", "n1\tcomplete", "n1\t3\tdone",
+                  "n1\t3\tcomplete\tyes", "a word n1\t3\tcomplete"):
+            self.assertFalse(row(r), r)
+        self.assertFalse(self.shape(said("tab list complete\nn1 3 complete\nstatus:\tok")))
+
+
 class Fetch(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="principal-if-"))
@@ -143,7 +208,7 @@ class Fetch(unittest.TestCase):
             return json.load(fh)
 
     def transcript(self, helper, nodes, tabs=None, kind="principal:import-fetcher", doc=DOC, reply=None,
-                   names=None, nolines=()):
+                   names=None, nolines=(), hand_back=False, sep=None):
         tabs = tabs or self.tabs
         names = names or {"n" + t[1:]: m["name"] for t, m in tabs.items()}
         lines = [tool_call("c0", {"object": "project", "id": doc}, {"kind": "file"}),
@@ -154,10 +219,16 @@ class Fetch(unittest.TestCase):
                                                          "complete": True}}
             lines += [tool_call("c%d" % i, {"object": "node", "id": node}, {"kind": "view", "sinceRev": 0}),
                       tool_result("c%d" % i, v)]
-        lines.append(said(reply if reply is not None else
-                          "tab list complete\n" + "".join("%s 3 complete\n" % n for n in nodes) + "status: ok"))
+        if hand_back:                       # as seen live: narration, then the report by the harness's tool
+            lines += [said("All read."),
+                      handed("tab list complete\n" + "".join("%s 3 complete\n" % n for n in nodes) + "status: ok")]
+        else:
+            lines.append(said(reply if reply is not None else
+                              "tab list complete\n" + "".join("%s 3 complete\n" % n for n in nodes) + "status: ok"))
+        if sep:                             # in a tab's words, raw, as the harness writes such a character
+            lines = [x.replace("What is ", "What%sis " % sep) for x in lines]
         path = os.path.join(self.subagents, "agent-%s.jsonl" % helper)
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
         with open(path[:-len(".jsonl")] + ".meta.json", "w") as fh:
             json.dump({"agentType": kind}, fh)
@@ -283,6 +354,23 @@ class TCopy(Fetch):
         open(os.path.join(first_import.fetch_sessions_dir(self.ph), "rec-2"), "w").close()
         first_import._drop_emptied_sessions(self.ph, self.env)
         self.assertEqual(first_import.recorded_sessions(self.ph), {"rec-1"})
+
+    def test_fetchers_that_hand_back_by_the_harness_s_tool_import(self):
+        jobs = self.fetched(hand_back=True)
+        self.assertTrue(self.run_fi(jobs)["compare"]["ok"])
+
+    def test_a_read_whose_line_holds_a_raw_line_separator_imports(self):
+        """The harness writes U+2028 raw into a transcript: it is cut at its newlines and nowhere else."""
+        jobs = self.fetched(sep="\u2028", hand_back=True)
+        with open(os.path.join(self.subagents, "agent-h1.jsonl"), encoding="utf-8") as fh:
+            self.assertIn("What\u2028is ", fh.read())
+        self.assertTrue(self.run_fi(jobs)["compare"]["ok"])
+
+    def test_a_hand_back_whose_line_holds_a_raw_line_separator_is_judged(self):
+        jobs = self.fetched()                                   # the last text is the reply's shape
+        with open(os.path.join(self.subagents, "agent-h1.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(handed("All@read.").replace("@", "\u2028") + "\n")
+        self.refused(jobs, "reply-shape")
 
     def test_end_to_end_both_sides(self):
         self.assertEqual(first_import.state(self.ph, self.env, self.project)["state"], "offered")
@@ -944,9 +1032,9 @@ class TJudge(Fetch):
                 fh.write("{}")
         saved = {"type": "user", "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "c77", "content": [{"type": "text", "text":
-                "<persisted-output>\nOutput too large (12KB). Full output saved to: %s\npreview" % own}]}]}}
-        with open(t, "a") as fh:
-            fh.write(json.dumps(saved) + "\n")
+                "<persisted-output>\nOutput too large (12KB). Full output saved to: %s\npre@view" % own}]}]}}
+        with open(t, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(saved).replace("pre@view", "pre\u2028view") + "\n")    # raw, as the harness writes it
             fh.write(tool_result("c78", {"verdict": "allow", "data": {"text": "see %s." % victim}}) + "\n")
         self.assertEqual(hviews.saved_reads(t), [own])
         try:

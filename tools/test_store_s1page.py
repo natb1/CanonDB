@@ -93,8 +93,9 @@ class Page(Base):
             out.append({"id": i, "version": v, "sha256": h, "bytes": n})
         r = {"v": 1, "kind": "capture", "at": began + 0.3 if at is None else at, "began": began,
              "tool_use_id": self.tid(), "url": URL, "action": "list", "collection": coll, "cursor_in": cursor_in,
-             "input_extra": [], "doc_id_in": False, "out_dir": self.out, "saved_dir": self.out,
-             "next_cursor": next_cursor, "skipped": 0, "found": None, "docs": out, "problems": []}
+             "input_extra": [], "doc_id_in": False, "out_dir": self.out,
+             "saved_dir": os.path.join(self.out, coll), "next_cursor": next_cursor,
+             "skipped": 0, "found": None, "docs": out, "problems": []}
         r.update(kw)
         self.rec("c", r)
         return r
@@ -413,10 +414,30 @@ class Guards(Page):
 
     def test_shape_out_dir_other_than_the_window(self):
         self.whole()
-        self.lst("lines", [], cursor_in="zz", out_dir=self.out + "x", saved_dir=self.out + "x")
+        self.lst("lines", [], cursor_in="zz", out_dir=self.out + "x")
         self.shape()
-        self.refused("page-capture-shape: 2",
+        self.lst("lines", [], cursor_in="zy", out_dir=self.out + "x", saved_dir=os.path.join(self.out + "x", "lines"))
+        self.shape(2)
+        self.refused("page-capture-shape: 3",
                      lambda: s1page.probe(self.h, S, ADDR, self.out + "-other", now=self.now))
+
+    def test_the_saved_directory_is_the_collection_s(self):
+        """The tool reports the directory the files lie in, `<out_dir>/<collection>`, not `out_dir`."""
+        r = self.lst("ordo", [("current", 3, {"a": 1})])
+        self.assertEqual(r["saved_dir"], os.path.join(self.out, "ordo"))
+        r = self.lst("lines", [])                      # no body, so the record alone is counted below
+        self.assertEqual(s1page.check(self.h, S, ADDR, self.out, now=self.now),
+                         {"ordo": 1, "lines": 0, "harness_extra": 0})
+        for saved in (self.out, os.path.join(self.out, "ordo"), os.path.join(self.out, "lines2"),
+                      os.path.join(self.out, "lines", "x"), os.path.join(self.out + "x", "lines"), None):
+            with self.subTest(saved=saved and os.path.basename(saved)):
+                self.rec("c", dict(r, saved_dir=saved))
+                self.shape()
+
+    def test_shape_a_collection_that_climbs_is_never_joined(self):
+        self.whole()
+        self.lst("..", [], cursor_in="zz")
+        self.shape()
 
     def test_shape_get_with_a_body_hash(self):
         self.whole()

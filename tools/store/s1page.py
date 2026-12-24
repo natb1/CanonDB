@@ -340,7 +340,8 @@ def _record(kind, rec, window) -> str | None:
     if rec["action"] == "list":
         if rec["doc_id_in"] is not False:
             return "doc_id_in"
-        if rec["out_dir"] != window["out_dir"] or rec["saved_dir"] != window["out_dir"]:
+        held = os.path.join(window["out_dir"], rec["collection"])        # where the tool saves; one of COLLS (above)
+        if rec["out_dir"] != window["out_dir"] or rec["saved_dir"] != held:
             return "out_dir"
         if rec["found"] is not None or not _int(rec["skipped"]) or rec["skipped"] < 0:
             return "list"

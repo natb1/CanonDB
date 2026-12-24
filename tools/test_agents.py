@@ -512,7 +512,9 @@ class BodyTest(unittest.TestCase):
         mine = flat(self.bodies["import-fetcher"])
         for words in ("into the empty store, for its first import",
                       "Nothing of what you read goes in your reply: no name of a tab, no word of one",
-                      "exactly `status: ok` or `status: failed`"):
+                      "exactly `status: ok` or `status: failed`",
+                      "the three separated by one space each",
+                      "These lines are the whole of the report you hand back, however the harness has you deliver it"):
             self.assertIn(words, mine)
 
     def test_the_fetcher_reads_a_whole_view_unless_told_otherwise(self):
