@@ -343,7 +343,10 @@ of the tool's own text line `next_cursor: "<value>"`:
    `ordo` with `query.limit` 1000, each next with its `next_cursor`, to the end (no
    `next_cursor`), then `lines` the same; then `bin/principal first-import --confirmed-in-chat
    <host> --capture-check`, which reads the captures and removes nothing. No other tool call
-   between the first `list` and step 6.
+   between the first `list` and step 6. The K of its reply's `page.harness_extra` counts the
+   input keys of the harness's own that the plugin did not know: K today is 1
+   (`__artifactDisplayTarget` on every list); another K: say it, go on, and re-measure HOOK-SHAPE
+   after the run.
 6. Within the hour: `bin/principal first-import
    --confirmed-in-chat <host> --jobs <job id>...`, every `copy` job of the plan, run with a Bash
    timeout of 600000 ms. No `record`, `place` or `compare` job is claimed, and the speaker itself
@@ -364,7 +367,10 @@ the records `local.left` counts that are not derived copies;
 where `local.history` counts `grade-unread`, that many grades could not be read and stand
 ungraded; where its `redraw` is `some`, some of the AI's own answers were drawn with text that was
 not blind, and are marked to be drawn again. The notebook and the
-page remain the record." (P and L are the `ordo` and `lines` of the reply's `page`.) A
+page remain the record." (P and L are the `ordo` and `lines` of the reply's `page`.) Where the
+reply's `page.harness_extra` is not 0, it is added: "The harness sent K input keys of its own with
+the page's reads that the plugin did not know; they were noted and not refused; the plugin cannot
+tell what they did, so P and L are to be read against the page." A
 refusal's class word is said as it stands (of the local records: `sitting-gone`,
 `local-locked`, `local-malformed (<class>)`, `local-unclassed`, `local-in-use`,
 `history-unpaired`, `history-path`, `seal-moved`; on `local-locked` the same command is run

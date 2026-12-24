@@ -662,7 +662,7 @@ def _reply(rep, cmp_, removal, home=None, **kw) -> dict:
     if isinstance((rep.get("local") or {}).get("summary"), dict):
         out["local"] = rep["local"]["summary"]                    # build8: counts and class words only
     if isinstance((rep.get("page") or {}).get("summary"), dict):
-        out["page"] = rep["page"]["summary"]                      # build9 §3: `page: {ordo: N, lines: M}`
+        out["page"] = rep["page"]["summary"]  # build9 §3: `page: {ordo: N, lines: M, harness_extra: K}`
     if not cmp_.get("ok"):
         out["kept"] = "the export and the imported bytes stay under the store for your terminal"
     return out
@@ -955,7 +955,8 @@ def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> d
             with open(os.path.join(d, "plan.json"), "w", encoding="utf-8") as fh:
                 json.dump(pl, fh, indent=1)
             res = {"ok": True, "jobs": len(jobs), "tabs": len(order), "jobs_file": jpath,
-                   "page": {"ordo": probed.get("ordo"), "lines": probed.get("lines")}}
+                   "page": {"ordo": probed.get("ordo"), "lines": probed.get("lines"),
+                            "harness_extra": probed.get("harness_extra")}}
         finally:
             pr = _page_remove(home, env, also)                    # §4: on every exit after P4
         return _page_into(res, pr)
@@ -1438,7 +1439,8 @@ def capture_check(scratch=None, env=None, home=None, cwd=None) -> dict:
             raise
         except Exception as e:  # noqa: BLE001 - build9 judge R2: a class word and a type name, never a traceback
             raise Fault("malformed (%s)" % type(e).__name__)
-    return {"ok": True, "page": {"ordo": counts.get("ordo"), "lines": counts.get("lines")}}
+    return {"ok": True, "page": {"ordo": counts.get("ordo"), "lines": counts.get("lines"),
+                                 "harness_extra": counts.get("harness_extra")}}
 
 
 def _sweep_permits(home=None):
@@ -1551,7 +1553,7 @@ def _first_import(rec, jobs, env, home, cwd, session=None, lock_at=None) -> dict
         sha = hashlib.sha256(payload).hexdigest()
         rep.update({"client_id": aid, "graph_sha256": sha, "tabs_read": shape["tabs_read"]})
         rep["page"] = {"expected": page_expected, "address_sha256": ps.address_sha256,   # build9 R1
-                       "summary": dict(ps.summary)}
+                       "summary": dict(ps.summary, harness_extra=ps.harness_extra)}   # a count, never a name
         write_report(rep, home)
         _write0600(imported_path(home), payload)
 

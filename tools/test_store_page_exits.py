@@ -320,7 +320,7 @@ class TUnremovable(X):
         self.saved()
         self.lock_parent()
         r = self.cmd(*TPlanProbe.plan_args(self))
-        self.assertEqual(self.js(r)["page"], {"ordo": 2, "lines": 1})
+        self.assertEqual(self.js(r)["page"], {"ordo": 2, "lines": 1, "harness_extra": 0})
         self.after(r)
 
 

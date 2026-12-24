@@ -57,6 +57,9 @@ KEYS = {
     "write": frozenset({"v", "kind", "at", "tool_use_id", "action", "collections", "failed"}),
     "declined": frozenset({"v", "kind", "at", "tool_use_id", "word"}),
 }
+#: a capture's names of the harness's own input keys not known to the hook; a record without the field has none
+NOTED = "harness_extra"
+HARNESS_PREFIX = "__artifact"
 WINDOW_KEYS = frozenset({"v", "session", "nonce", "opened", "out_dir"})
 #: the tables the page part fills, with the columns a row is digested by (`seq` never is)
 COLS = {"page_doc": ("owner", "name", "body", "rev"),
@@ -311,7 +314,8 @@ def _valid_doc_list(docs, action):
 
 def _record(kind, rec, window) -> str | None:
     """Why a parsed record is not of its kind's shape (a word for the report), or None."""
-    if not isinstance(rec, dict) or set(rec) != KEYS[kind] or rec["v"] != 1 or rec["kind"] != kind:
+    if not isinstance(rec, dict) or set(rec) - ({NOTED} if kind == "capture" else set()) != KEYS[kind] \
+            or rec["v"] != 1 or rec["kind"] != kind:
         return "keys"
     if not isinstance(rec["tool_use_id"], str) or not _num(rec["at"]):
         return "call"
@@ -324,6 +328,9 @@ def _record(kind, rec, window) -> str | None:
     if rec["problems"] or rec["input_extra"] or not isinstance(rec["problems"], list) \
             or not isinstance(rec["input_extra"], list):
         return "problems"
+    noted = rec.get(NOTED, [])
+    if not isinstance(noted, list) or not all(isinstance(k, str) and k.startswith(HARNESS_PREFIX) for k in noted):
+        return NOTED
     if not _num(rec["began"]) or rec["collection"] not in COLLS or not isinstance(rec["url"], str) \
             or rec["began"] > rec["at"]:                                 # build9 judge B1 (a)
         return "capture"
@@ -534,7 +541,12 @@ def probe(home, session, address, out_dir, now=None) -> dict:
     if missing:
         raise _fault("page-not-whole", missing)
     return {"ordo": sum(len(c["docs"]) for c in lists["ordo"]),
-            "lines": sum(len(c["docs"]) for c in lists["lines"])}
+            "lines": sum(len(c["docs"]) for c in lists["lines"]), NOTED: _noted(cap)}
+
+
+def _noted(cap) -> int:
+    """How many distinct input keys the captures noted as the harness's own and not known: a count, never a name."""
+    return len({k for c in cap.caps for k in c.get(NOTED, [])})
 
 
 def _middle(cap):
@@ -553,22 +565,24 @@ def _middle(cap):
 
 
 def check(home, session, address, out_dir, now=None) -> dict:
-    """`--capture-check` (R9): every guard of §2 but P0 and P2, read-only; the page's counts."""
+    """`--capture-check` (R9): every guard of §2 but P0 and P2, read-only; the page's counts and `harness_extra`'s."""
     cap = _front(home, session, address, out_dir, now)
     chains, _ = _middle(cap)
     expected(_rows(cap, chains))            # build9 judge B1: what `gather` would stop on, found read-only; dropped
-    return {coll: sum(len(c["docs"]) for c in chains[coll]) for coll in COLLS}
+    return dict({coll: sum(len(c["docs"]) for c in chains[coll]) for coll in COLLS}, **{NOTED: _noted(cap)})
 
 
 # ---------------------------------------------------------------- the rows
 
 class PageSet:
-    """What `gather` read: rows [(table, key, full)], the stdout counts, the hash of the page's address, and what
+    """What `gather` read: rows [(table, key, full)], the stdout counts (`harness_extra`: how many distinct input
+    keys the captures noted as the harness's own and not known), the hash of the page's address, and what
     `recheck` needs (the window's session, nonce and opening, and each collection's first capture)."""
 
     def __init__(self):
         self.rows = []
         self.summary = {"ordo": 0, "lines": 0}
+        self.harness_extra = 0
         self.address_sha256 = None
         self.session = None
         self.nonce = None
@@ -593,6 +607,7 @@ def gather(home, session, address, out_dir, copy_done, lock_at) -> PageSet:
     ps = _rows(cap, chains)
     ps.session, ps.nonce, ps.opened, ps.began = session, cap.window["nonce"], cap.window["opened"], began
     ps.address_sha256 = _sha(address)
+    ps.harness_extra = _noted(cap)
     return ps
 
 

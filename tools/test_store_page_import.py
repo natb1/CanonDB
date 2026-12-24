@@ -265,7 +265,7 @@ class TPlanProbe(P):
         r = self.cmd(*self.plan_args())
         self.assertEqual(r.returncode, 0, r.stderr.decode()[-600:])
         got = self.js(r)
-        self.assertEqual(got["page"], {"ordo": 2, "lines": 1})
+        self.assertEqual(got["page"], {"ordo": 2, "lines": 1, "harness_extra": 0})
         self.assertNotIn("page_left", got)
         self.assertTrue(os.path.exists(os.path.join(self.plan_dir, "plan.json")))
         self.assertFalse(os.path.exists(s1page.root(self.h)))           # §4: removed on exit
@@ -303,7 +303,7 @@ class TPlanProbe(P):
         self.assertEqual(self.tree(), before)
         r = self.cmd(*self.plan_args())
         self.assertEqual(r.returncode, 0, r.stderr.decode()[-600:])
-        self.assertEqual(self.js(r)["page"], {"ordo": 2, "lines": 1})
+        self.assertEqual(self.js(r)["page"], {"ordo": 2, "lines": 1, "harness_extra": 0})
 
     def test_p4_refuses_every_command_and_removes_nothing(self):
         self.opened()
@@ -389,13 +389,13 @@ class TCaptureCheck(P):
         before = self.tree()
         r = self.cmd("--capture-check")
         self.assertEqual(r.returncode, 0, r.stderr.decode()[-600:])
-        self.assertEqual(self.js(r)["page"], {"ordo": 3, "lines": 2})
+        self.assertEqual(self.js(r)["page"], {"ordo": 3, "lines": 2, "harness_extra": 0})
         self.assertNotIn(MARK, r.stdout.decode())
         self.assertEqual(self.tree(), before)                            # exit 0 removes nothing either
         r = self.jobs()
         self.assertEqual(r.returncode, 0, r.stderr.decode()[-800:])
         got = self.js(r)
-        self.assertEqual(got["page"], {"ordo": 3, "lines": 2})          # §3: stdout `page`
+        self.assertEqual(got["page"], {"ordo": 3, "lines": 2, "harness_extra": 0})     # §3: stdout `page`
         self.assertTrue(got["compare"]["ok"])
         self.assertNotIn(MARK, r.stdout.decode() + r.stderr.decode())
         self.assertEqual(self.page_rows(), {"page_doc": 3, "line": 2, "doc": 2})
@@ -416,6 +416,30 @@ class TCaptureCheck(P):
 
 
 class TJobs(P):
+    def noted(self):
+        for noted in (["__artifactNewA", "__artifactNewB"], ["__artifactNewB"]):
+            r = self.lst("ordo", [], action="get", harness_extra=noted, doc_id_in=True, out_dir=None,
+                         saved_dir=None, found=True)
+            self.rec("c", dict(r, docs=[{"id": "current", "version": 3, "sha256": None, "bytes": None}]))
+
+    def counted(self, r, page):
+        self.assertEqual(r.returncode, 0, r.stderr.decode()[-800:])
+        self.assertEqual(self.js(r)["page"], dict(page, harness_extra=2))
+        self.assertNotIn("__artifact", r.stdout.decode() + r.stderr.decode())
+
+    def test_harness_extra_is_counted_on_exit_0_and_never_named(self):
+        self.opened()
+        self.whole()
+        self.noted()
+        self.counted(self.cmd("--capture-check"), {"ordo": 3, "lines": 2})       # said before the commit too
+        self.counted(self.jobs(), {"ordo": 3, "lines": 2})
+
+    def test_harness_extra_is_counted_at_the_plan_and_never_named(self):
+        self.opened()
+        self.probe_captures()
+        self.noted()
+        self.counted(self.cmd(*TPlanProbe.plan_args(self)), {"ordo": 2, "lines": 1})
+
     def test_p0_capture_before_the_copy_refuses(self):
         for late in (True, False):
             with self.subTest(late=late):
@@ -499,7 +523,7 @@ class TResume(P):
         self.assertEqual(r.returncode, 0, r.stderr.decode()[-600:])
         got = self.js(r)
         self.assertTrue(got["resumed"])
-        self.assertEqual(got["page"], {"ordo": 3, "lines": 2})
+        self.assertEqual(got["page"], {"ordo": 3, "lines": 2, "harness_extra": 0})
         self.assertFalse(os.path.exists(s1page.root(self.h)))           # R8: the resume removes too
 
     def test_r2_report_without_page_is_differing(self):

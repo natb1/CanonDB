@@ -33,7 +33,8 @@ HARNESS = {"__artifactConsentAskCanReachUser": False, "__artifactConsentPin": {"
            "__artifactDbReadTargetPin": {"asks": [], "dir": None}, "__artifactPlanConsentAsk": False}
 #: the seam's literal examples (PACKAGES.md), every key
 LIST_KEYS = {"v", "kind", "at", "began", "tool_use_id", "url", "action", "collection", "cursor_in", "input_extra",
-             "doc_id_in", "out_dir", "saved_dir", "next_cursor", "skipped", "found", "docs", "problems"}
+             "doc_id_in", "out_dir", "saved_dir", "next_cursor", "skipped", "found", "docs", "problems",
+             "harness_extra"}
 WRITE_KEYS = {"v", "kind", "at", "tool_use_id", "action", "collections", "failed"}
 DECLINED_KEYS = {"v", "kind", "at", "tool_use_id", "word"}
 
@@ -438,7 +439,7 @@ class TReads(Base):
                 miss.append(s1page.check(self.ph, SESSION, "PAGEID", None))
             except first_import.Fault as e:
                 miss.append(str(e))
-        self.assertEqual(miss[0], {"ordo": 1, "lines": 1})               # an unlisted id not found: whole
+        self.assertEqual(miss[0], {"ordo": 1, "lines": 1, "harness_extra": 0})     # an unlisted id not found: whole
         self.assertIn("page-moved: 1", miss[1])                          # a listed id not found: moved
 
     def test_a_list_without_out_dir_copies_no_body(self):
@@ -728,13 +729,36 @@ class TShape(Base):
         c["tool_response"]["db_read"]["saved"]["foreign"] = 1
         self.response(c)
 
-    def test_a_fifth_harness_key_is_input_extra(self):
+    def test_a_new_harness_key_is_noted_and_captured(self):
+        """2026-12-24: the harness adds keys as it changes; its prefix is exempt, a new name noted, no value kept."""
         self.window()
         c = self.list_call()
-        c["tool_input"]["__x"] = 1
-        c["tool_input"]["query"]["where"] = {}
+        c["tool_input"].update({"__artifactUserOnlyConsentAsk": True, "__artifactDisplayTarget": {"slug": MARK}})
         rec = self.problems(c)
-        self.assertEqual(rec["input_extra"], ["__x", "query.where"])
+        self.assertEqual((rec["input_extra"], rec["problems"]), ([], []))
+        self.assertEqual(rec["harness_extra"], ["__artifactDisplayTarget", "__artifactUserOnlyConsentAsk"])
+        self.assertIn("b-%s.json" % rec["docs"][0]["sha256"], self.entries())
+        self.assertIsNone(self.marker_in(self.nd))
+        c = self.get_call()
+        c["tool_input"]["__artifactDisplayTarget"] = None
+        rec = self.problems(c)
+        self.assertEqual((rec["input_extra"], rec["harness_extra"]), ([], ["__artifactDisplayTarget"]))
+
+    def test_the_four_known_harness_keys_are_not_noted(self):
+        self.window()
+        rec = self.problems(self.list_call())
+        self.assertEqual((rec["input_extra"], rec["harness_extra"]), ([], []))
+
+    def test_a_key_without_the_exact_prefix_is_input_extra(self):
+        self.window()
+        c = self.list_call()
+        c["tool_input"].update({k: 1 for k in ("__x", "__artifacX", "_artifactX", "__Artifactx", "x__artifact",
+                                                   "where")})
+        c["tool_input"]["query"].update({"where": {}, "__artifactX": 1})      # a query key is never exempt
+        rec = self.problems(c)
+        self.assertEqual(rec["input_extra"], ["__Artifactx", "__artifacX", "__x", "_artifactX", "where", "x__artifact",
+                                              "query.__artifactX", "query.where"])
+        self.assertEqual(rec["harness_extra"], [])
 
     def test_an_extra_saved_file(self):
         self.window()

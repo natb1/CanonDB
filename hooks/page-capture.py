@@ -28,6 +28,12 @@ written, and no file but `window.json` is read before the window holds.
   `out_dir` reads each file the tool saved, bound to the payload's id,
   version and size and to the window's `out_dir`, and copies its bytes to
   `b-<sha256>.json`; no body in the payload is ever copied.
+- An input key the caller could have sent and the read does not take is named
+  in `input_extra`, and the import refuses it. A top-level key beginning
+  `__artifact` is never refused: it is taken as the harness's own because the
+  tool's schema admits no unknown property; that is the harness's to hold, not
+  checked here. One that is not of the known HARNESS_KEYS is noted in
+  `harness_extra`, its name only.
 
 Records are named by sha256(tool_use_id)[:24], so a call delivered twice is
 recorded once. Every file is written to `<nonce>/.t-<pid>-<time_ns>`, linked
@@ -73,7 +79,10 @@ INTERVIEWER = "interviewer"
 READS = ("get", "list", "query")
 COLLECTIONS = ("ordo", "lines")
 INPUT_KEYS = frozenset({"action", "url", "collection", "query", "out_dir", "doc_id"})
-#: the four keys the harness adds to the input (build8/HOOK-SHAPE.md); no other `__` name passes
+#: a top-level input key that begins so is taken as the harness's own (the docstring says on what ground), whatever
+#: its value: never `input_extra`
+HARNESS_PREFIX = "__artifact"
+#: the baseline of them (build8/HOOK-SHAPE.md); any other is noted by name in `harness_extra`
 HARNESS_KEYS = frozenset({"__artifactConsentAskCanReachUser", "__artifactConsentPin",
                           "__artifactDbReadTargetPin", "__artifactPlanConsentAsk"})
 QUERY_KEYS = frozenset({"limit", "cursor"})
@@ -318,7 +327,8 @@ def capture(call: dict, raw: bytes, w: dict, d: str, h: str, at: float) -> None:
     tool_input = call["tool_input"]
     action = tool_input["action"]
     query = tool_input.get("query")
-    extra = sorted(k for k in tool_input if k not in INPUT_KEYS and k not in HARNESS_KEYS)
+    extra = sorted(k for k in tool_input if k not in INPUT_KEYS and not k.startswith(HARNESS_PREFIX))
+    noted = sorted(k for k in tool_input if k.startswith(HARNESS_PREFIX) and k not in HARNESS_KEYS)
     if isinstance(query, dict):
         extra += sorted("query." + k for k in query if k not in QUERY_KEYS)
     out_in = tool_input.get("out_dir")
@@ -326,7 +336,7 @@ def capture(call: dict, raw: bytes, w: dict, d: str, h: str, at: float) -> None:
     rec = {"v": 1, "kind": "capture", "at": at, "began": None, "tool_use_id": None,
            "url": tool_input.get("url") if isinstance(tool_input.get("url"), str) else None,
            "action": action, "collection": tool_input["collection"], "cursor_in": None,
-           "input_extra": extra, "doc_id_in": "doc_id" in tool_input,
+           "input_extra": extra, "harness_extra": noted, "doc_id_in": "doc_id" in tool_input,
            "out_dir": os.path.realpath(out_in) if isinstance(out_in, str) and os.path.isabs(out_in) else None,
            "saved_dir": None, "next_cursor": None, "skipped": 0, "found": None, "docs": [], "problems": []}
     bodies = []
