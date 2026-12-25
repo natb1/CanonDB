@@ -1367,6 +1367,8 @@ class ResumeTest(unittest.TestCase):
                       "Copied with it: the page's state, P documents, and the open lines, L; the session's local "
                       "records",
                       "(P and L are the `ordo` and `lines` of the reply's `page`.)",
+                      # build14: the reply's refusal names the rule it broke
+                      "of a fetcher's reply: `reply-shape (<rule>)` with its rule, and its count where it gives one;",
                       # build9: the page's refusal words (R7, N9, N11)
                       "of the page: `page-not-captured (<why>)` with its why, `page-capture-shape`, "
                       "`page-not-whole`, `page-before-fetch`, `page-stale`, `page-written-after-capture`, never said "

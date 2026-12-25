@@ -514,6 +514,9 @@ class BodyTest(unittest.TestCase):
                       "Nothing of what you read goes in your reply: no name of a tab, no word of one",
                       "exactly `status: ok` or `status: failed`",
                       "the three separated by one space each",
+                      "the two words `tab list`, one space, then `complete`, `saved`, or `incomplete`",
+                      "their ids made up, the fence around it here no part of it:",
+                      "``` tab list saved nodeA1 12 complete nodeB2 - saved nodeC3 7 complete status: ok ```",
                       "These lines are the whole of the report you hand back, however the harness has you deliver it"):
             self.assertIn(words, mine)
 
