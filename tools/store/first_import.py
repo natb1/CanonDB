@@ -70,6 +70,9 @@ FETCHER = "import-fetcher"
 PLAN_DIR = ("coordinator", "import-plan")
 WRITERS = ("record", "place", "compare")                          # judge R1: the comparer holds `update`
 ATTEMPT = re.compile(r"f[0-9a-f]{12}\Z")
+#: a reply's first line: `tab list` (or `tab list:`) before the word, or the bare word alone, as many real
+#: fetchers wrote it (build14)
+REPLY_FIRST = re.compile(r"^(?:tab list:?[ \t]+)?(?:complete|saved|incomplete\b.*)$")
 REPLY_LINE = re.compile(r"^\S+[ \t]+(?:\d+|-|none)[ \t]+(?:complete|saved|incomplete\b.*)$")
 HANDBACK = "SubagentHandback"    # the harness's tool a helper delivers its report by
 
@@ -1068,13 +1071,23 @@ def _handed_back(lines) -> str:
     return text if handed is None else "" if late else handed
 
 
-def reply_shape(lines) -> bool:
-    """N10: what the helper handed back is the reply's shape: `tab list ...`, `<node> <rev> <word>` lines (spaces or
+def reply_fault(lines):
+    """N10: the first rule of the reply's shape that what the helper handed back breaks, as (rule, count or None),
+    and never a word of the reply; None where the shape holds: REPLY_FIRST, `<node> <rev> <word>` lines (spaces or
     tabs between the three), `status: ok`, and nothing else."""
     rows = [r.strip() for r in _handed_back(lines).strip().splitlines() if r.strip()]
-    if len(rows) < 2 or not rows[0].startswith("tab list") or rows[-1] != "status: ok":
-        return False
-    return all(REPLY_LINE.match(r) for r in rows[1:-1])
+    if not rows:
+        return "no-reply", None
+    if not REPLY_FIRST.match(rows[0]):
+        return "first-line", None
+    if rows[-1] != "status: ok":
+        return "last-line", None
+    bad = sum(1 for r in rows[1:-1] if not REPLY_LINE.match(r))
+    return ("rows", bad) if bad else None
+
+
+def reply_shape(lines) -> bool:
+    return reply_fault(lines) is None
 
 
 def _same(name) -> str:
@@ -1141,8 +1154,9 @@ def gather(jobs, nb, env, home, adir, rep, cwd=None, now=None) -> tuple:
         if lifted.errors:
             rep.setdefault("lift_errors", []).extend(lifted.errors)
             raise Fault("fetch-not-whole", len(lifted.errors))
-        if not reply_shape(lines):
-            raise Fault("reply-shape")
+        broken = reply_fault(lines)
+        if broken:
+            raise Fault("reply-shape (%s)" % broken[0], broken[1])
         docs = [(k[1], v) for k, v in lifted.saved.items() if k[0] == "project"]
         if len(docs) != 1:
             raise Fault("not-whole", detail="a job read %d tab lists" % len(docs))

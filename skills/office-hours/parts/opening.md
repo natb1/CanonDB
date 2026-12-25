@@ -374,7 +374,8 @@ tell what they did, so P and L are to be read against the page." A
 refusal's class word is said as it stands (of the local records: `sitting-gone`,
 `local-locked`, `local-malformed (<class>)`, `local-unclassed`, `local-in-use`,
 `history-unpaired`, `history-path`, `seal-moved`; on `local-locked` the same command is run
-again once a minute later; of the page: `page-not-captured (<why>)` with its why,
+again once a minute later; of a fetcher's reply: `reply-shape (<rule>)` with its rule, and its
+count where it gives one; of the page: `page-not-captured (<why>)` with its why,
 `page-capture-shape`, `page-not-whole`, `page-before-fetch`, `page-stale`,
 `page-written-after-capture`, never said as "your page was written", `page-capture-other` with
 "another session's capture of the page is open: wait 15 minutes", `page-moved`, `page-other`,

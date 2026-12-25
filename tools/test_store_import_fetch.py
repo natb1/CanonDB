@@ -7,6 +7,7 @@ import datetime
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -130,6 +131,41 @@ class ReplyShape(unittest.TestCase):
                   "n1\t3\tcomplete\tyes", "a word n1\t3\tcomplete"):
             self.assertFalse(row(r), r)
         self.assertFalse(self.shape(said("tab list complete\nn1 3 complete\nstatus:\tok")))
+
+    def fault(self, text):
+        return first_import.reply_fault([handed(text)])
+
+    def test_the_first_line_is_the_word_with_or_without_tab_list(self):
+        """build14: many real fetchers wrote the bare word; free words after `tab list` are not the form."""
+        for first in ("saved", "complete", "incomplete: cut", "tab list saved", "tab list complete",
+                      "tab list: saved", "tab list:\t complete", "tab list\tsaved", "tab list incomplete cut"):
+            with self.subTest(first=first):
+                self.assertIsNone(self.fault(first + "\nn1 3 complete\nstatus: ok"))
+        for first in ("tab list of my shelf", "tab list", "tab list:", "tab list:saved", "tab listsaved",
+                      "tab list saved shelf", "tab list complete shelf", "tab list of my shelf saved", "saved shelf",
+                      "complete shelf", "the list saved", "```",
+                      "Saved", "incompletely", "n1 3 complete", "All read."):
+            with self.subTest(first=first):
+                self.assertEqual(self.fault(first + "\nn1 3 complete\nstatus: ok"), ("first-line", None))
+
+    def test_a_broken_reply_names_the_first_rule_it_breaks(self):
+        good = "tab list saved\nn1 3 complete\n"
+        for text, want in ((good + "status: ok", None),
+                           ("", ("no-reply", None)), (" \n\n", ("no-reply", None)),
+                           (self.BAD, ("first-line", None)), ("status: ok", ("first-line", None)),
+                           (self.BAD + "\nn1 three\nstatus: failed", ("first-line", None)),
+                           ("saved", ("last-line", None)), (good, ("last-line", None)),
+                           (good + "status: failed", ("last-line", None)),
+                           (good + "status: ok.", ("last-line", None)),
+                           (good + "status: ok\n" + self.BAD, ("last-line", None)),
+                           (good + "n2 three\nstatus: failed", ("last-line", None)),
+                           (good + "n2 three complete\nstatus: ok", ("rows", 1)),
+                           (good + "n2 three\nn4 1 saved\nn3 1 read\nstatus: ok", ("rows", 2))):
+            with self.subTest(text=text):
+                self.assertEqual(self.fault(text), want)
+        for lines in ([], [handed(self.GOOD), said(self.BAD)], [said(self.GOOD), handed(None)]):
+            with self.subTest(lines=len(lines)):                # nothing handed back, or not known what was
+                self.assertEqual(first_import.reply_fault(lines), ("no-reply", None))
 
 
 class Fetch(unittest.TestCase):
@@ -370,7 +406,39 @@ class TCopy(Fetch):
         jobs = self.fetched()                                   # the last text is the reply's shape
         with open(os.path.join(self.subagents, "agent-h1.jsonl"), "a", encoding="utf-8") as fh:
             fh.write(handed("All@read.").replace("@", "\u2028") + "\n")
-        self.refused(jobs, "reply-shape")
+        self.refused(jobs, "reply-shape (first-line)")
+
+    def replied(self, reply):
+        """The plan's jobs, each fetcher's reply `reply(its nodes)`, the board holding them done."""
+        self.plan()
+        jobs = self.jobs_given()
+        for n, j in enumerate(jobs, 1):
+            self.transcript("h%d" % n, self.nodes(n), reply=reply(self.nodes(n)))
+            j["result"] = {"helper": "h%d" % n, "status": "ok", "tabs": len(self.nodes(n))}
+        self.board(jobs)
+        return [j["id"] for j in jobs]
+
+    def test_fetchers_whose_first_line_is_the_bare_word_import(self):
+        jobs = self.replied(lambda nodes: "complete\n%sstatus: ok" % "".join("%s 3 complete\n" % x for x in nodes))
+        self.assertTrue(self.run_fi(jobs)["compare"]["ok"])
+
+    def test_the_command_s_refusal_names_the_rule_and_no_word_of_the_reply(self):
+        """build14: through cli.main in its own process, as bin/principal runs it."""
+        for reply, word in (("tab list of @\nn1 3 complete\nstatus: ok", "reply-shape (first-line)"),
+                            ("tab list saved\nn1 3 complete\nstatus: ok @", "reply-shape (last-line)"),
+                            ("saved\nn1 @\n@\nstatus: ok", "reply-shape (rows): 2")):
+            with self.subTest(word=word):
+                jobs = self.replied(lambda nodes: reply.replace("@", MARK))
+                self.permit()
+                r = subprocess.run([sys.executable, "-c", CLI_CHILD, HERE, "first-import", "--confirmed-in-chat",
+                                    socket.gethostname(), "--jobs"] + jobs, env=self.env, cwd=self.project,
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 4, r.stderr[-600:])
+                self.assertTrue(r.stderr.startswith("REFUSED"), r.stderr[-600:])
+                self.assertIn(" %s; nothing imported" % word, r.stderr)
+                self.assertNotIn(MARK, r.stdout + r.stderr)
+                self.assertNotIn(MARK, json.dumps(first_import.read_report(self.ph)))
+                self.left()
 
     def test_end_to_end_both_sides(self):
         self.assertEqual(first_import.state(self.ph, self.env, self.project)["state"], "offered")
@@ -527,7 +595,7 @@ class TFour(Fetch):
                     j["result"] = {"helper": h, "status": "ok", "tabs": 2}
                 self.board(jobs)
                 word = {"twice": "helper-twice", "kind": "not-import-fetch", "doc": "other-document",
-                        "reply": "reply-shape"}[case]
+                        "reply": "reply-shape (first-line)"}[case]
                 self.refused([j["id"] for j in jobs], word)
                 for n in os.listdir(self.subagents):                    # a fetcher's file the run left (kind)
                     os.unlink(os.path.join(self.subagents, n))
@@ -903,6 +971,15 @@ class TVerify(Fetch):
         from store import roles
         self.assertEqual(roles.KINDS["import-fetcher"], roles._k((), ()))
 
+
+#: the command itself, the page's seams stubbed as in Fetch.setUp
+CLI_CHILD = """import sys
+sys.path.insert(0, sys.argv[1])
+from store import cli, first_import, s1page
+first_import.page_probe = lambda *a, **k: {"ordo": 0, "lines": 0}
+first_import.page_gather = lambda *a, **k: s1page.PageSet()
+sys.exit(cli.main(sys.argv[2:]))
+"""
 
 CHILD = """import json, sys
 sys.path.insert(0, sys.argv[1])
