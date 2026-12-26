@@ -59,11 +59,14 @@ def _k(read, write):
     return {"read": frozenset(read), "write": frozenset(write)}
 
 
+_SPOKEN = frozenset({"user", "line", "line_round", "case", "case_node", "owed"})     # what a dictation leaves behind
+
 # PRIMING §1, the "graph" and "writes" columns. "through the recorder" is read as the kind's own write set.
 KINDS: dict[str, dict] = {
-    "sitting": _k(USER, {"user", "line_round"}),
-    "anticipate": _k(USER, {"user"}),
-    "dictate": _k(USER, {"user"}),
+    "sitting": _k(USER, {"user", "line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
+                         "report", "job"}),
+    "anticipate": _k(USER, _SPOKEN),
+    "dictate": _k(USER, _SPOKEN),
     "consult": _k(USER, ()),
     "bootstrap": _k(ALL_READ, {"application"}),
     "interview": _k((), ()),
@@ -75,7 +78,7 @@ KINDS: dict[str, dict] = {
     "reviewer": _k(ALL_READ, {"line_round", "proposal", "ai"}),
     "clean-reader": _k(USER, {"seal"}),
     "grader": _k((), {"prediction"}),
-    "recorder": _k(USER, {"user"}),
+    "recorder": _k(USER, {"user", "line_round", "case", "case_node"}),
     "ai-recorder": _k(AI, {"ai", "attenuation", "report"}),
     "structure-reader": _k(ALL_READ, {"proposal"}),
     "fetcher": _k(USER, ()),
@@ -86,6 +89,8 @@ KINDS: dict[str, dict] = {
     # added by the contract: the user's own terminal (reads all, moves nothing, writes all) and the importer (B2)
     "principal": _k(ALL_READ, ALL_WRITE),
     "import": _k(ALL_READ, ALL_WRITE),
+    # the switch: what the files hold, carried into the store; made by carry.py alone (`resolve_actor` never gives it)
+    "carry": _k((), {"job", "doc"}),
     # wave 2: the triager is a clean process; it reads nothing of the store and writes nothing (the store writes
     # its triage turn and verdict)
     "triager": _k((), ()),
@@ -95,6 +100,8 @@ KINDS: dict[str, dict] = {
 # The helper kinds (questioner, answerer, triager) are clean processes the commands start; none runs a command.
 _PUT = frozenset({"sitting", "comparer", "reviewer", "principal"})
 _INTEND = frozenset({"sitting", "anticipate", "dictate", "bootstrap", "ai-work", "principal"})
+_SPEAKER = frozenset({"sitting", "principal"})
+_HELD = frozenset({"sitting", "coordinator", "checker", "principal"})
 COMMANDS: dict[str, frozenset] = {
     "draft-question": frozenset({"sitting", "comparer", "reviewer", "bootstrap", "principal"}),
     "dictated": frozenset({"sitting", "dictate"}),
@@ -110,7 +117,43 @@ COMMANDS: dict[str, frozenset] = {
     "intend": _INTEND,
     "done": _INTEND,
     "seal-turn-reader": frozenset({"sitting", "comparer", "reviewer", "principal"}),
+    # the switch; which of its forms are the terminal's alone is cli.py's
+    "switch": _SPEAKER,
+    "backup": _SPEAKER,
+    "grade": _SPEAKER,
+    "check": frozenset({"sitting", "checker", "principal"}),
+    "board": _HELD,
+    "inhand": _HELD,
+    "progress": _SPEAKER,
+    "smoke": _SPEAKER,
+    "reach": frozenset({"sitting", "recorder", "principal"}),
+    "ops": frozenset({"sitting", "dictate", "anticipate", "bootstrap", "principal"}),
 }
+
+# What the hooks hold a command line to. Every command of the parser is in one of the three sets, or is one of the two
+# that `write_act` tells by their further words (test_store_dispatch).
+STATE_TOOLS = frozenset({"board", "inhand", "progress", "reach", "smoke"})
+JOURNALED = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns", "draft-question",
+                       "answer", "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade"})
+ALONE = STATE_TOOLS | {"init", "backup"}
+PLAIN = frozenset({"init-check", "health", "failed", "show", "find", "near", "names", "lines", "owed", "view", "export",
+                   "compare", "measure", "check", "ops", "hook"})
+
+
+def write_act(words) -> str | None:
+    """By the words after `principal`: "journaled", the first command of its line, alone, which must leave a journal
+    line; "alone", first and alone too, never judged "never started"; None, neither."""
+    words = list(words)
+    if not words:
+        return None
+    cmd, rest = words[0], words[1:]
+    if cmd == "first-import":
+        return "journaled" if any(w.split("=", 1)[0] == "--jobs" for w in rest) else "alone"
+    if cmd == "switch":
+        return None if rest[:1] == ["check"] else "alone"
+    if cmd in JOURNALED:
+        return "journaled"
+    return "alone" if cmd in ALONE else None
 
 
 def may_read(actor: Actor, side: str) -> bool:
@@ -159,10 +202,13 @@ def resolve_actor(env=None, stdin_tty=None, home=None) -> Actor:
     No record at all: `principal` only with a tty on stdin, else kind None."""
     env = os.environ if env is None else env
     call = env.get("PRINCIPAL_CALL") or None
-    rec = journal.find_call(call, home) if call else None
+    try:
+        rec = journal.find_call(call, home) if call else None
+    except (OSError, ValueError):                   # a home with no record of calls, or none to be read: nobody's
+        return Actor(kind=None, session="unknown", call=call)
     if rec:
         kind = rec.get("kind") or None
-        if kind is not None and kind not in KINDS:
+        if kind is not None and (kind not in KINDS or kind == "carry"):
             kind = None
         return Actor(kind=kind, session=rec.get("session") or "unknown", call=call,
                      agent_id=rec.get("agent_id"), terminal=False)

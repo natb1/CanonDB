@@ -1,4 +1,4 @@
-"""Tests of the start view, the epochs and the docs-write gate (B3b).
+"""Tests of the start view and the epochs (B3b); the docs-write gate is in test_docs_gate.
 
 Temporary PRINCIPAL_HOME; made-up nodes. Run: cd tools && python3 -m unittest test_store_hook_view"""
 import importlib.util
@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 ROOT = os.path.dirname(HERE)
 
+from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, hook_view, paths, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
@@ -36,6 +36,7 @@ class Base(unittest.TestCase):
         self.h = os.path.join(self.tmp, "home")
         self.env = dict(os.environ, PRINCIPAL_HOME=self.h)
         core.init(home=self.h)
+        record.set_made_up(self.h, "store")
         self.w({"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "alpha asks"}})
         s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai", "fields": {"question": "zeta hidden"}})
         self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0, "fields": {"title": "zeta answer", "voice": "draft"}})
@@ -170,79 +171,6 @@ class T4Confined(Base):
 
     def test_no_role_nothing(self):
         self.assertIsNone(self.start("startup"))
-
-
-class T5DocsGate(Base):
-    TOOLS = ("mcp__claude_ai_Claude_Docs__update", "mcp__claude_ai_Claude_Docs__batch",
-             "mcp__claude_ai_Claude_Docs__create", "mcp__claude_ai_Claude_Docs__delete",
-             "mcp__Claude_Docs__update", "mcp__Claude_Docs__batch", "mcp__Claude_Docs__create",
-             "mcp__Claude_Docs__delete")
-    READS = ("mcp__claude_ai_Claude_Docs__read", "mcp__claude_ai_Claude_Docs__query",
-             "mcp__claude_ai_Claude_Docs__guide", "mcp__claude_ai_Claude_Docs__export", "Read")
-
-    def freeze(self, v):
-        st = core.read_state(self.h)
-        if v is None:
-            st.pop("docs_frozen", None)
-        else:
-            st["docs_frozen"] = v
-        core.write_state(st, self.h)
-
-    def test_frozen_denies_writes_only(self):
-        g = load_gate()
-        self.freeze(True)
-        for t in self.TOOLS:
-            out = g.decide({"tool_name": t}, self.env)
-            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", t)
-            self.assertIn("principal", out["hookSpecificOutput"]["permissionDecisionReason"])
-        for t in self.READS:
-            self.assertEqual(g.decide({"tool_name": t}, self.env), {}, t)
-
-    def test_not_frozen_or_unreadable(self):
-        g = load_gate()
-        for v in (False, None):
-            self.freeze(v)
-            for t in self.TOOLS:
-                self.assertEqual(g.decide({"tool_name": t}, self.env), {}, (v, t))
-        os.chmod(paths.state_json(self.h), 0)
-        try:
-            self.assertEqual(g.decide({"tool_name": self.TOOLS[0]}, self.env), {})
-        finally:
-            os.chmod(paths.state_json(self.h), 0o600)
-
-    def test_subprocess(self):
-        self.freeze(True)
-        gate = os.path.join(ROOT, "hooks", "docs-write-gate.py")
-        p = subprocess.run([sys.executable, gate], input=json.dumps({"tool_name": self.TOOLS[0]}).encode(),
-                           capture_output=True, env=self.env, timeout=60)
-        self.assertEqual(p.returncode, 0)
-        self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
-        p = subprocess.run([sys.executable, gate], input=json.dumps({"tool_name": self.READS[0]}).encode(),
-                           capture_output=True, env=self.env, timeout=60)
-        self.assertEqual(p.stdout.strip(), b"")
-
-
-class T6HooksJson(unittest.TestCase):
-    def test_store_hooks_json(self):
-        with open(os.path.join(ROOT, "hooks", "store-hooks.json")) as fh:
-            d = json.load(fh)
-        cmds = [h["command"] for evs in d["hooks"].values() for e in evs for h in e["hooks"]]
-        self.assertTrue(cmds)
-        for c in cmds:
-            self.assertTrue("bin/principal\" hook " in c or "docs-write-gate.py" in c, c)
-        self.assertEqual(set(d["hooks"]), {"PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit",
-                                           "Stop", "SessionStart"})
-
-    def test_live_files_unchanged(self):
-        p = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", ".claude-plugin/plugin.json"], cwd=ROOT)
-        self.assertEqual(p.returncode, 0, ".claude-plugin/plugin.json")
-        # build7 B2: hooks.json gains the launch gate; the store's own hook stays out of it
-        with open(os.path.join(ROOT, "hooks", "hooks.json")) as fh:
-            live = fh.read()
-        for word in ("store-hooks", "principal hook", "tools/store", "cli.py"):
-            self.assertNotIn(word, live)
-        with open(os.path.join(ROOT, ".claude-plugin", "plugin.json")) as fh:
-            self.assertNotIn("store-hooks", fh.read())
 
 
 if __name__ == "__main__":

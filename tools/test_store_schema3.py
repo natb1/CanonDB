@@ -28,6 +28,17 @@ NEW_COMMANDS = {
     "intend": {"sitting", "anticipate", "dictate", "bootstrap", "ai-work", "principal"},
     "done": {"sitting", "anticipate", "dictate", "bootstrap", "ai-work", "principal"},
     "seal-turn-reader": {"sitting", "comparer", "reviewer", "principal"},
+    # the switch
+    "switch": {"sitting", "principal"},
+    "backup": {"sitting", "principal"},
+    "grade": {"sitting", "principal"},
+    "check": {"sitting", "checker", "principal"},
+    "board": {"sitting", "coordinator", "checker", "principal"},
+    "inhand": {"sitting", "coordinator", "checker", "principal"},
+    "progress": {"sitting", "principal"},
+    "smoke": {"sitting", "principal"},
+    "reach": {"sitting", "recorder", "principal"},
+    "ops": {"sitting", "dictate", "anticipate", "bootstrap", "principal"},
 }
 SITTING = Actor(kind="sitting", session="s1", call=None, agent_id=None)
 HELPER = Actor(kind="sitting", session="s1", call=None, agent_id="agent-7")

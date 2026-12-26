@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
 
+from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, journal  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
@@ -31,6 +32,7 @@ class Base(unittest.TestCase):
         os.environ["PRINCIPAL_HOME"] = self.h
         r = self.cli("init")
         self.assertEqual(r.returncode, 0, r.stderr)
+        record.set_made_up(self.h, "store")               # at `files` the reads and writes here are refused
         self.seed()
 
     def tearDown(self):
@@ -319,9 +321,12 @@ class T5Journal(Base):
         r = self.cli("undo", "99999", call=c)
         self.assertEqual(r.returncode, 4, r.stderr)
 
-    def test_backup_restore_terminal_only(self):
+    def test_backup_by_the_speaker_restore_terminal_only(self):
+        for c in (self.call("recorder"), self.call(None), None):
+            r = self.cli("backup", call=c)
+            self.assertEqual(r.returncode, 4, r.stderr)
         r = self.cli("backup", call=self.call("sitting"))
-        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         r = self.cli("backup", tty=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         path = self.js(r)["path"]
@@ -355,6 +360,7 @@ class T7Transfer(Base):
         self.h = os.path.join(self.tmp, "fresh")          # an empty store for the import
         os.environ["PRINCIPAL_HOME"] = self.h
         self.assertEqual(self.cli("init").returncode, 0)
+        record.set_made_up(self.h, "store")
         args = ["import", fx]
         ai = os.path.join(HERE, "fixtures", "store", "store-ai-root.json")
         if os.path.exists(ai):

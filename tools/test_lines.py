@@ -1477,7 +1477,7 @@ class SkillLinesTest(Base):
     export."""
 
     def test_every_line_runs(self):
-        import test_office_hours_skill as walk
+        import office_testkit as walk
         found = walk.lines(SKILL, "lines.py")
         modes = {each.split()[1] for each in found}
         self.assertEqual(modes, {"check", "moved", "sweep", "close", "touch-flag", "order",

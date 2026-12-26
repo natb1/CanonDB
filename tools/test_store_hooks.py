@@ -16,6 +16,7 @@ sys.path.insert(0, HERE)
 ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin", "principal")
 
+from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, hook, journal, paths, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
@@ -32,6 +33,7 @@ class Base(unittest.TestCase):
         os.environ["PRINCIPAL_HOME"] = self.h
         self.env = dict(os.environ, PRINCIPAL_HOME=self.h)
         core.init(home=self.h)
+        record.set_made_up(self.h, "store")
         me = Actor(kind=None, session=S)
         core.open_epoch(me, "startup", home=self.h)
         view.role_act(me, "sitting", home=self.h)

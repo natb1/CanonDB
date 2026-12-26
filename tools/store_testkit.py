@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, journal  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
@@ -70,8 +71,9 @@ class Stub:
 
 
 def home(test) -> str:
-    """A temporary PRINCIPAL_HOME, initialised, its state.json holding two unrelated keys besides the store's.
-    Sets PRINCIPAL_HOME (and drops PRINCIPAL_CALL) for the test; both are restored at cleanup."""
+    """A temporary PRINCIPAL_HOME, initialised, its state.json holding two unrelated keys besides the store's,
+    its record said to be the store (`record.set_made_up`, no transaction). Sets PRINCIPAL_HOME (and drops
+    PRINCIPAL_CALL) for the test; both are restored at cleanup."""
     tmp = tempfile.mkdtemp(prefix="principal-kit-")
     test.addCleanup(shutil.rmtree, tmp, True)
     h = os.path.join(tmp, "home")
@@ -88,6 +90,7 @@ def home(test) -> str:
     os.environ.pop("PRINCIPAL_CALL", None)
     core.init(h)
     core.merge_state(dict(OTHER_KEYS), h)
+    record.set_made_up(h, "store")
     return h
 
 

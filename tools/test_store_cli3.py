@@ -406,7 +406,9 @@ class T7Bin(Base):
         before = K.txn_count(self.h)
         for args in (["project", "ordo", self.tmp], ["project", "explore", self.tmp], ["inbox", "add", tick],
                      ["measure"], ["intend", "made-up"], ["done", "i-none"],
-                     ["seal-turn", "reader", "--question", q, "--packet", "view"]):
+                     ["seal-turn", "reader", "--question", q, "--packet", "view"], ["backup"], ["grade", "c1"],
+                     ["switch", "check"], ["switch", "flip"], ["switch", "discard"], ["check"], ["board", "show"],
+                     ["inhand", "list"], ["progress", "status"], ["reach"], ["smoke"], ["ops", "lines"]):
             r = self.bin(*args)
             self.assertEqual(r.returncode, 4, (args, r.stderr))
             self.assertTrue(r.stderr.startswith(b"REFUSED"), r.stderr)
@@ -424,7 +426,8 @@ class T7Bin(Base):
     def test_help_lists_new_commands(self):
         r = self.bin("--help")
         self.assertEqual(r.returncode, 0)
-        for cmd in (b"project", b"inbox", b"measure", b"intend", b"done", b"seal-turn"):
+        for cmd in (b"project", b"inbox", b"measure", b"intend", b"done", b"seal-turn", b"switch", b"check", b"grade",
+                    b"board", b"inhand", b"progress", b"reach", b"smoke", b"ops"):
             self.assertIn(cmd, r.stdout)
 
 
