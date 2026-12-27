@@ -72,14 +72,24 @@ Where the record is the store, the tool is run as ``principal ops lines
 ``--versions``, and what each prints under ``writes``, or as a bare list, is
 ``{"ops": [...]}`` for ``principal write --from FILE``, each edit pinned by
 ``if_seq`` to the seq read: where the write is ``STALE`` (exit 3), run the
-mode again. It writes nothing itself. ``override`` prints the op of a row
+mode again. It writes nothing itself. ``order``, ``chunk``, ``override`` and
+``check`` with neither ``--shares`` nor ``--graph`` take the shares and the
+roots from the store's own graph, the user's side and the traditions', and say
+on standard error how many questions and edges it leaves out. ``moved`` and
+``unflag`` read the store's own theses and take no blocks: an anchor names one
+as ``{tab: <node>, block: "thesis:N", h: <sha256 of its text>}``, and any
+other anchor, one of a page's block or to a node of the AI's, is left as it is
+and counted under ``unjudged_anchors``. ``override`` prints the op of a row
 that keeps the override, and ``report`` reads those rows, or an earlier log
-with ``--log``. Two modes stand there alone:
+with ``--log``. Three modes stand there alone:
 
     open --line FILE --at T                     open the line FILE holds, a new row; under a
                                                 parent by ``link``, once it is written
     round --line ID --state STATE [--id ID] [--body FILE]
                                                 open a round of a line, or move one
+    late --compare FILE --at T                  open a line for each tab that FILE, as
+                                                ``switch revs compare`` wrote it, finds
+                                                changed, gone or new and with no line
 
 Exit 2 where the record cannot be told or the store cannot be read, and 4
 where the caller may not read or write the lines.
@@ -95,13 +105,18 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, lines, project, record, share  # noqa: E402
+from hypo import cli, lines, model, project, record, share  # noqa: E402
 
 cli.quiet_pipe()
 
 #: the modes that print writes, and so take --versions and --at
 WRITING = ("moved", "orphans", "unflag", "close", "reopen", "touch-flag", "order", "link",
            "chunk", "decide")
+#: the modes that weigh lines, and those that read their ground
+WEIGHED = ("check", "order", "chunk", "override")
+GROUND = ("moved", "unflag")
+#: the sides the store's own graph is of
+SIDES = ("user", "tradition")
 
 
 def _parser(store: bool = False) -> argparse.ArgumentParser:
@@ -151,12 +166,14 @@ def _parser(store: bool = False) -> argparse.ArgumentParser:
                        help="the outlines page.py --outlines wrote, one <tab>.xml a tab")
 
     p = mode("moved")
-    ground(p, True)
-    p.add_argument("--whole", action="store_true",
-                   help="the read holds every tab: an anchor's tab absent from it is gone")
+    if not store:
+        ground(p, True)
+        p.add_argument("--whole", action="store_true",
+                       help="the read holds every tab: an anchor's tab absent from it is gone")
     mode("orphans")
     p = mode("unflag", line=True)
-    ground(p, False)
+    if not store:
+        ground(p, False)
     p.add_argument("--kind", required=True, choices=lines.FLAGS)
     p = mode("sweep")
     p.add_argument("--answered", required=True, metavar="ID")
@@ -191,6 +208,10 @@ def _parser(store: bool = False) -> argparse.ArgumentParser:
         p = mode("open")
         p.add_argument("--line", required=True, metavar="FILE", help="the line's document")
         p.add_argument("--at", required=True, metavar="T", help="the time, ISO 8601 UTC")
+        p = mode("late")
+        p.add_argument("--compare", required=True, metavar="FILE",
+                       help="what `switch revs compare --helper` wrote")
+        p.add_argument("--at", required=True, metavar="T", help="the time, ISO 8601 UTC")
         p = mode("round")
         p.add_argument("--line", required=True, metavar="ID")
         p.add_argument("--state", required=True, choices=lines.ROUND_STATES)
@@ -203,12 +224,12 @@ class Rows:
     """The store's lines, read once, in one view of it."""
 
     def __init__(self, args):
-        from store import core, reads, roles
+        from store import core, reads, roles, transfer
         actor = roles.resolve_actor()
         if actor.kind is None:
             raise roles.Refused("the lines are in the store: run it as `principal ops lines …`")
         roles.require_command(actor, "ops")
-        if args.mode == "open":
+        if args.mode in ("open", "late"):
             roles.require_write(actor, "line")
         elif args.mode == "round":
             roles.require_write(actor, "line_round")
@@ -228,6 +249,15 @@ class Rows:
             self.overrides = dict(conn.execute(
                 "SELECT id, body FROM doc WHERE owner=? AND kind=? ORDER BY seq, id",
                 (own, lines.OVERRIDE_KIND)).fetchall()) if args.mode in ("override", "report") else {}
+            if args.mode in WEIGHED and not args.shares and not args.graph:
+                for side in SIDES:
+                    roles.require_read(actor, side)
+                args.own_graph = transfer.graph_of(conn, SIDES)
+            if args.mode in GROUND:
+                args.own_ground = lines.ground_of_rows(
+                    conn.execute("SELECT rid, id, side, state FROM node WHERE owner=?", (own,)),
+                    conn.execute("SELECT node, ord, side, text FROM thesis"),
+                    conn.execute("SELECT old, new FROM alias WHERE owner=?", (own,)))
         except sqlite3.Error as exc:
             raise roles.StoreFail("the lines cannot be read: %s" % exc)
         finally:
@@ -241,6 +271,8 @@ def _run_rows(rows: Rows, args):
     if args.mode == "round":
         return {"ops": [lines.round_op(rows.found, rows.rounds, args.line, args.state, args.id,
                                        _json(args.body, "body") if args.body else None)]}
+    if args.mode == "late":
+        return {"ops": _late(rows.found, args)}
     if args.mode == "override":
         entry = _override(rows.found, args)
         if lines.override_id(entry) in rows.overrides:
@@ -257,6 +289,20 @@ def _run_rows(rows: Rows, args):
     return out
 
 
+def _late(found: lines.Lines, args) -> list:
+    from store import roles
+    try:
+        with open(args.compare, encoding="utf-8") as fh:
+            got = json.load(fh)
+        made, n = lines.late_ops(found, got, args.at)
+    except (OSError, ValueError):
+        raise roles.Usage("--compare names a file `switch revs compare --helper` wrote, whole and "
+                          "as it wrote it") from None
+    print("late: %d op(s), %d changed, %d gone, %d new; %d with a line already, no op"
+          % (len(made), n["changed"], n["gone"], n["new"], n["open"]), file=sys.stderr)
+    return made
+
+
 def _json(path: str, what: str):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -266,21 +312,53 @@ def _json(path: str, what: str):
 
 
 def _ground(args):
+    """The blocks as handed in, or the store's own; ``unflag`` takes the
+    store's in clearing the one flag they bear on."""
+    own = getattr(args, "own_ground", None)
+    if own is not None:
+        return own[0] if getattr(args, "kind", lines.MOVED) == lines.MOVED else None
     if args.outlines:
         return lines.blocks_of_outlines(args.outlines)
     return _json(args.blocks, "blocks") if args.blocks else None
 
 
+def _aside(args):
+    """What is no ground at the store; None where the ground was handed in."""
+    own = getattr(args, "own_ground", None)
+    return None if own is None else own[1]
+
+
+def _own_graph(own):
+    """The store's graph as ``--graph``'s file is read, or None, its faults
+    said the same way; what it leaves out is said once, here."""
+    data, left = own
+    more = ", %d thesis(es)" % left["theses"] if left.get("theses") else ""
+    print("shares from the store's own graph; left out of it: %d question(s), %d edge(s)%s"
+          % (left["questions"], left["edges"], more), file=sys.stderr)
+    r = model._Reader()
+    graph = model.Graph.read(r, data)
+    for problem in r.problems:
+        print("ERROR shape: %s" % problem, file=sys.stderr)
+    return None if r.problems else graph
+
+
 def _shares(args):
     """The shares, and each project's root's share by the project's name."""
-    if not args.graph and not args.shares:
+    own = getattr(args, "own_graph", None)
+    if not args.graph and not args.shares and own is None:
         return {}, {}
-    if args.graph:
-        graph = cli.load_graph(args.graph)
+    if args.graph or own is not None:
+        graph = cli.load_graph(args.graph) if args.graph else _own_graph(own)
         if graph is None:
             raise lines.Refused(["the graph cannot be read"])
         carried = share.shares(graph)
         found = {name: ids for name, ids in project.candidates(graph).items() if ids}
+        for name, ids in found.items() if not args.graph else ():
+            if len(ids) > 1:  # as where what raised one is withdrawn: the graph leaves it out
+                print("WARN %s has %d entries (%s): the first is taken as its root, and the shares "
+                      "stand on it; point the others to what raises them"
+                      % ("the project %s" % name if name else "the notebook", len(ids),
+                         ", ".join(ids)), file=sys.stderr)
         roots = lines.Roots({name: carried.get(ids[0], 0.0)
                              for name, ids in found.items() if name},
                             of={q.id: q.project or None for q in graph.questions},
@@ -314,14 +392,15 @@ def _run(found: lines.Lines, args):
     if m == "sweep":
         return {"answered": args.answered, "lines": lines.sweep(found, args.answered)}
     if m == "moved":
-        hit, writes, blind = lines.moved(found, _ground(args), args.at, args.whole)
+        hit, writes, blind = lines.moved(found, _ground(args), args.at,
+                                        getattr(args, "whole", True), _aside(args))
         return {"moved": hit, "unjudged_anchors": blind, "writes": writes}
     if m == "orphans":
         lines.sound(found, mends=True)
         hit, writes = lines.orphans(found, args.at)
         return {"orphans": hit, "writes": writes}
     if m == "unflag":
-        return lines.unflag(found, args.id, args.kind, args.at, _ground(args))
+        return lines.unflag(found, args.id, args.kind, args.at, _ground(args), _aside(args))
     if m == "close":
         return lines.close(found, args.id, args.sentence, args.by_answer, args.at,
                            args.evidence)
@@ -369,7 +448,8 @@ def main(argv=None) -> int:
     try:
         return _main(args, Rows(args))
     except roles.StoreFail as exc:  # Refused and Stale are its kinds
-        word = "REFUSED" if isinstance(exc, roles.Refused) else "STORE-FAIL"
+        word = ("REFUSED" if isinstance(exc, roles.Refused)
+                else "USAGE" if isinstance(exc, roles.Usage) else "STORE-FAIL")
         print("%s: %s" % (word, exc), file=sys.stderr)
         return exc.code
 
@@ -396,7 +476,8 @@ def _main(args, rows=None) -> int:
             if stray:
                 print("WARN %d live anchored line(s) are of no project: %s; give each its "
                       "project, or check with --graph to take it from its anchors' tabs"
-                      % (len(stray), ", ".join(stray)) if not args.graph else
+                      % (len(stray), ", ".join(stray))
+                      if not args.graph and not hasattr(args, "own_graph") else
                       "WARN %d live anchored line(s) are of no project: %s; no anchor's tab "
                       "is in a project of the graph, give each its project"
                       % (len(stray), ", ".join(stray)))

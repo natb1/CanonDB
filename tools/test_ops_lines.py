@@ -16,8 +16,9 @@ from unittest import mock
 import lines as tool
 from hypo import lines, record
 from support import fixture, run
-from store import cli as store_cli, core, reads
+from store import cli as store_cli, core, frozen, reads
 from store_testkit import _attempt, actor, call, home
+from test_store_frozen import COMPARED
 from test_lines import OUTLINE, T, T1, Dir, rec, standard
 
 SHARES = {"mornings": 0.5, "evenings": 0.2}
@@ -63,6 +64,10 @@ ACTS = [
     ("decide merge", sound, ["decide", "a", "merge", "--into", "b", "--by-user-word", "One.", "--at", T1]),
     ("decide drop", sound, ["decide", "a", "drop", "--by-user-word", "Drop it.", "--at", T1]),
 ]
+
+
+#: what a mode that weighs says at the store of a graph with nothing in it
+OWN = "shares from the store's own graph; left out of it: 0 question(s), 0 edge(s)\n"
 
 
 def files(d):
@@ -146,7 +151,7 @@ class AtFiles(unittest.TestCase):
 
     def test_every_mode_is_run(self):
         self.assertEqual({w[0] for _, _, w in ACTS}, modes(False))
-        self.assertEqual(modes(True) - modes(False), {"open", "round"})
+        self.assertEqual(modes(True) - modes(False), {"open", "round", "late"})
 
 
 def modes(store):
@@ -218,10 +223,11 @@ class Store(unittest.TestCase):
 class EveryAct(Store):
     def test_each_prints_and_leaves_what_the_export_and_its_updates_do(self):
         """The order, the queue and all else printed is the same over rows as over documents, and the ops, written,
-        leave each row the document the page's updates would have left."""
+        leave each row the document the page's updates would have left. `moved` reads other ground at the store
+        (test_store_order); a mode that weighs, with neither --shares nor --graph, says what its own graph left out."""
         landed = set()
         for name, given, words in ACTS:
-            if words[0] in ("override", "report"):
+            if words[0] in ("override", "report", "moved"):
                 continue
             with self.subTest(name):
                 d = Dir(self, given())
@@ -229,9 +235,14 @@ class EveryAct(Store):
                 then = at_files(self, *as_files([w % at for w in words], d))
                 self.put(given())
                 code, out, err = self.cli("ops", "lines", *[w % self.at for w in words])
-                self.assertEqual((code, err), (then.returncode, then.stderr))
+                own = words[0] in ("check", "order") and not {"--shares", "--graph"} & set(words)
+                self.assertEqual((code, err), (then.returncode, (OWN if own else "") + then.stderr))
                 if words[0] == "check":
-                    self.assertEqual([x for x in out.splitlines() if "row(s)" not in x], then.stdout.splitlines())
+                    was = then.stdout.replace("project, or check with --graph to take it from its anchors' tabs",
+                                              "project") if own else then.stdout
+                    self.assertEqual([x for x in out.replace("no anchor's tab is in a project of the graph, ", "" if own
+                                      else "no anchor's tab is in a project of the graph, ").splitlines()
+                                      if "row(s)" not in x], was.splitlines())
                     self.assertIn("WARN 1 row(s) of the store's lines carry no page's line", out)
                     continue
                 if code:
@@ -252,7 +263,104 @@ class EveryAct(Store):
                     self.write({"ops": ops})
                     landed.add(words[0])
                 self.assertEqual(self.rows(), {i: (r["state"], r) for i, r in docs.items()})
-        self.assertEqual(landed, set(tool.WRITING))
+        self.assertEqual(landed, set(tool.WRITING) - {"moved"})
+
+
+class Late(Store):
+    """`late` over the JSON a real `switch revs compare` made (test_store_frozen holds COMPARED to it)."""
+    ROWS = [(k, r) for k in ("changed", "gone", "new") for r in json.loads(COMPARED)[k]]
+
+    def late(self, got, code=0, at=T1):
+        path = got if isinstance(got, str) else self.d.file("compared.json", got)
+        done = self.cli("ops", "lines", "late", "--compare", path, "--at", at)
+        self.assertEqual(done[0], code, done)
+        return (json.loads(done[1])["ops"] if code == 0 else done[1]), done[2]
+
+    def anew(self):
+        """The compare made again now: `open` as the store has it."""
+        got = json.loads(COMPARED)
+        c = core.open_store(self.h, "ro")
+        try:
+            for k in ("changed", "gone", "new"):
+                for r in got[k]:
+                    r["open"] = frozen._stands(c, r["line"])
+        finally:
+            c.close()
+        return got
+
+    def test_a_line_for_each_and_then_none(self):
+        self.put(sound())
+        ops, err = self.late(json.loads(COMPARED))
+        self.assertEqual(err, "late: 4 op(s), 2 changed, 1 gone, 1 new; 0 with a line already, no op\n")
+        self.assertEqual([(o["table"], o["key"], o["fields"]["state"], "if_seq" in o) for o in ops],
+                         [("line", {"id": r["line"]}, "open", False) for _, r in self.ROWS])
+        for op, (change, r) in zip(ops, self.ROWS):
+            body = op["fields"]["body"]
+            self.assertEqual(body["late"], {"change": change, "node": r["node"], "side": r["side"],
+                                            "rev_was": r["rev_was"], "rev": r["rev"]})
+            for word in (r["node"], r["side"], r["rev_was"], r["rev"], r["name"]):
+                self.assertIn(word or "", body["title"])
+            self.assertNotIn("None", body["title"])
+            self.assertEqual((body["opened_at"], body["touched_at"]), (T1, T1))
+        self.write({"ops": ops})
+        self.assertEqual(set(self.rows()), {r["id"] for r in sound()} | {r["line"] for _, r in self.ROWS})
+        self.assertEqual(self.late(self.anew()),
+                         ([], "late: 0 op(s), 0 changed, 0 gone, 0 new; 4 with a line already, no op\n"))
+        self.assertIn("compare again", self.late(json.loads(COMPARED), 1)[1])         # the old compare, run again
+        out = self.do("order", "--at", T1)                                          # they are lines like any other
+        late = {r["line"] for _, r in self.ROWS}
+        self.assertLessEqual(late, {x["id"] for x in out["session_work"]})
+        self.assertFalse(late & {x["id"] for x in out["order"]})
+        first = self.ROWS[0][1]["line"]
+        self.do("close", first, "--evidence", "Read against the store.", "--at", T1)
+        self.assertEqual(self.rows()[first][0], "closed")
+        self.assertEqual(self.late(self.anew())[0], [])                               # closed, it still stands
+
+    def test_only_those_not_open(self):
+        self.put(sound())
+        got = json.loads(COMPARED)
+        got["changed"][0]["open"] = got["new"][0]["open"] = True
+        ops, err = self.late(got)
+        self.assertEqual([o["key"]["id"] for o in ops], [got["changed"][1]["line"], got["gone"][0]["line"]])
+        self.assertIn("1 changed, 1 gone, 0 new; 2 with a line already", err)
+
+    def test_no_name_is_said_of_a_side_that_has_none(self):
+        self.put([])
+        got = json.loads(COMPARED)
+        got["changed"][0]["name"] = "PLANTED"
+        out, err = self.late(got, 64)
+        self.assertEqual(out, "")
+        self.assertTrue(err.startswith("USAGE: "), err)
+        self.assertNotIn("PLANTED", err)
+        got["changed"][0]["name"], got["changed"][1]["name"] = None, None              # and none is looked up
+        self.assertIn("the tab beta, side user, changed", json.dumps(self.late(got)[0]))
+
+    def test_a_file_of_another_shape(self):
+        self.put([])
+        def but(fn):
+            got = json.loads(COMPARED)
+            fn(got)
+            return got
+        for n, got in enumerate((
+                [], {}, {"ok": True, "saved": 4}, but(lambda g: g.pop("new")), but(lambda g: g.update(ok=False)),
+                but(lambda g: g["gone"][0].pop("open")), but(lambda g: g["gone"][0].update(more=1)),
+                but(lambda g: g["gone"][0].update(rev="2")), but(lambda g: g["changed"][0].update(rev=None)),
+                but(lambda g: g["new"][0].update(rev_was="2")), but(lambda g: g["new"][0].update(side="other")),
+                but(lambda g: g["new"][0].update(line="b")), but(lambda g: g["new"][0].update(open=0)),
+                but(lambda g: g["new"].append(g["new"][0])),
+                self.d.file("cut.json", COMPARED[:-9]), os.path.join(self.d.root, "none.json"))):
+            with self.subTest(n):
+                out, err = self.late(got, 64)
+                self.assertEqual((out, err[:7]), ("", "USAGE: "))
+                self.assertNotIn(self.d.root, err)
+
+    def test_who_and_when(self):
+        self.put([])
+        self.assertIn("--at", self.late(json.loads(COMPARED), 1, at="today")[1])
+        self.as_kind("bootstrap")
+        self.assertIn("may not write line", self.late(json.loads(COMPARED), 4)[1])
+        self.as_kind("dictate")                                                      # as `open`: it writes a line's row
+        self.assertEqual(len(self.late(json.loads(COMPARED))[0]), 4)
 
 
 class AtStore(Store):
