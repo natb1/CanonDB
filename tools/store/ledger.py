@@ -9,6 +9,8 @@ check_transcript(path, rows) -> {ok, missing:[part], why}: each row names a part
 stamp must be found in a hook output of SessionStart, UserPromptSubmit or PostToolUse (the role act's delivery) on
 the transcript's live branch since its last compaction boundary, within the first 10,000 characters of that output
 (R1: only the beginning is kept). A stamp seen with another sha, or an unreadable transcript, is doubt: not ok.
+A part sent in pieces has one key `piece:<k>` a piece sent, its other keys only once the last piece went; a part that
+names nothing has the one key `part:<part>`. So the ledger alone says which stored parts were sent, and how far.
 keys_of(conn, part, text) -> [key]: the keys a stored part carries, read back from its text (the stored view keeps
 text and sha only)."""
 from __future__ import annotations
@@ -38,6 +40,16 @@ def held_seq(conn, session, epoch, key):
 def held(conn, session, epoch, key) -> bool:
     return conn.execute("SELECT 1 FROM ledger WHERE session=? AND epoch=? AND key=? LIMIT 1",
                         (session, epoch, key)).fetchone() is not None
+
+
+def own_key(key) -> bool:
+    """Whether `key` only says that a part, or a piece of it, was sent, and names nothing of the graph."""
+    return str(key).startswith(("piece:", "part:"))
+
+
+def pieces_of(keys) -> list:
+    """The numbers of the pieces sent, from one part's keys; [] for a part sent in one text."""
+    return sorted(int(k[6:]) for k in keys if k.startswith("piece:"))
 
 
 # ---------------------------------------------------------------- keys of a stored part
@@ -154,35 +166,44 @@ def live_outputs(path) -> list:
 
 
 def stamps(path) -> list:
-    """[(part, seq, sha8, kept)] of every view stamp on the live branch; kept False past KEPT_CHARS."""
+    """[(part, seq, sha8, kept, piece)] of every view stamp on the live branch; kept False past KEPT_CHARS; piece None
+    for a part in one text."""
     found = []
     for text in live_outputs(path):
         for m in STAMP.finditer(text):
-            found.append((m.group("part"), int(m.group("seq")), m.group("sha"), m.end() <= KEPT_CHARS))
+            found.append((m.group("part"), int(m.group("seq")), m.group("sha"), m.end() <= KEPT_CHARS,
+                          int(m.group("k")) if m.group("k") else None))
     return found
 
 
 def check_transcript(path, rows) -> dict:
-    """rows: [{part, seq, sha256}] (seq and sha256 those of the part's stamp). ok only when every part's stamp is
-    found, kept, with its sha."""
+    """rows: [{part, seq, sha256[, pieces]}] (seq and sha256 those of the part's stamp; pieces the numbers sent). ok
+    only when every part's stamp, and every piece's, is found, kept, with its sha. `unread`: the transcript could not be
+    read at all, so nothing in it speaks for or against a part."""
     if not path:
-        return {"ok": False, "missing": sorted({r["part"] for r in rows}), "why": "no transcript path"}
+        return {"ok": False, "missing": sorted({r["part"] for r in rows}), "why": "no transcript path",
+                "unread": True}
     try:
         got = stamps(path)
     except (OSError, UnicodeError) as e:
-        return {"ok": False, "missing": sorted({r["part"] for r in rows}), "why": f"transcript unreadable: {e}"}
+        return {"ok": False, "missing": sorted({r["part"] for r in rows}), "why": f"transcript unreadable: {e}",
+                "unread": True}
     missing, whys = [], []
     for r in rows:
         part, seq, sha = r["part"], r.get("seq"), (r.get("sha256") or r.get("sha") or "")[:8]
         mine = [g for g in got if g[0] == part and (seq is None or g[1] == int(seq))]
-        if any(g[2] == sha and g[3] for g in mine):
+        good = [g for g in mine if g[2] == sha and g[3]]
+        lost = [k for k in r.get("pieces") or [] if not any(g[4] == k for g in good)]
+        if good and not lost:
             continue
         if part not in missing:
             missing.append(part)
-        if any(g[2] != sha for g in mine):
+        if good:
+            whys.append(f"{part} piece {lost[0]} not on the live branch")
+        elif any(g[2] != sha for g in mine):
             whys.append(f"{part} seen with another sha")
         elif mine:
             whys.append(f"{part} past {KEPT_CHARS} characters")
         else:
             whys.append(f"{part} not on the live branch")
-    return {"ok": not missing, "missing": missing, "why": "; ".join(whys)}
+    return {"ok": not missing, "missing": missing, "why": "; ".join(whys), "unread": False}

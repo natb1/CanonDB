@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
 
+from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, journal  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
@@ -31,6 +32,7 @@ class Base(unittest.TestCase):
         os.environ["PRINCIPAL_HOME"] = self.h
         r = self.cli("init")
         self.assertEqual(r.returncode, 0, r.stderr)
+        record.set_made_up(self.h, "store")               # at `files` the reads and writes here are refused
         self.seed()
 
     def tearDown(self):
@@ -211,9 +213,18 @@ class T3Kinds(Base):
         r = self.cli("role", "dictate", call=self.call(None))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_role_needs_epoch(self):
-        r = self.cli("role", "sitting", call=self.call(None, session="s9"))
-        self.assertEqual(r.returncode, 4, r.stderr)
+    def test_role_opens_a_missing_epoch(self):
+        def epochs():
+            c = core.open_store(self.h, "ro")
+            try:
+                return c.execute("SELECT count(*) FROM epoch WHERE session='s9'").fetchone()[0]
+            finally:
+                c.close()
+        self.assertEqual(epochs(), 0)
+        for code in (0, 4):                               # the second finds the one the first opened, its role taken
+            r = self.cli("role", "sitting", call=self.call(None, session="s9"))
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertEqual(epochs(), 1)
 
     def test_answerer_view_ai(self):
         out = os.path.join(self.tmp, "ai.txt")
@@ -319,9 +330,12 @@ class T5Journal(Base):
         r = self.cli("undo", "99999", call=c)
         self.assertEqual(r.returncode, 4, r.stderr)
 
-    def test_backup_restore_terminal_only(self):
+    def test_backup_by_the_speaker_restore_terminal_only(self):
+        for c in (self.call("recorder"), self.call(None), None):
+            r = self.cli("backup", call=c)
+            self.assertEqual(r.returncode, 4, r.stderr)
         r = self.cli("backup", call=self.call("sitting"))
-        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         r = self.cli("backup", tty=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         path = self.js(r)["path"]
@@ -331,6 +345,22 @@ class T5Journal(Base):
         r = self.cli("restore", path, tty=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.cli("show", "alpha", call=self.call("sitting")).returncode, 0)
+
+    def test_page_word_at_the_terminal_only(self):
+        page = "https://example.invalid/p"
+        for c in (self.call("sitting"), self.call("principal"), None):
+            for act in ("give", "withdraw"):
+                r = self.cli("page-word", act, page, call=c)
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertIn(b"own shell only", r.stderr)
+        for act, key in (("give", "already"), ("withdraw", "withdrawn")):
+            r = self.cli("page-word", act, page, tty=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(key, self.js(r))
+        for words in ((), ("give",), (page,), ("give", page, page), (page, "give")):
+            r = self.cli("page-word", *words, tty=True)
+            self.assertEqual(r.returncode, 64, r.stderr)
+            self.assertNotIn(b"example.invalid", r.stdout + r.stderr)
 
 
 class T6Turn(Base):
@@ -355,6 +385,7 @@ class T7Transfer(Base):
         self.h = os.path.join(self.tmp, "fresh")          # an empty store for the import
         os.environ["PRINCIPAL_HOME"] = self.h
         self.assertEqual(self.cli("init").returncode, 0)
+        record.set_made_up(self.h, "store")
         args = ["import", fx]
         ai = os.path.join(HERE, "fixtures", "store", "store-ai-root.json")
         if os.path.exists(ai):

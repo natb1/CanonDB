@@ -665,7 +665,7 @@ class Mends(Local):
         import signal
         self.write(os.path.join(self.stA, "reach-readings.json"), {"x": MARK})
         sleeper = RUNNER.replace("sys.exit(cli.main", "import time\nfrom hypo import readings\n"
-                                 "readings.load = lambda *a, **k: time.sleep(60)\nsys.exit(cli.main")
+                                 "readings.load_file = lambda *a, **k: time.sleep(60)\nsys.exit(cli.main")
         env = self.env(self.call(), FI_TEST_GRAPH=self.graph(), FI_TEST_AI="[]")
         p = subprocess.Popen([sys.executable, "-c", sleeper, "first-import", "--confirmed-in-chat",
                               socket_host(), "--jobs", "s1-imp-1-copy"], env=env, cwd=self.proj,

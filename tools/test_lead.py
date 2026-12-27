@@ -526,6 +526,30 @@ class CommandTest(Base):
             self.assertEqual(fh.read(), before)
         self.assertEqual([n for n in os.listdir(self.n) if n.endswith(".tmp")], [])
 
+    def test_a_store_or_a_flag_that_cannot_be_read_is_said_plainly(self):
+        """Each in a line, no traceback: the launches refused by a store not read (1), the record not told (2)."""
+        import contextlib
+        import importlib.util
+        import io
+        from unittest import mock
+        from hypo import record
+        self.finish()
+        spec = importlib.util.spec_from_file_location("lead_tool", os.path.join(HERE, "lead.py"))
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.project)
+        for exc, code, words in ((inhand.Refused("the store cannot be read: x"), 1, "REFUSED: the store cannot"),
+                                 (record.RecordFault("differs", "x"), 2, "RECORD-FAULT differs")):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stderr(err), \
+                    mock.patch.object(inhand, "launches", side_effect=exc):
+                got = tool.main(["record", "--question", self.question, "--job", JOB, "-o", self.out])
+            self.assertEqual(got, code)
+            self.assertTrue(err.getvalue().startswith(words), err.getvalue())
+            self.assertFalse(os.path.exists(self.out))
+
     def test_no_session_s_id_is_refused(self):
         self.finish()
         self.env.pop("CLAUDE_CODE_SESSION_ID")

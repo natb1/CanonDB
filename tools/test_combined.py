@@ -3,13 +3,20 @@ jobs not done with its lease and restore mark, and the hooks' launches, read
 together by `inhand.py list`, the pre-compaction hook and the session-start
 print; written by none of them, and never failing on a store it cannot read."""
 
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import unittest
+from unittest import mock
 
-from hypo import board, brief, combined, inhand
+import store_testkit as kit
+from hypo import board, brief, combined, inhand, record
+from store import board_rows, core, inhand_rows
 from test_board import TOK, Home, content, job, lease
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,6 +24,61 @@ HOOKS = os.path.join(os.path.dirname(HERE), "hooks")
 SESSION = "sess-a"
 OLD, MID, NEW = "2030-01-02T03:00:00Z", "2030-01-02T03:05:00Z", "2030-01-02T03:10:00Z"
 CLOCK = "2030-01-02T04:00:00Z"
+#: the last commit before the readers chose by the record's flag
+BEFORE = "82c7f19"
+
+
+def before(test):
+    """The tools as they were at BEFORE, in a directory of their own."""
+    got = subprocess.run(["git", "-C", os.path.dirname(HERE), "archive", BEFORE, "tools", "hooks",
+                          "agents", ".claude-plugin"], capture_output=True)
+    if got.returncode:
+        test.skipTest("the code before the change is not in this checkout's history")
+    old = tempfile.mkdtemp(prefix="readers-before-")
+    test.addCleanup(shutil.rmtree, old, True)
+    with tarfile.open(fileobj=io.BytesIO(got.stdout)) as tar:
+        tar.extractall(old, filter="data")
+    return os.path.join(old, "tools")
+
+
+def to_store(env, states, brief_dir=None, carried=None):
+    """What the flip leaves, in the home of ``env``: the board and the list of
+    each of ``states`` ({project key: `$STATE`}) and every session's launches
+    made rows, their files moved aside, the record said to be the store. A
+    project ``carried`` does not name keeps its files. The aside directory."""
+    home = os.path.join(env["HOME"], ".claude", "principal")
+    aside = tempfile.mkdtemp(prefix="aside-", dir=os.path.dirname(env["HOME"]))
+    who = kit.actor("sitting")
+
+    def move(path):
+        os.rename(path, os.path.join(aside, "%d-%s" % (len(os.listdir(aside)),
+                                                        os.path.basename(path))))
+    core.init(home)
+    record.set_made_up(home, "store", carried)
+    for key, state in states.items():
+        path = os.path.join(state, board.FILE)
+        if os.path.exists(path) and (carried is None or key in carried["board"]):
+            board_rows.import_file(who, path, key, home)
+            move(path)
+        path = inhand.path_of(state)
+        if os.path.exists(path) and (carried is None or key in carried["inhand"]):
+            inhand_rows.import_file(who, path, home)
+            move(path)
+    base = os.path.join(brief_dir, "sessions") if brief_dir else ""
+    for sid in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        path = os.path.join(base, sid, "launches.json")
+        if os.path.exists(path):
+            with open(path) as fh:
+                inhand_rows.session_put(who, sid, {"launches": json.load(fh)}, 0, home)
+            move(path)
+    os.chmod(os.path.join(home, "state.json"), 0o600)
+    return aside
+
+
+def fault(env):
+    """The store file gone from the home of ``env``: a record that cannot be told."""
+    store = os.path.join(env["HOME"], ".claude", "principal", "store")
+    os.rename(store, store + "-away")
 
 
 class Base(unittest.TestCase):
@@ -208,6 +270,127 @@ class ViewTest(Base):
                                                  "schedule"])
         self.assertEqual(write["data"]["jobs"], {})
         self.assertNotIn("s1-b1", json.dumps(write))
+
+
+class RecordTest(Base):
+    """The view by the record's flag."""
+
+    def at(self, state=None, tools=HERE):
+        """The view of ``state``, by the tools in ``tools``, in the project's environment."""
+        state = state or self.state
+        code = ("import sys; sys.path.insert(0, %r); from hypo import combined; "
+                "sys.stdout.write(combined.view(%r, %r, %r, %r, %r, project=True, others=True, "
+                "home=%r, clock=%r, limit=None))" % (
+                    tools, inhand.path_of(state), SESSION, self.brief, state,
+                    inhand.path_of(state), state, CLOCK))
+        done = subprocess.run([sys.executable, "-B", "-c", code], cwd=self.h.project,
+                              env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout
+
+    def apart(self):
+        """A list session sess-b kept apart, in a directory of its own that is a project's."""
+        other = os.path.join(self.h.tmp, "other")
+        os.makedirs(other)
+        data = inhand.empty()
+        inhand.add(data, "the second project's own errand", OLD)
+        inhand.changed(data, OLD)
+        inhand.save(other, data)
+        with open(inhand.pointer(self.brief, "sess-b"), "w") as fh:
+            fh.write(inhand.path_of(other))
+        return other
+
+    def test_at_files_as_before_the_change(self):
+        old = before(self)
+        self.apart()
+        inhand.mark_unreconciled(self.state, OLD, MID)
+        board.mark_restored(self.state, OLD, MID)
+        said = self.at()
+        self.assertIn("The board's restore mark stands", said)
+        self.assertIn("kept apart", said)
+        self.assertEqual(said, self.at(tools=old))
+
+    def test_at_store_the_same_words_with_no_file(self):
+        inhand.mark_unreconciled(self.state, OLD, MID)
+        want = self.at()
+        for words in ("release note", "s1-b1-r1-seal", "The board's lease stands", "h1 "
+                      "principal:coordinator", "Helpers session sess-b recorded"):
+            self.assertIn(words, want)
+        to_store(self.env(), {"notebook:x#": self.state}, self.brief)
+        for name in (board.FILE, inhand.NAME):
+            self.assertFalse(os.path.exists(os.path.join(self.state, name)))
+        self.assertEqual(self.at(), want)
+        listed = self.tool("list", self.state)
+        self.assertIn("release note", listed)
+        self.assertIn("h1 principal:coordinator", listed)
+        self.assertIn("release note", self.hook("inhand-precompact.py"))
+
+    def test_nothing_in_the_store_is_said_as_no_file_was(self):
+        for name in (board.FILE, inhand.NAME):
+            os.remove(os.path.join(self.state, name))
+        for sid in (SESSION, "sess-b"):
+            os.remove(os.path.join(inhand.session_dir(self.brief, sid), "launches.json"))
+        want = self.at()
+        self.assertIn("The board: none stands at", want)
+        to_store(self.env(), {"notebook:x#": self.state}, self.brief)
+        self.assertEqual(self.at(), want)
+
+    def test_a_board_s_file_mark_is_not_read_beside_the_store_s_board(self):
+        to_store(self.env(), {"notebook:x#": self.state}, self.brief)
+        with open(os.path.join(self.state, board.RESTORED), "w") as fh:
+            json.dump({"copy_at": OLD, "restored_at": MID}, fh)
+        self.assertNotIn("restore mark", self.at())
+
+    def test_a_list_kept_apart_is_still_named(self):
+        other = self.apart()
+        states = {"notebook:x#": self.state, "notebook:y#": other}
+        self.h.write_config({"projects": states, "sittings": {}})
+        want = self.at()
+        self.assertIn("A list session sess-b kept apart", want)
+        carried = {"board": ["notebook:x#"], "inhand": ["notebook:y#"], "launches": ["*"]}
+        to_store(self.env(), states, self.brief, carried)
+        self.assertEqual(self.at(), want)
+
+    def test_a_list_gone_from_a_session_s_own_directory_is_no_fault(self):
+        with open(inhand.pointer(self.brief, "sess-b"), "w") as fh:
+            fh.write(inhand.path_of(os.path.join(self.h.tmp, "gone")))
+        want = self.at()
+        self.assertNotIn("could not be read", want)
+        to_store(self.env(), {"notebook:x#": self.state}, self.brief)
+        self.assertEqual(self.at(), want)
+
+    def test_a_second_project_s_view_shows_its_own_file(self):
+        """B2: what the flip left in its place is read from it, and no other's row."""
+        other = self.apart()
+        states = {"notebook:x#": self.state, "notebook:y#": other}
+        self.h.write_config({"projects": states, "sittings": {}})
+        with open(os.path.join(other, board.FILE), "w") as fh:
+            json.dump(content([job(sitting="s9", row="r9", kind="check")]), fh)
+        one, two = self.at(), self.at(other)
+        carried = {"board": ["notebook:x#"], "inhand": ["notebook:x#"], "launches": ["*"]}
+        to_store(self.env(), states, self.brief, carried)
+        self.assertEqual((self.at(), self.at(other)), (one, two))
+        self.assertIn("the second project's own errand", two)
+        self.assertIn("s9-b1-r9-check", two)
+        self.assertNotIn("release note", two)
+        self.assertNotIn("s1-b1-r3-grade", two)
+
+    def test_a_fault_is_said_and_nothing_is_called_none(self):
+        to_store(self.env(), {"notebook:x#": self.state}, self.brief)
+        # files that came back are not read in the store's place
+        self.h.put(content([job(row="r8", kind="check")]))
+        fault(self.env())
+        said = self.at()
+        self.assertNotIn("none", said)
+        self.assertNotIn("s1-b1-r8-check", said)
+        for words in ("The work in hand kept at", "The board at", "session %s's helpers" % SESSION,
+                      "session sess-b's helpers"):
+            line = [x for x in said.splitlines() if words in x]
+            self.assertEqual(len(line), 1, said)
+            self.assertIn("could not be read: RECORD-FAULT store-gone", line[0])
+        with mock.patch.dict(os.environ, self.env(), clear=True), \
+                self.assertRaises(record.RecordFault):
+            combined.read_launches(self.brief, SESSION)
 
 
 class HostileFileTest(Base):

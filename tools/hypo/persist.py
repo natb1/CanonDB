@@ -69,12 +69,22 @@ under the root is served and copies it not, copies one outside it as where
 no root is set, and writes the time to `$STATE/LAST-BACKUP` only where it
 copied `$STATE`. Nothing here names a machine or a user: the config
 carries the paths.
+
+Where the record is the store (`hypo.record`), a file the store holds as rows
+(`kept_files`) is not the record, and none is brought back as if it were. The
+files the switch set aside, `<name>.aside-<stamp>`, are files like any other:
+mirrored, and brought back under that name. A restore of a `$STATE` of which
+the store keeps every file there is is refused, `principal restore` being the
+way back; one of a project some of whose files were left on files copies
+those back as ever, and what the copy holds of the others comes back set
+aside. A mark of a restore is left only for what is a file.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 from typing import Dict, List, Optional, Tuple
@@ -97,6 +107,11 @@ RESERVED = (LAST_BACKUP, SITTINGS, RECORD)
 #: a run never removes from one copy more files than this, nor more than
 #: half of those it holds, without failing
 REMOVE_FLOOR = 3
+#: the files of `$STATE` the store may hold as rows, by class
+CLASS_FILES = {"board": board.FILE, "inhand": inhand.NAME, "reach": "reach-readings.json",
+               "smoke": "smoke.json"}
+#: in the name of a file set aside, `<name>.aside-<stamp>`
+ASIDE = ".aside-"
 
 
 class Refused(ValueError):
@@ -110,6 +125,24 @@ def config_path(env) -> str:
         return os.path.join(brief.principal_dir(env), CONFIG)
     except ValueError as exc:
         raise Refused(str(exc))
+
+
+def kept_files(name: str, target: str) -> Dict[str, str]:
+    """The files the store holds as rows, {class: path under it}, of the
+    directory ``target``, standing or lost, whose copy is ``name``: of a
+    `$STATE` by its project, of a sitting's scratch its progress. RecordFault
+    where that cannot be told."""
+    from . import progress, record
+    if record.which() == record.FILES:
+        return {}
+    if name == STATE_NAME:
+        project = record.project_of(target)
+        return {cls: path for cls, path in CLASS_FILES.items()
+                if record.which(cls=cls, project=project) == record.STORE}
+    if os.path.dirname(name) == SITTINGS and record.which(
+            cls="progress", project=os.path.basename(name)) == record.STORE:
+        return {"progress": progress.FILE}
+    return {}
 
 
 def _inside(path: str, root: str) -> bool:
@@ -236,11 +269,15 @@ def _files(root: str) -> set:
 
 def too_many_removed(src: str, copy: str) -> Optional[str]:
     """Why mirroring ``src`` over ``copy`` would remove too much: more than
-    REMOVE_FLOOR files and more than half of the copy's."""
+    REMOVE_FLOOR files and more than half of the copy's. A file set aside in
+    its place, or back from it, since the copy was made is not removed."""
     if not os.path.isdir(copy):
         return None
     held = _files(copy)
-    gone = held - _files(src)
+    now = _files(src)
+    aside = {name.split(ASIDE)[0] for name in now - held if ASIDE in name}
+    gone = {name for name in held - now if name not in aside
+            and not (ASIDE in name and name.split(ASIDE)[0] in now - held)}
     if len(gone) > REMOVE_FLOOR and len(gone) * 2 > len(held):
         return ("mirroring %s would remove %d of the %d files of its copy %s, more than "
                 "half: a source that lost so much is not mirrored. Where the loss is meant, "
@@ -439,7 +476,13 @@ def restore(config: dict, project: str, name: str, target: str, now: str
     only once whole, so that one cut off leaves nothing at ``target``; a
     temporary left by one cut off is removed first. It writes RESTORED in
     what it restored, `<the copy's time> <now>`. Returns the counts and the
-    copy's time."""
+    copy's time.
+
+    What the store holds (`kept_files`) is never put back in its place: a
+    `$STATE` whose copy holds nothing of a file left on files is refused, and
+    otherwise what the copy holds of it comes back set aside, the counts
+    naming each under ``aside``."""
+    kept = kept_files(name, target)
     base = os.path.join(destination(config), project)
     source = os.path.join(base, name)
     if os.path.islink(source) or not os.path.isdir(source):
@@ -448,6 +491,12 @@ def restore(config: dict, project: str, name: str, target: str, now: str
     if os.path.lexists(target):
         raise Refused("%s stands: a restore copies only into a directory that is missing, "
                       "never over one" % target)
+    if name == STATE_NAME and kept and not any(
+            os.path.isfile(os.path.join(source, path))
+            for cls, path in CLASS_FILES.items() if cls not in kept):
+        raise Refused("the record is the store; `principal restore` (the copy holds no file of "
+                      "this project that was left on files: %s stand in the store; nothing was "
+                      "copied, and the copy stands as it is)" % ", ".join(sorted(kept)))
     parent = os.path.dirname(os.path.abspath(target))
     if not os.path.isdir(parent):
         os.makedirs(parent, mode=0o700)
@@ -460,16 +509,23 @@ def restore(config: dict, project: str, name: str, target: str, now: str
     at = copy_time(config, project, name)
     try:
         counts = mirror(source, tmp)
+        for path in kept.values():
+            if os.path.isfile(os.path.join(tmp, path)):
+                there = "%s%srestore-%s" % (path, ASIDE, re.sub(r"[^0-9A-Za-z]", "", now))
+                os.rename(os.path.join(tmp, path), os.path.join(tmp, there))
+                counts.setdefault("aside", []).append(there)
         with open(os.path.join(tmp, RESTORED), "w", encoding="utf-8") as fh:
             fh.write("%s %s\n" % (at or "-", now))
         os.chmod(os.path.join(tmp, RESTORED), 0o600)
         if name == STATE_NAME:
             if at:
                 stamp(os.path.join(tmp, LAST_BACKUP), at)
-            inhand.mark_unreconciled(tmp, at, now)
+            if "inhand" not in kept:
+                inhand.mark_unreconciled(tmp, at, now)
             # always: a board made after the copy, and lost with $STATE,
             # is known to the copy not at all
-            board.mark_restored(tmp, at, now)
+            if "board" not in kept:
+                board.mark_restored(tmp, at, now)
         os.rename(tmp, target)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -495,7 +551,13 @@ def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,
     board's (the board reconciled, the list not), where the board's mark
     stands with RESTORED at its time (a run finished), and where RESTORED
     stands with no mark at all, an earlier restore reconciled, unless
-    ``again``, the principal's word that this is a second restore."""
+    ``again``, the principal's word that this is a second restore. Refused
+    too where the store keeps the board and the list, which no copy of files
+    brought back; where it keeps one, that one's mark is not left."""
+    kept = kept_files(STATE_NAME, directory)
+    if "board" in kept and "inhand" in kept:
+        raise Refused("the record is the store; `principal restore`: the board and the list are "
+                      "not files of $STATE, and no copy of it brought them back")
     if not board.is_time(now):
         raise Refused("the restore's time %r is not an ISO 8601 UTC time ending in Z" % (now,))
     if copy_at is not None and not board.is_time(copy_at):
@@ -512,7 +574,7 @@ def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,
         words = None
         if os.path.lexists(os.path.join(directory, RESTORED)):
             raise
-    if mark is None and listed:
+    if mark is None and listed and "board" not in kept:
         raise Refused("the list's restore mark stands in %s without the board's: the board was "
                       "reconciled and the list not; reconcile the list (tools/inhand.py "
                       "reconcile), and mark a new restore only at the principal's word"
@@ -540,10 +602,10 @@ def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,
                                    if words[0] != "-" else ", with no copy time recorded",
                                    os.path.join(directory, RESTORED)))
     written = []
-    if mark is None:
+    if mark is None and "board" not in kept:
         board.mark_restored(directory, copy_at, now)
         written.append(os.path.join(directory, board.RESTORED))
-    if not listed:
+    if not listed and "inhand" not in kept:
         inhand.mark_unreconciled(directory, copy_at, now)
         written.append(os.path.join(directory, inhand.UNRECONCILED))
     path = os.path.join(directory, RESTORED)

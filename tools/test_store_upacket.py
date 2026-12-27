@@ -120,6 +120,42 @@ class TWalk(Base):
             self.assertIn(f"raises [{s}]", t)
 
 
+class TWhole(Base):
+    def test_every_user_and_tradition_node_whole(self):
+        p = upacket.build(self.conn, "whole", QUESTION)
+        mine = {v for k, v in self.r.items() if isinstance(k, str) and k[:2] in ("u-", "t-")}
+        self.assertEqual(p.ids, sorted(mine))
+        self.assertIn(K.LONG_TEXT, p.text)                             # no cut, no cap
+        self.assertIn("node [u-water] under [u-garden] how often is the garden watered", p.text)
+        self.assertIn("tradition [t-almanac] under [u-garden] what the old almanac says", p.text)
+        for v in ("  voice user: beds holds", "  voice assent: water holds", "  voice draft: compost holds",
+                  "  voice unmarked: seeds holds"):
+            self.assertIn(v, p.text)
+
+    def test_nothing_of_the_other_side(self):
+        """No AI node, no AI thesis (one stands on u-water), no AI id, one raising a user node included."""
+        def join(t):
+            t.put("edge", {"src": self.r["a-one"], "thesis": 0, "kind": "term", "dst": self.r["u-seeds"],
+                           "relation": ""}, {})
+        K._attempt(self.h, "import", {"seed": "ai-raiser"}, join)
+        text = upacket.whole_packet(self.conn).text
+        self.assert_clean(text)
+        self.assertNotIn("an AI", text)
+        self.assertNotIn("AI-side", text)
+        self.assertNotIn("the machine", text)
+        self.assertFalse({self.r[a] for a in ("a-root", "a-one", "a-two")} & set(upacket.whole_packet(self.conn).ids))
+
+    def test_withdrawn_left_out_and_marks_refused(self):
+        K._attempt(self.h, "import", {"seed": "gone"},
+                   lambda t: t.put("node", {"rid": self.r["u-post"]}, {"state": "withdrawn"}))
+        self.assertNotIn("u-post", upacket.whole_packet(self.conn).text)
+        K._attempt(self.h, "import", {"seed": "forged"},
+                   lambda t: t.put("thesis", {"node": self.r["u-beds"], "ord": 5},
+                                   {"title": "x", "text": "so <<< it goes", "voice": "user"}))
+        with self.assertRaisesRegex(Refused, "marks a packet"):
+            upacket.whole_packet(self.conn)
+
+
 class TVoices(Base):
     def test_labels(self):
         w = upacket.walk_packet(self.conn, self.r["u-water"]).text
@@ -223,6 +259,19 @@ class TSealReader(Base):
         self.assert_clean(stdin)
         self.assertNotIn(ANSWER, stdin)
 
+    def test_whole_seal(self):
+        stub = K.Stub(answers=(ANSWER,))
+        res = ask.seal_turn(self.sit, "reader", QUESTION, packet="whole", runner=stub, home=self.h)
+        pk = upacket.whole_packet(self.conn)
+        c = core.open_store(self.h, "ro")
+        self.addCleanup(c.close)
+        node, meta = c.execute("SELECT node, meta FROM turn WHERE id=?", (res["turn"],)).fetchone()
+        m = json.loads(meta)
+        self.assertEqual((node, m["packet"], m["packet_sha"], m["size"]), (None, "whole", pk.sha, len(pk.text)))
+        self.assertEqual(res["size"], len(pk.text))                    # printed as a number
+        self.assertIn(pk.text, stub.prompts[0][1])
+        self.assert_clean(stub.prompts[0][1])
+
     def test_walk_seal(self):
         stub = K.Stub(answers=(ANSWER,))
         res = ask.seal_turn(K.actor("reviewer"), "reader", QUESTION, packet="walk", anchor="u-water", runner=stub,
@@ -239,8 +288,9 @@ class TSealReader(Base):
         stub = K.Stub(answers=(ANSWER,))
         before = self.rows()
         cases = [
-            (self.sit, dict(packet="/tmp/x"), "view or walk"),
-            (self.sit, dict(packet=None), "view or walk"),
+            (self.sit, dict(packet="/tmp/x"), "view, walk or whole"),
+            (self.sit, dict(packet=None), "view, walk or whole"),
+            (self.sit, dict(packet="whole", anchor="u-water"), "takes no anchor"),
             (self.sit, dict(packet="walk"), "needs --anchor"),
             (self.sit, dict(packet="view", anchor="u-water"), "takes no anchor"),
             (self.sit, dict(packet="walk", anchor="a-one"), "not a node of the user's side"),

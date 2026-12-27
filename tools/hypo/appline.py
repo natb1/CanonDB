@@ -24,6 +24,8 @@ copied by hand and drifted is refused rather than written back.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -390,3 +392,221 @@ def mend_ops(source, heading: str) -> Tuple[List[dict], str]:
     ops += guarded_delete(source, [end_id])
     return ops, whole
 
+
+
+# -- the record as a store ---------------------------------------------------
+#
+# Where the record is the store (``hypo.record``), a part of a tab is a row and
+# not a block, and what is printed is the ops of one ``principal write``. READ is
+# then the saved output of ``principal show --whole NODE``, and what named a
+# block names a part of that node, with or without ``NODE/`` before it:
+#
+#   question                  the question's words
+#   thesis:N, thesis:N:P      an answer; its paragraph P, counted from 0
+#   term:N:TO, mention:N:TO   an edge of answer N to the question TO
+#   tradition:N:RELATION:TO   the same, of a tradition
+#   application:N:O           an application of answer N
+#   definition:O, note:O, work:O
+#   case:I, case:I:FIELD      a case of the tab, counted from 0
+#   hinge:PART                question, end, method, thesis or cue
+#
+# N and O are the ``ord`` that ``show`` prints. A form that takes no READ reads
+# its node from the store, so there ``--after`` begins with the node.
+
+_PART = (r"question|thesis:\d+(?::\d+)?|(?:term|mention):\d+:.+|tradition:\d+:[^:]*:.+|application:\d+:\d+"
+         r"|(?:definition|note|work):\d+|case:\d+(?::[a-z]+)?|hinge:[a-z]+")
+_ADDRESS = re.compile(r"(?:(?P<node>.+?)/)?(?P<part>%s)" % _PART)
+
+#: what the write guard of the store allows: a write moves the node's seq, so a
+#: second op on the node in the same write would no longer stand at the one read
+ONE_OP = ("it takes two writes of one node, and the store takes one op on a node in a write; "
+          "write it by hand with principal write, in two writes")
+
+
+class Stored:
+    """One node of the store as ``principal show --whole`` gives it."""
+
+    def __init__(self, got: dict):
+        from store import transfer
+        self._dec, self._enc = transfer.dec, transfer.enc
+        if not isinstance(got, dict) or not got.get("ok"):
+            raise Refused("the read is no output of principal show --whole")
+        if got.get("held"):
+            raise Refused("the read says only that the node is held: read it with principal show --whole %s"
+                          % got.get("id"))
+        node = got.get("node")
+        if not isinstance(node, dict) or not node.get("id") or not isinstance(node.get("seq"), int):
+            raise Refused("the read is no output of principal show --whole")
+        self.id: str = node["id"]
+        self.seq: int = node["seq"]
+        self.node = node
+        self.extra: dict = json.loads(node.get("extra") or "{}")
+        self.edges = [self._plain(e) for e in got.get("edges") or []]
+        self.applications = [self._plain(a) for a in got.get("applications") or []]
+        self.theses = {t["ord"]: self._plain(t) for t in got.get("theses") or []}
+        self.items = [dict(i, body=json.loads(i["body"]) if i.get("body") else {}) for i in got.get("items") or []]
+
+    def _plain(self, row: dict) -> dict:
+        keep = ("ord", "thesis", "kind", "dst", "dst_side", "relation", "side", "voice", "target")
+        return {k: v if k in keep or v is None else self._dec(v) for k, v in row.items()}
+
+    @classmethod
+    def of_text(cls, source: str) -> "Stored":
+        try:
+            return cls(json.loads(source))
+        except ValueError:
+            raise Refused("the record is the store, so READ is the saved output of principal show --whole, "
+                          "and this is not JSON") from None
+
+    @classmethod
+    def of_store(cls, nid: str) -> "Stored":
+        """The node as it stands now, read by the caller's own right to read."""
+        from store import core, reads, roles
+        try:
+            conn = core.open_store(None, "ro")
+            try:
+                return cls(reads._show(conn, roles.resolve_actor(), nid, True))
+            finally:
+                conn.close()
+        except roles.StoreFail as exc:
+            raise Refused(str(exc)) from None
+
+    # -- parts
+
+    def part(self, address: str) -> List[str]:
+        """The part ``address`` names, in its words, once it is known to stand on this node."""
+        m = _ADDRESS.fullmatch(address)
+        if m is None or m.group("node") not in (None, self.id):
+            raise Refused("%s names no part of %s (thesis:0, term:0:<question>, definition:0, note:0, ...)"
+                          % (address, self.id))
+        kind, _, rest = m.group("part").partition(":")
+        words = [kind] + (rest.split(":", {"term": 1, "mention": 1, "tradition": 2}.get(kind, -1)) if rest else [])
+        found = {"question": lambda: self.node.get("question"),
+                 "thesis": lambda: self.theses.get(int(words[1])),
+                 "application": lambda: self.application(words),
+                 "case": lambda: int(words[1]) < len(self.cases()),
+                 "hinge": lambda: (self.extra.get("hinge") or {}).get(words[1])}
+        got = (self.edge(words) if kind in ("term", "mention", "tradition")
+               else self.item(words) if kind in ("definition", "note", "work") else found[kind]())
+        if not got:
+            raise Refused("%s holds no %s" % (self.id, m.group("part")))
+        return words
+
+    def of_kind(self, address: str, kind: str, *more: str) -> List[str]:
+        """``part``, refused unless of ``kind``; ``more``, the other blocks the part had, must name the same."""
+        words = self.part(address)
+        if words[0] != kind:
+            raise Refused("%s is no %s" % (address, kind))
+        for other in more:
+            if self.part(other) != words:
+                raise Refused("%s is not %s: at the store a part is one row, named once" % (other, address))
+        return words
+
+    def edge(self, words: Sequence[str]) -> Optional[dict]:
+        relation = words[2] if words[0] == "tradition" else ""
+        return next((e for e in self.edges if e["kind"] == words[0] and e["thesis"] == int(words[1])
+                     and (e["relation"] or "") == relation and e["dst"] == words[-1]), None)
+
+    def application(self, words: Sequence[str]) -> Optional[dict]:
+        return next((a for a in self.applications if a["thesis"] == int(words[1]) and a["ord"] == int(words[2])), None)
+
+    def item(self, words: Sequence[str]) -> Optional[dict]:
+        return next((i for i in self.items if i["kind"] == words[0] and i["ord"] == int(words[1])), None)
+
+    def cases(self) -> list:
+        return list(self.extra.get("cases") or [])
+
+    def siblings(self, words: Sequence[str]) -> List[List[str]]:
+        """The parts of one kind (of one answer, where an answer holds them), in their order."""
+        kind = words[0]
+        if kind in ("term", "mention", "tradition"):
+            return [[kind, str(e["thesis"])] + ([e["relation"] or ""] if kind == "tradition" else []) + [e["dst"]]
+                    for e in self.edges if e["kind"] == kind and e["thesis"] == int(words[1])]
+        if kind == "application":
+            return [[kind, str(a["thesis"]), str(a["ord"])] for a in self.applications if a["thesis"] == int(words[1])]
+        if kind == "case":
+            return [[kind, str(i)] for i in range(len(self.cases()))]
+        return [[kind, str(i["ord"])] for i in self.items if i["kind"] == kind]
+
+    def after(self, address: str, kind: str) -> Optional[List[str]]:
+        """What a new part of ``kind`` is put after. The store writes it last of its kind: a place before
+        another of the kind has no meaning there, and is refused rather than lost."""
+        if address == self.id:
+            return None
+        words = self.part(address)
+        if words[0] == kind and words[:3 if kind != "case" else 2] != self.siblings(words)[-1][:3]:
+            raise Refused("%s is not the last %s of %s, and the store holds no place: a new one is written last; "
+                          "name the last one, or the node" % (address, kind, self.id))
+        return words
+
+    def last_of_its_place(self, words: Sequence[str]) -> None:
+        """A dropped edge or application moves those after it up by one, and what the import kept by place
+        (``extra``'s ``~theses``) would then be another's: refused, since the mend is a second op on the node."""
+        kept = ((self.extra.get("~theses") or {}).get(words[1]) or {}).get("fields") or {}
+        at = self.siblings(words).index(list(words))
+        for key in kept:
+            kind, _, place = key.partition(":")
+            if kind == words[0] and int(place) >= at:
+                raise Refused("a %s at or after %s holds a field the node keeps by place (a deadlock), so %s"
+                              % (kind, ":".join(words), ONE_OP))
+
+    # -- ops
+
+    def op(self, op: str, **more) -> dict:
+        return dict({"op": op, "src" if op in ("edge", "unedge") else "node": self.id, "if_seq": self.seq}, **more)
+
+    def fields(self, **values) -> dict:
+        """String columns as the import writes them, so that each reads back as itself."""
+        return {k: self._enc(v) for k, v in values.items()}
+
+    def answer_line(self, ord_: int, fields: Dict[str, str]) -> str:
+        """The application's line as the page shows it, its clause derived; refused as ``line`` refuses."""
+        thesis = self.theses[ord_]
+        q = Question(id="", tab="", body="", question="", state="", kind="", pressure=0,
+                     answerer=self.node.get("answerer") or "")
+        clause = render.discharge_clause(
+            q, Thesis(title=thesis["title"], text="", state=thesis.get("state") or ""),
+            Application(name="", what="", standing=(fields.get("standing") or "").strip()))
+        return line(dict(fields, thesis=thesis["title"], clause=clause))
+
+
+APP_FIELDS = ("what", "link", "standing", "note")
+
+
+def store_insert(node: Stored, after: str, name: str, fields: Dict[str, str]) -> Tuple[List[dict], str]:
+    """A new application of the answer whose headline ``fields`` names, last of that answer's."""
+    if not name.strip() or "\n" in name:
+        raise Refused("an application needs a name, of one line")
+    named = [o for o, t in node.theses.items() if t.get("title") == fields["thesis"].strip()]
+    if len(named) != 1:
+        raise Refused("%d answers of %s are headed %r" % (len(named), node.id, fields["thesis"]))
+    place = node.after(after, "application")
+    if place and place[0] == "application" and int(place[1]) != named[0]:
+        raise Refused("%s is an application of another answer" % after)
+    said = node.answer_line(named[0], fields)
+    values = {f: fields[f].strip() for f in APP_FIELDS if (fields.get(f) or "").strip()}
+    return [node.op("application", thesis=named[0], fields=node.fields(name=name.strip(), **values))], said
+
+
+def store_replace(node: Stored, address: str, changes: Dict[str, Optional[str]]) -> Tuple[List[dict], str, str]:
+    """The fields of an application given in ``changes``; the rest as they stand."""
+    words = node.of_kind(address, "application")
+    if changes.get("clause") is not None:
+        raise Refused("--clause has no meaning at the store: the clause is derived and no row holds it")
+    held, thesis = node.application(words), int(words[1])
+    if changes.get("thesis") not in (None, node.theses[thesis].get("title")):
+        raise Refused("an application moved to another answer is one row dropped and one written: " + ONE_OP)
+    was = {f: held.get(f) or "" for f in APP_FIELDS}
+    now = dict(was, **{f: changes[f].strip() for f in APP_FIELDS if changes.get(f) is not None})
+    if now == was:
+        raise Refused("the application stands so already")
+    said = node.answer_line(thesis, now)
+    old = " · ".join(was[f] for f in APP_FIELDS if was[f])
+    return ([node.op("application", thesis=thesis, ord=int(words[2]),
+                     fields=node.fields(**{f: v for f, v in now.items() if v != was[f]}))], old, said)
+
+
+def store_delete(node: Stored, heading: str, line_id: str) -> List[dict]:
+    words = node.of_kind(heading, "application", line_id)
+    node.last_of_its_place(words)
+    return [node.op("application", thesis=int(words[1]), ord=int(words[2]), drop=True)]

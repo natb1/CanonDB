@@ -3,6 +3,7 @@ Relevance: no table of their own). Read-only; no write. Numbers only: never node
 
 counts(conn, home=None) -> dict:
   missed           None, with `missed_reason` (number 1 needs opened seals and the clean reader's whole-side run, untried)
+  whole_side       what that run would be given (upacket.whole_text): n and chars its characters, nodes; no word of it
   fetched          (2) user nodes cited or written under a counted subject with no `l:<rid>` ledger key in the
                    subject's epoch; split by edge distance from a lead held there: one_edge, farther, no_path
   opened           (3) `opened` log rows under a counted subject: held (the node's lead held in the subject's epoch),
@@ -25,8 +26,8 @@ from . import journal, rank
 
 WORDS_FIRST = 25
 SIDE = "user"
-MISSED_REASON = ("number 1 needs opened seals and the clean reader's run on the whole user side (RELEVANCE §6), "
-                 "not yet tried")
+MISSED_REASON = ("number 1 needs opened seals and the clean reader's run on the whole user side (RELEVANCE §6: "
+                 "seal-turn reader --packet whole), not yet tried; whole_side gives its size")
 FAULTS_NOTE = ("VIEW NOT LOADED and STORE UNREACHABLE are said to the conversation and recorded in no table: "
                "counted 0")
 EDGE_KINDS = ("term", "tradition")      # the walk's edges (raisers, children, traditions), both ways
@@ -184,12 +185,19 @@ def corrected_again(conn) -> dict:
     return {"n": len(rows), "texts": len(rows), "rows": sum(r[0] for r in rows)}
 
 
+def whole_side(conn) -> dict:
+    """The size of the reader's `whole` packet, measured even where a stored text would have the packet refused."""
+    from . import upacket
+    text, rids = upacket.whole_text(conn)
+    return {"n": len(text), "chars": len(text), "nodes": len(rids)}
+
+
 def counts(conn, home=None) -> dict:
     from . import triage
     subjects = _subjects(conn)
     held = {rid: _held_leads(conn, s, e) for rid, (s, _t, e) in subjects.items()}
     return {
-        "missed": None, "missed_reason": MISSED_REASON,
+        "missed": None, "missed_reason": MISSED_REASON, "whole_side": whole_side(conn),
         "fetched": fetched(conn, subjects, held),
         "opened": opened(conn, subjects, held),
         "by_log_alone": by_log_alone(conn, subjects),

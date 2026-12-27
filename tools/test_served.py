@@ -15,7 +15,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from hypo import state
+import store_testkit as kit
+from hypo import record, state
+from store import board_rows, core
 from test_notebook_gate import OTHER, SITE, call, load_gate, project
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -224,8 +226,8 @@ class AbsentMountTest(Base):
         os.makedirs(root)
         scripts = sorted(n for n in os.listdir(HERE) if n.endswith(".py")
                          and not n.startswith("test_") and n not in
-                         ("support.py", "store_testkit.py", "state.py", "persist.py",
-                          "continuity.py"))
+                         ("support.py", "store_testkit.py", "office_testkit.py", "state.py",
+                          "persist.py", "continuity.py"))
         self.assertTrue(scripts)
         for script in scripts:
             with self.subTest(script=script):
@@ -647,7 +649,9 @@ class BackupByPlaceTest(Base):
 CUT = """
 import os, sys, shutil
 sys.path.insert(0, %(here)r)
-from hypo import state
+import store_testkit as kit
+from hypo import record, state
+from store import board_rows, core
 stage = %(stage)r
 real_change, real_rmtree = state._change, shutil.rmtree
 if stage == "before-record":
@@ -999,6 +1003,98 @@ class StampTest(unittest.TestCase):
             persist.stamp(os.path.join(where, "LAST-BACKUP"), T)
         self.assertEqual(made, [".tmp"])
         self.assertEqual(os.listdir(where), ["LAST-BACKUP"])
+
+
+class BoardByRecordTest(Base):
+    """`move` reads the board where the record keeps it (`hypo.record`): the
+    same words from the store's row as from the file, and a fault of the
+    record said plainly, before anything is moved or removed."""
+
+    JOB = "s1-b1-1-fetch"
+
+    def setUp(self):
+        super().setUp()
+        # one directory is the state config's and the store's home, as in life;
+        # not the account's default, which is never a made-up one
+        self.place = os.path.join(self.tmp, "place", "principal")
+        os.makedirs(self.place, mode=0o700)
+        self.config = os.path.join(self.place, "state.json")
+        self.env.pop("PRINCIPAL_CALL", None)
+        self.env.update(PRINCIPAL_CONFIG_DIR=self.place, PRINCIPAL_HOME=self.place)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            core.init(self.place)                               # a store, and the record the files
+        self.home = os.path.join(self.tmp, "durable", "state")
+        self.tool("state.py", "set", self.home)
+        self.serve()
+        self.tool("board.py", "init", "--notebook", "doc:abc")
+        jobs = self.write(os.path.join(self.tmp, "jobs.json"), [
+            {"id": self.JOB, "sitting": "s1", "batch": "b1", "row": "1", "kind": "fetch",
+             "tier": "small"}])
+        self.tool("board.py", "add", "--jobs", jobs)
+
+    def at_store(self):
+        """The board's row as its file is now, the record the store."""
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            record.set_made_up(self.place, "store")
+            with open(os.path.join(self.home, "board.json"), encoding="utf-8") as fh:
+                data = json.load(fh)
+            key = record.project_of(self.home)
+            core.attempt("import", kit.IMPORTER, b"{}",
+                         lambda t: board_rows._write_content(t, key, data), home=self.place)
+
+    def test_the_same_words_from_the_row(self):
+        self.tool("board.py", "claim", self.JOB, "--by", "s1")
+        said = self.tool("state.py", "move", code=1)
+        self.assertIn("claimed: " + self.JOB, said.stderr)
+        self.at_store()
+        os.remove(os.path.join(self.home, "board.json"))       # the row alone says it
+        again = self.tool("state.py", "move", code=1)
+        self.assertEqual((again.stdout, again.stderr), (said.stdout, said.stderr))
+        self.assertTrue(os.path.isdir(self.home))
+
+    def test_a_stale_file_bars_nothing_where_the_row_does_not(self):
+        self.at_store()
+        path = os.path.join(self.home, "board.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["jobs"][self.JOB]["state"] = "claimed"
+        self.write(path, data)
+        self.assertIn("state: moved", self.tool("state.py", "move").stdout)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.served, "state", state.project_name(self.project), "board.json")))
+
+    def test_a_record_fault_is_said_and_nothing_moves(self):
+        self.at_store()
+        data = self.recorded()
+        data["record"] = "files"                                # the store says otherwise
+        self.write(self.config, data)
+        done = self.tool("state.py", "move", code=2)
+        self.assertEqual(done.stdout, "")
+        self.assertTrue(done.stderr.startswith("RECORD-FAULT differs"), done.stderr)
+        self.assertEqual(len(done.stderr.splitlines()), 1)
+        self.assertTrue(os.path.isdir(self.home))
+        self.assertEqual(self.recorded(), data)
+        # what asks nothing of the board goes on
+        self.assertEqual(self.tool("state.py", "where").stdout.strip(), self.home)
+
+    def test_a_fault_raised_inside_a_tool_it_calls(self):
+        """`board.load` raises it too, for a directory of no project: said, no traceback."""
+        code = ("import sys; sys.path.insert(0, %r); import state as tool\n"
+                "from hypo import board, record\n"
+                "def load(path): raise record.RecordFault('no-project', 'made up')\n"
+                "board.load = load\nsys.exit(tool.main(['move']))" % HERE)
+        done = subprocess.run([sys.executable, "-B", "-c", code], cwd=self.project, env=self.env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout, done.stderr),
+                         (2, "", "RECORD-FAULT no-project: made up\n"))
+        self.assertTrue(os.path.isdir(self.home))
+
+    def test_a_fault_comes_before_what_a_cut_move_left_is_removed(self):
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(state, "_move_locked") as begun, \
+                mock.patch.object(record, "which", side_effect=record.RecordFault("differs", "x")):
+            self.assertRaises(record.RecordFault, state.move_in, self.project, self.env)
+        begun.assert_not_called()
 
 
 class ManifestTest(unittest.TestCase):

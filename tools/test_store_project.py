@@ -12,14 +12,17 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
-from store import core, project  # noqa: E402
+from hypo import inhand as hinhand, record  # noqa: E402
+from store import core, inhand_rows, project  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
 
 PAGE = os.path.join(os.path.dirname(HERE), "web", "explore.html")
@@ -34,7 +37,15 @@ CURRENT = {"context": {"heading": "Your answer, as read", "paragraphs": ["The ke
 RULE = {"rows": [{"key": "kettle", "label": "The kettle"}]}
 AGENDA = {"items": [{"title": "Sweep the step"}]}
 TICKS = {"kettle": True}
-LINE = {"title": "Line: mornings", "rounds": 2}
+
+
+def line(lid, title, state="open", **more):
+    return {"id": lid, "title": title, "kind": "question", "state": state, "opened_at": "2030-01-01T03:00:00Z", **more}
+
+
+LINE = line("L-mornings", "Line: mornings", rounds=2)
+CLOSED = line("L-closed", "Line: evenings", state="closed", answered_by="L-mornings")
+STAMP = {"source_seq", "projected_at", "sitting_open", "due_by", "fault", "backup_at"}
 
 SECRET = {"seal": "a made-up sealed answer",                        # seed_view's seal body
           "turn_text": "MADE-UP TURN WORDS ZEBRA",
@@ -60,9 +71,9 @@ def page_rows(current=CURRENT, extra=()):
             ("page_doc", {"owner": o, "name": "rule"}, {"body": json.dumps(RULE)}),
             ("page_doc", {"owner": o, "name": "agenda"}, {"body": json.dumps(AGENDA)}),
             ("page_doc", {"owner": o, "name": "ticks-2030-01-02"}, {"body": json.dumps(TICKS)}),
-            ("page_doc", {"owner": o, "name": "unrelated-doc"}, {"body": "not json, and not projected"}),
+            ("page_doc", {"owner": o, "name": "unrelated-doc"}, {"body": '{"unrelated": "and not projected"}'}),
             ("line", {"owner": o, "id": "L-mornings"}, {"state": "open", "body": json.dumps(LINE)}),
-            ("line", {"owner": o, "id": "L-closed"}, {"state": "closed", "body": json.dumps(LINE)}),
+            ("line", {"owner": o, "id": "L-closed"}, {"state": "closed", "body": json.dumps(CLOSED)}),
             *extra]
 
 
@@ -86,10 +97,26 @@ def listing(d):
     return sorted(os.path.relpath(os.path.join(r, f), d) for r, _, fs in os.walk(d) for f in fs)
 
 
+def page_dir(test, rows):
+    """The page's documents as its database tool saves them, one file each, from rows of `page_rows`."""
+    d = tmpdir(test)
+    for tbl, key, vals in rows:
+        p = os.path.join(d, "ordo" if tbl == "page_doc" else "lines", key.get("name") or key.get("id")) + ".json"
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(json.loads(vals["body"]), fh, indent=2)
+    return d
+
+
 class Base(unittest.TestCase):
+    STANDS = True                       # a projection of the page is recorded already: no --page-now is asked
+
     def setUp(self):
         self.h = kit.home(self)
         self.d = tmpdir(self)
+        if self.STANDS:
+            core.attempt("project", PRINCIPAL, b"{}", lambda t: t.put(
+                "projection", {"name": "ordo/rule"}, {"seq": 1, "at": "2030-01-01T00:00:00Z"}), home=self.h)
 
     def projection(self):
         c = core.open_store(self.h, "ro")
@@ -114,7 +141,7 @@ class T1Ordo(Base):
             self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600, f)
             data = jload(p)
             pj = data["_projection"]
-            self.assertEqual(set(pj), {"source_seq", "projected_at", "sitting_open", "due_by", "fault"})
+            self.assertEqual(set(pj), STAMP)
             self.assertEqual(pj["source_seq"], seq)
             dt = datetime.datetime.fromisoformat(pj["projected_at"])
             self.assertIsNotNone(dt.tzinfo)
@@ -171,11 +198,151 @@ class T1Ordo(Base):
         self.assertEqual(listing(self.d), a["files"])
 
 
+class T1aDerived(Base):
+    """The queue from the lines' ranks, the session record from the work in hand, the backup's time."""
+
+    def current(self):
+        return jload(os.path.join(self.d, "ordo/current.json"))
+
+    def test_queue_is_the_rank_order(self):
+        o = core.DEFAULT_OWNER
+        extra = [("line", {"owner": o, "id": lid}, {"state": st, "body": json.dumps(line(lid, t, state=st, **more))})
+                 for lid, t, st, more in (("L-a", "Third by rank", "open", {"rank": 3}),
+                                          ("L-b", "First by rank", "open", {"rank": 1}),
+                                          ("L-c", "Second by rank", "open", {"rank": 2}),
+                                          ("L-d", "On the card", "put", {}))]
+        put_rows(self.h, page_rows(extra=extra))
+        project.project_ordo(SITTING, self.d, home=self.h)
+        self.assertEqual([x["title"] for x in self.current()["queue"]],
+                         ["First by rank", "Second by rank", "Third by rank", "Line: mornings"])
+
+    def test_unsound_lines_refused_by_count(self):
+        bad = ("line", {"owner": core.DEFAULT_OWNER, "id": "L-odd"},
+               {"state": "open", "body": json.dumps(line("L-odd", "Odd", kind="nonsense"))})
+        put_rows(self.h, page_rows(extra=[bad]))
+        with self.assertRaises(Refused) as cm:
+            project.project_ordo(SITTING, self.d, home=self.h)
+        self.assertIn("lines-unsound: 1", str(cm.exception))
+        self.assertNotIn("L-odd", str(cm.exception))
+        self.assertEqual(listing(self.d), [])
+
+    def test_session_as_stored_then_from_the_work_in_hand(self):
+        stored = {"at": "2030-01-01T00:00:00Z", "in_hand": [], "note": "as imported"}
+        put_rows(self.h, page_rows(extra=[("page_doc", {"owner": core.DEFAULT_OWNER, "name": "session"},
+                                           {"body": json.dumps(stored)})]))
+        r = project.project_ordo(SITTING, self.d, home=self.h)
+        self.assertIn("ordo/session.json", r["files"])
+        got = jload(os.path.join(self.d, "ordo/session.json"))
+        self.assertEqual(set(got.pop("_projection")), STAMP)
+        self.assertEqual(got, stored)
+        self.assertIn("ordo/session", self.projection())
+        new = hinhand.empty()
+        new["in_hand"] = [{"id": "h1", "text": "Oil the gate.", "at": "2030-01-02T03:00:00Z"}]
+        new["next"] = 2
+        inhand_rows.save(SITTING, hinhand.empty(), new, home=self.h)
+        r = project.project_ordo(SITTING, self.d, home=self.h)
+        got = jload(os.path.join(self.d, "ordo/session.json"))
+        self.assertEqual([e["text"] for e in got["in_hand"]], ["Oil the gate."])
+        self.assertEqual((got["at"], got["rev"]), (r["projected_at"], 1))
+        self.assertNotIn("note", got)
+
+    def test_backup_time_on_the_stamp(self):
+        put_rows(self.h, page_rows())
+        project.project_ordo(SITTING, self.d, home=self.h)
+        self.assertIsNone(self.current()["_projection"]["backup_at"])
+        b = os.path.join(self.h, "store", "backup")
+        os.makedirs(b, exist_ok=True)
+        for name, t in (("principal-2030-01-01.db", 1000000000), ("principal-2030-01-02.db", 1000003600)):
+            with open(os.path.join(b, name), "w"):
+                pass
+            os.utime(os.path.join(b, name), (t, t))
+        project.project_ordo(SITTING, self.d, home=self.h)
+        self.assertEqual(self.current()["_projection"]["backup_at"], "2001-09-09T02:46:40+00:00")
+
+
+class T1cPageNow(Base):
+    """CONTRACT §6: the page compared with what was imported, until a projection of it is recorded."""
+    STANDS = False
+
+    def refused(self, text, dir2=None):
+        n = kit.txn_count(self.h)
+        with self.assertRaises(Refused) as cm:
+            project.project_ordo(SITTING, self.d, home=self.h, page_now=dir2)
+        self.assertIn(text, str(cm.exception))
+        self.assertEqual(kit.txn_count(self.h), n)
+        self.assertEqual(listing(self.d), [])
+        self.assertEqual(self.projection(), {})
+
+    def edit(self, rel, body):
+        d = page_dir(self, page_rows())
+        with open(os.path.join(d, rel), "w", encoding="utf-8") as fh:
+            fh.write(body if isinstance(body, str) else json.dumps(body))
+        return d
+
+    def test_refused_at_files(self):
+        put_rows(self.h, page_rows())
+        record.set_made_up(self.h, "files")
+        for actor in (SITTING, PRINCIPAL):
+            with self.assertRaises(Refused) as cm:
+                project.project_ordo(actor, self.d, home=self.h, page_now=page_dir(self, page_rows()))
+            self.assertIn("record-files", str(cm.exception))
+        self.assertEqual(listing(self.d), [])
+
+    def test_needs_page_now(self):
+        put_rows(self.h, page_rows())
+        self.refused("page-now-needed")
+        self.refused("names no directory", os.path.join(self.d, "none"))
+
+    def test_moved(self):
+        put_rows(self.h, page_rows())
+        self.refused("page-moved: 1;", self.edit("ordo/rule.json", {"rows": []}))
+        self.refused("page-moved: 1;", self.edit("lines/L-closed.json", {**CLOSED, "title": "Reworded"}))
+        self.refused("page-moved: 1;", self.edit("ordo/one-more.json", {}))
+        self.refused("page-moved: 1;", self.edit("ordo/rule.json", "[1]"))
+        self.refused("page-moved: 1;", self.edit("ordo/rule.json", '{"a": 1, "a": 2}'))
+        d = page_dir(self, page_rows())
+        os.unlink(os.path.join(d, "ordo", "unrelated-doc.json"))
+        self.refused("page-moved: 1;", d)
+        self.refused("page-moved: 7;", tmpdir(self))
+
+    def test_read_long_ago_refused(self):
+        put_rows(self.h, page_rows())
+        d = page_dir(self, page_rows())
+        old = time.time() - 16 * 60
+        os.utime(os.path.join(d, "ordo", "rule.json"), (old, old))
+        self.refused("page-now-old: 1 ", d)
+
+    def test_equal_written_then_no_longer_needed(self):
+        put_rows(self.h, page_rows())
+        r = project.project_ordo(SITTING, self.d, home=self.h, page_now=page_dir(self, page_rows()))
+        self.assertEqual(listing(self.d), r["files"])
+        self.assertTrue(project.project_ordo(SITTING, self.d, home=self.h)["ok"])
+
+    def test_against_the_import_not_the_rows_since(self):
+        """A row written since the import is no reason to refuse, and the page is held to the import's words."""
+        put_rows(self.h, page_rows())
+        o = core.DEFAULT_OWNER
+        since = {"body": json.dumps({"items": ["written since"]})}
+        core.attempt("write", PRINCIPAL, b"{}", lambda t: t.put(
+            "page_doc", {"owner": o, "name": "agenda"}, {**since, "seq": t.seq}), home=self.h)
+        self.refused("page-moved: 1;", self.edit("ordo/agenda.json", since["body"]))
+        self.assertTrue(project.project_ordo(SITTING, self.d, home=self.h,
+                                             page_now=page_dir(self, page_rows()))["ok"])
+
+    def test_the_first_import_named_in_state_is_the_one(self):
+        seq = put_rows(self.h, page_rows())
+        core.merge_state({"first_import": {"seq": seq}}, self.h)
+        put_rows(self.h, [("page_doc", {"owner": core.DEFAULT_OWNER, "name": "later"}, {"body": "{}"})])
+        self.assertTrue(project.project_ordo(SITTING, self.d, home=self.h,
+                                             page_now=page_dir(self, page_rows()))["ok"])
+
+
 class T1bBehind(Base):
     """JUDGE S0-3 R7: a projection says the store's seq it read; a closed line leaves no file or row standing; the
     page redraws its age."""
 
     def test_withdrawal_moves_the_stamp(self):
+        access_read(self)
         put_rows(self.h, page_rows())
         project.project_explore(SITTING, self.d, home=self.h)
         first = jload(os.path.join(self.d, "explore.json"))["_projection"]["source_seq"]
@@ -192,7 +359,8 @@ class T1bBehind(Base):
         put_rows(self.h, page_rows())
         project.project_ordo(SITTING, self.d, home=self.h)
         self.assertIn("lines/L-mornings.json", listing(self.d))
-        put_rows(self.h, [("line", {"owner": core.DEFAULT_OWNER, "id": "L-mornings"}, {"state": "closed"})])
+        put_rows(self.h, [("line", {"owner": core.DEFAULT_OWNER, "id": "L-mornings"}, {"state": "closed", "body": json.dumps(
+            {**LINE, "state": "closed", "answered_by": "L-closed"})})])
         project.project_ordo(SITTING, self.d, home=self.h)
         self.assertNotIn("lines/L-mornings.json", listing(self.d))
         self.assertNotIn("lines/L-mornings", self.projection())
@@ -261,7 +429,7 @@ class T2Refusals(Base):
                 e = self.assertRefusedNothing(fn, a, self.d, text="may not run project")
                 self.assertIn(repr(a.kind) if a.kind else "no kind", str(e))
         self.assertEqual(listing(self.d), [])
-        self.assertEqual(self.projection(), {})
+        self.assertEqual(set(self.projection()), {"ordo/rule"})             # the one that stood
 
     def test_subprocess_no_gate_record(self):
         """bin/principal's actor resolution (no PRINCIPAL_CALL, no tty) run as a subprocess: kindless, exit 4."""
@@ -284,9 +452,17 @@ class T2Refusals(Base):
         self.assertEqual(listing(self.d), [])
 
 
+def access_read(test):
+    """The access gate replaced, for the tests of the data alone; T3bAccess tests the gate."""
+    p = mock.patch.object(project, "require_owner_alone", lambda access, home=None: "2030-01-02")
+    p.start()
+    test.addCleanup(p.stop)
+
+
 class T3Explore(Base):
     def setUp(self):
         super().setUp()
+        access_read(self)
         self.v = kit.seed_view(self.h)
 
         def apply(t):
@@ -321,7 +497,7 @@ class T3Explore(Base):
         self.assertEqual(byid["u-water"]["theses"][0]["voice"], "assent")
         self.assertEqual(len(byid["u-water"]["theses"]), 2)                # R5: every thesis on it, voice shown
         self.assertEqual(byid["u-water"]["theses"][1], {"title": "an AI reading", "text": ON_USER, "voice": "draft"})
-        self.assertEqual(set(data["_projection"]), {"source_seq", "projected_at", "sitting_open", "due_by", "fault"})
+        self.assertEqual(set(data["_projection"]), STAMP)
         self.assertIn("explore", self.projection())
 
     def test_explore_refused_in_checkout(self):
@@ -329,6 +505,115 @@ class T3Explore(Base):
         with self.assertRaises(Refused):
             project.project_explore(PRINCIPAL, self.d, home=self.h)
         self.assertFalse(os.path.exists(os.path.join(self.d, "explore.json")))
+
+
+TERMINAL = Actor(kind="principal", session="terminal", terminal=True)
+PAGE_A = "https://example.invalid/a-made-up-page"
+PAGE_B = "https://example.invalid/another"
+
+
+class T3bAccess(Base):
+    """Items 50 and 51: the exploring page's data is given out on the user's word for that page, and on nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        kit.seed_view(self.h)
+        self.where = tmpdir(self)
+
+    def file(self, words):
+        p = os.path.join(self.where, "access")
+        with open(p, "w") as fh:
+            fh.write(words)
+        return p
+
+    def word(self, act, address, actor=TERMINAL):
+        return project.page_word(actor, act, address, home=self.h)
+
+    def refused(self, access, word):
+        n = kit.txn_count(self.h)
+        for a in (SITTING, PRINCIPAL):
+            with self.assertRaises(Refused) as cm:
+                project.project_explore(a, self.d, home=self.h, access=access)
+            self.assertEqual(cm.exception.code, 4)
+            self.assertIn(word, str(cm.exception))
+            self.assertNotIn("example.invalid", str(cm.exception))
+        self.assertEqual(kit.txn_count(self.h), n)
+        self.assertEqual(listing(self.d), [])
+        self.assertNotIn("explore", self.projection())
+
+    def test_no_file_refused(self):
+        self.word("give", PAGE_A)
+        self.refused(None, "access-unread:")
+
+    def test_whatever_else_the_file_says_refused(self):
+        self.word("give", PAGE_A)
+        for words in ("shared", "", '{"access": "owner alone", "at": "2030-01-02T03:04:05Z"}',
+                      PAGE_A + " is private to the user alone", PAGE_A + "\n" + PAGE_B):
+            self.refused(self.file(words), "access-unreadable")
+        self.refused(os.path.join(self.where, "none"), "access-unreadable")
+        self.refused(self.where, "access-unreadable")
+
+    def test_no_word_refused(self):
+        self.refused(self.file(PAGE_A), "access-no-word")
+
+    def test_another_page_s_word_refused(self):
+        self.word("give", PAGE_B)
+        for near in (PAGE_A, PAGE_B + "/", PAGE_B[:-1]):
+            self.refused(self.file(near), "access-no-word")
+
+    def test_withdrawn_refused(self):
+        self.word("give", PAGE_A)
+        self.word("give", PAGE_B)
+        self.assertEqual(self.word("withdraw", PAGE_A)["standing"], 1)
+        self.refused(self.file(PAGE_A), "access-no-word")
+        project.project_explore(SITTING, self.d, home=self.h, access=self.file(PAGE_B))      # the other word stands
+
+    def test_accepted_with_a_word_and_says_what_it_rests_on(self):
+        with mock.patch.object(project.datetime, "date", mock.Mock(**{"today.return_value": datetime.date(2030, 1, 2)})):
+            self.word("give", PAGE_A)
+        r = project.project_explore(SITTING, self.d, home=self.h, access=self.file(PAGE_A + "\n"))
+        self.assertEqual(listing(self.d), ["explore.json"])
+        self.assertIn("the user's word of 2030-01-02", r["access"])
+        self.assertIn("not on a reading", r["access"])
+        self.assertNotIn("example.invalid", json.dumps(r) + text(r["path"]))
+
+    def test_the_record_holds_address_and_date_and_the_first_date_stands(self):
+        first = self.word("give", PAGE_A)
+        with mock.patch.object(project.datetime, "date", mock.Mock(**{"today.return_value": datetime.date(2031, 1, 2)})):
+            again = self.word("give", PAGE_A)
+        self.assertEqual((first["already"], again["already"], again["date"]), (False, True, first["date"]))
+        p = project._word_file(self.h)
+        self.assertEqual(json.loads(text(p)), [{"address": PAGE_A, "date": first["date"]}])
+        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+
+    def test_no_session_gives_or_withdraws_it(self):
+        self.word("give", PAGE_B)
+        before = text(project._word_file(self.h))
+        for a in (SITTING, KINDLESS, Actor(kind="principal", session="s1", call="c1"),
+                  Actor(kind="sitting", session="s1", terminal=True)):
+            for act, page in (("give", PAGE_A), ("withdraw", PAGE_B)):
+                with self.assertRaises(Refused) as cm:
+                    self.word(act, page, a)
+                self.assertEqual(str(cm.exception), "the principal's own shell only")
+        self.assertEqual(text(project._word_file(self.h)), before)
+
+    def test_withdraw_with_none_standing_and_a_bad_address_are_said(self):
+        for act, page, word in (("withdraw", PAGE_A, "no-word"), ("give", "example.invalid/x", "one page address"),
+                                ("give", PAGE_A + " x", "one page address")):
+            with self.assertRaises(Refused) as cm:
+                self.word(act, page)
+            self.assertIn(word, str(cm.exception))
+            self.assertNotIn("example.invalid", str(cm.exception))
+        self.assertFalse(os.path.exists(project._word_file(self.h)))
+
+    def test_a_record_not_to_be_read_gives_nothing_and_is_not_written_over(self):
+        for bad in ("{", "{}", json.dumps([{"address": PAGE_A}]), json.dumps([{"address": PAGE_A, "date": "soon"}])):
+            with open(project._word_file(self.h), "w") as fh:
+                fh.write(bad)
+            self.refused(self.file(PAGE_A), "access-word-unreadable")
+            with self.assertRaises(Refused):
+                self.word("give", PAGE_A)
+            self.assertEqual(text(project._word_file(self.h)), bad)
 
 
 class T4Page(unittest.TestCase):

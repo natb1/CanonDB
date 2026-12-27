@@ -34,7 +34,7 @@
         drafting `lead` jobs (the skill's opening) lifts.
 
 The key is the harness's version (`claude --version`) and the SHA-256 of
-`hooks/inhand-log.py`, `hooks/briefing.py`, `hooks/hooks.json`,
+`hooks/inhand-log.py`, `hooks/hookwords.py`, `hooks/hooks.json`,
 `tools/hypo/inhand.py`, `tools/hypo/atomic.py` and `tools/hypo/views.py`,
 read under the plugin root the hooks run from: `$CLAUDE_PLUGIN_ROOT`
 where it is set and holds them, else the root beside this tool; the tool says which. A change of any
@@ -52,6 +52,11 @@ at or before the failed one's. `$CLAUDE_CODE_SESSION_ID` and
 `$CLAUDE_PLUGIN_ROOT` are the caller's environment, and nothing checks
 them. `$STATE` is found as `tools/board.py` finds it; where
 it cannot be, the tool prints `REFUSED:` and exits 1, keeping nothing.
+Where the record is the store (`hypo/record.py`), the launches are read
+from it, and so is the result kept, where the store holds this project's;
+nothing is then written to `$STATE`. Where it cannot be told which, the
+tool prints `RECORD-FAULT` and exits 2; where other writes come between the
+read and the write three times, it exits 3, the result not kept.
 Times are ISO 8601 UTC, ending in Z. What a pass shows, and what it does
 not, is in `hypo/smoke.py`.
 """
@@ -65,7 +70,8 @@ import sys
 # the tool's own directory, its links resolved
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import brief, cli, combined, inhand, smoke, state, views  # noqa: E402
+from hypo import brief, cli, combined, inhand, record, smoke, state, views  # noqa: E402
+from store import roles  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -96,12 +102,12 @@ def _rows(session) -> list:
                             % (session, exc))
 
 
-def _said(record: dict) -> str:
-    window = ("jobs %s" % ", ".join(record.get("jobs") or []) if record.get("jobs")
-              else "since %s%s" % (record.get("since"), " until %s" % record["until"]
-                                   if record.get("until") else ""))
+def _said(kept: dict) -> str:
+    window = ("jobs %s" % ", ".join(kept.get("jobs") or []) if kept.get("jobs")
+              else "since %s%s" % (kept.get("since"), " until %s" % kept["until"]
+                                   if kept.get("until") else ""))
     return "session %s, %s, checked %s, %d launch(es)" % (
-        record.get("session"), window, record.get("at"), record.get("launches") or 0)
+        kept.get("session"), window, kept.get("at"), kept.get("launches") or 0)
 
 
 def main(argv=None) -> int:
@@ -217,6 +223,11 @@ def main(argv=None) -> int:
             "two_of_one_kind": pair, "key": made, "root": root})
         print("smoke: %s" % ("ok" if ok else "failed"))
         return 0 if ok else 1
+    except record.RecordFault as exc:
+        return record.say(exc)
+    except roles.Stale as exc:
+        print("REFUSED: the result was not kept: %s" % exc, file=sys.stderr)
+        return roles.Stale.code
     except (smoke.Refused, OSError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

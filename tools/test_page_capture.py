@@ -23,6 +23,7 @@ HOOKS = os.path.join(ROOT, "hooks")
 HOOK = os.path.join(HOOKS, "page-capture.py")
 
 from store import core, first_import, paths  # noqa: E402
+from test_store_first_import import freeze  # noqa: E402
 
 SESSION = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
 OTHER = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
@@ -58,6 +59,7 @@ class Base(unittest.TestCase):
             json.dump({"artifact": URL, "ai_root": []}, fh)
         if self.offered:
             core.init(home=self.ph, mode="chat")
+            freeze(self.ph, URL)
         base = tempfile.mkdtemp(prefix="claude-", dir=os.path.realpath("/tmp"))
         self.addCleanup(shutil.rmtree, base, True)
         self.s1 = os.path.join(base, SESSION, "scratchpad", "s1")

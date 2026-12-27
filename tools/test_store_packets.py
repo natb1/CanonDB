@@ -3,14 +3,16 @@
 Run: cd tools && python3 -m unittest test_store_packets"""
 import json
 import os
+import re
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as K  # noqa: E402
-from store import bound, core, packets  # noqa: E402
+from store import bound, core, packets, rank  # noqa: E402
 from store.roles import Refused  # noqa: E402
 
 OWNER = core.DEFAULT_OWNER
@@ -225,6 +227,34 @@ class T4Fallback(Base):
             self.assertIn(f"made-up question number {i}?", full.text)
             self.assertEqual(f"answer {i} word" in full.text, rid in anc, rid)
         self.assertLessEqual(len(full.text), packets.MAX_B)
+
+    def test_over_max_in_rank_b_order(self):
+        """Over the size the entries stand in rank_b's order by the question's words; under it, by rid, unchanged."""
+        r = self.r
+        order = [r["ai-root"], r["ai-one"], r["ai-two"]]
+        aim = f"node:{r['ai-one']}:unsettled"
+        q = "Which hedge should be trimmed before the rain?"
+
+        def shown(p):
+            return [int(x) for x in re.findall(r"^<<< node (\d+) parent", p.text, re.M)]
+        self.ask(r["ai-root"], "made-up question of letters?", "Answer them.")
+        self.ask(r["ai-one"], "made-up question of seeds?", "Sow them.")
+        self.ask(r["ai-two"], "is the hedge trimmed in rain?", "Trim the hedge first.")
+        whole = packets.answerer_packet(self.conn(), self.aim(aim), q)
+        self.assertLessEqual(len(whole.text), packets.MAX_B)
+        self.assertEqual(shown(whole), order)
+        self.assertIn("Trim the hedge first.", whole.text)
+        with mock.patch.object(packets, "MAX_B", len(whole.text)):          # at the size, not over it
+            self.assertEqual(packets.answerer_packet(self.conn(), self.aim(aim), q), whole)
+        with mock.patch.object(packets, "MAX_B", len(whole.text) - 1):
+            cut = packets.answerer_packet(self.conn(), self.aim(aim), q)
+        entries = [packets._entry(self.conn(), *row) for row in packets._ai_nodes(self.conn())]
+        want = [e["rid"] for e in rank.rank_b(entries, q)]
+        self.assertEqual(want[0], r["ai-two"])
+        self.assertEqual(shown(cut), want)
+        self.assertNotEqual(want, order)
+        self.assertNotIn("Trim the hedge first.", cut.text)                 # not of the ancestry: its question only
+        self.assertIn("Sow them.", cut.text)
 
     def test_under_max_whole(self):
         r = self.r

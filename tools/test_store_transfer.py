@@ -15,6 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+from hypo import record  # noqa: E402
 from store import core, journal, paths, transfer, turns  # noqa: E402
 from store.roles import Refused  # noqa: E402
 
@@ -33,6 +34,7 @@ class Base(unittest.TestCase):
         self.h = os.path.join(self.tmp, "home")
         os.environ["PRINCIPAL_HOME"] = self.h
         core.init()
+        record.set_made_up(self.h, "store")             # an import from the terminal is refused at `files` (T0AtFiles)
 
     def tearDown(self):
         if self.old is None:
@@ -57,6 +59,17 @@ class Base(unittest.TestCase):
     def last_line(self):
         ls = [x for x in journal.journal().read() if x]
         return max(ls, key=lambda x: x.get("at") or "")
+
+
+class T0AtFiles(Base):
+    def test_an_import_from_the_terminal_is_refused(self):
+        """While the record is the files the first import alone brings the graph in (guard 2)."""
+        record.set_made_up(self.h, "files")
+        with self.assertRaises(Refused) as cm:
+            transfer.import_graph(GRAPH, ai_root=AI_ROOT)
+        self.assertTrue(str(cm.exception).startswith("record-files"), str(cm.exception))
+        self.assertEqual(self.db().execute("SELECT count(*) FROM node").fetchone()[0], 0)
+        self.assertEqual(self.db().execute("SELECT count(*) FROM txn WHERE kind='import'").fetchone()[0], 0)
 
 
 class T1RoundTrip(Base):

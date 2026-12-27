@@ -88,6 +88,17 @@ copied. Where both stand under the root and no config stands, it copies
 nothing, prints that the state is served, and exits 0. Every mode refuses,
 reading and writing nothing, while the served root's required mount is
 not mounted. Exit 1 on a refusal, one `REFUSED:` line.
+
+Where the record is the store (`hypo/record.py`), `backup` mirrors the files
+as they stand, those the switch set aside (`<name>.aside-<stamp>`) among
+them. `restore state` is refused where the store keeps the project's files,
+`principal restore` being the way back; where the copy holds a file of the
+project that was left on files, it is restored as ever, and what the copy
+holds of the others comes back set aside, never in its place; so does the
+progress of a sitting under `restore scratch`. `restored state` marks only
+what is a file, and is refused where neither the board nor the list is.
+Where it cannot be told where the record is, every mode prints
+`RECORD-FAULT`, does nothing and exits 2.
 """
 
 from __future__ import annotations
@@ -98,7 +109,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import atomic, board, brief, cli, inhand, persist, state  # noqa: E402
+from hypo import atomic, board, brief, cli, inhand, persist, record, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -129,6 +140,7 @@ def main(argv=None) -> int:
         project = state.project_name(root)
         at = getattr(args, "now", None) or inhand.now()
         served = state.guard(os.environ)
+        record.which()                          # a fault stops every mode before it does anything
         if args.mode == "restored" and args.what == "scratch":
             open_ = state.sitting(root, os.environ)
             if not open_:
@@ -148,8 +160,12 @@ def main(argv=None) -> int:
             print("marked restored at %s, %s, nothing copied" % (
                 at_written, "from a copy of %s" % copy_written if copy_written
                 else "no copy time recorded"))
-            print("not yet reconciled: tools/inhand.py reconcile %s <the stored ordo/session>, "
-                  "before the list is exported" % home)
+            kept = persist.kept_files(persist.STATE_NAME, home)
+            if "inhand" not in kept:
+                print("not yet reconciled: tools/inhand.py reconcile %s <the stored "
+                      "ordo/session>, before the list is exported" % home)
+            if "board" in kept:
+                return 0
             print("board not yet reconciled: tools/board.py reconcile --by <the sitting's id> "
                   "supersedes every job not done or failed, and add, claim, init and import "
                   "refuse until then")
@@ -200,10 +216,14 @@ def main(argv=None) -> int:
             print("restored %s from the copy of %s: %d file(s), %d link(s) or special "
                   "file(s) not copied" % (target, when or "an unknown time", c["copied"],
                                           c["links"]))
-            if args.what == "state":
+            for there in c.get("aside", ()):
+                print("set aside, the store holding it: %s" % there)
+            kept = persist.kept_files(name, target)
+            if args.what == "state" and "inhand" not in kept:
                 print("not yet reconciled: what the page's session record gained after that "
                       "copy is taken back with tools/inhand.py reconcile %s <the stored "
                       "ordo/session>, before the list is exported" % target)
+            if args.what == "state" and "board" not in kept:
                 print("board not yet reconciled: a job done after that copy reads as not "
                       "done; tools/board.py reconcile --by <the sitting's id> supersedes "
                       "every job not done or failed, and add, claim, init and import refuse "
@@ -238,6 +258,8 @@ def main(argv=None) -> int:
             print("FAILED: %d source(s) skipped; no time written" % len(skipped),
                   file=sys.stderr)
             return 1
+    except record.RecordFault as exc:
+        return record.say(exc)
     except (persist.Refused, state.Refused, OSError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

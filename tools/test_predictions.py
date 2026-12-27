@@ -400,7 +400,7 @@ class SkillLinesTest(Base):
     no hand copy between."""
 
     def test_the_lines_run_in_order(self):
-        import test_office_hours_skill as walk
+        import office_testkit as walk
         found = walk.lines(SKILL, "predictions.py")
         self.assertEqual({each.split()[1] for each in found}, {"stamp", "check-seal", "note"})
         tail = walk.lines(SKILL, "tail")

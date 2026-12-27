@@ -37,7 +37,10 @@ on the board, and no other; ``aside`` renames a record that cannot be read,
 never deleting it, so that a new one can start.
 
 The record is changed under an exclusive lock and written whole
-(`hypo.atomic`), so that two writers lose nothing of each other's.
+(`hypo.atomic`), so that two writers lose nothing of each other's. Where the
+record is the store (`hypo.record`), the same object is one row of it, named
+by the sitting (`store.doc_rows`); no file or lock is read or written, and a
+change another write came before is made again on the row read anew.
 """
 
 from __future__ import annotations
@@ -151,10 +154,30 @@ def empty(sitting: str) -> Dict[str, object]:
     return {"sitting": sitting, "rev": 0, "steps": {}}
 
 
+def kept(sitting: Optional[str]) -> bool:
+    """Whether the store keeps the progress of ``sitting``; False where its
+    file is the record. RecordFault where that cannot be told."""
+    from . import record
+    return record.which(cls="progress", project=sitting) == record.STORE
+
+
 def load(scratch: str, sitting: str) -> Tuple[Dict[str, object], Optional[str]]:
-    """The record for ``sitting``, and, where the file holds the record of
-    another sitting, that sitting's id (the record is then taken as empty).
-    Refused where the file stands and is not a record."""
+    """The record for ``sitting``, from its file or from the store (`kept`),
+    and, where the file holds the record of another sitting, that sitting's id
+    (the record is then taken as empty). Refused where what stands is not a
+    record."""
+    if not kept(sitting):
+        return load_file(scratch, sitting)
+    from store import doc_rows, roles
+    try:
+        got = doc_rows.read("progress", sitting)
+    except roles.StoreFail as exc:
+        raise Refused(str(exc))
+    return _checked(got[0], path_of(scratch), sitting) if got else (empty(sitting), None)
+
+
+def load_file(scratch: str, sitting: str) -> Tuple[Dict[str, object], Optional[str]]:
+    """``load`` of the file alone, wherever the record is."""
     path = path_of(scratch)
     try:
         text = regular.read_text(path)
@@ -166,6 +189,10 @@ def load(scratch: str, sitting: str) -> Tuple[Dict[str, object], Optional[str]]:
         data = json.loads(text)
     except ValueError as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))
+    return _checked(data, path, sitting)
+
+
+def _checked(data, path: str, sitting: str) -> Tuple[Dict[str, object], Optional[str]]:
     if not isinstance(data, dict) or not isinstance(data.get("steps"), dict) \
             or not isinstance(data.get("sitting"), str):
         raise Refused("%s is not a record of the opening's progress" % path)
@@ -443,9 +470,37 @@ def evidence(scratch: str, sitting: str, home: Optional[str], brief_dir: Optiona
     return out
 
 
+def _change(scratch: str, sitting: str, make) -> None:
+    """``make(record, other)`` changes the record for ``sitting`` and says
+    whether to write it: whole under the file's lock, or as the store's row,
+    where another write that came between makes it run again on the row read
+    anew (``store.roles.Stale`` at last). Which it is, is asked again with the
+    lock held, so that no file is written that a flip has just set aside."""
+    path = path_of(scratch)
+    if not kept(sitting):
+        state.private(os.path.dirname(path))
+        with atomic.locked(path):
+            if not kept(sitting):
+                data, other = load_file(scratch, sitting)
+                if make(data, other):
+                    atomic.write_json(path, data)
+                return
+    from store import doc_rows, roles
+
+    def body(got):
+        data, other = (empty(sitting), None) if got is None else _checked(got, path, sitting)
+        return data if make(data, other) else None
+    try:
+        doc_rows.change("progress", sitting, body, "progress")
+    except roles.Stale:
+        raise
+    except roles.StoreFail as exc:
+        raise Refused(str(exc))
+
+
 def adopt(scratch: str, sitting: str, at: str, session: Optional[str], home: Optional[str],
           brief_dir: Optional[str], adopted: Optional[str] = None) -> List[str]:
-    """Mark, under the record's lock, each step of the sitting not yet
+    """Mark, in one change of the record, each step of the sitting not yet
     marked whose evidence stands: done, its detail naming the evidence, or
     `tabs` blocked with the names missing. Refused where the scratch was
     carried from another sitting (``adopted``), or a record of another
@@ -455,9 +510,9 @@ def adopt(scratch: str, sitting: str, at: str, session: Optional[str], home: Opt
         raise Refused("the scratch was carried from %s when the sitting was opened, so what "
                       "stands in it may be another sitting's; nothing is adopted" % adopted)
     marked: List[str] = []
-    state.private(os.path.dirname(path_of(scratch)))
-    with atomic.locked(path_of(scratch)):
-        data, other = load(scratch, sitting)
+
+    def make(data, other):
+        del marked[:]
         if other:
             raise Refused("a record of sitting %s stands in this scratch, so what stands in it "
                           "may be that sitting's; nothing is adopted" % other)
@@ -469,16 +524,20 @@ def adopt(scratch: str, sitting: str, at: str, session: Optional[str], home: Opt
                      "a tab of the opening's fetch has no view" if how == "blocked" else None,
                      words)
                 marked.append(name if how == "done" else "%s (blocked)" % name)
-        if marked:
-            atomic.write_json(path_of(scratch), data)
+        return bool(marked)
+    _change(scratch, sitting, make)
     return marked
 
 
-def aside(scratch: str, at: str) -> str:
+def aside(scratch: str, at: str, sitting: Optional[str] = None) -> str:
     """Set an unreadable record aside, renamed `progress.json.unreadable-<time>`
     beside it and never deleted, so that a new record can start; Refused
-    where the record reads."""
+    where the record reads, and where the store keeps it: a row is never set
+    aside, and a file left there is no record."""
     path = path_of(scratch)
+    if kept(sitting):
+        raise Refused("the record of this sitting is in the store, which sets no row aside; "
+                      "nothing is set aside")
     if not os.path.lexists(path):
         raise Refused("no record stands at %s" % path)
     try:
@@ -503,13 +562,14 @@ def aside(scratch: str, at: str) -> str:
 
 def change(scratch: str, sitting: str, step: str, how: str, at: str, session: Optional[str],
            reason: Optional[str] = None, detail=()) -> dict:
-    """Load, mark and write the record whole, under its lock."""
-    where = os.path.dirname(path_of(scratch))
-    state.private(where)
-    with atomic.locked(path_of(scratch)):
-        data, _ = load(scratch, sitting)
-        row = mark(data, step, how, at, session, reason, detail)
-        atomic.write_json(path_of(scratch), data)
+    """Load, mark and write the record whole, in one change of it."""
+    row: Dict[str, object] = {}
+
+    def make(data, _other):
+        row.clear()
+        row.update(mark(data, step, how, at, session, reason, detail))
+        return True
+    _change(scratch, sitting, make)
     return row
 
 

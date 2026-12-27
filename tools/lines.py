@@ -66,6 +66,23 @@ shares from a graph of every tab, and each project's root's share with
 them; with neither, no share is known, every line weighs a share of one and
 is provisional, and the chunk proposes no drop. ``T`` is an ISO 8601 UTC time such as
 ``2030-01-02T03:04:05Z``. Nothing here reaches the network or reads a clock.
+
+Where the record is the store, the tool is run as ``principal ops lines
+<mode> …`` and reads the store's own lines: no mode takes the directory or
+``--versions``, and what each prints under ``writes``, or as a bare list, is
+``{"ops": [...]}`` for ``principal write --from FILE``, each edit pinned by
+``if_seq`` to the seq read: where the write is ``STALE`` (exit 3), run the
+mode again. It writes nothing itself. ``override`` prints the op of a row
+that keeps the override, and ``report`` reads those rows, or an earlier log
+with ``--log``. Two modes stand there alone:
+
+    open --line FILE --at T                     open the line FILE holds, a new row; under a
+                                                parent by ``link``, once it is written
+    round --line ID --state STATE [--id ID] [--body FILE]
+                                                open a round of a line, or move one
+
+Exit 2 where the record cannot be told or the store cannot be read, and 4
+where the caller may not read or write the lines.
 """
 
 from __future__ import annotations
@@ -73,11 +90,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, lines, project, share  # noqa: E402
+from hypo import cli, lines, project, record, share  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -86,19 +104,21 @@ WRITING = ("moved", "orphans", "unflag", "close", "reopen", "touch-flag", "order
            "chunk", "decide")
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(store: bool = False) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
 
     def mode(name, *, line=False):
         p = sub.add_parser(name)
-        p.add_argument("records", help="the directory the collection was exported to")
+        if not store:
+            p.add_argument("records", help="the directory the collection was exported to")
         if line:
             p.add_argument("id", help="the line's id")
         if name in WRITING:
-            p.add_argument("--versions", required=True, metavar="FILE",
-                           help='{"lines/<id>": version} for every exported document')
+            if not store:
+                p.add_argument("--versions", required=True, metavar="FILE",
+                               help='{"lines/<id>": version} for every exported document')
             p.add_argument("--at", required=True, metavar="T",
                            help="the time, ISO 8601 UTC, as handed in")
         return p
@@ -119,7 +139,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="the line it was taken ahead of; the order's first by default")
     p.add_argument("--ground", metavar="TEXT", help="the user's ground, in a few words")
     p.add_argument("--at", required=True, metavar="T", help="the time, ISO 8601 UTC")
-    p.add_argument("--log", metavar="FILE", help="the override log, appended to")
+    if not store:
+        p.add_argument("--log", metavar="FILE", help="the override log, appended to")
     p = mode("report")
     p.add_argument("--log", metavar="FILE", help="the override log")
     def ground(p, required):
@@ -166,7 +187,74 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("choice", choices=lines.CHOICES)
     p.add_argument("--into", metavar="ID")
     p.add_argument("--by-user-word", metavar="TEXT", help="the user's word, quoted")
+    if store:
+        p = mode("open")
+        p.add_argument("--line", required=True, metavar="FILE", help="the line's document")
+        p.add_argument("--at", required=True, metavar="T", help="the time, ISO 8601 UTC")
+        p = mode("round")
+        p.add_argument("--line", required=True, metavar="ID")
+        p.add_argument("--state", required=True, choices=lines.ROUND_STATES)
+        p.add_argument("--id", metavar="ID", help="the round's id; the next one by default")
+        p.add_argument("--body", metavar="FILE", help="an object, laid over the round's own")
     return ap
+
+
+class Rows:
+    """The store's lines, read once, in one view of it."""
+
+    def __init__(self, args):
+        from store import core, reads, roles
+        actor = roles.resolve_actor()
+        if actor.kind is None:
+            raise roles.Refused("the lines are in the store: run it as `principal ops lines …`")
+        roles.require_command(actor, "ops")
+        if args.mode == "open":
+            roles.require_write(actor, "line")
+        elif args.mode == "round":
+            roles.require_write(actor, "line_round")
+        elif actor.kind not in reads.BODY_KINDS:  # every other mode prints what a line says
+            raise roles.Refused("kind %r may not read what a line says (only %s)"
+                                % (actor.kind, ", ".join(sorted(reads.BODY_KINDS))))
+        own = core.DEFAULT_OWNER
+        conn = core.open_store(mode="ro")
+        try:
+            conn.execute("BEGIN")
+            self.found = lines.from_rows(
+                dict(zip(("id", "state", "body", "seq"), r)) for r in conn.execute(
+                    "SELECT id, state, body, seq FROM line WHERE owner=? ORDER BY id", (own,)))
+            self.rounds = {r[0]: dict(zip(("state", "body", "seq"), r[1:])) for r in conn.execute(
+                "SELECT id, state, body, seq FROM line_round WHERE owner=? AND line=?",
+                (own, args.line))} if args.mode == "round" else {}
+            self.overrides = dict(conn.execute(
+                "SELECT id, body FROM doc WHERE owner=? AND kind=? ORDER BY seq, id",
+                (own, lines.OVERRIDE_KIND)).fetchall()) if args.mode in ("override", "report") else {}
+        except sqlite3.Error as exc:
+            raise roles.StoreFail("the lines cannot be read: %s" % exc)
+        finally:
+            conn.close()
+
+
+def _run_rows(rows: Rows, args):
+    """What a mode prints at the store: as over an export, its writes ops."""
+    if args.mode == "open":
+        return {"ops": [lines.open_op(rows.found, _json(args.line, "line"), args.at)]}
+    if args.mode == "round":
+        return {"ops": [lines.round_op(rows.found, rows.rounds, args.line, args.state, args.id,
+                                       _json(args.body, "body") if args.body else None)]}
+    if args.mode == "override":
+        entry = _override(rows.found, args)
+        if lines.override_id(entry) in rows.overrides:
+            return {"override": None, "ops": [],
+                    "already": "the store keeps this override: not written again"}
+        return {"override": entry, "ops": [lines.override_op(entry)]}
+    if args.mode == "report" and not args.log:
+        return lines.report(lines.overrides_of(rows.overrides.values()))
+    out = _run(rows.found, args)
+    if isinstance(out, list):
+        return {"ops": lines.ops(rows.found, out)}
+    if "writes" in out:
+        out["ops"] = lines.ops(rows.found, out.pop("writes"))
+    return out
 
 
 def _json(path: str, what: str):
@@ -214,6 +302,11 @@ def _write_queue(path: str, queue) -> None:
         raise lines.Refused(["the queue file cannot be written: %s" % exc])
 
 
+def _override(found: lines.Lines, args) -> dict:
+    shares, roots = _shares(args)
+    return lines.override(found, shares, args.taken, args.ground, args.at, args.over, roots)
+
+
 def _run(found: lines.Lines, args):
     m = args.mode
     if m == "queue":
@@ -244,9 +337,7 @@ def _run(found: lines.Lines, args):
         return {"order": done.asks, "session_work": done.session, "queue": done.queue,
                 "writes": done.writes}
     if m == "override":
-        shares, roots = _shares(args)
-        entry = lines.override(found, shares, args.taken, args.ground, args.at, args.over,
-                               roots)
+        entry = _override(found, args)
         log = args.log or lines.log_path(args.records)
         if lines.append_override(log, entry):
             return {"log": log, "appended": entry}
@@ -267,12 +358,31 @@ def _run(found: lines.Lines, args):
 def main(argv=None) -> int:
     if cli.mount_absent(argv):
         return 1
-    args = _parser().parse_args(argv)
     try:
-        versions = _json(args.versions, "versions") if args.mode in WRITING else {}
-        if not isinstance(versions, dict):
-            raise lines.Refused(["the versions file is not an object"])
-        found = lines.read(args.records, versions)
+        store = record.which() == record.STORE
+    except record.RecordFault as exc:
+        return record.say(exc)
+    args = _parser(store).parse_args(argv)
+    if not store:
+        return _main(args)
+    from store import roles
+    try:
+        return _main(args, Rows(args))
+    except roles.StoreFail as exc:  # Refused and Stale are its kinds
+        word = "REFUSED" if isinstance(exc, roles.Refused) else "STORE-FAIL"
+        print("%s: %s" % (word, exc), file=sys.stderr)
+        return exc.code
+
+
+def _main(args, rows=None) -> int:
+    try:
+        if rows is not None:
+            found = rows.found
+        else:
+            versions = _json(args.versions, "versions") if args.mode in WRITING else {}
+            if not isinstance(versions, dict):
+                raise lines.Refused(["the versions file is not an object"])
+            found = lines.read(args.records, versions)
         if args.mode == "check":
             roots = _shares(args)[1]  # an unreadable graph is refused before any line
             for problem in found.problems:
@@ -301,7 +411,7 @@ def main(argv=None) -> int:
                       "weighed against the anchored lines of every project, give each its "
                       "project" % (len(loose), ", ".join(loose)))
             return 1 if found.problems else 0
-        out = _run(found, args)
+        out = _run(found, args) if rows is None else _run_rows(rows, args)
     except lines.Refused as exc:
         stale = getattr(args, "queue_out", None)
         if stale and os.path.exists(stale):

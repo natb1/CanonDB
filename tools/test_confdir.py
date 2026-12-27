@@ -25,6 +25,7 @@ HOOKS = os.path.join(ROOT, "hooks")
 from hypo import brief, confdir, persist, state, views as hviews  # noqa: E402
 from store import cli, core, first_import, s1local  # noqa: E402
 from store.roles import Refused as StoreRefused  # noqa: E402
+from test_store_first_import import freeze  # noqa: E402
 
 ART = "https://x.invalid/artifact/doc0123456789abcdef0"
 KEY = "notebook:%s#" % ART
@@ -61,6 +62,7 @@ def made_store(path):
     """A store made in-process, from the chat, as the tests and the rehearsal make theirs (B1)."""
     os.makedirs(path, mode=0o700, exist_ok=True)
     core.init(home=path, mode="chat")
+    freeze(path, ART)                                                     # guard 1: an import is offered only frozen
     os.chmod(path, 0o700)
     return path
 

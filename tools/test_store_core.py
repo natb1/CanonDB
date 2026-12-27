@@ -19,6 +19,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, journal, paths, roles  # noqa: E402
 from store.roles import Actor, Refused, Stale, StoreFail  # noqa: E402
 
@@ -121,6 +122,7 @@ class Base(unittest.TestCase):
     def seeded(self):
         """A store with roots `alpha` (user) and `omega` (ai) and a node `beta` raised by alpha."""
         core.init(self.home)
+        record.set_made_up(self.home, "store")
         core.write([{"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "a?"}},
                     {"op": "node", "id": "omega", "root": True, "side": "ai"},
                     {"op": "node", "id": "beta", "raiser": "alpha", "fields": {"question": "b?"}}], IMPORT)
@@ -869,7 +871,7 @@ class TMends(Base):
         self.assertTrue(st["store_id"])
         self.assertIs(st["docs_frozen"], False)
         b = core.backup(self.home)
-        st["docs_frozen"] = True
+        st.update(docs_frozen="MadeUpDocument0001", freeze_id="aa11")
         with open(paths.state_json(self.home), "w") as fh:
             json.dump(st, fh)
         core.restore(b, self.home)
@@ -877,7 +879,7 @@ class TMends(Base):
         for k, v in REGISTRY.items():
             self.assertEqual(st2[k], v)
         self.assertEqual(st2["store_id"], st["store_id"])
-        self.assertIs(st2["docs_frozen"], True)
+        self.assertEqual((st2["docs_frozen"], st2["freeze_id"]), ("MadeUpDocument0001", "aa11"))
 
     def test_init_refuses_unreadable_state(self):
         with open(paths.state_json(self.home), "w") as fh:
@@ -955,6 +957,7 @@ class TMends(Base):
     # F3: a retry looks its id up before saving a payload; withdraw strikes a landed line
     def _landed_line(self):
         core.init(self.home)
+        record.set_made_up(self.home, "store")
         code, out, err = run_sub(self.home, [{"op": "owed", "kind": "job", "text": "made-up"}],
                                  fault="kill_after_commit")
         self.assertNotEqual(code, 0)

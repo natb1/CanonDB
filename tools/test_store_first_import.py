@@ -19,11 +19,15 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin", "principal")
 FIXTURE = os.path.join(HERE, "fixtures", "store", "store-graph.json")
 
-from store import core, first_import, hook, journal, paths, view  # noqa: E402
+from store import core, first_import, hook, journal, paths, roles, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
+from hypo import record  # noqa: E402
 
 HOST = socket.gethostname()
 S = "sess-fi"
+#: the made-up notebook every import test is frozen on (guard 1)
+ART = "https://x.invalid/artifact/doc0123456789abcdef0"
+USER = Actor(kind="principal", session="terminal", terminal=True)
 STRIP = ("PRINCIPAL_HOME", "PRINCIPAL_CALL", "PRINCIPAL_STORE_HOST", "CLAUDE_CONFIG_DIR", "PRINCIPAL_FAULT")
 # the record's tables: each must be empty at the first import; with ALLOWED, every table of the schema (F1)
 # build7: the import fetch's lift (`gather`) needs transcripts and a board; these tests of the store's side run the
@@ -61,6 +65,11 @@ RECORD = frozenset({"project", "node", "thesis", "edge", "application", "item", 
                     "prediction"})
 
 
+def freeze(home, art=ART):
+    """The home frozen on a notebook, as the user freezes it before an import; the freeze's id. "" unfreezes."""
+    return record.set_flag(USER, frozen=art, home=home)["freeze_id"]
+
+
 def graph_user_only():
     """The fixture's made-up graph with its AI tab left out (no edge points at it)."""
     with open(FIXTURE) as fh:
@@ -81,11 +90,12 @@ class Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.h = os.path.join(self.tmp, "home")
         core.init(home=self.h, mode=self.mode)
+        self.fid = freeze(self.h)
         self.fi = os.path.join(self.tmp, "scratch", "first-import")
         # the project: its own .principal/notebook.json, the file the command reads the AI root from (B1, R6)
         self.proj = os.path.join(self.tmp, "proj")
         self.ai = os.path.join(self.proj, ".principal", "notebook.json")
-        self.write(self.ai, {"ai_root": []})
+        self.write(self.ai, {"artifact": ART, "ai_root": []})
 
     # -- helpers
     def write(self, path, obj):
@@ -203,7 +213,9 @@ class TFirst(Base):
         def listing():
             out = []
             for d, _, fs in os.walk(self.h):
-                out += [(os.path.join(d, f), os.stat(os.path.join(d, f)).st_mtime_ns) for f in fs]
+                # the -shm is SQLite's shared memory, which every reader of a store in WAL marks: its name alone
+                out += [(os.path.join(d, f), 0 if f.endswith("-shm") else os.stat(os.path.join(d, f)).st_mtime_ns)
+                        for f in fs]
             return sorted(out)
         before = listing()
         self.assertEqual(self.check()["state"], "offered")
@@ -293,7 +305,7 @@ class TEmpty(Base):
             cols = [r[1] for r in c.execute("PRAGMA table_info(seal)") if r[3]]
         finally:
             c.close()
-        self.assertEqual(first_import.state(self.h)["state"], "offered")
+        self.assertEqual(first_import.state(self.h, cwd=self.proj)["state"], "offered")
         c = sqlite3.connect(paths.db(self.h))
         try:
             c.execute("PRAGMA foreign_keys=OFF")
@@ -423,7 +435,7 @@ class TAfterCommit(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(self.js(r)["resumed"])
         self.assertEqual(core.read_state(self.h)[first_import.STATE_KEY]["seq"], self.js(r)["seq"])
-        core.restore(b, self.h)
+        core.restore(b, self.h, generation=True)                  # of before this freeze's import: said by the user
         self.assertEqual(self.run_fi().returncode, 4)
         self.assertEqual(self.imports(), 0)
 
@@ -475,7 +487,7 @@ class TRestore(Base):
     def test_restore_pre_import_backup(self):
         b = core.backup(self.h)
         self.assertEqual(self.run_fi().returncode, 0)
-        core.restore(b, self.h)
+        core.restore(b, self.h, generation=True)                  # of before this freeze's import: said by the user
         self.assertEqual(self.imports(), 0)
         r = self.run_fi()
         self.assertEqual(r.returncode, 4, r.stderr)
@@ -501,7 +513,8 @@ class THook(Base):
         return json.loads(text) if text else {}
 
     def test_alone_and_a_write(self):
-        self.assertIn("first-import", hook.STORE_WRITES)
+        self.assertEqual(roles.write_act(["first-import", "--jobs", "j"]), "journaled")
+        self.assertEqual(roles.write_act(["first-import", "--clean"]), "alone")
         why = hook.write_shape("principal health; principal first-import --jobs j")
         self.assertIn("not the first command", why)
 
@@ -541,7 +554,7 @@ class TMends(Base):
     MARK = "ZZMARKZZ"
 
     def nb(self, ai_root):
-        return self.write(self.ai, {"ai_root": ai_root})
+        return self.write(self.ai, {"artifact": ART, "ai_root": ai_root})
 
     def state(self, root=None):
         return first_import.state(self.h, env={"CLAUDE_PROJECT_DIR": self.proj}, cwd=self.proj, root=root)

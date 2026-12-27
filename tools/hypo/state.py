@@ -952,7 +952,8 @@ def move_in(root: str, env) -> List[str]:
     not private, where a place there stands and is not a whole copy of what
     is to move, where a directory to move is lost or carries no marker of
     its tool, where the open sitting was recorded by a restore and is
-    not confirmed, and where the board in `$STATE` bars it
+    not confirmed, and where the project's board, in `$STATE` or in the
+    store by the record (`hypo.board.load`), bars it
     (`hypo.board.unfinished`): a coordinator's lease standing; a job
     claimed, where `$STATE` moves; a job queued, claimed or waiting, where
     the open sitting's `$SCRATCH` moves.
@@ -968,6 +969,10 @@ def move_in(root: str, env) -> List[str]:
     if checkout:
         raise Refused("the served root %s stands in the checkout %s: nothing private is moved "
                       "there" % (got["root"], checkout))
+    # the board, read below, is where the record is (`hypo.record`): where that
+    # cannot be told the move stops here (RecordFault), nothing yet removed
+    from . import record as place
+    place.which()
     private(os.path.dirname(config_path(env)))
     jpath = journal_path(root, env)
     with atomic.locked(jpath):

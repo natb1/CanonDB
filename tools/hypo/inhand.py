@@ -38,6 +38,13 @@ Beside it the hooks keep, with no act of the session, the helpers started:
 starts, returned when the Agent call comes back (with the helper's id its
 result names), and ended when it stops. The print shows every entry's age against
 the clock.
+Where the record is the store (`hypo.record`), the list of the one project
+the store holds (`kept`) and every session's launches are rows of the store
+(`store.inhand_rows`), and neither file is read or written; the list is still
+known by its directory and the launches by the session. Every other project's
+list stays its own file. The locks beside the files are taken all the same,
+so that one change is made at a time.
+
 `export` gives the write that keeps the list in the page's store as the
 document `ordo/session`, `{at, rev, changed, in_hand, schedule, jobs, holder,
 scheduler, comments_read}`, where a new
@@ -51,16 +58,21 @@ import json
 import os
 import re
 import shlex
+import uuid
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Tuple
 
-from . import atomic, rule
+from . import atomic, regular, rule
 
 NAME = "inhand.json"
 KINDS = {"in_hand": "w", "schedule": "s"}
 COLLECTION, DOC = "ordo", "session"
 #: what a hook prints of the list at most
 SHOWN = 8000
+#: how many times a change is made on the store before another's writes win
+STORE_TRIES = 3
+#: the seconds a hook's record of a launch waits for its session's lock
+LOCK_WAIT = 10.0
 
 
 class Refused(ValueError):
@@ -75,7 +87,55 @@ def path_of(directory: str) -> str:
     return os.path.join(directory, NAME)
 
 
+def kept(directory: str) -> bool:
+    """Whether the store keeps the list of the project ``directory`` is the
+    `$STATE` of; False where its file is the list: the record is the files,
+    or the store holds another project's list and this one's was left in its
+    place. RecordFault where that cannot be told."""
+    from . import record
+    if record.which() == record.FILES:
+        return False
+    return record.which(cls="inhand", project=record.project_of(directory)) == record.STORE
+
+
+def _stored(read):
+    """``read`` of the store's connection, in one transaction; Refused where
+    the store cannot be read."""
+    import sqlite3
+
+    from store import core, roles
+    try:
+        conn = core.open_store(mode="ro")
+        try:
+            conn.execute("BEGIN")
+            return read(conn)
+        finally:
+            conn.close()
+    except (roles.StoreFail, sqlite3.Error) as exc:
+        raise Refused("the store cannot be read: %s" % exc)
+
+
+def raw(directory: str) -> Optional[dict]:
+    """What the list's file holds, or would hold where the store keeps the
+    list, not looked at; None where no list stands. OSError or ValueError
+    where it cannot be read."""
+    if kept(directory):
+        from store import inhand_rows
+        return _stored(inhand_rows.export) or None
+    text = regular.read_text(path_of(directory))
+    return None if text is None else json.loads(text)
+
+
 def load(directory: str) -> Dict[str, object]:
+    """The list of ``directory``, from its file or from the store (`kept`),
+    empty where none stands."""
+    if kept(directory):
+        from store import inhand_rows
+        return _stored(inhand_rows.load)
+    return _load_file(directory)
+
+
+def _load_file(directory: str) -> Dict[str, object]:
     path = path_of(directory)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -116,13 +176,42 @@ def changed(data, at: str) -> int:
     return data["rev"]
 
 
-def save(directory: str, data: Dict[str, object]) -> str:
+def save(directory: str, data: Dict[str, object], again: Optional[str] = None) -> str:
     """Write the list whole, 0600, by a temporary file of its own; the
-    caller holds `locked(directory)` around its load, change and save."""
+    caller holds `locked(directory)` around its load, change and save. In the
+    store it is written over the list at the count before this change
+    (`changed`), refused to a call with no record, and is `store.roles.Stale`
+    where another write came since: the exception's ``attempt``, given back as
+    ``again`` with the list read anew, is that attempt's line, which the new
+    one takes over."""
+    if kept(directory):
+        _save_rows(data, again)
+        return path_of(directory)
     _private(directory)
     path = path_of(directory)
     atomic.write_json(path, data)
     return path
+
+
+def _attempt(again: Optional[str]) -> dict:
+    """What names an attempt's line to the store: a new one, or ``again``."""
+    return {"retry": again} if again else {"client_id": "a" + uuid.uuid4().hex[:12]}
+
+
+def _save_rows(data: Dict[str, object], again: Optional[str]) -> None:
+    from store import inhand_rows, roles
+    actor = roles.resolve_actor()
+    if actor.kind is None:
+        raise Refused("the list is in the store, which takes no write from a call with no "
+                      "kind: run it as `principal inhand …`")
+    line = _attempt(again)
+    try:
+        inhand_rows.save(actor, {"rev": int(data.get("rev") or 0) - 1}, data, **line)
+    except roles.Stale as exc:
+        exc.attempt = again or line["client_id"]
+        raise
+    except roles.StoreFail as exc:
+        raise Refused(str(exc))
 
 
 @contextmanager
@@ -626,7 +715,7 @@ def _private(path: str) -> None:
 @contextmanager
 def _locked(path: str):
     _private(os.path.dirname(path))
-    with atomic.locked(path):
+    with atomic.locked(path, timeout=LOCK_WAIT):
         yield
 
 
@@ -647,8 +736,26 @@ def other_sessions(brief_dir: str, session) -> List[str]:
             and os.path.isdir(os.path.join(base, n))]
 
 
+def _launches_kept(cwd=None) -> bool:
+    """Whether the store keeps the launches: every session's, whatever its
+    project."""
+    from . import record
+    return record.which(cls="launches", cwd=cwd) == record.STORE
+
+
 def launches(brief_dir: str, session) -> list:
+    """The launches the hooks recorded of ``session``, from its file or from
+    the store; none where the file is absent or cannot be read, Refused where
+    the store cannot be."""
     path = _launches_path(brief_dir, session)
+    if path and _launches_kept():
+        from store import inhand_rows
+        got = _stored(lambda conn: inhand_rows.session_get(conn, session))
+        return got[0]["launches"] if got else []
+    return _launches_file(path)
+
+
+def _launches_file(path: Optional[str]) -> list:
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -662,16 +769,46 @@ def _kind(name) -> str:
         else "general-purpose"
 
 
-def _edit(brief_dir: str, session, change) -> bool:
+def _edit(brief_dir: str, session, change, actor=None, cwd=None) -> bool:
+    """``change`` made on the session's launches; False where the session's id
+    is no plain one. ``actor`` writes where the store keeps them (the call's
+    own by default), ``cwd`` is where the call stands. Raises where the change
+    did not land: the hook says so and keeps it."""
     path = _launches_path(brief_dir, session)
     if not path:
         return False
     with _locked(path):
-        rows = launches(brief_dir, session)
+        if _launches_kept(cwd):
+            _edit_rows(session, change, actor)
+            return True
+        rows = _launches_file(path)
         change(rows)
         rows = trim(rows)
         atomic.write_json(path, rows)
     return True
+
+
+def _edit_rows(session, change, actor) -> None:
+    """The same change on the session's row, on the row read anew where
+    another write came between, STORE_TRIES times in all; then Stale."""
+    from store import inhand_rows, roles
+    actor = roles.resolve_actor() if actor is None else actor
+    again = None
+    for n in range(STORE_TRIES):
+        body, seq = _stored(lambda conn: inhand_rows.session_get(conn, session)) or ({}, 0)
+        rows = json.loads(json.dumps(body.get("launches") or []))
+        change(rows)
+        rows = trim(rows)
+        if rows == (body.get("launches") or []):
+            return
+        line = _attempt(again)
+        try:
+            inhand_rows.session_put(actor, session, dict(body, launches=rows), seq, **line)
+            return
+        except roles.Stale:
+            if n == STORE_TRIES - 1:
+                raise
+            again = again or line["client_id"]
 
 
 def trim(rows: list) -> list:
@@ -701,7 +838,7 @@ def _stamp(row: dict, session, hook: Optional[str], new: bool = False) -> None:
 
 
 def launched(brief_dir: str, session, kind, description, at: str,
-             hook: Optional[str] = None) -> bool:
+             hook: Optional[str] = None, actor=None, cwd=None) -> bool:
     """A launch of the Agent tool, recorded before it runs."""
     def change(rows):
         n = 1 + max((int(r["id"][1:]) for r in rows
@@ -710,11 +847,11 @@ def launched(brief_dir: str, session, kind, description, at: str,
                "description": " ".join(str(description or "").split())[:200], "at": at}
         _stamp(row, session, hook, new=True)
         rows.append(row)
-    return _edit(brief_dir, session, change)
+    return _edit(brief_dir, session, change, actor, cwd)
 
 
 def started(brief_dir: str, session, kind, agent_id, at: str,
-            hook: Optional[str] = None) -> bool:
+            hook: Optional[str] = None, actor=None, cwd=None) -> bool:
     """A helper started. A start for an id already recorded, a resume or a
     teammate's next message, updates that row and takes no other; else the
     oldest launch of its kind not yet started is given the id, and a start
@@ -737,7 +874,7 @@ def started(brief_dir: str, session, kind, agent_id, at: str,
                "agent_id": agent_id, "started": at}
         _stamp(row, session, hook, new=True)
         rows.append(row)
-    return _edit(brief_dir, session, change)
+    return _edit(brief_dir, session, change, actor, cwd)
 
 
 #: the helper's id as the Agent tool's result gives it, where it is text: the
@@ -800,7 +937,7 @@ def agent_of(response, _depth: int = 0) -> Optional[str]:
 
 
 def returned(brief_dir: str, session, kind, description, agent_id, at: str,
-             hook: Optional[str] = None) -> bool:
+             hook: Optional[str] = None, actor=None, cwd=None) -> bool:
     """The Agent tool's call came back: the newest launch of its kind and
     description not yet returned is marked so, with the helper's id the
     result names, which ties the launch to the helper it ran by the call
@@ -815,17 +952,18 @@ def returned(brief_dir: str, session, kind, description, agent_id, at: str,
                     r["returned_agent"] = agent_id
                 _stamp(r, session, hook)
                 return
-    return _edit(brief_dir, session, change)
+    return _edit(brief_dir, session, change, actor, cwd)
 
 
-def stopped(brief_dir: str, session, agent_id, at: str, hook: Optional[str] = None) -> bool:
+def stopped(brief_dir: str, session, agent_id, at: str, hook: Optional[str] = None,
+            actor=None, cwd=None) -> bool:
     """A helper ended: its launch is marked ended, and no longer in hand."""
     def change(rows):
         for r in rows:
             if agent_id and r.get("agent_id") == agent_id and not r.get("ended"):
                 r["ended"] = at
                 _stamp(r, session, hook)
-    return _edit(brief_dir, session, change)
+    return _edit(brief_dir, session, change, actor, cwd)
 
 
 def _entry(e: dict) -> dict:
@@ -893,9 +1031,10 @@ def unreconciled(directory: str) -> Optional[dict]:
 
 
 def mark_unreconciled(directory: str, copy_at: Optional[str], restored_at: str) -> None:
-    """Leave the restore's mark beside a list just restored."""
+    """Leave the restore's mark beside a list just restored: a file's
+    restore, so the file alone is read, wherever the record is."""
     try:
-        data = load(directory)
+        data = _load_file(directory)
     except Refused:
         data = empty()
     ids = sorted(e.get("id") for kind in KINDS for e in data[kind] if e.get("id"))

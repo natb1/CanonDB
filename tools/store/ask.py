@@ -18,6 +18,8 @@ QUESTIONER = "questioner"
 ANSWERER = "answerer"
 PRIOR = "prior"
 READER = "reader"
+#: the key of `node.extra` that marks a thesis dictated as a question for a line
+DICTATED = "dictated"
 NO_QUESTION = "NO QUESTION"
 NO_QUESTION_PARTICULARS = "NO QUESTION PARTICULARS"
 MAX_DRAWS = 9
@@ -113,9 +115,13 @@ def _clean_text(text, what) -> str:
 
 def _dictated_mark(conn, r, line) -> bool:
     """Whether the thesis `r` carries the mark the recorder writes on a row dictated as a question for `line`
-    (PRIMING §4 Origins). B7 defines that mark (items 24, 25); until it does no row carries it, so `--dictated` is
-    refused whole (JUDGE S0-2 B1): any other user-voice row would reach the answerer untriaged."""
-    return False
+    (PRIMING §4 Origins): its node's `extra` holds {"dictated": {"<ord>": "<line id>"}}, the thesis's ord to the one
+    line it was asked for. A write to a user node alone sets it, so no kind that writes the AI's side or the rounds
+    only can. Any other user-voice row would reach the answerer untriaged (JUDGE S0-2 B1): it is refused."""
+    x = conn.execute("SELECT extra FROM node WHERE rid=?", (r["rid"],)).fetchone()
+    extra = json.loads(x[0]) if x else {}
+    marks = extra.get(DICTATED) if isinstance(extra, dict) else None
+    return isinstance(marks, dict) and isinstance(line, str) and marks.get(str(r["ord"])) == line
 
 
 def _dictated_words(conn, row, line) -> str:
@@ -123,8 +129,8 @@ def _dictated_words(conn, row, line) -> str:
     if r["form"] != "thesis":
         raise Refused(f"--dictated names the user's own thesis (thesis:RID:ORD), not {row!r}")
     if not _dictated_mark(conn, r, line):
-        raise Refused(f"--dictated waits for B7: the store cannot yet tell that {row} was written as a question "
-                      f"for line {line}, and takes no other row")
+        raise Refused(f"{row} is not marked as a question dictated for line {line}: its node's extra holds no "
+                      f"{DICTATED} entry of that ord and line, and --dictated takes no other row")
     t = conn.execute("SELECT text FROM thesis WHERE node=? AND ord=?", (r["rid"], r["ord"])).fetchone()
     text = packets._clean(t[0] if t else "", row)
     if not text:
@@ -380,8 +386,8 @@ def _prior_question(conn, question_turn) -> dict:
 
 def seal_turn(actor, spec, question_turn, packet=None, runner=None, home=None, anchor=None) -> dict:
     """`principal seal-turn prior --question TURN` -> {ok, seal, sha256, turn}. The prior answers the question alone
-    and its words go straight into `seal`, unread. `principal seal-turn reader --question FILE --packet view|walk
-    [--anchor ID]`: `question_turn` is then the question's words (the CLI reads the file); see _seal_reader."""
+    and its words go straight into `seal`, unread. `principal seal-turn reader --question FILE --packet view|walk|
+    whole [--anchor ID]`: `question_turn` is then the question's words (the CLI reads the file); see _seal_reader."""
     if spec == READER:
         return _seal_reader(actor, question_turn, packet, anchor, runner, home)
     require_command(actor, "seal-turn")
@@ -461,20 +467,20 @@ def _reader_anchor(conn, anchor):
 
 def _seal_reader(actor, words, packet, anchor, runner, home) -> dict:
     """The clean reader (GOALS §1 test U; PRIMING §1 `clean-reader`): the question's words and a U packet built here,
-    read-only, from the user's and the tradition's sides (`view` or `walk`, never a file: no file can carry an AI
-    row); one clean run of clean/reader.md; then one attempt of kind `seal`: the seal row and a `seal` turn, the
+    read-only, from the user's and the tradition's sides (`view`, `walk` or `whole`, never a file: no file can
+    carry an AI row); one clean run of clean/reader.md; then one attempt of kind `seal`: the seal row and a `seal` turn, the
     question's words kept in turn_text by sha. Returns ids and shas only."""
     from . import upacket
     require_command(actor, "seal-turn-reader")
     if packet not in upacket.KINDS:
-        raise Refused(f"--packet is view or walk (B4's U packets), not {packet!r}: the packet is built inside the "
-                      f"call, never read from a file")
+        raise Refused(f"--packet is view, walk or whole (the U packets), not {packet!r}: the packet is built "
+                      f"inside the call, never read from a file")
     q = _reader_question(words)
     conn = _ro(home)
     try:
         rid = _reader_anchor(conn, anchor) if packet == "walk" else None
-        if packet == "view" and anchor is not None:
-            raise Refused("the view packet takes no anchor: it is ranked by the question's words")
+        if packet != "walk" and anchor is not None:
+            raise Refused(f"the {packet} packet takes no anchor")
         pk = upacket.build(conn, packet, q, rid)
     finally:
         conn.close()

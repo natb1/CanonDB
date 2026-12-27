@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
+from hypo import record  # noqa: E402
 from store import bound, core, hook, hook_view, ledger, paths, rank, reads, view  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
 
@@ -306,30 +307,73 @@ class T3Subject(Base):
 
     def test_open_question_joins_prompt(self):
         self.take_role()
-        self.turn(S, "Is the compost turned weekly?")
+        sha = self.turn(S, "Is the compost turned weekly?")
         self.prompt("yes, mostly")
-        self.assertEqual(self.subjects()[-1], ("Is the compost turned weekly?\nyes, mostly", 1))
+        self.assertEqual(self.subjects(), [(f"[q:{sha[:12]}] compost turned", 1)])
 
     def test_other_sessions_turn_does_not(self):
         self.take_role()
         self.turn("s-other", "Is the compost turned weekly?")
-        self.prompt("yes, mostly")
-        self.assertEqual(self.subjects(), [("yes, mostly", 1)])
+        self.prompt("yes, mostly the letters")
+        self.assertEqual(self.subjects(), [("letters", 1)])
 
     def test_answered_question_closed(self):
         self.take_role()
         sha = self.turn(S, "Is the compost turned weekly?")
         self.turn(S, "a made-up answer", kind="answer", sha=sha)
-        self.prompt("next thing")
-        self.assertEqual(self.subjects(), [("next thing", 1)])
+        self.prompt("next, the bicycle")
+        self.assertEqual(self.subjects(), [("bicycle", 1)])
 
     def test_subject_changes_only_when_text_differs(self):
         self.take_role()
         self.prompt("the  garden")
         self.prompt("the garden ")
-        self.assertEqual(self.subjects(), [("the  garden", 1)])
+        self.assertEqual(self.subjects(), [("garden", 1)])
         self.prompt("the errands")
-        self.assertEqual(self.subjects(), [("the  garden", 0), ("the errands", 1)])
+        self.assertEqual(self.subjects(), [("garden", 0), ("errands", 1)])
+
+    def test_nothing_matched_closes_the_subject(self):
+        self.take_role()
+        self.prompt("the garden")
+        self.prompt("xylo quuxly")
+        self.assertEqual(self.subjects(), [("garden", 0)])
+        n = kit.txn_count(self.h)
+        self.prompt("quuxly again")
+        self.assertEqual(kit.txn_count(self.h), n)
+
+    def test_prompt_words_in_no_table_and_no_file(self):
+        """The prompt is kept nowhere: a rare word of it is in no byte of the home, and no word but the graph's own."""
+        self.take_role()
+        for text in ("the garden and my zyxwortle at u-seeds, quite plonkish", "more zyxwortle on the errands"):
+            self.prompt(text)
+        self.assertEqual(self.subjects(), [("[u-seeds] garden seeds", 0), ("errands", 1)])
+        seen = 0
+        for d, _, names in os.walk(self.h):
+            for name in names:
+                with open(os.path.join(d, name), "rb") as fh:
+                    data = fh.read()
+                seen += b"u-seeds" in data
+                for w in (b"zyxwortle", b"plonkish"):
+                    self.assertNotIn(w, data, name)
+        self.assertGreater(seen, 0)                        # the files were read
+        c = core.open_store(self.h, "ro")
+        try:
+            for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                self.assertNotIn("zyxwortle", repr([tuple(r) for r in c.execute(f'SELECT * FROM "{t}"')]), t)
+        finally:
+            c.close()
+
+    def test_keywords_are_few_and_no_common_word(self):
+        """At most WORDS_MAX words, none held by more than half of the nodes, in no order of the prompt's."""
+        self.take_role()
+        self.prompt("when does the garden bicycle market compost watered seeds spring letters errands post office"
+                    " visited mends turned beds kind tidy slow made words holds")
+        text = self.subjects()[-1][0].split()
+        self.assertLessEqual(len(text), hook_view.WORDS_MAX)
+        self.assertEqual(text, sorted(text))
+        self.assertFalse({"tidy", "slow", "kind", "the", "words"} & set(text))
+        self.prompt("slow and tidy with the bicycle")
+        self.assertEqual(self.subjects()[-1], ("bicycle", 1))
 
     def test_c_ranked_by_question_with_prompt(self):
         self.take_role()
@@ -445,22 +489,244 @@ class T4Transcript(Base):
         self.assertFalse(ledger.check_transcript(p, [{"part": "A-001", "seq": 5, "sha256": "abcdef01"}])["ok"])
 
     def test_compact_redelivers_and_clears(self):
-        first = self.role_out()
-        self.tx.hook("PostToolUse", first)
+        self.tx.hook("PostToolUse", self.role_out())
         self.prompt("the garden")
-        self.assertTrue(self.ledger())
+        self.w({"op": "owed", "id": "ow-mid", "kind": "requirement", "text": "a made-up one of the middle"})
         n = kit.txn_count(self.h)
         self.tx.boundary()
         again = hook_view.on_start({"session_id": S, "source": "compact"}, self.env)
-        self.assertEqual(again, first)                     # the stored view byte for byte
         self.assertEqual(kit.txn_count(self.h), n + 1)     # one write
-        self.assertEqual(self.ledger(), [])
+        seq = self.q("SELECT max(seq) FROM txn")[0][0]
+        self.assertEqual({int(m[1]) for m in STAMP.findall(again)}, {seq})      # built at the compaction's own seq
+        self.assertEqual({r[0] for r in self.q("SELECT seq FROM view WHERE session=?", (S,))}, {seq})
+        self.assertIn("[ow-mid] requirement", again)       # what came since the role act stands in part A
+        self.assertEqual({(p, s) for p, _, s in self.ledger()}, {("A-001", seq), ("B-001", seq)})
         self.assertEqual(self.q("SELECT count(*) FROM view WHERE part LIKE 'P%'")[0][0], 0)
         self.tx.hook("SessionStart", again)
         out = self.prompt("the garden")
         self.assertWhole(out, False)
         self.assertIn("leads ranked by the subject", out)  # C again; A held by the compaction's delivery
         self.assertNotIn("ow-req", out)
+        self.assertNotIn("ow-mid", out)
+
+    def test_compact_write_fails_the_stored_view_goes(self):
+        first = self.role_out()
+        self.tx.hook("PostToolUse", first)
+        os.chmod(paths.db(self.h), 0o400)
+        self.addCleanup(os.chmod, paths.db(self.h), 0o600)
+        again = hook_view.on_start({"session_id": S, "source": "compact"}, self.env)
+        self.assertTrue(again.startswith(first), again[:200])
+        self.assertIn("ledger not written:", again)
+
+    def test_unread_transcript_every_part_still_arrives(self):
+        """Doubt at every prompt never holds the view at its first part."""
+        long_owed(self, 200)
+        texts = [self.role_out()] + [hook_view.on_prompt({"session_id": S, "prompt": "x"}, self.env)
+                                     for _ in range(6)]
+        want = {p for (p,) in self.q("SELECT part FROM view WHERE part NOT LIKE 'P%'")}
+        self.assertGreater(len(want), 3)
+        self.assertEqual({m[0] for t in texts for m in STAMP.findall(t)} & want, want)
+
+
+def long_owed(test, n):
+    """`n` made-up open requirements, some 150 characters a line of part A."""
+    def apply(t):
+        for i in range(n):
+            t.put("owed", {"id": f"ow-z{i:03d}"}, {"kind": "requirement", "text": f"made-up {i:03d} " + "w" * 118,
+                                                   "opened": f"2026-01-01T01:{i // 60:02d}:{i % 60:02d}Z"})
+    kit._attempt(test.h, "import", {"long": n}, apply)
+
+
+# ---------------------------------------------------------------- a view longer than one output
+
+class T7InTurn(Base):
+    def view_rows(self):
+        return self.q("SELECT part, seq, text, sha256 FROM view WHERE session=? AND part NOT LIKE 'P%' ORDER BY part",
+                      (S,))
+
+    def ledger_parts(self):
+        return {p for p, _, _ in self.ledger() if not p.startswith("P")}
+
+    def pieces(self, text):
+        """The base parts and pieces an output carries: [(part, k, text)]."""
+        out, at = [], 0
+        for m in re.finditer(r"\n\[view ([AB]-\d{3}) seq \d+ sha [0-9a-f]{8}(?: piece (\d+)/\d+)?\](?: items \d+)?"
+                             r"(?:\n\n|$)", text or ""):
+            out.append((m.group(1), int(m.group(2) or 1), text[at:m.start()]))
+            at = m.end()
+        return out
+
+    def arrive(self, first, taken=0, n=12):
+        """Prompts after `first` until the whole view went: every output within bounds, the ledger exactly what was
+        sent; returns the pieces in the order sent."""
+        got = self.pieces(first)
+        self.assertEqual(self.ledger_parts(), {p for p, _, _ in got})
+        for _ in range(n):
+            self.tx.user("p")
+            out = hook_view.on_prompt({"session_id": S, "prompt": "p", "transcript_path": self.tx.path}, self.env,
+                                      taken=taken)
+            self.tx.hook("UserPromptSubmit", out)
+            self.assertLessEqual(len(out or "") + taken, hook_view.OUT_MAX)
+            self.assertNotIn("view sent whole", out or "")
+            got += self.pieces(out)
+            self.assertEqual(self.ledger_parts(), {p for p, _, _ in got})
+        return got
+
+    def assert_whole_once(self, got):
+        rows = self.view_rows()
+        self.assertGreater(sum(len(r[2]) for r in rows), 40000)
+        self.assertEqual(len(got), len({g[:2] for g in got}))                  # none twice
+        self.assertEqual([g[:2] for g in got], sorted(g[:2] for g in got))     # in order
+        whole = {}
+        for p, _, text in got:
+            whole[p] = whole.get(p, "") + text
+        self.assertEqual(whole, {r[0]: r[2] for r in rows})                    # each whole
+
+    def test_role_then_prompts(self):
+        long_owed(self, 270)
+        first = self.take_role()
+        self.assertLessEqual(len(first), hook_view.OUT_MAX)
+        self.assert_whole_once(self.arrive(first))
+
+    def test_start_then_prompts(self):
+        """A confined launch, and the compaction after it."""
+        long_owed(self, 270)
+        core.open_epoch(Actor(kind=None, session=S), "startup", home=self.h)
+        view.role_act(Actor(kind=None, session=S), "sitting", home=self.h)
+        for source in ("startup", "compact"):
+            with self.subTest(source):
+                if source == "compact":
+                    self.tx.boundary()
+                first = hook_view.on_start({"session_id": S, "source": source}, self.env)
+                self.assertLessEqual(len(first), hook_view.OUT_MAX)
+                self.tx.hook("SessionStart", first)
+                self.assert_whole_once(self.arrive(first))
+
+    def test_taken_counts(self):
+        """What the hook puts in the same output leaves the view that much less: a part that no longer fits waits."""
+        long_owed(self, 270)
+        hook_view.on_start({"session_id": S, "source": "startup"}, self.env)
+        view.role_act(Actor(kind=None, session=S), "sitting", home=self.h)
+        for taken in (3000, 9800, 9889):
+            out = hook_view.on_role({"session_id": S}, {"session": S}, self.env, taken=taken)
+            self.assertTrue(out.startswith("VIEW WAITS"), out[:80])
+            self.assertLessEqual(len(out) + taken, hook_view.OUT_MAX)
+            out = hook_view.on_prompt({"session_id": S, "prompt": "the garden"}, self.env, taken=taken)
+            self.assertIn("VIEW WAITS", out)
+            self.assertNotIn("[ow-z", out)                 # a waiting part's lines are no deltas
+            self.assertLessEqual(len(out) + taken, hook_view.OUT_MAX)
+        self.assertIsNone(hook_view.on_role({"session_id": S}, {"session": S}, self.env, taken=9900))
+        self.assertEqual(self.ledger_parts(), set())
+        out = hook_view.on_role({"session_id": S}, {"session": S}, self.env)
+        self.assertEqual([p for p, _, _ in self.pieces(out)], ["A-001"])
+
+    def test_a_waiting_part_s_lines_go_once(self):
+        """What stands in a part still to come is no delta; what changed since the view was built is said with it."""
+        long_owed(self, 270)
+        first = self.take_role()
+        self.w({"op": "owed", "id": "ow-late", "kind": "requirement", "text": "a made-up late one"})
+        outs = [first] + [self.prompt("p") for _ in range(10)]
+        text = "\n".join(o or "" for o in outs)
+        for i in range(270):
+            self.assertEqual(len(re.findall(rf"^\[ow-z{i:03d}\] requirement", text, re.M)), 1, i)
+        self.assertEqual(text.count("[ow-late] requirement"), 1)
+        self.assertEqual(text.count("[u-post] post holds"), 1)
+
+    def test_one_part_over_the_limit_in_pieces(self):
+        """A part no output can hold goes in pieces, in turn; a lost piece is a doubt."""
+        self.take_role(kind="anticipate")
+        body = "traditions: none\n" + "z" * 25000
+
+        def apply(t):
+            t.put("view", {"session": S, "epoch": 1, "kind": "user", "part": "B-001"},
+                  {"seq": t.seq, "text": body, "sha256": bound.sha_text(body)})
+        kit._attempt(self.h, "import", {"long": 1}, apply)
+        kit._attempt(self.h, "import", {"clear": 1}, lambda t: [
+            t.drop("ledger", {"session": S, "epoch": 1, "part": p, "key": k}) for p, k, _ in self.ledger()])
+        first = hook_view.on_role({"session_id": S}, {"session": S}, self.env)
+        self.tx.hook("PostToolUse", first)
+        self.assertEqual([k for _, k, _ in self.ledger()], ["piece:1"])
+        got = self.pieces(first)
+        for _ in range(3):
+            got += self.pieces(self.prompt("p"))
+        self.assertEqual([g[:2] for g in got], [("B-001", 1), ("B-001", 2), ("B-001", 3)])
+        self.assertEqual("".join(g[2] for g in got), body)
+        self.assertEqual([k for p, k, _ in self.ledger() if p == "B-001"],
+                         ["part:B-001", "piece:1", "piece:2", "piece:3"])
+        with open(self.tx.path) as fh:
+            lines = fh.read()
+        with open(self.tx.path, "w") as fh:
+            fh.write(lines.replace("piece 2/3", "piece 1/3"))
+        self.assertIn("view sent whole, in turn: B-001 piece 2 not on the live branch", self.prompt("p"))
+
+
+# ---------------------------------------------------------------- at `files`, and on a fault
+
+class T8Flag(Base):
+    def rows(self):
+        return {t: self.q(f"SELECT count(*) FROM {t} WHERE session=?", (S,))[0][0]
+                for t in ("epoch", "session_role", "view", "subject", "ledger")}
+
+    def take_role_at_files(self):
+        """The role as `principal role` stores it at `files`: its row, no part."""
+        kit._attempt(self.h, "role", {"role": 1}, lambda t: t.put(
+            "session_role", {"session": S, "epoch": 1}, {"kind": "sitting", "reader": "principal",
+                                                         "opened_seq": t.seq}))
+
+    def test_at_files_no_text_and_no_row(self):
+        record.set_made_up(self.h, "files")
+        self.assertIsNone(hook_view.on_start({"session_id": S, "source": "startup"}, self.env))
+        self.take_role_at_files()
+        for _ in range(2):
+            self.assertIsNone(hook_view.on_role({"session_id": S}, {"session": S}, self.env))
+            self.assertIsNone(self.prompt("the garden"))
+            for source in ("startup", "resume", "compact"):
+                self.assertIsNone(hook_view.on_start({"session_id": S, "source": source}, self.env), source)
+        self.assertEqual(self.rows(), {"epoch": 1, "session_role": 1, "view": 0, "subject": 0, "ledger": 0})
+        self.assertIsNone(hook_view.on_start({"session_id": S, "source": "clear"}, self.env))
+        self.assertEqual(self.rows()["epoch"], 2)
+
+    def test_at_files_a_stored_view_stays(self):
+        """A view stored before the way back goes nowhere, and stays as it is."""
+        self.take_role()
+        self.prompt("the garden")
+        record.set_made_up(self.h, "files")
+        n, before = kit.txn_count(self.h), self.rows()
+        self.assertIsNone(self.prompt("the errands"))
+        self.assertIsNone(hook_view.on_role({"session_id": S}, {"session": S}, self.env))
+        for source in ("startup", "compact"):
+            self.assertIsNone(hook_view.on_start({"session_id": S, "source": source}, self.env))
+        self.assertEqual((kit.txn_count(self.h), self.rows()), (n, before))
+
+    def test_flipped_after_the_role(self):
+        """The role taken at `files`: at `store` it is said that no part stands, and what to do."""
+        self.h = kit.home(self)                            # no seeded rows: they count as an import, and bar the flag
+        self.env = dict(self.env, PRINCIPAL_HOME=self.h)
+        record.set_made_up(self.h, "files")
+        hook_view.on_start({"session_id": S, "source": "startup"}, self.env)
+        self.take_role_at_files()
+        record.set_made_up(self.h, "store")
+        out = self.prompt("the garden")
+        self.assertTrue(out.startswith("VIEW NOT LOADED"), out)
+        self.assertIn("principal role sitting", out)
+
+    def test_fault_no_view_the_fault_s_words(self):
+        self.take_role()
+        with open(paths.state_json(self.h)) as fh:
+            st = json.load(fh)
+        st["record"] = "files"                             # the two places differ
+        with open(paths.state_json(self.h), "w") as fh:
+            json.dump(st, fh)
+        n = kit.txn_count(self.h)
+        outs = [self.prompt("the garden"), hook_view.on_role({"session_id": S}, {"session": S}, self.env)]
+        outs += [hook_view.on_start({"session_id": S, "source": x}, self.env) for x in ("startup", "resume", "compact")]
+        for out in outs:
+            self.assertTrue(out.startswith("RECORD-FAULT differs"), out)
+            self.assertNotIn("[view", out)
+        self.assertEqual(kit.txn_count(self.h), n)
+        out = hook_view.on_start({"session_id": S, "source": "clear"}, self.env)
+        self.assertTrue(out.startswith("RECORD-FAULT differs"), out)
+        self.assertEqual(self.rows()["epoch"], 2)          # the epochs open all the same
 
 
 # ---------------------------------------------------------------- faults, size, time
@@ -471,7 +737,7 @@ class T5Faults(Base):
         os.chmod(paths.db(self.h), 0)
         self.addCleanup(os.chmod, paths.db(self.h), 0o600)
         out = self.prompt("the garden", record=False)
-        self.assertTrue(out.startswith("STORE UNREACHABLE"), out)
+        self.assertTrue(out.startswith("RECORD-FAULT store-unreadable"), out)
 
     def test_view_not_loaded(self):
         self.take_role()
@@ -490,25 +756,38 @@ class T5Faults(Base):
         self.assertIn("leads ranked by the subject", out)
         self.assertIn("ledger not written:", out)
         os.chmod(paths.db(self.h), 0o600)
-        self.assertEqual(self.ledger(), [])
+        self.assertEqual([p for p, _, _ in self.ledger() if p.startswith("P")], [])
         self.assertIn("leads ranked by the subject", self.prompt("the garden"))   # resent
 
-    def test_over_9000_a_first_rest_named(self):
+    def test_lines_of_a_over_the_limit_go_in_turn_a_lead_named(self):
+        """No line of A is only named: what does not fit goes at the next prompt. A lead alone may be named."""
         self.take_role()
         self.prompt("the garden")
         for i in range(70):
             self.w({"op": "owed", "id": f"ow-x{i:02d}", "kind": "requirement", "text": "made-up " + "w" * 120})
-        # a changed lead too: it is the rest, named only
         held = [k for p, k, _ in self.ledger() if k.startswith("l:")]
         rid = int(held[0][2:])
         nid = self.q("SELECT id FROM node WHERE rid=?", (rid,))[0][0]
-        self.w({"op": "thesis", "node": nid, "if_seq": self.nseq(nid), "ord": 0, "fields": {"text": "changed."}})
+        self.w({"op": "thesis", "node": nid, "if_seq": self.nseq(nid), "ord": 0, "fields": {"text": "changed. "
+                + "v" * 280}})
         out = self.prompt("the garden")
-        self.assertGreater(len(out), 9000)
-        self.assertEqual(len(re.findall(r"^\[ow-x\d\d\] requirement", out, re.M)), 70)
-        self.assertRegex(out, r"over 9000 characters, named only \(principal show ID\): " + re.escape(nid))
+        self.assertLessEqual(len(out), hook_view.OUT_MAX)
+        self.assertRegex(out, r"at the next prompt: \d+ lines; no room now, named only \(principal show ID\): "
+                         + re.escape(nid) + "\n")
         self.assertNotIn("replaces the copy", out)
         self.assertEqual(len([p for p, k, _ in self.ledger() if k == held[0]]), 1)   # named only: not held anew
+        out2 = self.prompt("the garden")
+        self.assertIn(f"[{nid}] replaces the copy", out2)
+        for i in range(70):
+            self.assertEqual(len(re.findall(rf"^\[ow-x{i:02d}\] requirement", out + "\n" + out2, re.M)), 1, i)
+        self.assertIsNone(self.prompt("the garden"))
+
+    def test_folded_names_are_no_news(self):
+        """A node B folds is not sent by name at the first prompt; one written since is."""
+        self.take_role()
+        kit._attempt(self.h, "import", {"fold": 1}, lambda t: t.drop("ledger", {
+            "session": S, "epoch": 1, "part": "B-001", "key": f"n:{self.seed['u-post']}"}))
+        self.assertNotIn("[u-post] post holds", self.prompt("the garden"))
 
     def test_time_and_state_keys(self):
         self.take_role()

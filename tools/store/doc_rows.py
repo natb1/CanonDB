@@ -8,9 +8,9 @@ Four kinds of `doc` row stand where a file of the sitting stands today:
 Each write is one `core.attempt` of kind `doc`, guarded by the seq the writer read. A body is checked by the old
 module's own loader (it reads only a file, so the body is handed to it in a temporary directory, removed at once);
 conventions has no old checker and is checked by type only.
+At `store` (hypo.record) the old modules read their row by `read` and write it by `change`.
 
-`intend` and `done` keep the batch's intents in table `intent` (`principal intend WHAT | done ID`).
-Nothing here is called by an old tool (inert until the switch wave)."""
+`intend` and `done` keep the batch's intents in table `intent` (`principal intend WHAT | done ID`)."""
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import uuid
@@ -29,14 +30,15 @@ _TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 KINDS = ("progress", "reach", "smoke", "conventions")
 FIXED_ID = {"reach": "readings", "smoke": "main", "conventions": "sitting"}
-# Writers by kind (WAVE reading W8); the kind's own table, not roles.KINDS: `doc` is in no helper's write set.
+# Writers by kind (WAVE reading W8); the kind's own table, not roles.KINDS. `carry` is made by store/carry.py alone.
 WRITERS = {
-    "progress": frozenset({"sitting", "principal"}),
-    "smoke": frozenset({"sitting", "principal"}),
-    "reach": frozenset({"sitting", "recorder", "principal"}),
+    "progress": frozenset({"sitting", "principal", "carry"}),
+    "smoke": frozenset({"sitting", "principal", "carry"}),
+    "reach": frozenset({"sitting", "recorder", "principal", "carry"}),
     "conventions": frozenset({"principal"}),
 }
 WHAT_MAX = 200
+TRIES = 3                                            # of a change another write came before
 SITTING_ID = re.compile(r"^[A-Za-z0-9][\w.\-]{0,63}$")
 INTENT_ID = re.compile(r"^i[0-9a-f]{12}$")
 
@@ -78,7 +80,8 @@ def _hypo():
 
 
 def check(kind, id, body, tmp_root=None) -> None:
-    """Refused, with the old checker's reason, unless `body` is a record of `kind` the old module would load.
+    """Refused, with the old checker's reason, unless `body` is a record of `kind` the old module would load from a file
+    (`load_file`, which never asks where the record is: the copy checked is no project's).
     `tmp_root`: where the checked copy is written (build8 judge R7: the first import passes a directory under the
     store's s1/fetch, which `fetch_left` counts and `--clean` removes); the system's temporary directory where None."""
     if not isinstance(body, dict):
@@ -101,13 +104,13 @@ def check(kind, id, body, tmp_root=None) -> None:
             fh.write(_jdump(body))
         try:
             if kind == "progress":
-                _, other = progress.load(tmp, id)
+                _, other = progress.load_file(tmp, id)
                 if other is not None:
                     raise Refused(f"the progress body is the record of sitting {other!r}, not of {id!r}")
             elif kind == "reach":
-                readings.load(path)
+                readings.load_file(path)
             else:
-                smoke.load(tmp)
+                smoke.load_file(tmp)
         except (progress.Refused, readings.Refused, smoke.Refused) as e:
             raise Refused(str(e).replace(path, f"the {kind} body"))
     finally:
@@ -126,7 +129,7 @@ def get(conn, kind, id):
     return json.loads(r[0]), r[1]
 
 
-def _write(actor, kind, id, body, if_seq, new_only, home):
+def _write(actor, kind, id, body, if_seq, new_only, home, client_id=None, retry=None):
     _kind_id(kind, id)
     _writer(actor, kind)
     check(kind, id, body)
@@ -149,12 +152,58 @@ def _write(actor, kind, id, body, if_seq, new_only, home):
 
     payload = _jdump({"doc": kind, "id": id, "if_seq": if_seq, "body_sha": _sha(text),
                       "import": bool(new_only)}).encode()
-    return core.attempt("doc", actor, payload, apply, home=home)
+    return core.attempt("doc", actor, payload, apply, home=home, client_id=client_id, retry=retry)
 
 
-def put(actor: Actor, kind, id, body, if_seq, home=None) -> dict:
-    """One write of the row: a new row with if_seq None; an existing one at the seq read, else Stale."""
-    return _write(actor, kind, id, body, if_seq, False, home)
+def put(actor: Actor, kind, id, body, if_seq, home=None, client_id=None, retry=None) -> dict:
+    """One write of the row: a new row with if_seq None; an existing one at the seq read, else Stale. `client_id`
+    names the attempt; `retry`, an earlier attempt's id, takes over its journal line, so that none is left open."""
+    return _write(actor, kind, id, body, if_seq, False, home, client_id, retry)
+
+
+def read(kind, id, home=None):
+    """(body, seq) of the row, or None, on a connection of its own; StoreFail where the store cannot be read."""
+    try:
+        conn = core.open_store(home, "ro")
+        try:
+            return get(conn, kind, id)
+        finally:
+            conn.close()
+    except (sqlite3.Error, ValueError) as e:
+        raise core.StoreFail(f"the store cannot be read: {e}")
+
+
+def change(kind, id, make, command, home=None):
+    """An old tool's load, change and save, by the actor of the call: `make(body or None)` gives the new body, or None
+    where there is nothing to write. The ack, or None. Another write between the two: read and made again, TRIES
+    times in all on the one journal line, then Stale. `command`: how the tool is run with a call record."""
+    actor = roles.resolve_actor()
+    if actor.kind is None:
+        raise Refused(f"the record is in the store, which takes no write from a call with no kind: run it as "
+                      f"`principal {command} …`")
+    aid, again = "a" + uuid.uuid4().hex[:12], None
+    for n in range(TRIES):
+        got = read(kind, id, home)
+        try:
+            body = make(got[0] if got else None)
+        except Exception:
+            _left_open(again)
+            raise
+        if body is None:
+            _left_open(again)
+            return None
+        try:
+            return put(actor, kind, id, body, got[1] if got else None, home=home,
+                       client_id=None if again else aid, retry=again)
+        except Stale:
+            again = aid
+    raise Stale(f"another write came between the read and the write {TRIES} times; nothing was written: read again "
+                f"and try once more (attempt {aid})")
+
+
+def _left_open(aid):
+    if aid:
+        print(f"attempt {aid}, made before the record was read again, stands open: withdraw it", file=sys.stderr)
 
 
 def import_file(actor: Actor, kind, id, path, home=None) -> dict:

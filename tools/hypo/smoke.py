@@ -53,6 +53,10 @@ not stand. The latest result for a key stands for it: a failure after a pass
 takes the pass's place. A failure is marked seen, at the principal's word,
 with who and when (``mark_seen``).
 
+Where the record is the store (`hypo.record`) and holds this project's record
+of checks (`kept`), it is the store's one document of kind ``smoke`` and no
+file is read or written. Every other project's record stays its own file.
+
 What a pass shows: that in this harness, with this code, each return the
 check read named a helper whose start the hooks recorded, once each, and
 whose transcript stood where the coordinator's lift looks for it. Not
@@ -73,9 +77,11 @@ from .combined import clean
 
 FILE = "smoke.json"
 #: the files whose code makes or loads the hooks' record, under the plugin root
-FILES = ("hooks/inhand-log.py", "hooks/briefing.py", "hooks/hooks.json",
+FILES = ("hooks/inhand-log.py", "hooks/hookwords.py", "hooks/hooks.json",
          "tools/hypo/inhand.py", "tools/hypo/atomic.py", "tools/hypo/views.py")
 UNKNOWN = "unknown"
+#: what a refusal calls the record in the store
+STORED = "the store's record of smoke checks"
 
 
 class Refused(ValueError):
@@ -349,26 +355,84 @@ def check(rows: List[dict], failed: List[str],
     return ok, lines, any(v >= 2 for v in kinds.values())
 
 
+def kept(state_dir: str) -> bool:
+    """Whether the store keeps the record of the project ``state_dir`` is the
+    `$STATE` of; False where its file is the record: the record is the files,
+    or the store holds another project's and this one's was left in its place.
+    RecordFault where that cannot be told."""
+    from . import record
+    if record.which() == record.FILES:
+        return False
+    return record.which(cls="smoke", project=record.project_of(state_dir)) == record.STORE
+
+
+def _stored() -> dict:
+    """The store's record, empty where none stands; Refused where the store
+    cannot be read."""
+    from store import doc_rows, roles
+    try:
+        got = doc_rows.read("smoke", "main")
+    except roles.StoreFail as exc:
+        raise Refused(str(exc))
+    return _checked(got[0] if got else {"records": {}}, STORED)
+
+
 def load(state_dir: str) -> dict:
+    """The record of ``state_dir``'s project, from its file or from the store
+    (`kept`), empty where none stands."""
+    return _stored() if kept(state_dir) else load_file(state_dir)
+
+
+def load_file(state_dir: str) -> dict:
+    """The record the file in ``state_dir`` holds, wherever the record is."""
     path = os.path.join(state_dir, FILE)
     try:
         text = regular.read_text(path)
         got = {"records": {}} if text is None else json.loads(text)
     except (OSError, ValueError) as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))
+    return _checked(got, path)
+
+
+def _checked(got, path: str) -> dict:
     if not isinstance(got, dict) or not isinstance(got.get("records"), dict):
         raise Refused("%s is not a record of smoke checks" % path)
     return got
 
 
+def _edit(state_dir: str, change: Callable[[dict], None]) -> None:
+    """``change`` made on the record where it is kept, and written whole: the
+    file under its lock, the store's over the seq it was read at, read again
+    where another write came between, and `store.roles.Stale` where that
+    goes on (`store.doc_rows.change`). Whether the store keeps it is asked with the lock
+    held, so that no file is written that a flip has just set aside."""
+    if not kept(state_dir):
+        path = os.path.join(state_dir, FILE)
+        with atomic.locked(path):
+            if not kept(state_dir):
+                got = load_file(state_dir)
+                change(got)
+                atomic.write_json(path, got)
+                return
+    from store import doc_rows, roles
+
+    def make(body):
+        got = _checked(body or {"records": {}}, STORED)
+        change(got)
+        return got
+
+    try:
+        doc_rows.change("smoke", "main", make, "smoke")
+    except roles.Stale:
+        raise
+    except roles.StoreFail as exc:
+        raise Refused(str(exc))
+
+
 def keep(state_dir: str, digest: str, record: dict) -> str:
-    """Keep the result for ``digest``, under the file's lock, whole."""
-    path = os.path.join(state_dir, FILE)
-    with atomic.locked(path):
-        got = load(state_dir)
-        got["records"][digest] = record
-        atomic.write_json(path, got)
-    return path
+    """Keep the result for ``digest`` (`_edit`)."""
+    _edit(state_dir, lambda got: got["records"].update({digest: record}))
+    return os.path.join(state_dir, FILE)
 
 
 def unseen_from(record: Optional[dict]) -> Optional[str]:
@@ -388,17 +452,19 @@ def mark_seen(state_dir: str, digest: str, by: str, at: str) -> dict:
     principal, through the sitting ``by``, at ``at``."""
     if not board.is_address(by):
         raise Refused("--by %r is not a sitting's id" % (by,))
-    path = os.path.join(state_dir, FILE)
-    with atomic.locked(path):
-        got = load(state_dir)
+    marked = {}
+
+    def change(got):
         record = got["records"].get(digest)
         if unseen_from(record) is None:
             raise Refused("no failed check stands unseen for the current key: nothing to mark "
                           "seen")
         record["seen"] = {"by": by, "at": at}
         record.pop("unseen_from", None)
-        atomic.write_json(path, got)
-    return record
+        marked["record"] = record
+
+    _edit(state_dir, change)
+    return marked["record"]
 
 
 def standing(state_dir: str, digest: str) -> Optional[dict]:

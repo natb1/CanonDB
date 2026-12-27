@@ -1,11 +1,13 @@
 """principal: the store's command line (CONTRACT, CLI block).
 
 Exit 0 ok; 2 STORE-FAIL; 3 STALE; 4 refused; 5 CLEAN-FAIL (a clean process refused); 64 usage. Stdout: one JSON object.
-Stderr's first word on a failure: STORE-FAIL, STALE or REFUSED.
+Stderr's first word on a failure: STORE-FAIL, STALE or REFUSED. The state tools and `ops` print their own text and give
+their own exit. Where the record cannot be told (`hypo.record`), exit 2.
 """
 import argparse
 import importlib
 import importlib.util
+import inspect
 import json
 import os
 import socket
@@ -14,14 +16,27 @@ import sys
 if __package__ in (None, ''):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from hypo import record  # noqa: E402
 from store import core, paths, roles  # noqa: E402
 
 USAGE = 64
 WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 5: 'CLEAN-FAIL', 64: 'USAGE'}
+TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OPS = ('inplace', 'application', 'relink', 'lines')
+
+# While the record is still the notebook and the local files, the store is behind: what may run then, whatever the kind.
+# Every other command, one added later too, is refused to all but `principal`; and where the record cannot be told, it
+# stops for everybody and these go on.
+AT_FILES = frozenset({'init', 'init-check', 'health', 'failed', 'withdraw', 'backup', 'restore', 'export', 'compare',
+                      'role', 'hook', 'first-import', 'switch', 'check', 'ops', 'project explore', 'page-word'}) | roles.STATE_TOOLS
 
 
 class Usage(Exception):
     pass
+
+
+class Exit(int):
+    """What `run` gives where a tool has printed its own text: the exit, and no JSON line."""
 
 
 class Parser(argparse.ArgumentParser):
@@ -46,6 +61,46 @@ def lazy(module):
     return importlib.import_module('store.' + module)
 
 
+def fill(module, func, command=None):
+    """`store.<module>`'s `func`, imported at the call; exit 4 where the module, or the function in it, is not there."""
+    name = 'store.' + module
+    try:
+        got = getattr(importlib.import_module(name), func, None)
+    except ModuleNotFoundError as e:
+        if e.name != name:
+            raise
+        got = None
+    if got is None:
+        raise core.Refused('not-built: %s' % (command or module))
+    return got
+
+
+def given(func, command, *args, **kw):
+    """`func` with those of `kw` that were given; one it does not take is not built yet, never dropped in silence."""
+    kw = {k: v for k, v in kw.items() if v is not None and v is not False}
+    if set(kw) - set(inspect.signature(func).parameters):
+        raise core.Refused('not-built: %s' % command)
+    return func(*args, **kw)
+
+
+def tool(name, args, command):
+    """`tools/<name>.py`'s own `main`, loaded by its path: its text, its exit."""
+    path = os.path.join(TOOLS_DIR, name + '.py')
+    if not os.path.isfile(path):
+        raise core.Refused('not-built: %s' % command)
+    spec = importlib.util.spec_from_file_location('principal_tool_' + name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        code = mod.main(list(args))
+    except SystemExit as e:
+        code = e.code
+    if isinstance(code, str):                   # as the interpreter does with `sys.exit('words')`
+        sys.stderr.write(code + '\n')
+        code = 1
+    return Exit(code or 0)
+
+
 def actor():
     return roles.resolve_actor(os.environ)
 
@@ -53,6 +108,84 @@ def actor():
 def terminal_only(a):
     if not (a.terminal and a.kind == 'principal'):
         raise core.Refused('the principal\'s own shell only')
+
+
+def behind(args, a):
+    """Refuses, at `files`, what would read or write a store that is behind (AT_FILES)."""
+    name = 'project ' + args.what if args.cmd == 'project' else args.cmd
+    if name in AT_FILES:
+        return
+    if not record.at_store() and a.kind != 'principal':
+        raise core.Refused('record-files: the store is behind; read the notebook')
+
+
+def switch_right(a, args):
+    """Who may run this `switch` form. A swap begun is finished by the main thread of the session that began it, whatever
+    its kind by then (its role stood in the store now set aside), or from the terminal, and by nobody else."""
+    swap = args.act == 'put-back' or (args.act == 'discard' and not args.lacks and args.account is None)
+    if swap:
+        try:
+            pending = fill('discard', 'pending')
+        except core.Refused:                    # with no such module no swap was ever begun
+            pending = None
+        begun = pending(paths.home()) if pending else None
+        if begun is not None:
+            if a.terminal and a.kind == 'principal':
+                return
+            if a.call and not a.agent_id and a.session != 'unknown' and a.session == begun.get('session'):
+                return
+            raise core.Refused('swap-pending: a swap is begun; the session that began it, or the terminal, finishes it')
+    roles.require_command(a, 'switch')
+
+
+def no_store_here():
+    """Whether this home has no store of its own; what else cannot be told is the command's to say."""
+    try:
+        return not record.read().store
+    except record.RecordFault as e:
+        return e.why == 'elsewhere'
+
+
+def switch(a, args):
+    """Every `switch` form; each says itself what it lacks, a store too."""
+    act = args.act
+    name = 'switch ' + act
+    switch_right(a, args)
+    if act == 'check':
+        return fill('switch', 'check_cmd', name)(a, hours=args.hours)
+    if act in ('freeze', 'unfreeze'):
+        if no_store_here():
+            terminal_only(a)
+        if act == 'freeze':
+            return fill('switch', 'freeze', name)(a, code=args.code)
+        return fill('switch', 'unfreeze', name)(a)
+    if act == 'machine':
+        if (args.way == 'gated') != (args.proof is not None):
+            raise Usage('switch machine --way gated --proof P | --way off')
+        if args.way == 'off':
+            terminal_only(a)
+        return fill('switch', 'machine', name)(a, way=args.way, proof=args.proof)
+    if act == 'flip':
+        return fill('flip', 'flip', name)(a)
+    if act == 'flip-back':
+        return fill('flip', 'flip_back', name)(a, page_restored=args.page_restored)
+    if act == 'discard':
+        if args.out is not None and not args.lacks:
+            raise Usage('switch discard --out goes with --lacks')
+        if args.with_written or args.account is not None:
+            terminal_only(a)
+        if args.lacks:
+            return fill('ids', 'lacks_cmd', name)(a, out=args.out)
+        if args.account is not None:
+            return fill('ids', 'account', name)(a, file=args.account)
+        return fill('discard', 'discard', name)(a, with_written=args.with_written)
+    if act == 'put-back':
+        return fill('discard', 'put_back', name)(a, name=args.name)
+    if act == 'carry':
+        return fill('carry', 'carry', name)(a, check=args.check)
+    if act == 'line':
+        return fill('frozen', 'line', name)(a, act=args.what)
+    return fill('frozen', 'revs', name)(a, act=args.what, file=args.file)
 
 
 def by_hand():
@@ -118,7 +251,7 @@ def journal_find_call(call):
 
 
 def need_store():
-    """Every command but init, init-check, restore and hook needs a store here."""
+    """Every command but init, init-check, restore, hook, switch, check, ops and the state tools needs a store here."""
     conn = core.open_store(mode='ro')
     conn.close()
 
@@ -164,7 +297,8 @@ def parser():
     s = sub.add_parser('import-turns'); s.add_argument('dirs', nargs='+')
     s = sub.add_parser('compare'); s.add_argument('a'); s.add_argument('b')
     sub.add_parser('backup')
-    s = sub.add_parser('restore'); s.add_argument('file')
+    s = sub.add_parser('restore', allow_abbrev=False); s.add_argument('file')
+    s.add_argument('--generation', action='store_true')
     # wave 2: the turn commands (CONTRACT "ask.py (D), CLI (D)"); none prints a question, answer or seal body
     s = sub.add_parser('draft-question'); s.add_argument('line'); s.add_argument('aim')
     s.add_argument('--dictated')
@@ -175,14 +309,58 @@ def parser():
     s = sub.add_parser('seal-turn'); s.add_argument('spec'); s.add_argument('--packet')
     s.add_argument('--question', required=True); s.add_argument('--anchor')
     # wave 3 (CONTRACT, CLI block): projection, inbox, measure, batch points
-    s = sub.add_parser('project'); s.add_argument('what', choices=['ordo', 'explore']); s.add_argument('dir')
+    s = sub.add_parser('project', allow_abbrev=False)
+    s.add_argument('what', choices=['ordo', 'explore']); s.add_argument('dir')
+    s.add_argument('--page-now', metavar='DIR2'); s.add_argument('--access', metavar='FILE')
+    # no `choices`, and every word taken: a usage error would print the address
+    sub.add_parser('page-word', allow_abbrev=False).add_argument('words', nargs='*', metavar='give|withdraw ADDRESS')
     s = sub.add_parser('inbox'); s.add_argument('act', choices=['add']); s.add_argument('file')
     sub.add_parser('measure')
     s = sub.add_parser('intend'); s.add_argument('what')
     s = sub.add_parser('done'); s.add_argument('id')
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['pre', 'post', 'failure', 'prompt', 'stop', 'start'])
+    # the switch; no abbreviation, a gate matching the whole flag
+    s = sub.add_parser('grade', allow_abbrev=False); s.add_argument('case')
+    s.add_argument('--by-draw', action='store_true')
+    s = sub.add_parser('open-seal', allow_abbrev=False); s.add_argument('seal')
+    s.add_argument('--answer', metavar='FILE', required=True)
+    acts = sub.add_parser('switch', allow_abbrev=False).add_subparsers(dest='act')
+    acts.required = True
+
+    def act(name):
+        return acts.add_parser(name, allow_abbrev=False)
+    act('check').add_argument('--hours', type=int, default=24)
+    act('freeze').add_argument('--code', metavar='C')
+    act('unfreeze')
+    s = act('machine'); s.add_argument('--way', choices=['gated', 'off'], required=True)
+    s.add_argument('--proof', metavar='P')
+    act('flip')
+    act('flip-back').add_argument('--page-restored', action='store_true')
+    s = act('discard'); s.add_argument('--out', metavar='FILE')
+    g = s.add_mutually_exclusive_group()
+    g.add_argument('--with-written', action='store_true')
+    g.add_argument('--lacks', action='store_true')
+    g.add_argument('--account', metavar='FILE')
+    act('put-back').add_argument('name', nargs='?')
+    act('carry').add_argument('--check', action='store_true')
+    act('line').add_argument('what', choices=['open', 'done'])
+    s = act('revs'); s.add_argument('what', choices=['save', 'compare']); s.add_argument('file')
+    # these take their words as they are (`parse`); here for the list of commands alone
+    for name in sorted(roles.STATE_TOOLS) + ['check']:
+        sub.add_parser(name, add_help=False).add_argument('args', nargs='*')
+    s = sub.add_parser('ops'); s.add_argument('tool', choices=OPS); s.add_argument('args', nargs='*')
     return p
+
+
+def parse(argv=None):
+    """The state tools, `check` and `ops TOOL` are given every word after their name as it is, options too."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and (argv[0] in roles.STATE_TOOLS or argv[0] == 'check'):
+        return argparse.Namespace(cmd=argv[0], args=argv[1:])
+    if argv[:1] == ['ops'] and argv[1:2] and argv[1] in OPS:
+        return argparse.Namespace(cmd='ops', tool=argv[1], args=argv[2:])
+    return parser().parse_args(argv)
 
 
 def read_ops(src, retry=None):
@@ -242,7 +420,17 @@ def run(args, runner=None):
         return res
     if c == 'restore':
         terminal_only(actor())
-        return core.restore(args.file)
+        return given(core.restore, 'restore --generation', args.file, generation=args.generation)
+    if c == 'switch':
+        return switch(actor(), args)
+    if c in roles.STATE_TOOLS or c in ('check', 'ops'):         # each asks `record` itself; on a home with no store too
+        a = actor()
+        roles.require_command(a, c)
+        if c == 'check':
+            return fill('checkcmd', 'check', c)(a, args=args.args)
+        if c == 'ops':
+            return tool(args.tool, args.args, 'ops ' + args.tool)
+        return tool(c, args.args, c)
     need_store()
     if c == 'health':
         h = core.health()
@@ -269,6 +457,7 @@ def run(args, runner=None):
             return first_import.plan(args.plan, args.out, args.sitting, batch=args.batch)
         return first_import.first_import(args.jobs)
     a = actor()
+    behind(args, a)
     if c == 'failed':
         session = None if args.all else a.session
         return {'lines': [l for l in journal.lines(session=session, open_only=True)
@@ -312,8 +501,18 @@ def run(args, runner=None):
     if c == 'project':
         from store import project
         if args.what == 'ordo':
-            return project.project_ordo(a, args.dir)
-        return project.project_explore(a, args.dir)
+            if args.access is not None:
+                raise Usage('project ordo DIR [--page-now DIR2]')
+            return given(project.project_ordo, 'project ordo --page-now', a, args.dir, page_now=args.page_now)
+        if args.page_now is not None:
+            raise Usage('project explore DIR [--access FILE]')
+        return given(project.project_explore, 'project explore --access', a, args.dir, access=args.access)
+    if c == 'page-word':
+        terminal_only(a)
+        if len(args.words) != 2 or args.words[0] not in ('give', 'withdraw'):
+            raise Usage('page-word give|withdraw ADDRESS')
+        from store import project
+        return project.page_word(a, *args.words)
     if c == 'inbox':
         from store import project
         return project.inbox_add(a, args.file)
@@ -329,8 +528,14 @@ def run(args, runner=None):
         from store import triage
         return triage.verdict_cmd(a, args.sha, args.to, by=args.by)
     if c == 'backup':
-        terminal_only(a)
+        roles.require_command(a, 'backup')
         return {'ok': True, 'path': core.backup()}
+    if c == 'grade':
+        roles.require_command(a, 'grade')
+        return fill('grade', 'grade', c)(a, case=args.case, by_draw=args.by_draw, runner=runner)
+    if c == 'open-seal':
+        from store import seal_open
+        return seal_open.open_seal(a, args.seal, args.answer)
     terminal_only(a)
     if c == 'export':
         return lazy('transfer').export_graph(args.out)
@@ -361,7 +566,7 @@ def hook(event):
 def main(argv=None, runner=None):
     os.umask(0o077)
     try:
-        args = parser().parse_args(argv)
+        args = parse(argv)
     except Usage as e:
         return fail(USAGE, str(e))
     except SystemExit as e:  # --help
@@ -375,11 +580,15 @@ def main(argv=None, runner=None):
         res = run(args, runner)
     except Usage as e:
         return fail(USAGE, str(e))
+    except record.RecordFault as e:
+        return fail(2, str(e))
     except core.StoreFail as e:
         code = fail(getattr(e, 'code', 2), str(e) or type(e).__name__)
         if isinstance(getattr(e, 'reply', None), dict):
             out(e.reply)                    # first-import's summary after a differing compare (counts only)
         return code
+    if isinstance(res, Exit):
+        return int(res)
     out(res if isinstance(res, dict) else {'ok': True, 'result': res})
     return 0
 

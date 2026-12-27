@@ -58,7 +58,8 @@ without its lock, its standing lease (never the token) and its restore
 mark, and the list's; and the helpers the hooks recorded as started and not
 yet ended, this session's and those another session did not see end. A
 store that cannot be read is said in one line and the rest printed; `list`
-then still exits 0. `export` prints the one write that keeps the
+then still exits 0, but 2, with the reason on stderr too, where the list
+is the principal store's and cannot be had from it. `export` prints the one write that keeps the
 list in the page's store, `{"op": "set", "collection": "ordo", "doc_id":
 "session", "data": {at, rev, changed, in_hand, schedule, jobs, holder,
 scheduler, comments_read}}`; with `--out OUT` it writes instead the
@@ -100,6 +101,11 @@ lines of one job that share a minute and weekdays share a cron line. The
 seal's words, `before the HH:MM bell: seal only where the clock reads
 before HH:MM`, go into its prompt. A job name is one record for all its
 lines, and absent where any line of its plan is.
+Where the record is the store and it holds this project's list, every mode is
+of the store's rows and the list's file is neither read nor written; run it
+there as `principal inhand <mode> DIR …`. A write that finds another came
+between is made again on the list read anew, three times in all, then exits 3.
+A record that cannot be told is one `RECORD-FAULT` line on stderr and exit 2.
 After `persist.py restore state` the list carries the mark of a restore not
 yet reconciled (`DIR/UNRECONCILED`): every writing mode still works and
 keeps the mark, `export` and `seed` refuse, and only `reconcile` clears it,
@@ -122,7 +128,8 @@ from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import atomic, brief, cli, combined, inhand, state  # noqa: E402
+from hypo import atomic, brief, cli, combined, inhand, record, state  # noqa: E402
+from store import roles  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -226,6 +233,95 @@ def _next_lead(args):
     return step, 0
 
 
+def _write(args, step) -> int:
+    """The change of a writing mode, under the list's lock: what it prints is
+    printed once the list is written. In the store it is made again, on the
+    list read anew, where another write came between."""
+    with inhand.locked(args.dir):
+        again = None
+        for _ in range(inhand.STORE_TRIES):
+            try:
+                said = _write_once(args, step, again)
+                break
+            except roles.Stale as exc:
+                again = exc.attempt
+        else:
+            print("REFUSED: another write came between the read and the write %d times; nothing "
+                  "was written: read the list again and try once more (attempt %s)"
+                  % (inhand.STORE_TRIES, again), file=sys.stderr)
+            return roles.Stale.code
+        in_store = inhand.kept(args.dir)
+    print(said)
+    if not in_store:                        # a list in the store is found by its project
+        _register(args.dir, args.session)
+    return 0
+
+
+def _write_once(args, step, again=None) -> str:
+    """Read the list, make the change, write it; the words that say it."""
+    data = inhand.load(args.dir)
+    stamp = getattr(args, "at", None) or inhand.now()
+    if args.mode == "add":
+        said = inhand.add(data, args.words, args.at, args.schedule, args.session)
+    elif args.mode == "handover":
+        eid, gone = inhand.handover(data, args.words, args.at, args.session, step)
+        said = "%s%s" % (eid, ", replacing " + " ".join(gone) if gone else "")
+    elif args.mode == "done":
+        said = "done: %s" % inhand.done(data, args.id)["id"]
+    elif args.mode == "job":
+        made = None if args.gone else (args.made or inhand.now())
+        inhand.job(data, args.name, made, args.session, args.next_run, args.bell)
+        said = "%s: %s%s" % (args.name, "gone" if args.gone else "made " + made,
+                             "; next run %s, the %s bell" % (args.next_run, args.bell)
+                             if args.next_run or args.bell else "")
+    elif args.mode == "timed":
+        inhand.no_scheduler(data, args.session, args.at)
+        said = "no scheduler: the timed jobs are not kept by session %s" % args.session
+    elif args.mode == "hold":
+        inhand.hold(data, args.session)
+        said = "held by session %s" % args.session
+    elif args.mode == "comments":
+        inhand._not_ahead(args.read, "the time the comments were read")
+        data["comments_read"] = args.read
+        said = "comments read at %s" % args.read
+    elif args.mode == "import":
+        old = args.old
+        if os.path.isdir(old):
+            old = inhand.path_of(old)
+        if os.path.realpath(old) == os.path.realpath(inhand.path_of(args.dir)):
+            raise inhand.Refused("the old list is the list itself")
+        with open(old, encoding="utf-8") as fh:
+            kept = json.load(fh)
+        added = inhand.merge_old(data, kept, args.session)
+        said = "%d entry(ies) taken in%s" % (len(added),
+                                             ": " + " ".join(added) if added else "")
+    else:
+        with open(args.file, encoding="utf-8") as fh:
+            stored = json.load(fh)
+        if not isinstance(stored, dict):
+            raise inhand.Refused("%s is not a stored ordo/session" % args.file)
+        mark = inhand.unreconciled(args.dir)
+        if args.mode == "reconcile":
+            if mark is None:
+                raise inhand.Refused("the list carries no mark of a restore; nothing "
+                                     "to reconcile")
+            added = inhand.reconcile(data, stored, mark, args.at, args.session)
+            inhand.changed(data, getattr(args, "at", None) or inhand.now())
+            inhand.save(args.dir, data, again)
+            os.remove(os.path.join(args.dir, inhand.UNRECONCILED))
+            return "reconciled: %d entry(ies) taken back%s" % (
+                len(added), ": " + " ".join(added) if added else "")
+        if mark is not None:
+            raise inhand.Refused("the list was restored and is not yet reconciled: "
+                                 "reconcile it (inhand.py reconcile), not seed")
+        added = inhand.seed(data, stored, args.at, args.session)
+        said = "%d entry(ies) taken back%s" % (len(added),
+                                               ": " + " ".join(added) if added else "")
+    inhand.changed(data, stamp)
+    inhand.save(args.dir, data, again)
+    return said
+
+
 def _plan(path: str, max_delay: int) -> int:
     """`timed --plan`: the scheduler lines of the timed jobs from a saved
     `ordo/rule`, writing nothing."""
@@ -243,6 +339,20 @@ def _plan(path: str, max_delay: int) -> int:
     if len(lines) == 1:
         print("# the Rule rings no bell: no timed job to make")
     return 0
+
+
+def _fault(directory):
+    """Why the list or the board of ``directory`` cannot be had from the
+    record: a fault of the flag or a store that cannot be read; None where
+    they can. The view says it among its lines and never raises; `list` exits
+    2 by it. A file that does not read is the view's to say, as before."""
+    try:
+        inhand.raw(directory)
+    except (record.RecordFault, inhand.Refused) as exc:
+        return exc
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def main(argv=None) -> int:
@@ -333,11 +443,12 @@ def main(argv=None) -> int:
             root = brief.project_root(os.getcwd(), os.environ)
             home = state.recorded(root, os.environ) if root else None
             ours = bool(home) and os.path.realpath(home) == os.path.realpath(args.dir)
+            fault = _fault(args.dir)
             sys.stdout.write(combined.view(
                 inhand.path_of(args.dir), args.session or "", where, args.dir,
                 inhand.path_of(args.dir), project=ours, others=True,
                 home=args.dir if ours else None, limit=None))
-            return 0
+            return record.say(fault) if fault else 0
         if args.mode not in WRITING:
             data = inhand.load(args.dir)
             if args.mode == "holds":
@@ -358,74 +469,12 @@ def main(argv=None) -> int:
                 return 0
             print(_write_out(args.out, write))
             return 0
-        with inhand.locked(args.dir):
-            data = inhand.load(args.dir)
-            stamp = getattr(args, "at", None) or inhand.now()
-            if args.mode == "add":
-                print(inhand.add(data, args.words, args.at, args.schedule, args.session))
-            elif args.mode == "handover":
-                eid, gone = inhand.handover(data, args.words, args.at, args.session, step)
-                print("%s%s" % (eid, ", replacing " + " ".join(gone) if gone else ""))
-            elif args.mode == "done":
-                print("done: %s" % inhand.done(data, args.id)["id"])
-            elif args.mode == "job":
-                made = None if args.gone else (args.made or inhand.now())
-                inhand.job(data, args.name, made, args.session, args.next_run, args.bell)
-                print("%s: %s%s" % (args.name, "gone" if args.gone else "made " + made,
-                                    "; next run %s, the %s bell" % (args.next_run, args.bell)
-                                    if args.next_run or args.bell else ""))
-            elif args.mode == "timed":
-                inhand.no_scheduler(data, args.session, args.at)
-                print("no scheduler: the timed jobs are not kept by session %s" % args.session)
-            elif args.mode == "hold":
-                inhand.hold(data, args.session)
-                print("held by session %s" % args.session)
-            elif args.mode == "comments":
-                inhand._not_ahead(args.read, "the time the comments were read")
-                data["comments_read"] = args.read
-                print("comments read at %s" % args.read)
-            elif args.mode == "import":
-                old = args.old
-                if os.path.isdir(old):
-                    old = inhand.path_of(old)
-                if os.path.realpath(old) == os.path.realpath(inhand.path_of(args.dir)):
-                    raise inhand.Refused("the old list is the list itself")
-                with open(old, encoding="utf-8") as fh:
-                    kept = json.load(fh)
-                added = inhand.merge_old(data, kept, args.session)
-                print("%d entry(ies) taken in%s" % (len(added),
-                                                   ": " + " ".join(added) if added else ""))
-            else:
-                with open(args.file, encoding="utf-8") as fh:
-                    stored = json.load(fh)
-                if not isinstance(stored, dict):
-                    raise inhand.Refused("%s is not a stored ordo/session" % args.file)
-                mark = inhand.unreconciled(args.dir)
-                if args.mode == "reconcile":
-                    if mark is None:
-                        raise inhand.Refused("the list carries no mark of a restore; nothing "
-                                             "to reconcile")
-                    added = inhand.reconcile(data, stored, mark, args.at, args.session)
-                    inhand.changed(data, getattr(args, "at", None) or inhand.now())
-                    inhand.save(args.dir, data)
-                    os.remove(os.path.join(args.dir, inhand.UNRECONCILED))
-                    print("reconciled: %d entry(ies) taken back%s" % (
-                        len(added), ": " + " ".join(added) if added else ""))
-                    _register(args.dir, args.session)
-                    return 0
-                if mark is not None:
-                    raise inhand.Refused("the list was restored and is not yet reconciled: "
-                                         "reconcile it (inhand.py reconcile), not seed")
-                added = inhand.seed(data, stored, args.at, args.session)
-                print("%d entry(ies) taken back%s" % (len(added),
-                                                     ": " + " ".join(added) if added else ""))
-            inhand.changed(data, stamp)
-            inhand.save(args.dir, data)
-        _register(args.dir, args.session)
+        return _write(args, step)
+    except record.RecordFault as exc:
+        return record.say(exc)
     except (inhand.Refused, ValueError, OSError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

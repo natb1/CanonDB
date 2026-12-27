@@ -2,21 +2,25 @@
 
 main(event, stdin_text, env) -> (exit, stdout_json). Always exit 0: a hook that fails says so in its output.
 
-- pre (PreToolUse; Bash, Read, Edit, Write): a Bash call naming `principal` is recorded in the call record
+- pre (PreToolUse; Bash, Monitor and the file tools): a shell call running `principal` is recorded in the call record
   (H/calls.bin) and given its call id by `updatedInput` (a write: `PRINCIPAL_CALL=<id> ` prefixed; a read:
-  `export PRINCIPAL_CALL=<id>; `), with no permission decision. Refused (deny): a call holding more than one store
-  write, or a store write that is not the first command (rule 1); any call naming a path under H/store/ or the call
+  `export PRINCIPAL_CALL=<id>; `), with no permission decision. The line is read as the shell reads it (`Line`): the
+  program run counts, not the text; where text is itself run (`sh -c`, a shell's input) or cannot be read, its words
+  count. Refused (deny): a call holding more than one store write, or a store write that is not the first command
+  (rule 1; which commands: `roles.write_act`), or one in the background; any call naming a path under H/store/ or the call
   record H/calls.bin, by every agent session, the speaker too (rule 5: an agent turn by the path test and the bare
-  names `principal/store`, `principal.db`, `calls.bin`; the main session by the path test only, so a session working
-  on the store's code keeps its source); any Bash call running the `hook` subcommand (the harness runs hooks, no tool
-  call does: a hook prints a session's stored view to whoever runs it); any Bash call naming `PRINCIPAL_CALL` (the
+  names `principal/store`, `principal.db`, `calls.bin`; the main session by the path test only, each `cd` of the line
+  followed, so a session working on the store's code keeps its source); any Bash call running the `hook`
+  subcommand (the harness runs hooks, no tool call does: a hook prints a session's stored view to whoever runs it); any Bash call giving `PRINCIPAL_CALL` (the
   call id is the hook's to give: a command naming its own would take another call's kind).
 - post, failure, prompt, stop, start: this session's journal lines are read against its call records: a dead open line
   with no txn died before its commit; a failed line failed; a recorded write with no line never started; a dead open or
   unconfirmed line whose id has a txn landed (struck here, no fault); a stale or refused line is owed. Faults go out at
   once (`STORE FAULT: ...`), owed lines at Stop as a block once a turn (`STORE OWED: ...`), a dead session's lines at
   the next start. The store is read with a 200 ms busy wait; when it cannot be opened the journal alone answers and
-  "store unreadable" is added. An unreadable journal is itself a fault (rule 8).
+  "store unreadable" is added. An unreadable journal is itself a fault (rule 8). A command that answered (refused
+  before a journal line) is no "never started".
+- post of ArtifactData: each `ordo/*`, `lines/*` document of a set that succeeded is acked (`project.ack`).
 
 A fault is told once: its journal line (or call record) is marked `told`. Owed lines are named at every Stop that may
 block until retried or withdrawn. Another session's lines are named at a start but never marked told there: the
@@ -25,6 +29,8 @@ No store here (state.json names no store_id and there is no call record file; th
 state.json): every event is silent."""
 from __future__ import annotations
 
+import fnmatch
+import glob
 import importlib.util
 import json
 import os
@@ -42,16 +48,30 @@ from . import journal, paths, roles  # noqa: E402
 HOOK_BUSY_MS = 200
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 KINDS_PY = os.path.join(ROOT, "hooks", "kinds.py")
-STORE_WRITES = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns",
-                          "first-import"})
-# rule 1 (first command, alone) binds these; `init` is among them but writes no journal line of its call (it makes,
-# finishes or refuses the store), so it is no write the post hook judges (item 42). `init-check` reads.
-ALONE = STORE_WRITES | {"init"}
-# `principal` as a word or a path's last part, then its subcommand (proto/mend/principal.py's WRITES, widened)
-INVOKE = re.compile(r"(?:^|(?<=[\s;&|(`$/'\"]))principal(?:\.py)?(?=[\s'\"]|$)['\"]?(?:\s+['\"]?([A-Za-z][\w-]*))?")
+# Which commands are held to rule 1, and which must leave a journal line, is `roles.write_act`'s.
+# `principal` as a word or a path's last part, then its subcommand: read in text that is itself run (`Line.text`)
+INVOKE =re.compile(r"(?:^|(?<=[\s;&|(`$/'\"]))principal(?:\.py)?(?=[\s'\"]|$)['\"]?(?:\s+['\"]?([A-Za-z][\w-]*))?")
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|[^\s;&|]*)\s+")
 # the hook run by its file or through cli.py, not by the name `principal`
 RUN_HOOK = re.compile(r"\bhook\.py['\"]?\s+['\"]?(?:pre|post|failure|prompt|stop|start)\b|\bcli\.py['\"]?\s+['\"]?hook\b")
+HOOK_EVENTS = frozenset({"pre", "post", "failure", "prompt", "stop", "start"})
+CALL_NAME = "PRINCIPAL_CALL"
+SET_CALL = re.compile(r"\$\{" + CALL_NAME + r":?=")
+SHELL_TOOLS = ("Bash", "Monitor")
+NEVER_GIVEN = ("principal", "import", "carry")    # kinds no call's record is ever given
+# programs that run the program named in their words
+CARRIERS = frozenset({"env", "command", "exec", "builtin", "nohup", "setsid", "nice", "ionice", "time", "timeout",
+                      "gtimeout", "stdbuf", "sudo", "doas", "su", "noglob", "nocorrect", "chroot", "flock", "strace",
+                      "systemd-run", "find", "fd", "nix", "nix-shell", "uv", "xargs", "parallel", "watch", "ssh",
+                      "script", "eval", "coproc", "trap"})
+SHELLS = re.compile(r"(?:sh|bash|zsh|dash|ksh|fish)$")
+INTERPRETERS = re.compile(r"(?:python[\d.]*|pypy[\d.]*|perl|ruby|node|bun|deno|osascript)$")
+RUN_WORDS = frozenset({"eval", "xargs", "parallel", "watch", "ssh", "su", "script", "trap"})  # their words, or input, are run
+SETTERS = frozenset({"export", "declare", "typeset", "local", "readonly", "read", "mapfile", "readarray", "let",
+                     "getopts", "for", "select", "printf", "integer", "vared"})
+RESERVED = frozenset({"if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!", "time", "{", "}", "esac"})
+# a program's own refusal, seen by the session in the call's output (cli.py `fail`); STORE-FAIL is not among them
+ANSWERED = re.compile(r"^(?:REFUSED|STALE|CLEAN-FAIL|USAGE) ", re.M)
 NEVER_STARTED_AFTER_S = 60          # another session's recorded write older than this, with no line: never started
 EVENT_NAMES = {"pre": "PreToolUse", "post": "PostToolUse", "failure": "PostToolUseFailure",
                "prompt": "UserPromptSubmit", "stop": "Stop", "start": "SessionStart"}
@@ -116,11 +136,319 @@ def _open_ro(home):
         return None, str(e) or type(e).__name__
 
 
-# ---------------------------------------------------------------- pre
+# ---------------------------------------------------------------- pre: the command line read as the shell reads it
+
+class Cmd:
+    """One simple command: where it starts, its words dequoted as [(text, start, end)], its assignments, the operator
+    that ends it, whether a reserved word stands before its program, whether it is inside `(`, `$(` or a backtick."""
+    __slots__ = ("start", "words", "assigns", "sep", "reserved", "nested")
+
+    def __init__(self, start, nested):
+        self.start, self.nested = start, nested
+        self.words, self.assigns, self.sep, self.reserved = [], [], "", False
+
+    def texts(self):
+        return [w[0] for w in self.words]
+
+
+_REDIRECT = re.compile(r"(?:\d+|\{\w+\})?(&>>|&>|<<<|<<-|<<|<>|<&|>>|>\||>&|<(?!\()|>(?!\())")
+_OPERATOR = re.compile(r"&&|\|\||;;&|;;|;&|\|&|\||&|;")
+_ASSIGNED = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
+
+
+class _Shell:
+    """The commands of a shell text; ValueError where it cannot be read (an open quote or backtick)."""
+
+    def __init__(self, text):
+        self.s, self.n, self.cmds, self.bodies, self.tick = text, len(text), [], [], False
+        self.block(0, None, False)
+
+    def block(self, i, close, nested):
+        s, n, cmd = self.s, self.n, None
+
+        def end(sep):
+            nonlocal cmd
+            if cmd is not None:
+                cmd.sep = sep
+                self.cmds.append(cmd)
+                cmd = None
+        while i < n:
+            ch = s[i]
+            if ch in " \t\r":
+                i += 1
+            elif s.startswith("\\\n", i):
+                i += 2
+            elif ch == "\n":
+                end("\n")
+                i = self.here(i + 1)
+            elif ch == "#":
+                j = s.find("\n", i)
+                i = n if j < 0 else j
+            elif ch == ")" or (ch == "`" and close == "`"):
+                end(ch)
+                i += 1
+                if ch == close:
+                    return i
+            elif ch == "(":
+                end("(")
+                i = self.block(i + 1, ")", True)
+            else:
+                m = _REDIRECT.match(s, i)
+                if m:
+                    cmd = cmd or Cmd(i, nested)
+                    i = m.end()
+                    while i < n and s[i] in " \t":
+                        i += 1
+                    text, j = self.word(i)
+                    if m.group(1) in ("<<", "<<-"):
+                        self.bodies.append((text, m.group(1) == "<<-", text != s[i:j]))
+                    i = j
+                    continue
+                m = _OPERATOR.match(s, i)
+                if m:
+                    end(m.group(0))
+                    i = m.end()
+                    continue
+                cmd = cmd or Cmd(i, nested)
+                text, j = self.word(i)
+                if j == i:
+                    raise ValueError("no word")
+                a = None if cmd.words else _ASSIGNED.match(text)
+                if a and _ASSIGNED.match(s, i):
+                    cmd.assigns.append((a.group(1), text[a.end():]))
+                elif not cmd.words and text in RESERVED and s[i:j] == text:
+                    cmd.reserved = True
+                else:
+                    cmd.words.append((text, i, j))
+                i = j
+        if close:
+            raise ValueError("not closed")
+        end("")
+        return i
+
+    def here(self, i):
+        """Past the here-documents that begin at this line; what an unquoted one substitutes is read."""
+        for mark, tabs, quoted in self.bodies:
+            start = i
+            while i < self.n:
+                j = self.s.find("\n", i)
+                j = self.n if j < 0 else j
+                line = self.s[i:j]
+                i = min(j + 1, self.n)
+                if (line.lstrip("\t") if tabs else line) == mark:
+                    break
+            if not quoted:
+                k = start
+                while k < i:
+                    if self.s[k] == "\\":
+                        k += 2
+                        continue
+                    got = self.dollar(k) if self.s[k] in "$`" else None
+                    k = got[1] if got else k + 1
+        self.bodies = []
+        return i
+
+    def dollar(self, i):
+        """A `$(`, `${` or backtick at i: (its text, where it ends), or None."""
+        s = self.s
+        if s[i] == "`":
+            if self.tick:
+                raise ValueError("a backtick inside backticks")
+            self.tick = True
+            j = self.block(i + 1, "`", True)
+            self.tick = False
+            if "\\`" in s[i:j]:
+                raise ValueError("a backtick inside backticks")
+            return "$()", j
+        if s.startswith("$((", i):
+            j = s.find("))", i)
+            if j > 0 and "$(" not in s[i + 2:j] and "`" not in s[i:j]:
+                return "$()", j + 2
+        if s.startswith("$(", i):
+            return "$()", self.block(i + 2, ")", True)
+        if s.startswith("${", i):
+            j = i + 2
+            while j < self.n and s[j] != "}":
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                got = self.dollar(j) if s[j] in "$`" else None
+                j = got[1] if got else j + 1
+            if j >= self.n:
+                raise ValueError("not closed")
+            return s[i:j + 1], j + 1
+        return None
+
+    def word(self, i):
+        s, n, out = self.s, self.n, []
+        while i < n:
+            ch = s[i]
+            if s.startswith(("<(", ">("), i):
+                i = self.block(i + 2, ")", True)
+                out.append("$()")
+            elif ch in " \t\r\n;&|()<>" or (ch == "`" and self.tick):
+                break
+            elif ch == "\\":
+                if s[i + 1:i + 2] != "\n":
+                    out.append(s[i + 1:i + 2])
+                i += 2
+            elif ch == "'" or s.startswith("$'", i):
+                ansi = ch == "$"
+                j = i + (2 if ansi else 1)
+                k = j
+                while k < n and s[k] != "'":
+                    k += 2 if ansi and s[k] == "\\" else 1
+                if k >= n:
+                    raise ValueError("an open quote")
+                if ansi and "\\" in s[j:k]:
+                    raise ValueError("an escaped word")
+                out.append(s[j:k])
+                i = k + 1
+            elif ch == '"' or s.startswith('$"', i):
+                i += 1 if ch == '"' else 2
+                while i < n and s[i] != '"':
+                    if s[i] == "\\" and s[i + 1:i + 2] in ("$", "`", '"', "\\", "\n"):
+                        out.append("" if s[i + 1] == "\n" else s[i + 1])
+                        i += 2
+                        continue
+                    got = self.dollar(i) if s[i] in "$`" else None
+                    out.append(got[0] if got else s[i])
+                    i = got[1] if got else i + 1
+                if i >= n:
+                    raise ValueError("an open quote")
+                i += 1
+            else:
+                got = self.dollar(i) if ch in "$`" else None
+                out.append(got[0] if got else ch)
+                i = got[1] if got else i + 1
+        return "".join(out), i
+
+
+def _base(word):
+    return word.rstrip("/").rsplit("/", 1)[-1]
+
+
+class Inv:
+    """One run of `principal`: where, the words after it, whether it is the first command of the line, its own."""
+    __slots__ = ("start", "words", "first")
+
+    def __init__(self, start, words, first):
+        self.start, self.words, self.first = start, words, first
+
+    @property
+    def sub(self):
+        return self.words[0] if self.words else ""
+
+    @property
+    def act(self):
+        return roles.write_act(self.words)
+
+
+class Line:
+    """A command line judged by the programs it runs. `text`: some of its text is itself run (`sh -c`, `eval`, a
+    shell or an interpreter reading its input, `xargs`), or it cannot be read as shell; its whole text is then judged,
+    failing closed."""
+
+    def __init__(self, command):
+        self.command = command or ""
+        self.text, self.inner, self.runs_hook = False, [], False
+        try:
+            self.cmds = sorted(_Shell(self.command).cmds, key=lambda c: c.start)
+        except (ValueError, RecursionError):
+            self.cmds, self.text = [], True
+            i = first_command_start(self.command)
+            self.invs = [Inv(m.start(), [m.group(1)] if m.group(1) else [],
+                             _program_at(self.command, i, m.start())) for m in INVOKE.finditer(self.command)]
+            self.runs_hook = bool(RUN_HOOK.search(self.command))
+            return
+        self.top = [c for c in self.cmds if not c.nested]
+        self.invs, spans = [], []
+        for c in self.cmds:
+            words = c.texts()
+            if not words:
+                continue
+            carrier = _base(words[0]) in CARRIERS or SHELLS.match(_base(words[0])) or \
+                INTERPRETERS.match(_base(words[0]))
+            for k in (range(len(words)) if carrier else (0,)):
+                b, rest = _base(words[k]), words[k + 1:]
+                if b in ("principal", "principal.py"):
+                    while rest[:1] == ["--"]:
+                        rest = rest[1:]
+                    first = k == 0 and not c.reserved and c is self.cmds[0] and not c.nested
+                    self.invs.append(Inv(c.start if first else c.words[k][1], rest, first))
+                    spans.append(c.words[k][1:])
+                elif b in ("hook.py", "store.hook"):
+                    self.runs_hook |= rest[:1] != [] and rest[0] in HOOK_EVENTS
+                elif b in ("cli.py", "store.cli"):
+                    self.runs_hook |= rest[:1] == ["hook"]
+                self._runs_text(b, rest)
+        if self.text:
+            self.runs_hook |= bool(RUN_HOOK.search(self.command))
+            self.invs += [Inv(m.start(), [m.group(1)] if m.group(1) else [], False)
+                          for m in INVOKE.finditer(self.command)
+                          if not any(a <= m.start() < b for a, b in spans)]
+            self.invs.sort(key=lambda v: v.start)
+
+    def _runs_text(self, b, rest):
+        shell = SHELLS.match(b)
+        if b in RUN_WORDS:
+            self.text = True
+            self.inner.append(" ".join(rest))
+        elif b in ("source", "."):
+            self.text |= rest[:1] != [] and (rest[0].startswith("/dev/") or "$(" in rest[0])
+        elif shell and any(re.match(r"-[A-Za-z]*c$", w) for w in rest):
+            k = next(k for k, w in enumerate(rest) if re.match(r"-[A-Za-z]*c$", w))
+            self.text = True
+            self.inner += [w for w in rest[k + 1:] if not w.startswith("-")][:1]
+        elif shell or INTERPRETERS.match(b):
+            for w in rest:
+                if not shell and re.match(r"-[A-Za-z]*[ceE]$|--eval$", w):
+                    break
+                if w in ("-", "-s") or w.startswith("/dev/"):
+                    break
+                if w == "-m" or not w.startswith("-"):
+                    return                                     # a script or a module: its own text is not here
+            self.text = True
+
+    def names_call(self):
+        """Whether the line gives or takes the call id: it is the hook's to give."""
+        if self.text:
+            return CALL_NAME in self.command
+        if SET_CALL.search(self.command):
+            return True
+        for c in self.cmds:
+            if any(name == CALL_NAME or CALL_NAME in value for name, value in c.assigns):
+                return True
+            words = c.texts()
+            p = _base(words[0]) if words else ""
+            if p in SETTERS and not (p == "printf" and "-v" not in words) and any(
+                    re.match(CALL_NAME + r"\b", w) for w in words[1:]):
+                return True
+            if p in CARRIERS and any(w.startswith(CALL_NAME + "=") for w in words[1:]):
+                return True
+        return False
+
+    def _after(self, seps):
+        """The operators after the first command, while they are among `seps`, and the one that ends the run."""
+        got = []
+        for c in self.top:
+            got.append(c.sep)
+            if c.sep not in seps:
+                break
+        return got
+
+    def in_background(self):
+        """Whether the first command is put in the background by `&`."""
+        return bool(self.cmds) and self._after(("&&", "||", "|", "|&"))[-1:] == ["&"]
+
+    def one_pipeline(self):
+        """Whether the line is its first command alone, or piped on, so that what it printed is that command's."""
+        return bool(self.cmds) and len(self.cmds) == len(self.top) == len(self._after(("|", "|&")))
+
 
 def invocations(command: str) -> list:
-    """[(start, subcommand)] of each `principal` named in the command."""
-    return [(m.start(), (m.group(1) or "")) for m in INVOKE.finditer(command or "")]
+    """[(start, subcommand)] of each `principal` the command runs."""
+    return [(v.start, v.sub) for v in Line(command).invs]
 
 
 def first_command_start(command: str) -> int:
@@ -142,23 +470,28 @@ def _program_at(command: str, i: int, start: int) -> bool:
     return not re.search(r"[\s;&|()`]", word) and (bare == "" or bare.endswith("/"))
 
 
-def write_shape(command: str):
+def write_shape(command, background=False):
     """None when the call may run; else why it is refused (rule 1)."""
-    inv = invocations(command)
-    writes = [(s, sub) for s, sub in inv if sub in ALONE]
+    line = command if isinstance(command, Line) else Line(command)
+    for v in line.invs:
+        if re.search(r"[$`*?\[{]", v.sub):
+            return "the word after `principal` is not written out; name the command itself"
+    writes = [v for v in line.invs if v.act]
     if len(writes) > 1:
         return "more than one store write in one call (%s); one write a call: a batch is many ops in one write" % (
-            ", ".join(sub for _, sub in writes))
+            ", ".join(v.sub for v in writes))
     if writes:
-        s, sub = writes[0]
-        i = first_command_start(command)
-        if not _program_at(command, i, s):
+        if not writes[0].first:
             return ("`principal %s` is not the first command of the call (a loop, `;`, `&&` or a pipe into it); "
-                    "run it alone, first, with its payload from `--from FILE` or a here-document" % sub)
+                    "run it alone, first, with its payload from `--from FILE` or a here-document" % writes[0].sub)
+        if background or line.in_background():
+            return ("`principal %s` may not run in the background: what became of it would not be seen; run it in "
+                    "the foreground" % writes[0].sub)
     return None
 
 
-def _path_words(command: str) -> list:
+def _path_words(command: str, run=False) -> list:
+    """The words of a command that may be paths; with `run`, the pieces of quoted text too (it is run)."""
     try:
         words = shlex.split(command, comments=False, posix=True)
     except ValueError:
@@ -169,21 +502,113 @@ def _path_words(command: str) -> list:
         for sep in ("=", ":"):
             if sep in w:
                 out.append(w.split(sep, 1)[1])
-        for piece in re.split(r"[;&|<>()`]", w):
+        for piece in re.split(r"[;&|<>()`'\",\s]" if run else r"[;&|<>()`]", w):
             if piece and piece != w:
                 out.append(piece)
-    return out
+    return list(dict.fromkeys(out))
 
 
-def names_store(tool, tin, env, cwd, bare=True) -> str | None:
-    """The path under H/store/ (or H/calls.bin) a call names, or None; with `bare`, a Bash command's bare names of
+def _expand(word, names, env):
+    """`$NAME` and `${NAME}` by the line's own assignments, then the environment; what is not known stays."""
+    def put(m):
+        k = m.group(1) or m.group(2)
+        v = names.get(k, env.get(k))
+        return v if isinstance(v, str) else m.group(0)
+    return re.sub(r"\$(?:\{(\w+)\}|(\w+))", put, word)
+
+
+def _places(cmds, env, cwd):
+    """(directories a relative path of the line may be read from, whether one of them cannot be told, the line's own
+    variables): the call's directory and each `cd`, `pushd` or `-C DIR` after it. None is ever dropped: what a
+    subshell or `||` leaves behind is not worked out."""
+    at, unknown, names = [cwd] if isinstance(cwd, str) and cwd else [], False, {}
+    for c in cmds:
+        for name, value in c.assigns:
+            names[name] = _expand(value, names, env)
+        words = c.texts()
+        while words and _base(words[0]) in ("builtin", "command"):
+            words = words[1:]
+        to = []
+        if words and words[0] in ("cd", "pushd", "chdir") and "-" not in words:
+            args = [w for w in words[1:] if w != "--" and not re.match(r"[-+]\w*$", w)]
+            if args or len(words) == 1:
+                to.append(args[-1] if args else "~")
+        for a, b in zip(words[1:], words[2:]):
+            if a in ("-C", "--directory", "--chdir"):
+                to.append(b)
+        to += [w.split("=", 1)[1] for w in words[1:] if w.startswith(("--directory=", "--chdir="))]
+        for d in to:
+            d = os.path.expanduser(_expand(d, names, env))
+            if "$" in d:
+                unknown = True
+                continue
+            new = [d] if os.path.isabs(d) else [os.path.join(b, d) for b in at]
+            if not new:
+                unknown = True
+            for p in new:
+                for q in (sorted(glob.glob(p))[:50] if re.search(r"[*?\[]", p) else [p]):
+                    if q not in at:
+                        at.append(q)
+    return at, unknown, names
+
+
+def _glob_reaches(word, base, env, names_only=False) -> bool:
+    """Whether a pattern can match the store's directory, what is under it, or the call record. After a `**`, only
+    where it goes on to name one of the store's own files. `names_only` (the Glob tool): a last `*` that lists the
+    home itself is let through."""
+    if not re.search(r"[*?\[{]", word):
+        return False
+    p = os.path.expanduser(re.sub(r"\{[^{}]*\}", "*", word))
+    if not os.path.isabs(p):
+        if not base:
+            return False
+        p = os.path.join(base, p)
+    pat = os.path.normpath(p).casefold().split("/")
+    home = kinds_mod().store_home(env)
+    raw = os.path.abspath(os.path.expanduser(env.get("PRINCIPAL_HOME") or home))
+    for h in {home, raw}:
+        for leaf in ("store", "calls.bin"):
+            root = os.path.join(h, leaf).casefold().split("/")
+            for k, r in enumerate(root):
+                if k >= len(pat):
+                    break
+                if pat[k] == "**":
+                    if re.search(r"principal\.db|calls\.bin|journal\.bin", "/".join(pat[k:])):
+                        return True
+                    break
+                if not fnmatch.fnmatchcase(r, pat[k]):
+                    break
+            else:
+                if not (names_only and len(pat) == len(root) and pat[-1] == "*"):
+                    return True
+    return False
+
+
+def names_store(tool, tin, env, cwd, bare=True, line=None) -> str | None:
+    """The path under H/store/ (or H/calls.bin) a call names, or None; with `bare`, a shell command's bare names of
     the store count too."""
     K = kinds_mod()
-    if tool == "Bash":
-        command = tin.get("command") or ""
-        for w in _path_words(command):
-            if K.in_store(w, env, cwd):
-                return w
+    if tool in SHELL_TOOLS:
+        command = tin.get("command")
+        if not isinstance(command, str):
+            return None
+        line = line or Line(command)
+        cmds, words = list(line.cmds), _path_words(command, run=line.text)
+        for inner in line.inner:
+            words += _path_words(inner, run=True)
+            try:
+                cmds += _Shell(inner).cmds
+            except (ValueError, RecursionError):
+                pass
+        at, unknown, names = _places(cmds, env, cwd)
+        for w in words:
+            full = _expand(w, names, env)
+            for d in at or [None]:
+                if K.in_store(w, env, d) or (full != w and K.in_store(full, env, d)) or _glob_reaches(full, d, env):
+                    return w
+            if unknown and not os.path.isabs(full) and re.match(r"(?:\./)?(?:(?:.*/)?store/(?:principal\.db|journal\.bin)|principal\.db|"
+                                    r"calls\.bin)", full):
+                return w + ", after a `cd` whose directory cannot be told"
         if not bare:
             return None
         home = K.store_home(env)
@@ -196,22 +621,30 @@ def names_store(tool, tin, env, cwd, bare=True) -> str | None:
         p = tin.get(k)
         if isinstance(p, str) and K.in_store(p, env, cwd):
             return p
+    if tool in ("Glob", "Grep"):
+        p = tin.get("pattern" if tool == "Glob" else "glob")
+        d = tin.get("path")
+        d = os.path.expanduser(d) if isinstance(d, str) and d else cwd
+        if isinstance(d, str) and not os.path.isabs(d) and isinstance(cwd, str):
+            d = os.path.join(cwd, d)
+        if isinstance(p, str) and (K.in_store(p, env, d) or _glob_reaches(p, d, env, names_only=tool == "Glob")):
+            return p
     return None
 
 
 def call_kind(call, env, home):
-    """An agent turn's kind by its agent file (hooks/kinds.py kind_of); the main session's by its role act in the
-    current epoch (session_role), read with the hook's busy wait; '' when there is none."""
-    agent_type = call.get("agent_type")
-    if call.get("agent_id") or agent_type:
+    """A helper's kind (the call has an `agent_id`) by its agent file (hooks/kinds.py kind_of). Without one the call is
+    the main thread's, whatever its `agent_type`: its kind is its role act's in the current epoch (session_role), read
+    with the hook's busy wait. '' when there is none; never `principal`, `import` or `carry`."""
+    if call.get("agent_id"):
         K = kinds_mod()
         try:
             plugin = K.plugin_name()
         except Exception:  # noqa: BLE001 - fail closed: any `<x>:<kind>` is the kind
             plugin = ""
-        names = tuple(k for k in roles.KINDS if k not in ("principal", "import"))
+        names = tuple(k for k in roles.KINDS if k not in NEVER_GIVEN)
         try:
-            return K.kind_of(agent_type, names, plugin, call.get("cwd"), env) or ""
+            return K.kind_of(call.get("agent_type"), names, plugin, call.get("cwd"), env) or ""
         except Exception:  # noqa: BLE001
             return ""
     c, _ = _open_ro(home)
@@ -222,7 +655,7 @@ def call_kind(call, env, home):
         n = core.current_epoch(c, call.get("session_id"))
         r = c.execute("SELECT kind FROM session_role WHERE session=? AND epoch=?",
                       (call.get("session_id"), n)).fetchone()
-        return r[0] if r else ""
+        return r[0] if r and r[0] and r[0] not in NEVER_GIVEN else ""
     except sqlite3.Error:
         return ""
     finally:
@@ -235,37 +668,41 @@ def pre(call, env):
     cwd = call.get("cwd")
     if not isinstance(tin, dict):
         return None
-    hit = names_store(tool, tin, env, cwd, bare=bool(call.get("agent_id")))
+    command = tin.get("command") if tool in SHELL_TOOLS else None
+    line = Line(command) if isinstance(command, str) else None
+    hit = names_store(tool, tin, env, cwd, bare=bool(call.get("agent_id")), line=line)
     if hit:
         return _deny("the store's directory and call record are no session's to read or write, the speaker's "
                      "neither (%s); ask through `principal`" % hit)
-    if tool != "Bash":
+    if line is None:
         return None
-    command = tin.get("command")
-    if not isinstance(command, str):
-        return None
-    if "PRINCIPAL_CALL" in command:
+    if line.names_call():
         return _deny("a command may not name PRINCIPAL_CALL: the call id is given by this hook alone")
-    if RUN_HOOK.search(command) or any(sub == "hook" for _, sub in invocations(command)):
+    if line.runs_hook or any(v.sub == "hook" for v in line.invs):
         return _deny("`principal hook` is the harness's to run, never a tool call's")
-    if not invocations(command):
+    if not line.invs:
         return None
-    why = write_shape(command)
+    why = write_shape(line, background=tool == "Monitor" or bool(tin.get("run_in_background")))
     if why:
         return _deny(why)
     home = _home(env)
     if not _store_here(home):
         return None
-    writes = any(sub in STORE_WRITES for _, sub in invocations(command))
+    write = next((v for v in line.invs if v.act == "journaled"), None)
     rec = {"tool_use_id": call.get("tool_use_id"), "session": call.get("session_id"),
            "agent_id": call.get("agent_id"), "agent_type": call.get("agent_type"),
-           "kind": call_kind(call, env, home) or None, "at": journal.now(), "writes": writes, "command": command}
+           "kind": call_kind(call, env, home) or None, "at": journal.now(), "writes": write is not None,
+           "command": command}
     try:
         cid = journal.record_call(rec, home=home)
     except OSError as e:
         return _out("pre", "STORE FAULT: the call was not recorded (%s); a store write in it may go unseen" % e)
-    prefix = ("PRINCIPAL_CALL=%s " % cid) if writes else ("export PRINCIPAL_CALL=%s; " % cid)
-    return _out("pre", updatedInput={**tin, "command": prefix + command})
+    if write is None:
+        command = "export PRINCIPAL_CALL=%s; %s" % (cid, command)
+    else:                                                       # at the command itself: a comment may stand before it
+        i = write.start if line.cmds else 0
+        command = "%sPRINCIPAL_CALL=%s %s" % (command[:i], cid, command[i:])
+    return _out("pre", updatedInput={**tin, "command": command})
 
 
 # ---------------------------------------------------------------- the check
@@ -408,19 +845,23 @@ class Check:
         at = c.get("at") or ""
         return any(not r.get("call") and str(r.get("at") or "") >= at for r in mine)
 
-    def judge_call(self, idx, c):
+    def judge_call(self, idx, c, answered=False):
+        """`answered`: the command's own answer is in the call's output, so it started, whether or not it came as far
+        as a journal line (a kind or the record refuses before it)."""
         if not c or not c.get("writes") or c.get("told"):
             return
-        if not self.started(c):
+        if not answered and not self.started(c):
             self.faults.append(_never_line(c))
         self.mark_calls.append(idx)                        # judged either way: told once
 
-    def judge_calls(self, sessions, older_than=None):
+    def judge_calls(self, sessions, older_than=None, helpers_older_than=None):
         for i, c in enumerate(self.calls or []):
             if not c or not sessions(c.get("session")):
                 continue
             if older_than is not None and str(c.get("at") or "") > older_than:
                 continue
+            if helpers_older_than is not None and c.get("agent_id") and str(c.get("at") or "") > helpers_older_than:
+                continue                                   # a helper's call may be about to start; its own Post judges it
             self.judge_call(i, c)
 
     def told(self):
@@ -456,6 +897,40 @@ def _find_call(chk, call):
     return None, None
 
 
+def _strings(v):
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        v = [v[k] for k in ("stdout", "stderr", "text", "content", "error") if k in v]
+    return [s for x in v for s in _strings(x)] if isinstance(v, list) else []
+
+
+def _answered(call) -> bool:
+    """Whether the output of this call holds the command's own answer: a refusal it printed, or its JSON line. Read
+    only where the line is that one command, alone or piped on: another's words answer for nothing."""
+    if not Line((call.get("tool_input") or {}).get("command")).one_pipeline():
+        return False
+    for s in _strings(call.get("tool_response")) + _strings(call.get("error")):
+        if ANSWERED.search(s):
+            return True
+        for ln in s.splitlines():
+            if ln.startswith("{") and '"ok"' in ln:
+                try:
+                    d = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and (d.get("ok") is True or d.get("code") in (3, 4, 5, 64)):
+                    return True
+    return False
+
+
+def _still_running(call) -> bool:
+    """Whether the harness put the call in the background: its Post says nothing of how it ended."""
+    res = call.get("tool_response")
+    return bool(isinstance(res, dict) and (res.get("backgroundTaskId") or res.get("background_task_id"))) or \
+        bool((call.get("tool_input") or {}).get("run_in_background"))
+
+
 def _ago(seconds):
     import time
     t = time.time() - seconds
@@ -470,18 +945,16 @@ def check(event, call, env):
     me = lambda s: s == session                           # noqa: E731
     chk = Check(home)
     chk.read()
+    rec, extra = None, []
     try:
         chk.judge_lines(me)
-        rec_i, rec = None, None
         if event in ("post", "failure"):
             rec_i, rec = _find_call(chk, call)
-            if rec is not None:
-                chk.judge_call(rec_i, rec)
-        elif event in ("prompt", "stop"):
-            chk.judge_calls(me)
-        extra = []
+            if rec is not None and not _still_running(call):
+                chk.judge_call(rec_i, rec, answered=_answered(call))
+        elif event in ("prompt", "stop", "start"):
+            chk.judge_calls(me, helpers_older_than=_ago(NEVER_STARTED_AFTER_S))
         if event == "start":
-            chk.judge_calls(me)
             others = Check(home)
             others.lines, others.calls = chk.lines, chk.calls
             others.conn, others.conn_tried = chk.conn, chk.conn_tried
@@ -493,12 +966,6 @@ def check(event, call, env):
             chk.conn = others.conn if others.conn is not None else chk.conn
             chk.unreadable = chk.unreadable or others.unreadable
             chk.mark_calls += others.mark_calls
-        if event == "post" and rec is not None and rec.get("command") and _is_role_ok(rec, call):
-            extra.append(_role_view(call, rec, env))
-        if event == "start":
-            extra.insert(0, _start_view(call, env))
-        if event == "prompt":
-            extra.append(_prompt_view(call, env))
     finally:
         chk.close()
     faults = chk.fault_text()
@@ -509,12 +976,70 @@ def check(event, call, env):
             return None                                    # blocks once a turn; faults wait for the next prompt
         chk.told()
         return {"decision": "block", "reason": body}
-    words = "\n".join(t for t in [faults] + [x for x in extra if x] if t)
+    if event == "post" and call.get("tool_name") == "ArtifactData":
+        extra += _ack(call, home)
+    # what goes out with the view is whole before the view is asked for: it is given the room that is left
+    words = "\n".join(t for t in [faults] + extra if t)
+    taken = len(words) + 1 if words else 0                 # the line end between them
+    view = None
+    if event == "start":
+        view = _view("on_start", "the start view", call, env, taken=taken)
+    elif event == "prompt":
+        view = _view("on_prompt", "the prompt's view", call, env, taken=taken)
+    elif event == "post" and rec is not None and _is_role_ok(rec):
+        view = _view("on_role", "the role's view", call, rec, env, taken=taken)
+    words = "\n".join(t for t in (words, view) if t)
     chk.told()
     return _out(event, words) if words else None
 
 
-# ---------------------------------------------------------------- B3b's view, when present
+# ---------------------------------------------------------------- the page's ack
+
+def _acked_names(call) -> list:
+    """The projections (`ordo/<name>`, `lines/<id>`) a successful ArtifactData call set, each once."""
+    tin, res = call.get("tool_input"), call.get("tool_response")
+    if not isinstance(tin, dict):
+        return []
+    if isinstance(res, dict) and (res.get("error") or res.get("is_error") or res.get("isError")
+                                  or res.get("success") is False or res.get("ok") is False):
+        return []
+    action, sets = tin.get("action"), []
+    if action == "set":
+        sets = [tin]
+    elif action == "batch" and isinstance(tin.get("writes"), list):
+        sets = [w for w in tin["writes"] if isinstance(w, dict) and w.get("op") == "set"]
+    names = ["%s/%s" % (w["collection"], w["doc_id"]) for w in sets
+             if w.get("collection") in ("ordo", "lines") and isinstance(w.get("doc_id"), str) and w["doc_id"]]
+    return list(dict.fromkeys(names))
+
+
+def _ack(call, home) -> list:
+    """`project.ack` for each document set that the store projected; the words of a failure. A document that is no
+    projection of the store's (a page of another kind) is none of its business and leaves no line."""
+    names = _acked_names(call)
+    if not names:
+        return []
+    conn, why = _open_ro(home)
+    if conn is None:
+        return ["STORE FAULT: the page's ack was not kept (%s)" % why]
+    try:
+        known = {r[0] for r in conn.execute("SELECT name FROM projection")}
+    except sqlite3.Error as e:
+        return ["STORE FAULT: the page's ack was not kept (%s)" % e]
+    finally:
+        conn.close()
+    from . import project
+    at, bad = journal.now(), []
+    for name in names:
+        if name in known:
+            try:
+                project.ack(name, at, home=home)
+            except (roles.StoreFail, sqlite3.Error, OSError) as e:
+                bad.append("STORE FAULT: the page's ack of one document was not kept (%s)" % e)
+    return bad
+
+
+# ---------------------------------------------------------------- the view (hook_view.py)
 
 def _hook_view():
     try:
@@ -525,39 +1050,19 @@ def _hook_view():
     return importlib.import_module(__package__ + ".hook_view")
 
 
-def _is_role_ok(rec, call):
-    subs = [s for _, s in invocations(rec.get("command") or "")]
-    return "role" in subs and not rec.get("agent_id")
+def _is_role_ok(rec):
+    return not rec.get("agent_id") and any(sub == "role" for _, sub in invocations(rec.get("command") or ""))
 
 
-def _role_view(call, rec, env):
-    hv = _hook_view()
-    if hv is None:
+def _view(func, what, *args, taken=0):
+    """hook_view's `func`, told how many characters stand before its words in the same output."""
+    f = getattr(_hook_view(), func, None)
+    if f is None:
         return None
     try:
-        return hv.on_role(call, rec, env)
+        return f(*args, taken=taken)
     except Exception as e:  # noqa: BLE001 - fail visible
-        return "STORE FAULT: the role's view was not delivered (%s: %s)" % (type(e).__name__, e)
-
-
-def _start_view(call, env):
-    hv = _hook_view()
-    if hv is None:
-        return None
-    try:
-        return hv.on_start(call, env)
-    except Exception as e:  # noqa: BLE001
-        return "STORE FAULT: the start view was not delivered (%s: %s)" % (type(e).__name__, e)
-
-
-def _prompt_view(call, env):
-    hv = _hook_view()
-    if hv is None or not hasattr(hv, "on_prompt"):
-        return None
-    try:
-        return hv.on_prompt(call, env)
-    except Exception as e:  # noqa: BLE001
-        return "STORE FAULT: the prompt's view was not delivered (%s: %s)" % (type(e).__name__, e)
+        return "STORE FAULT: %s was not delivered (%s: %s)" % (what, type(e).__name__, e)
 
 
 # ---------------------------------------------------------------- entry

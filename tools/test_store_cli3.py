@@ -105,14 +105,27 @@ class Base(unittest.TestCase):
 class T1Project(Base):
     def test_ordo_into_temp_dir(self):
         self.sql(put=("page_doc", {"owner": core.DEFAULT_OWNER, "name": "agenda"}, {"body": "{}"}))
-        d, n = self.ok(["project", "ordo", self.tmp])
+        self.refused(["project", "ordo", self.tmp], "sitting", "page-now-needed")
+        os.makedirs(os.path.join(self.tmp, "now", "ordo"))
+        self.file(os.path.join("now", "ordo", "agenda.json"), "{}")
+        d, n = self.ok(["project", "ordo", self.tmp, "--page-now", os.path.join(self.tmp, "now")])
         self.assertTrue(d["ok"])
         self.assertEqual(n, 1)
         self.assertIn("projected_at", d)
         self.other_keys_kept()
 
+    def test_explore_refused_with_no_word_of_the_user(self):
+        self.refused(["project", "explore", self.tmp], "sitting", "access-unread")
+        page = self.file("page", "https://example.invalid/p")
+        self.refused(["project", "explore", self.tmp, "--access", page], "sitting", "access-no-word")
+        os.remove(page)
+        self.assertEqual(os.listdir(self.tmp), [])
+
     def test_explore_into_temp_dir_prints_no_text(self):
-        code, out, err = self.main(["project", "explore", self.tmp], "principal")
+        from store import project
+        page = "https://example.invalid/p"
+        project.page_word(Actor(kind="principal", session="terminal", terminal=True), "give", page)
+        code, out, err = self.main(["project", "explore", self.tmp, "--access", self.file("page", page)], "principal")
         self.assertEqual(code, 0, err)
         d = self.one(out)
         self.assertEqual(d["nodes"], 16)                    # 14 user nodes and two traditions; no AI node
@@ -406,7 +419,9 @@ class T7Bin(Base):
         before = K.txn_count(self.h)
         for args in (["project", "ordo", self.tmp], ["project", "explore", self.tmp], ["inbox", "add", tick],
                      ["measure"], ["intend", "made-up"], ["done", "i-none"],
-                     ["seal-turn", "reader", "--question", q, "--packet", "view"]):
+                     ["seal-turn", "reader", "--question", q, "--packet", "view"], ["backup"], ["grade", "c1"],
+                     ["switch", "check"], ["switch", "flip"], ["switch", "discard"], ["check"], ["board", "show"],
+                     ["inhand", "list"], ["progress", "status"], ["reach"], ["smoke"], ["ops", "lines"]):
             r = self.bin(*args)
             self.assertEqual(r.returncode, 4, (args, r.stderr))
             self.assertTrue(r.stderr.startswith(b"REFUSED"), r.stderr)
@@ -424,7 +439,8 @@ class T7Bin(Base):
     def test_help_lists_new_commands(self):
         r = self.bin("--help")
         self.assertEqual(r.returncode, 0)
-        for cmd in (b"project", b"inbox", b"measure", b"intend", b"done", b"seal-turn"):
+        for cmd in (b"project", b"inbox", b"measure", b"intend", b"done", b"seal-turn", b"switch", b"check", b"grade",
+                    b"board", b"inhand", b"progress", b"reach", b"smoke", b"ops"):
             self.assertIn(cmd, r.stdout)
 
 

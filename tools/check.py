@@ -42,7 +42,8 @@ new.
 
 Exit: 1 where an ERROR stands (with `--since`, a new one); else 3 where the
 graph, read without a scope, lacks tabs the document lists, so that the
-notebook was not read whole; else 0. A scoped read exits 0 as before.
+notebook was not read whole; else 0. A scoped read exits 0 as before. Where
+the record cannot be told (`hypo.record`), 2.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, model, readings, spec  # noqa: E402
+from hypo import cli, model, readings, record, spec  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -62,7 +63,59 @@ cli.quiet_pipe()
 READINGS = readings.FILE
 
 
+class View:
+    """What of a check its caller is shown. By default everything, and the
+    output is then as the tool alone prints it. ``finding`` tells whether a
+    finding, as its dict, is shown, ``name`` whether the name of a tab is;
+    what is not shown is counted in the output and never printed. The totals
+    and the exit are always of every finding. The errors and warnings
+    standing are left here for the caller: None where no check ran."""
+
+    def __init__(self, finding=None, name=None):
+        self._finding, self._name = finding, name
+        self.errors = self.warnings = None
+        self.hidden = {"findings": 0, "errors": 0, "warnings": 0}
+
+    def of(self, findings) -> list:
+        """The findings shown, the totals taken of them all."""
+        self.errors = len(spec.errors(findings))
+        self.warnings = len([f for f in findings if f.severity == spec.WARN])
+        shown = [f for f in findings if self.sees(f.as_dict())]
+        ids = {id(f) for f in shown}
+        out = [f for f in findings if id(f) not in ids and f.severity != spec.READ]
+        self.hidden = {"findings": len(out), "errors": len(spec.errors(out)),
+                       "warnings": len([f for f in out if f.severity == spec.WARN])}
+        return shown
+
+    def sees(self, finding: dict) -> bool:
+        return self._finding is None or bool(self._finding(finding))
+
+    def names(self, names) -> list:
+        return [n for n in names if self._name is None or self._name(n)]
+
+    def listed(self, names) -> str:
+        """The names shown, one after another, and how many are not."""
+        shown = self.names(names)
+        more = len(names) - len(shown)
+        return ", ".join(shown + (["%d not named" % more] if more else []))
+
+    def as_json(self) -> dict:
+        return {} if self._finding is None else {"not_shown": self.hidden}
+
+    def say(self) -> None:
+        if self._finding is not None:
+            print("not shown, of side ai or naming it: %(findings)d findings (%(errors)d errors, "
+                  "%(warnings)d warnings)" % self.hidden)
+
+
 def main(argv=None) -> int:
+    try:
+        return run_on(argv, View())
+    except record.RecordFault as exc:
+        return record.say(exc)
+
+
+def run_on(argv, view: View) -> int:
     if cli.mount_absent(argv):
         return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -112,7 +165,7 @@ def main(argv=None) -> int:
         graph = model.load(args.graph)
     except model.ShapeError as exc:
         findings = [spec.Finding("shape", spec.ERROR, None, p) for p in exc.problems]
-        _report(findings, args.as_json, args.graph, 0)
+        _report(findings, args.as_json, args.graph, 0, view=view)
         return 1
 
     found, whence = {}, ""
@@ -127,9 +180,9 @@ def main(argv=None) -> int:
         graph.scope = list(args.scope)
     findings = spec.run(graph, only=args.only, readings=found)
     if earlier is not None:
-        return _since(findings, earlier, args.as_json, args.graph, graph)
+        return _since(findings, earlier, args.as_json, args.graph, graph, view)
     _report(findings, args.as_json, args.graph, len(graph.questions), graph.scope,
-            graph, whence)
+            graph, whence, view=view)
     return 1 if spec.errors(findings) else _short(graph)
 
 
@@ -157,11 +210,16 @@ def readings_path() -> str:
 def load_readings(path=None):
     """The readings by key, and the file they came from ('' where none was
     read). A file named and not readable is refused; `$STATE`'s, where none
-    stands, is no reading at all."""
-    named = bool(path)
-    path = path or readings_path()
-    if not path or (not named and not os.path.exists(path)):
-        return {}, ""
+    stands, is no reading at all. `$STATE`'s are read where the record keeps
+    them (`readings.load`): its file, or the store; any other file named is
+    read as the file it is."""
+    own = readings_path()
+    if not path or (own and os.path.realpath(path) == os.path.realpath(own)
+                    and readings.kept(own)):
+        rows = readings.load(own) if own else []
+        if not rows and not (own and os.path.exists(own)):
+            return {}, ""
+        return {row["key"]: row for row in rows}, own
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -196,7 +254,8 @@ def _match(ours: list, theirs: list):
     return hit, miss
 
 
-def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
+def _since(findings, earlier: dict, as_json: bool, path: str, graph, view: View) -> int:
+    seen = {id(f) for f in view.of(findings)}
     shown = [f for f in findings if f.severity != spec.READ]
     before = [_same(f) for f in earlier.get("findings", [])]
     now = [_same(f.as_dict()) for f in shown]
@@ -222,44 +281,51 @@ def _since(findings, earlier: dict, as_json: bool, path: str, graph) -> int:
     stood += rekeyed
     stood_errors = [f for f in stood if f.severity == spec.ERROR]
     new_errors = [f for f in new if f.severity == spec.ERROR]
+    names = [u.name for u in graph.unread]
     if as_json:
         print(json.dumps({
             "graph": os.path.basename(path),
-            "unread": [u.name for u in graph.unread],
-            "new": [f.as_dict() for f in new],
+            "unread": view.names(names),
+            "new": [f.as_dict() for f in new if id(f) in seen],
             "new_errors": len(new_errors),
             "stood": len(stood),
-            "stood_errors": [f.as_dict() for f in stood_errors],
-            "rekeyed": [f.as_dict() for f in rekeyed],
-            "gone": gone,
+            "stood_errors": [f.as_dict() for f in stood_errors if id(f) in seen],
+            "rekeyed": [f.as_dict() for f in rekeyed if id(f) in seen],
+            "gone": [f for f in gone if view.sees(f)],
+            **view.as_json(),
         }, indent=2, ensure_ascii=False))
     else:
         if graph.unread:
-            print(_partial(graph))
+            print(_partial(graph, view))
         for finding in new:
-            print(finding.line())
+            if id(finding) in seen:
+                print(finding.line())
         for finding in stood_errors:
-            print(("stood (re-keyed) " if any(finding is r for r in rekeyed) else "stood ") + finding.line())
-        for f in gone:
+            if id(finding) in seen:
+                print(("stood (re-keyed) " if any(finding is r for r in rekeyed) else "stood ") + finding.line())
+        for f in [f for f in gone if view.sees(f)]:
             print("gone  %-21s %-14s %s" % (f.get("check"), f.get("question") or "-",
                                             f.get("message")))
         print("%s since the earlier check: %d new (%d errors), %d stood before (%d errors), "
               "%d gone" % (os.path.basename(path), len(new), len(new_errors), len(stood),
                            len(stood_errors), len(gone)))
+        view.say()
     return 1 if new_errors else _short(graph)
 
 
-def _partial(graph) -> str:
+def _partial(graph, view: View) -> str:
     names = [u.name for u in graph.unread]
+    said = view.listed(names)
     if graph.scope:
         return "partial: scoped, and %d tab(s) the document lists were not read: %s" % (
-            len(names), ", ".join(names))
+            len(names), said)
     return ("partial: the notebook was not read whole; %d tab(s) the document lists were "
-            "not read: %s" % (len(names), ", ".join(names)))
+            "not read: %s" % (len(names), said))
 
 
 def _report(findings, as_json: bool, path: str, questions: int,
-            scope=(), graph=None, whence: str = "") -> None:
+            scope=(), graph=None, whence: str = "", *, view: View) -> None:
+    shown = view.of(findings)
     errors = [f for f in findings if f.severity == spec.ERROR]
     warns = [f for f in findings if f.severity == spec.WARN]
     below = {sev: [f for f in findings if f.severity == sev] for sev in spec.BELOW}
@@ -269,9 +335,9 @@ def _report(findings, as_json: bool, path: str, questions: int,
         print(json.dumps({
             "graph": os.path.basename(path),
             "questions": questions,
-            "read": [q.id for q in graph.questions] if graph is not None else [],
-            "scope": list(scope),
-            "unread": unread,
+            "read": view.names([q.id for q in graph.questions]) if graph is not None else [],
+            "scope": view.names(scope),
+            "unread": view.names(unread),
             "errors": len(errors),
             "warnings": len(warns),
             "waiting": len(below[spec.WAIT]),
@@ -279,15 +345,16 @@ def _report(findings, as_json: bool, path: str, questions: int,
             "notes": len(below[spec.NOTE]),
             "read_as_ordinary": len(ordinary),
             "readings": whence,
-            "findings": [f.as_dict() for f in findings if f.severity != spec.READ],
+            "findings": [f.as_dict() for f in shown if f.severity != spec.READ],
+            **view.as_json(),
         }, indent=2, ensure_ascii=False))
         return
     if unread:
-        print(_partial(graph))
-    for finding in findings:
+        print(_partial(graph, view))
+    for finding in shown:
         if finding.severity != spec.READ:
             print(finding.line())
-    scoped = (" (scoped to %s and their ancestors)" % ", ".join(scope)
+    scoped = (" (scoped to %s and their ancestors)" % view.listed(scope)
               if scope else "")
     more = "".join(", %d %s" % (len(below[sev]), name)
                    for sev, name in ((spec.WAIT, "waiting"), (spec.OWED, "owed"),
@@ -296,6 +363,7 @@ def _report(findings, as_json: bool, path: str, questions: int,
         more += ", %d reach uses read as ordinary (%s)" % (len(ordinary), whence)
     print("%s: %d questions%s, %d errors, %d warnings%s" % (
         os.path.basename(path), questions, scoped, len(errors), len(warns), more))
+    view.say()
 
 
 if __name__ == "__main__":

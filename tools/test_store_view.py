@@ -8,13 +8,15 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as K  # noqa: E402
-from store import cli, core, rank, view  # noqa: E402
+from hypo import record  # noqa: E402
+from store import cli, core, journal, paths, rank, view  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
 
 SUBJECT = "garden letters"
@@ -517,6 +519,171 @@ class T8RoleAct(Base):
         self.assertTrue(rows)
         self.assertTrue(all(r["kind"] == "ai" and r["part"].startswith("ai-") for r in rows))
         self.assertNotIn("u-", "\n".join(r["text"] for r in rows))
+
+    def act(self, kind="sitting", session="s1"):
+        return view.role_act(Actor(kind=None, session=session), kind, home=self.h)
+
+    def test_no_epoch_one_is_opened_in_the_same_write(self):
+        n = K.txn_count(self.h)
+        ack = self.act()
+        self.assertEqual(ack["epoch"], 1)
+        self.assertEqual(K.txn_count(self.h), n + 1)
+        conn = self.conn()
+        self.assertEqual(conn.execute("SELECT n, closed, reason FROM epoch WHERE session='s1'").fetchall(),
+                         [(1, None, "startup")])
+        self.assertEqual(conn.execute("SELECT epoch, kind FROM session_role WHERE session='s1'").fetchall(),
+                         [(1, "sitting")])
+        self.assertTrue(view.stored_view(conn, "s1", 1))
+
+    def test_files_no_part_then_store_the_same_act_fills_it(self):
+        self.h = K.home(self)                                          # unseeded: a seed is an import, never made up
+        record.set_made_up(self.h, "files")
+        self.assertEqual(self.act()["parts"], [])
+        conn = self.conn()
+        self.assertEqual(conn.execute("SELECT kind FROM session_role WHERE session='s1'").fetchall(), [("sitting",)])
+        self.assertEqual(conn.execute("SELECT count(*) FROM view").fetchone()[0], 0)
+        with self.assertRaisesRegex(Refused, "already took a role"):   # at files there is nothing to fill
+            self.act()
+        record.set_made_up(self.h, "store")
+        with self.assertRaisesRegex(Refused, "already took a role"):   # another kind stays refused
+            self.act("anticipate")
+        with self.assertRaisesRegex(Refused, "helper"):
+            view.role_act(Actor(kind=None, session="s1", agent_id="ag-1"), "sitting", home=self.h)
+        self.assertEqual(view.stored_view(self.conn(), "s1", 1), [])
+        _put(self.h, lambda t: t.put("view", {"session": "s1", "epoch": 1, "kind": "user", "part": "P7"},
+                                     {"seq": t.seq, "text": "a prompt's part", "sha256": "00"}))
+        ack = self.act()
+        self.assertEqual(sorted(p["part"] for p in ack["parts"]), ["A-001", "B-001"])
+        self.assertEqual(sorted(r["part"] for r in view.stored_view(self.conn(), "s1", 1)), ["A-001", "B-001", "P7"])
+        n = K.txn_count(self.h)
+        with self.assertRaisesRegex(Refused, "already took a role"):
+            self.act()
+        self.assertEqual(K.txn_count(self.h), n)
+
+    def test_a_second_act_with_nothing_to_store_is_refused(self):
+        self.h = K.home(self)                                          # no AI node: the ai view has no part
+        self.assertEqual(self.act("ai-work")["parts"], [])
+        n = K.txn_count(self.h)
+        with self.assertRaisesRegex(Refused, "already took a role"):
+            self.act("ai-work")
+        self.assertEqual(K.txn_count(self.h), n)
+
+    def test_a_record_fault_stops_the_act(self):
+        core.merge_state({"record": "files"}, self.h)                  # meta says store
+        n = K.txn_count(self.h)
+        with self.assertRaises(record.RecordFault):
+            self.act()
+        self.assertEqual(K.txn_count(self.h), n)
+
+
+class T9Standing(Base):
+    """Part A's standing lines (R10, N5): read from the journal, the job rows, the projections and the backups."""
+    WORDS = ("] failed:", "] job:", "[page:behind]", "[backup:late]")
+
+    def iso(self, ago):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+
+    def line(self, aid, state, **kw):
+        journal.journal(self.h).claim({"id": aid, "session": "s9", "state": state, "at": self.iso(60),
+                                       "cause": "words of a cause", "pid": 1, "pstart": "gone", **kw})
+
+    def job(self, jid, state):
+        _put(self.h, lambda t: t.put("job", {"id": jid}, {"sitting": "p1", "batch": "b1", "kind": "fetch",
+                                                          "state": state, "body": "{}", "seq": t.seq}))
+
+    def page(self, name, ago, acked=None):
+        _put(self.h, lambda t: t.put("projection", {"name": name}, {
+            "seq": 1, "at": self.iso(ago), "acked_at": None if acked is None else self.iso(acked)}))
+
+    def backup(self, hours):
+        d = paths.backup_dir(self.h)
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "principal-20260101T000000Z.db")
+        open(p, "w").close()
+        os.utime(p, (time.time() - hours * 3600,) * 2)
+
+    def a(self):
+        return {x["key"]: x["text"] for x in view.a_items(self.conn())}
+
+    def all_wrong(self):
+        self.line("a-bad", "failed")
+        self.job("job-open", "queued")
+        self.page("ordo/now", 300)
+        self.backup(40)
+
+    def test_each_is_said_and_no_owed_row_is_written(self):
+        owed = self.conn().execute("SELECT count(*) FROM owed").fetchone()[0]
+        self.all_wrong()
+        a = self.a()
+        self.assertTrue(a["a-bad"].startswith("[a-bad] failed: "))
+        self.assertNotIn("words of a cause", a["a-bad"])
+        self.assertEqual(a["job-open"], "[job-open] job: fetch queued, board p1")
+        self.assertIn("ordo/now", a["page:behind"])
+        self.assertIn("over 36 h", a["backup:late"])
+        self.assertEqual(self.conn().execute("SELECT count(*) FROM owed").fetchone()[0], owed)
+        text = self.text(self.parts())
+        for w in self.WORDS:
+            self.assertIn(w, text)
+
+    def test_none_when_all_is_well(self):
+        before = self.a()
+        for st in ("struck", "withdrawn", "refused", "stale"):
+            self.line("a-" + st, st)
+        me = os.getpid()
+        self.line("a-running", "open", pid=me, pstart=journal.pstart(me))
+        self.job("job-done", "done")
+        self.job("job-failed", "failed")
+        self.page("ordo/acked", 300, acked=300)
+        self.page("lines/late-ack", 900, acked=300)
+        self.page("ordo/fresh", 30)
+        self.backup(30)
+        self.assertEqual(self.a(), before)
+        for w in ("[page:behind]", "[backup:late]"):
+            self.assertNotIn(w, "\n".join(before.values()))
+
+    def test_an_ack_older_than_the_projection_is_behind(self):
+        self.page("ordo/again", 300, acked=900)
+        self.assertIn("ordo/again", self.a()["page:behind"])
+
+    def test_a_dead_open_line_is_failed_unless_it_landed(self):
+        landed = self.conn().execute("SELECT client_id FROM txn ORDER BY seq LIMIT 1").fetchone()[0]
+        self.line("a-dead", "open")
+        self.line("a-unconfirmed", "unconfirmed")
+        i, _ = journal.journal(self.h).find(landed)
+        journal.journal(self.h).set(i, state="open", pid=1, pstart="gone")
+        a = self.a()
+        self.assertIn("a-dead", a)
+        self.assertIn("a-unconfirmed", a)
+        self.assertNotIn(landed, a)
+
+    def test_a_store_past_36_h_with_no_backup(self):
+        self.assertNotIn("backup:late", self.a())                      # a new store: nothing is late
+        c = core.open_store(self.h, "rw")
+        c.execute("UPDATE txn SET at=? WHERE seq=(SELECT min(seq) FROM txn)", (self.iso(40 * 3600),))
+        c.close()
+        self.assertIn("no backup stands", self.a()["backup:late"])
+
+    def test_read_from_the_connections_own_home(self):
+        self.all_wrong()
+        conn = self.conn()
+        os.environ["PRINCIPAL_HOME"] = os.path.join(os.path.dirname(self.h), "elsewhere")   # K.home restores it
+        a = {x["key"] for x in view.a_items(conn)}
+        self.assertLessEqual({"a-bad", "backup:late"}, a)
+
+    def test_readers_outside_a_readers_see_none(self):
+        self.all_wrong()
+        out = os.path.join(os.path.dirname(self.h), "v.txt")
+        for kind, vk in (("anticipate", "user"), ("comparer", "both"), ("ai-work", "ai"), ("sitting", "user")):
+            view.view_cmd(K.actor(kind), vk, "all", out, home=self.h)
+            with open(out, encoding="utf-8") as fh:
+                text = fh.read()
+            for w in self.WORDS:
+                (self.assertIn if kind == "sitting" else self.assertNotIn)(w, text, kind)
+        for i, kind in enumerate(("anticipate", "dictate", "ai-work", "sitting")):
+            view.role_act(Actor(kind=None, session=f"r{i}"), kind, home=self.h)
+            text = "\n".join(r["text"] for r in view.stored_view(self.conn(), f"r{i}", 1))
+            for w in self.WORDS:
+                (self.assertIn if kind == "sitting" else self.assertNotIn)(w, text, kind)
 
 
 if __name__ == "__main__":

@@ -92,7 +92,8 @@ its required mount not mounted or the root not standing, every mode but
 `serve` and `unserve` run, and each refuses to leave a root that is down while a
 `$STATE` is recorded under it, and any root while an open sitting's
 scratch is under it. Where the state config stands and cannot be read,
-every mode refuses before making anything. Exit 1 on a refusal, one `REFUSED:` line.
+every mode refuses before making anything. Exit 1 on a refusal, one `REFUSED:` line;
+2 where `move` cannot tell where the board is, in `$STATE` or the store (`hypo.record`).
 """
 
 from __future__ import annotations
@@ -104,7 +105,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli, state  # noqa: E402
+from hypo import brief, cli, record, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -238,6 +239,8 @@ def main(argv=None) -> int:
             print("%s\n%s\n%s" % (got["id"], got["scratch"], _age(got["id"], args.now)))
             return 0
         print(state.where(root, os.environ))
+    except record.RecordFault as exc:
+        return record.say(exc)
     except (state.Refused, OSError, ValueError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

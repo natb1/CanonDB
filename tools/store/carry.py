@@ -1,0 +1,360 @@
+"""The late local changes carried over: what the state files hold that the import, or an earlier carry, did not bring.
+
+Between the import's sweep and the flip the sessions still write the local files: a launch, a mark on the board. `carry`
+brings those onto rows by the row modules' own writes, with the readers of the import (s1local), so that the flip finds
+nothing differing. What no row write here can bring (a new seal, a note, a rows file) is counted `not_carried`: then
+nothing is written at all, and the way is a new import.
+
+The flip and its way back ask here as well: `state_files` (every state file of the home, and whether the store took it),
+`compare` (counts), `export_state` (the bytes the state tool itself would have written). Nothing here removes or moves
+a state file. The state files are read without their locks (each is renamed into place whole), so a caller may hold them.
+
+Meta `carried` names, by class, the projects whose file the store holds. A project whose board came after the import is
+carried and added to it; a second project's in-hand list, readings or smoke record is never carried: its file stays."""
+from __future__ import annotations
+
+import collections
+import json
+import os
+import tempfile
+
+from hypo import atomic, board as hboard, record
+
+from . import board_rows, core, doc_rows, first_import, inhand_rows, paths, s1local, transfer
+from .roles import Actor, Refused
+
+#: the classes of which the store holds one project's file, and the file
+SINGLE = {"inhand": "inhand.json", "reach": "reach-readings.json", "smoke": "smoke.json"}
+BOARD = "board.json"
+#: the doc kinds the carry writes, or writes with their rows; every other local doc row is compared only
+DOCS = ("reach", "smoke", "progress")
+CARRIED_DOCS = frozenset(DOCS) | {board_rows.DOC_KIND, inhand_rows.DOC_KIND}
+OTHER_TABLES = ("owed", "intent", "seal", "case", "prediction", "doc")
+OWNER = core.DEFAULT_OWNER
+
+
+# ---------------------------------------------------------------- what may run
+
+def no_swap(home=None):
+    """A discard or a put-back begun and not finished refuses."""
+    if os.path.lexists(os.path.join(paths.store_dir(home), "kept", "PENDING.json")):
+        raise Refused("swap-pending: a discard or a put-back of the store is not finished")
+
+
+def _may(home) -> record.Flag:
+    flag = record.read(home)
+    if flag.record != record.FILES:
+        raise Refused("not-files: the record is the store; nothing is carried from the files any more")
+    if not flag.frozen:
+        raise Refused("not-frozen: the notebook is not frozen; nothing carried")
+    no_swap(home)
+    return flag
+
+
+def _has(carried, cls, key) -> bool:
+    keys = carried.get(cls, [])
+    return "*" in keys or key in keys
+
+
+# ---------------------------------------------------------------- the state files
+
+def _state(home) -> tuple:
+    """(state.json's object, {project: its state directory}, {sitting: held})."""
+    st = core.read_state(home) or {}
+    projects, sittings = st.get("projects") or {}, st.get("sittings") or {}
+    if not isinstance(projects, dict) or not isinstance(sittings, dict):
+        raise Refused("local-malformed (state): projects or sittings of state.json is not an object")
+    return st, projects, sittings
+
+
+def _holders(projects, name) -> list:
+    """[(project, path)] of the state file `name`, in the order the import looks for the one it takes."""
+    out = []
+    for p in sorted(projects):
+        d = projects[p]
+        if isinstance(d, str) and os.path.isfile(os.path.join(d, name)):
+            out.append((not os.path.isfile(os.path.join(d, BOARD)), p, os.path.join(d, name)))
+    return [(p, path) for _, p, path in sorted(out)]
+
+
+def _taken(projects, carried, cls):
+    """(project, path) of the one file of a single class the store holds, or None."""
+    return next((h for h in _holders(projects, SINGLE[cls]) if _has(carried, cls, h[0])), None)
+
+
+def state_files(home=None) -> list:
+    """[(path, class, key, carried)] of every state file standing: the key a project's (board, inhand, reach, smoke),
+    a session's (launches) or a sitting's (progress). `carried`: the store holds this very file's rows."""
+    carried = record.read(home).carried
+    st, projects, sittings = _state(home)
+    out = [(path, "board", p, _has(carried, "board", p)) for p, path in _holders(projects, BOARD)]
+    for cls, name in SINGLE.items():
+        one = _taken(projects, carried, cls)
+        out += [(path, cls, p, (p, path) == one) for p, path in _holders(projects, name)]
+    seen = set()
+    brief = os.path.join(paths.home(home), "brief")
+    for proj in sorted(os.listdir(brief)) if os.path.isdir(brief) else []:
+        sd = os.path.join(brief, proj, "sessions")
+        for sid in sorted(os.listdir(sd)) if os.path.isdir(sd) else []:
+            path = os.path.join(sd, sid, "launches.json")
+            if os.path.isfile(path):                            # a session's second file is not the one imported
+                out.append((path, "launches", sid, sid not in seen and _has(carried, "launches", sid)))
+                seen.add(sid)
+    for sid, scr in sorted(_read(s1local._sittings, s1local.Sweep(), st, sittings).items()):
+        path = os.path.join(scr, "speaker", "progress.json")
+        if os.path.isfile(path) and not os.path.islink(path):
+            out.append((path, "progress", sid, _has(carried, "progress", sid)))
+    return out
+
+
+def export_state(conn, cls, key) -> bytes:
+    """The bytes the state tool would have written for the stored record of `key`, by the tools' own dump. Refused where
+    the store does not hold that project's file, or no such row stands."""
+    row = conn.execute("SELECT v FROM meta WHERE k='carried'").fetchone()
+    if cls not in record.CLASSES or not _has(json.loads(row[0]) if row and row[0] else {}, cls, key):
+        raise Refused("not-carried (%s): the store does not hold this file" % cls)
+    if cls == "board":
+        data = board_rows.export(conn, key)
+    elif cls == "inhand":
+        data = inhand_rows.load(conn) if inhand_rows.export(conn) else None
+    elif cls == "launches":
+        got = inhand_rows.session_get(conn, key)
+        data = {"launches": got[0]["launches"]} if got else None
+    else:
+        got = doc_rows.get(conn, cls, doc_rows.FIXED_ID.get(cls, key))
+        data = got[0] if got else None
+    if not data:
+        raise Refused("no-row (%s): the store holds no such record" % cls)
+    with tempfile.TemporaryDirectory(prefix="carry-") as tmp:
+        path = os.path.join(tmp, "out.json")
+        atomic.write_json(path, data["launches"] if cls == "launches" else data)
+        with open(path, "rb") as fh:
+            return fh.read()
+
+
+# ---------------------------------------------------------------- the files read again
+
+def _read(fn, *args):
+    """One of the import's readers; its refusal by class word and count alone."""
+    try:
+        return fn(*args)
+    except first_import.Fault as e:
+        raise Refused("%s; nothing carried" % str(e).split(";")[0].split(" ", 1)[-1]) from None
+
+
+def _shadow(tmp, projects, carried) -> dict:
+    """The state directories as the import's reader is to see them: every board, of each single class the file the store
+    took and no other, and every other name as an empty file, for its classing. Copies: the reader takes the lock beside
+    a file, which the flip already holds beside the true one."""
+    take = {name: _taken(projects, carried, cls) for cls, name in SINGLE.items()}
+    out = {}
+    for i, p in enumerate(sorted(projects)):
+        d = projects[p]
+        if not isinstance(d, str) or not os.path.isdir(d):
+            out[p] = d                                          # refused by the reader itself
+            continue
+        out[p] = os.path.join(tmp, str(i))
+        os.mkdir(out[p], 0o700)
+        for name in s1local._listdir(d, "state"):
+            raw = b""
+            if name in s1local.STATE_FILES:
+                path = os.path.join(d, name)
+                if not os.path.isfile(path) or (name != BOARD and take[name] != (p, path)):
+                    continue
+                raw = s1local._read(path, "state")
+            with open(os.path.join(out[p], name), "wb") as fh:
+                fh.write(raw)
+    return out
+
+
+def _graph_bytes(conn, home) -> bytes:
+    """The imported notebook: as read, or from the store where a clean import removed that file."""
+    try:
+        with open(first_import.imported_path(home), "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return json.dumps(transfer._graph(conn)[0], ensure_ascii=False).encode("utf-8")
+
+
+def _sweep(conn, home, carried) -> s1local.Sweep:
+    """`s1local.sweep` part by part, over the shadow of the state directories."""
+    st, projects, sittings = _state(home)
+    sw = s1local.Sweep()
+    with tempfile.TemporaryDirectory(prefix="carry-") as tmp:
+        s1local._states(sw, _shadow(tmp, projects, carried))
+    s1local._brief(sw, os.path.join(paths.home(home), "brief"))
+    scr = s1local._sittings(sw, st, sittings)
+    graph = _graph_bytes(conn, home)
+    for sid in sorted(scr):
+        s1local._sitting(sw, sid, scr[sid], graph)
+    jobs = [j for c in sw.boards.values() for j in c["jobs"].values() if isinstance(j, dict)]
+    s1local._history(sw, scr, jobs, graph)
+    if sw.left.get("unclassed"):
+        raise s1local._fault("local-unclassed", sw.left["unclassed"])
+    return sw
+
+
+# ---------------------------------------------------------------- the files against the rows
+
+class _Diff:
+    def __init__(self):
+        self.differing, self.not_carried = collections.Counter(), collections.Counter()
+        self.boards, self.new_boards, self.inhand, self.sessions, self.docs = [], [], False, [], []
+        self.sw = None
+
+    def counts(self) -> dict:
+        return {"differing": {k: v for k, v in sorted(self.differing.items()) if v},
+                "not_carried": {k: v for k, v in sorted(self.not_carried.items()) if v}}
+
+
+def _count(want: dict, have: dict) -> int:
+    return sum(1 for k in set(want) | set(have) if want.get(k) != have.get(k))
+
+
+def _boardless(body: str) -> dict:
+    """A board's doc body but its rev, a count of its writes; the carry brings the file's own."""
+    d = json.loads(body)
+    d.pop("rev", None)
+    return d
+
+
+def _rows_of(conn, tbl, where="1", args=()) -> list:
+    cols = s1local.COLS[tbl]
+    return [dict(zip(cols, r)) for r in conn.execute(
+        'SELECT %s FROM "%s" WHERE %s' % (", ".join('"%s"' % c for c in cols), tbl, where), args)]
+
+
+def _differ(conn, home) -> _Diff:
+    st = core.read_state(home) or {}
+    seq = (st.get(first_import.STATE_KEY) or {}).get("seq")
+    if not isinstance(seq, int):
+        raise Refused("no-import: nothing was imported here; nothing to carry onto")
+    carried = record.read(home).carried
+    d = _Diff()
+    sw = d.sw = _read(_sweep, conn, home, carried)
+    want = collections.defaultdict(dict)                        # table -> key -> row, `doc` by its kind
+    for tbl, key, full in sw.rows:
+        name = "doc:" + key["kind"] if tbl == "doc" else tbl
+        want[name][key["id"]] = full
+
+    # boards: every one swept
+    for p in sorted(sw.boards):
+        n = _count({i: r for i, r in want["job"].items() if r["sitting"] == p},
+                   {r["id"]: r for r in _rows_of(conn, "job", "sitting=?", (p,))})
+        got = board_rows.doc_get(conn, board_rows.DOC_KIND, p)
+        meta = got is None or _boardless(core._jdump(got[0])) != _boardless(want["doc:board"][p]["body"])
+        d.differing["job"] += n
+        d.differing["doc"] += meta
+        if n or meta:
+            d.boards.append(p)
+        if not _has(carried, "board", p):
+            d.differing["meta"] += 1
+            d.new_boards.append(p)
+    # the list of work in hand
+    live = {r["id"]: r for r in _rows_of(conn, "inhand", "done_seq IS NULL")}
+    got = inhand_rows.export(conn)
+    if sw.inhand is not None:
+        n = _count(want["inhand"], live)
+        rest = _count({0: json.loads(want["doc:inhand"][inhand_rows.DOC_ID]["body"])},
+                      {0: (board_rows.doc_get(conn, inhand_rows.DOC_KIND, inhand_rows.DOC_ID) or (None,))[0]})
+        d.differing["inhand"] += n
+        d.differing["doc"] += rest
+        d.inhand = bool(n or rest)
+    elif got:
+        d.not_carried["inhand"] += 1                            # its file is gone: never taken for an emptied list
+    # launches; a session's `record`, which no file holds, is let stand
+    have = {i: json.loads(b)["launches"] for i, b in conn.execute("SELECT id, body FROM session")}
+    for sid, full in sorted(want["session"].items()):
+        if have.pop(sid, None) != json.loads(full["body"])["launches"]:
+            d.differing["session"] += 1
+            d.sessions.append(sid)
+    d.not_carried["launches"] += len(have)
+    # readings, smoke, progress; the boards' own doc rows whose file is gone
+    for kind in DOCS + (board_rows.DOC_KIND,):
+        have = {r["id"]: json.loads(r["body"])
+                for r in _rows_of(conn, "doc", "owner=? AND kind=?", (OWNER, kind))}
+        for id_, full in sorted(want["doc:" + kind].items()):
+            if have.pop(id_, None) != json.loads(full["body"]) and kind in DOCS:
+                d.differing["doc"] += 1
+                d.docs.append((kind, id_, json.loads(full["body"])))
+        d.not_carried[kind] += len(have)
+    # everything else the import took, either way
+    for tbl in OTHER_TABLES:
+        per = collections.defaultdict(lambda: ({}, {}))
+        for t, key, full in sw.rows:
+            if t == tbl:
+                per[full.get("kind") if tbl == "doc" else tbl][0][core._jdump(key)] = s1local._digest_row(tbl, full)
+        for r in s1local._store_rows(conn, tbl, seq):
+            key = core._jdump({k: r[k] for k in s1local.KEYS[tbl]})
+            per[r["kind"] if tbl == "doc" else tbl][1][key] = s1local._digest_row(tbl, r)
+        for cls, (w, h) in per.items():
+            if tbl != "doc" or cls not in CARRIED_DOCS:
+                d.not_carried[cls] += _count(w, h)
+    # the AI's drawn turns: whether, never how many (their number is said nowhere)
+    if s1local.expected(sw)["turn"] != s1local.actual(conn, seq, [])["turn"]:
+        d.not_carried["turn"] = 1
+    return d
+
+
+def _diff(home) -> _Diff:
+    conn = core.open_store(home, "ro")
+    try:
+        conn.execute("BEGIN")
+        return _differ(conn, home)
+    finally:
+        conn.close()
+
+
+def compare(home=None) -> dict:
+    """{"differing": {table: n}, "not_carried": {class: n}}: rows the carry would bring, and rows only a new import can.
+    A second project's in-hand list, readings or smoke record is in neither. `meta`: a board not yet in `carried`."""
+    return _diff(home).counts()
+
+
+# ---------------------------------------------------------------- the carry
+
+def _add_carried(actor, project, home):
+    def apply(t):
+        row = t.row("meta", {"k": "carried"})
+        now = json.loads(row["v"]) if row and row["v"] else {}
+        now["board"] = sorted(set(now.get("board", [])) | {project})
+        t.put("meta", {"k": "carried"}, {"v": json.dumps(now, sort_keys=True)})
+    core.attempt("write", actor, board_rows.payload("carry.board", project=project), apply, home=home)
+
+
+def _write(actor, d: _Diff, home):
+    """Each file in an attempt of its own: stopped between two, the same call brings the rest."""
+    conn = core.open_store(home, "ro")
+    try:
+        for p in d.boards:
+            c = d.sw.boards[p]
+            board_rows.commit(actor, board_rows.load(conn, p), hboard.Board(c["meta"], c["jobs"], c["rev"], []),
+                              c["meta"]["stamp"], home=home, sitting=p, rev=c["rev"])
+        for p in d.new_boards:
+            _add_carried(actor, p, home)
+        if d.inhand:
+            inhand_rows.save(actor, inhand_rows.export(conn), d.sw.inhand, home=home, rev=d.sw.inhand["rev"])
+        launches = {k["id"]: json.loads(f["body"])["launches"] for t, k, f in d.sw.rows if t == "session"}
+        for sid in d.sessions:
+            got = inhand_rows.session_get(conn, sid)
+            inhand_rows.session_put(actor, sid, {"launches": launches[sid], "record": got[0]["record"] if got else {}},
+                                    got[1] if got else None, home=home)
+        for kind, id_, body in d.docs:
+            got = doc_rows.get(conn, kind, id_)
+            doc_rows.put(actor, kind, id_, body, got[1] if got else None, home=home)
+    finally:
+        conn.close()
+
+
+def carry(actor: Actor, home=None, check=False) -> dict:
+    """Bring what differs: {ok, carried, differing, not_carried}, `differing` as it stands after. With `check`, nothing
+    is written; nor where anything is `not_carried`. Frozen, and at `files`, only."""
+    _may(home)
+    d = _diff(home)
+    before = d.counts()
+    if check or before["not_carried"] or not before["differing"]:
+        return {"ok": check or not before["not_carried"], "carried": {}, **before}
+    me = Actor(kind="carry", session=actor.session, call=actor.call, agent_id=actor.agent_id, terminal=False)
+    _write(me, d, home)
+    after = compare(home)
+    return {"ok": not any(after.values()), "carried": before["differing"], **after}

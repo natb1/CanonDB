@@ -3,7 +3,10 @@
 One session speaks with the principal; everything else is done by helpers,
 and every piece of that work is a **job** on the board. The board is one
 file, ``board.json`` in the project's `$STATE` (`hypo.state.where`), kept on
-the one machine that holds `$STATE` and nowhere else:
+the one machine that holds `$STATE` and nowhere else. Where the record is the
+store (`hypo.record`) and holds this project's board, the same board is rows
+of the store under the project's key, known still by its file's path, and no
+file is read or written (`kept`). The file:
 
     {"schema": 2, "rev": <n>,
      "meta": {"cap_full": 2, "max_attempts": 3, "notebook": "<address>",
@@ -15,10 +18,10 @@ the one machine that holds `$STATE` and nowhere else:
 last. ``jobs`` in the meta is the count of the jobs the file holds, derived
 and checked, so that a file edited by hand that lost a job does not verify;
 ``lease`` stands only while a coordinator holds it. This module reads the
-file and decides; it never writes it and never reads a clock. Each change
+file and decides; `store_board` alone writes, and none reads a clock. Each change
 is a function of the board as read and the time, handed in, and returns the
 board as it is to be written; `tools/board.py` takes the lock, reads, calls
-it, and writes the file whole (`commit`). A change is refused where the time
+it, and writes the file whole (`store_board`). A change is refused where the time
 handed in is earlier than the board's ``stamp``: the clock was stepped back.
 
 The board holds addresses and kinds of act and never prose. Every value in a
@@ -78,7 +81,10 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
+
+from . import atomic, regular
 
 #: the board's file in `$STATE`, and the mark a restore leaves beside it
 FILE = "board.json"
@@ -470,9 +476,60 @@ def problems_of(data) -> Tuple[Optional[dict], Dict[str, dict], int, List[str]]:
     return meta, jobs, rev, problems
 
 
+def kept(path: str) -> Optional[str]:
+    """The key of the project whose board, known by its file's ``path``, the
+    store keeps; None where the file is the board: the record is the files,
+    or the flip left this project's board in its place. RecordFault where
+    that cannot be told."""
+    from . import record
+    if record.which() == record.FILES:
+        return None
+    project = record.project_of(os.path.dirname(path))
+    return project if record.which(cls="board", project=project) == record.STORE else None
+
+
+def _stored(project: str) -> dict:
+    """The stored board as its file would hold it, {} where none stands, in
+    one read of the store; OSError where it cannot be read."""
+    import sqlite3
+
+    from store import board_rows, core, roles
+    try:
+        conn = core.open_store(mode="ro")
+        try:
+            conn.execute("BEGIN")
+            return board_rows.export(conn, project)
+        finally:
+            conn.close()
+    except (roles.StoreFail, sqlite3.Error) as exc:
+        raise OSError("the store cannot be read: %s" % exc)
+
+
+def raw(path: str) -> Optional[dict]:
+    """What the board's file holds, or would hold where the store keeps the
+    board, its shape not looked at; None where no board stands. OSError or
+    ValueError where it cannot be read."""
+    project = kept(path)
+    if project is not None:
+        return _stored(project) or None
+    text = regular.read_text(path)
+    return None if text is None else json.loads(text)
+
+
 def load(path: str) -> Board:
-    """The board at ``path``, with every problem of shape; where no file
-    stands, a board with no meta, no job, rev 0 and no problem."""
+    """The board at ``path``, from its file or from the store (`kept`), with
+    every problem of shape; where none stands, a board with no meta, no job,
+    rev 0 and no problem."""
+    project = kept(path)
+    if project is not None:
+        try:
+            data = _stored(project)
+        except OSError as exc:
+            return Board(None, {}, 0, ["the board cannot be read: %s" % exc])
+        if not data:
+            return Board(None, {}, 0, [])
+        meta, jobs, rev, problems = problems_of(data)
+        return Board(meta, jobs, rev, problems)
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -501,10 +558,58 @@ def commit(old: Board, new: Board, now: str) -> dict:
             "jobs": {jid: new.jobs[jid] for jid in sorted(new.jobs)}}
 
 
+def store_board(path: str, old: Board, new: Board, now: str, again: Optional[str] = None) -> int:
+    """Write ``new`` over ``old`` where the board is kept; its rev. A file is
+    written whole, under the lock its caller holds. In the store the write is
+    refused to a call with no record, and is `store.roles.Stale` where another
+    write came since ``old`` was read: the exception's ``attempt``, given
+    back as ``again`` with the board read anew, is that attempt's line, which
+    the new one takes over."""
+    project = kept(path)
+    if project is None:
+        content = commit(old, new, now)
+        atomic.write_json(path, content)
+        return content["rev"]
+    from store import board_rows, roles
+    actor = roles.resolve_actor()
+    if actor.kind is None:
+        raise Refused(["the board is in the store, which takes no write from a call with no "
+                       "kind: run it as `principal board …`"])
+    attempt = again or "a" + uuid.uuid4().hex[:12]
+    try:
+        return board_rows.commit(actor, old, new, now, sitting=project, client_id=attempt,
+                                 retry=again)["rev"]
+    except roles.Stale as exc:
+        exc.attempt = attempt
+        raise
+    except board_rows.OtherBoard:
+        # the store's own words name the other project's key
+        raise Refused(["a job of one of these ids stands on another project's board; nothing "
+                       "was written (attempt %s)" % attempt])
+    except roles.StoreFail as exc:
+        raise Refused([str(exc)])
+
+
 # --- the restore's mark and what stands beside the file ------------------
 
+def _in_store(directory: str) -> bool:
+    """Whether the store keeps the board of the project ``directory`` is the
+    `$STATE` of. A directory that is no project's (a copy being restored) is
+    of files alone."""
+    from . import record
+    try:
+        return kept(os.path.join(directory, FILE)) is not None
+    except record.RecordFault as exc:
+        if exc.why == "no-project":
+            return False
+        raise
+
+
 def mark_restored(directory: str, copy_at: Optional[str], restored_at: str) -> None:
-    """Leave the restore's mark beside a board just restored."""
+    """Leave the restore's mark beside a board just restored; none beside one
+    the store keeps, whose own restore says itself."""
+    if _in_store(directory):
+        return
     path = os.path.join(directory, RESTORED)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump({"copy_at": copy_at, "restored_at": restored_at}, fh)
@@ -514,7 +619,9 @@ def mark_restored(directory: str, copy_at: Optional[str], restored_at: str) -> N
 
 def restored(directory: str) -> Optional[dict]:
     """The restore's mark in ``directory``, {copy_at, restored_at}; None
-    where none stands."""
+    where none stands, and where the store keeps the board."""
+    if _in_store(directory):
+        return None
     path = os.path.join(directory, RESTORED)
     try:
         with open(path, encoding="utf-8") as fh:

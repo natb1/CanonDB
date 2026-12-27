@@ -3,18 +3,25 @@ return names the helper its row's start named; its record kept by the key
 of the harness's version and the hooks' code; and the hooks' reading of a
 return that names no id."""
 
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from hypo import brief, inhand, smoke
-from test_board import Home
+import store_testkit as kit
+from hypo import brief, inhand, record, smoke
+from store import core, doc_rows, inhand_rows, journal, paths, roles
+from test_board import KEY, Home
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION = "sess-a"
@@ -43,6 +50,11 @@ HELPER = GOOD[1]
 #: the hook's code the key names, as it stamps each row it writes
 with open(os.path.join(os.path.dirname(HERE), "hooks", "inhand-log.py"), "rb") as _fh:
     HOOK = hashlib.sha256(_fh.read()).hexdigest()
+
+
+_spec = importlib.util.spec_from_file_location("smoke_tool", os.path.join(HERE, "smoke.py"))
+TOOL = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(TOOL)
 
 
 def judged(*rows):
@@ -246,7 +258,7 @@ class VerdictTest(unittest.TestCase):
             open(os.path.join(root, smoke.FILES[0]), "w").close()
             self.assertEqual(smoke.plugin_root({"CLAUDE_PLUGIN_ROOT": root}, "/beside"),
                              (root, "CLAUDE_PLUGIN_ROOT"))
-        for name in ("hooks/briefing.py", "hooks/hooks.json", "tools/hypo/atomic.py"):
+        for name in ("hooks/hookwords.py", "hooks/hooks.json", "tools/hypo/atomic.py"):
             self.assertIn(name, smoke.FILES)
 
     def test_the_harness_s_version_or_unknown(self):
@@ -288,7 +300,7 @@ class AgentOfTest(unittest.TestCase):
                 self.assertEqual(inhand.agent_of(response), want)
 
 
-class CommandTest(unittest.TestCase):
+class Command(unittest.TestCase):
     def setUp(self):
         self.h = Home(self)
         self.bin = tempfile.mkdtemp()
@@ -330,6 +342,8 @@ class CommandTest(unittest.TestCase):
                               + list(args), cwd=self.h.project, env=env, capture_output=True,
                               text=True, timeout=60)
 
+
+class CommandTest(Command):
     def test_a_pass_is_kept_and_stands_for_its_key(self):
         done = self.run_tool("status")
         self.assertEqual(done.returncode, 1, done.stderr)
@@ -578,6 +592,190 @@ class CommandTest(unittest.TestCase):
         done = self.run_tool("status")
         self.assertEqual(done.returncode, 1)
         self.assertIn("not a regular file", done.stderr)
+
+
+#: a run at `files`: each command, and what the tool printed before the store (`settled`)
+STATUS_NONE = "smoke: no passing record stands for the current key (KEYED)\n"
+SAID = "session sess-a, since %s, checked NOW, %%d launch(es)" % T0
+GOLDEN = (
+    (("status",), 1, STATUS_NONE, ""),
+    (("seen", "--by", "s2"), 1, "", "REFUSED: no failed check stands unseen for the current key: nothing to mark seen\n"),
+    (("check", "--since", T0), 0,
+     "key: KEYED\n"
+     "h1 principal:coordinator s1-b1-r1-seal, launched " + T0 + ": start gave c0ffee01, return named c0ffee01: found\n"
+     "h2 principal:fetcher s1-b1-r2-fetch, launched " + T1 + ": start gave a1b2c3d4, return named a1b2c3d4: found\n"
+     "h3 principal:fetcher s1-b1-r3-fetch, launched " + T2 + ": start gave e5f6a7b8, return named e5f6a7b8: found\n"
+     "smoke: ok\n", ""),
+    (("status",), 0, "smoke: a passing record stands for the current key (KEYED): %s; two helpers of one kind among "
+     "them\n" % (SAID % 3), ""),
+    (("check", "--since", T3), 1,
+     "key: KEYED\nno launch was read: nothing is shown\nsmoke: failed\n", ""),
+    (("seen", "--by", "s2"), 0, "smoke: the failed check for the current key marked seen by s2\n", ""),
+    (("status",), 1, "smoke: no passing record stands for the current key (KEYED): the last check for it failed "
+     "(session sess-a, since %s, checked NOW, 0 launch(es)); failed and seen by s2 at NOW\n" % T3, ""),
+)
+
+
+def settled(text):
+    """What a run printed, less what differs from run to run and by the code hashed."""
+    text = re.sub(r"harness [^;]*; files of .*?: hooks/[^)\n]*", "KEYED", text)
+    return re.sub(r"(checked|at) 20[0-9T:-]+Z", r"\1 NOW", text)
+
+
+class AtFilesTest(Command):
+    """The words, the exits and the file as before the store."""
+
+    def test_the_run_reads_as_before(self):
+        got = []
+        for args, *_ in GOLDEN:
+            done = self.run_tool(*args)
+            got.append((args, done.returncode, settled(done.stdout), settled(done.stderr)))
+        self.maxDiff = None
+        self.assertEqual(got, list(GOLDEN))
+        with open(os.path.join(self.h.state, smoke.FILE)) as fh:
+            text = fh.read()
+        kept = json.loads(text)
+        self.assertEqual(text, json.dumps(kept, indent=1, sort_keys=True) + "\n")
+
+
+class AtStoreTest(Command):
+    """The launches and the result by the record's flag."""
+
+    def setUp(self):
+        super().setUp()
+        self.p = os.path.dirname(self.h.config)
+        self.h.env["PRINCIPAL_HOME"] = self.p
+        core.init(self.p)
+        os.chmod(self.h.config, 0o600)
+        self.at("store")
+        with open(self.launches_file()) as fh:
+            rows = json.load(fh)
+        os.remove(self.launches_file())
+        inhand_rows.session_put(kit.actor("sitting", SESSION), SESSION, {"launches": rows}, 0, home=self.p)
+
+    def at(self, word, **carried):
+        record.set_made_up(self.p, word, carried=dict({"smoke": [KEY], "launches": ["*"]}, **carried))
+
+    def launches_file(self):
+        return os.path.join(inhand.session_dir(self.brief, SESSION), "launches.json")
+
+    def called(self, kind="sitting"):
+        cid = journal.record_call({"session": SESSION, "kind": kind, "agent_id": None, "tool_use_id": "t",
+                                   "agent_type": None, "command": "principal"}, home=self.p)
+        return {"PRINCIPAL_CALL": cid}
+
+    def row(self):
+        c = core.open_store(self.p, "ro")
+        self.addCleanup(c.close)
+        return doc_rows.get(c, "smoke", "main")
+
+    def inside(self):
+        return mock.patch.dict(os.environ, dict(self.h.env, **self.called()), clear=True)
+
+    def file(self):
+        return os.path.join(self.h.state, smoke.FILE)
+
+    def no_file(self):
+        self.assertEqual([n for n in os.listdir(self.h.state) if n.startswith("smoke")], [])
+
+    def open_lines(self):
+        return [x["state"] for x in journal.lines(home=self.p)]
+
+    def test_carried_it_reads_and_keeps_in_the_table(self):
+        for args, code, out, err in GOLDEN:
+            done = self.run_tool(*args, **self.called())
+            self.assertEqual((done.returncode, settled(done.stdout), settled(done.stderr)), (code, out, err), args)
+        body, _ = self.row()
+        (kept,) = body["records"].values()
+        self.assertEqual((kept["result"], kept["seen"]["by"]), ("failed", "s2"))
+        self.no_file()
+        self.assertEqual(self.open_lines(), [])
+
+    def test_not_carried_it_reads_and_keeps_its_file(self):
+        self.at("store", smoke=["notebook:another#"])
+        doc_rows.put(kit.actor("sitting"), "smoke", "main", {"records": {"theirs": {"result": "ok"}}}, None,
+                     home=self.p)
+        self.assertEqual(self.run_tool("status").returncode, 1)
+        self.assertEqual(self.run_tool("check", "--since", T0).returncode, 0)      # no call record: a file asks none
+        self.assertEqual(self.run_tool("status").returncode, 0)
+        with open(self.file()) as fh:
+            self.assertEqual(len(json.load(fh)["records"]), 1)
+        self.assertEqual(self.row()[0], {"records": {"theirs": {"result": "ok"}}})
+
+    def test_a_file_left_behind_is_not_read(self):
+        with open(self.file(), "w") as fh:
+            fh.write("not a record")
+        self.assertEqual(self.run_tool("status").returncode, 1)
+        self.assertEqual(self.run_tool("check", "--since", T0, **self.called()).returncode, 0)
+        with open(self.file()) as fh:
+            self.assertEqual(fh.read(), "not a record")
+
+    def test_a_flip_while_the_lock_was_waited_for_writes_no_file(self):
+        with self.inside(), mock.patch.object(smoke, "kept", side_effect=[False, True]):
+            smoke.keep(self.h.state, "d", {"result": "ok"})
+        self.assertFalse(os.path.exists(self.file()))
+        self.assertEqual(self.row()[0]["records"], {"d": {"result": "ok"}})
+
+    def racing(self, times):
+        """`doc_rows.read`, another write landing after each of the first ``times`` reads."""
+        real, left = doc_rows.read, [times]
+
+        def read(*args):
+            got = real(*args)
+            if left[0]:
+                left[0] -= 1
+                doc_rows.put(kit.actor("sitting", "other"), "smoke", "main",
+                             {"records": {"other%d" % left[0]: {"result": "ok"}}}, got and got[1], home=self.p)
+            return got
+        return mock.patch.object(doc_rows, "read", read)
+
+    def test_another_write_between_is_read_again(self):
+        with self.inside(), self.racing(2):
+            smoke.keep(self.h.state, "d", {"result": "ok"})
+        self.assertEqual(sorted(self.row()[0]["records"]), ["d", "other0"])
+        self.assertEqual(self.open_lines(), [])
+
+    def test_a_third_time_stops_with_three(self):
+        with self.inside(), self.racing(3), self.assertRaises(roles.Stale):
+            smoke.keep(self.h.state, "d", {"result": "ok"})
+        self.assertEqual(sorted(self.row()[0]["records"]), ["other0"])
+        self.assertEqual(self.open_lines(), ["stale"])
+        with mock.patch.object(TOOL.smoke, "keep", side_effect=roles.Stale("x")), \
+                mock.patch.object(TOOL.smoke, "harness_version", return_value="1"), self.inside(), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            os.environ["CLAUDE_CODE_SESSION_ID"] = SESSION
+            here = os.getcwd()
+            os.chdir(self.h.project)
+            try:
+                self.assertEqual(TOOL.main(["check", "--since", T0]), 3)
+            finally:
+                os.chdir(here)
+        self.assertIn("the result was not kept", err.getvalue())
+
+    def test_no_call_record_is_told_how(self):
+        done = self.run_tool("check", "--since", T0)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("run it as `principal smoke", done.stderr)
+        self.assertIsNone(self.row())
+        self.no_file()
+
+    def test_a_fault_stops_it_with_two(self):
+        core.merge_state({"record": "files"}, self.p)
+        for args in (("status",), ("check", "--since", T0), ("seen", "--by", "s2")):
+            done = self.run_tool(*args, **self.called())
+            self.assertEqual((done.returncode, done.stderr[:13]), (2, "RECORD-FAULT "), args)
+        self.no_file()
+
+    def test_a_store_gone_is_never_the_file(self):
+        os.rename(paths.db(self.p), paths.db(self.p) + ".gone")
+        with open(self.file(), "w") as fh:
+            json.dump({"records": {}}, fh)
+        self.assertEqual(self.run_tool("status").returncode, 2)
+
+    def test_a_directory_of_no_project_stops(self):
+        with self.inside(), self.assertRaises(record.RecordFault) as cm:
+            smoke.load(self.h.tmp)
+        self.assertEqual(cm.exception.why, "no-project")
 
 
 if __name__ == "__main__":

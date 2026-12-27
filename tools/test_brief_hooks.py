@@ -1,9 +1,12 @@
 """The brief's hooks, run as processes as the harness runs them: the
 session's brief at start and after a compaction, a helper's own brief at its
 launch by the allow-list, the work in hand into a compaction, and the
-convention check on every text as it leaves."""
+wiring. The launch log is in test_launch_log, the convention check in
+test_convention_gate."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -11,7 +14,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import store_testkit as kit
+from hypo import record
+from store import paths
 from support import fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -321,193 +328,64 @@ class SubagentTest(Base):
                 self.assertNotIn('"allow"', code, name)
 
 
-class LaunchLogTest(Base):
-    """B5: the helpers a session starts, recorded by the hooks alone."""
+class RecordTest(Base):
+    """The briefs by the record: as ever at `files`, silent at `store`, one line where it cannot be told."""
 
-    def log(self, event, session="sess-a", **more):
-        call = {"hook_event_name": event, "session_id": session}
-        call.update(more)
-        self.assertEqual(self.decision("inhand-log.py", call), {})
+    START = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "sess-a"}
+    HELPER = {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "principal:comparer"}
+    RUNS = ("1", "2", "3", "4", "inhand")
 
-    def test_launch_start_stop_by_session(self):
-        self.log("PreToolUse", tool_name="Agent",
-                 tool_input={"subagent_type": "principal:grader", "description": "grade 2",
-                             "prompt": "x"})
-        self.log("PreToolUse", tool_name="Agent", tool_input={"description": "build the page",
-                                                              "prompt": "y"})
-        self.log("SubagentStart", agent_type="principal:grader", agent_id="g1")
-        said = self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
-                                                  "session_id": "sess-a"})
-        self.assertIn("principal:grader (launched", said)
-        self.assertIn("; started) grade 2", said)
-        self.assertIn("general-purpose (launched", said)
-        self.assertIn("; not yet started) build the page", said)
-        self.log("SubagentStop", agent_type="principal:grader", agent_id="g1")
-        said = self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
-                                                  "session_id": "sess-a"})
-        self.assertNotIn("grade 2", said)
-        self.assertIn("build the page", said)
-        other = self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
-                                                   "session_id": "sess-b"})
-        self.assertNotIn("build the page", other)
+    def outputs(self):
+        return [self.hook("brief-session.py", self.START, n) for n in self.RUNS] \
+            + [self.hook("brief-subagent.py", self.HELPER, n) for n in self.RUNS[:4]]
 
-    def test_a_resume_updates_its_own_row(self):
-        """RB3: a start for an id already recorded takes no other row."""
-        launch = lambda d: self.log("PreToolUse", tool_name="Agent",
-                                    tool_input={"subagent_type": "principal:grader",
-                                                "description": d, "prompt": "x"})
-        launch("grade first")
-        self.log("SubagentStart", agent_type="principal:grader", agent_id="g1")
-        self.log("SubagentStop", agent_type="principal:grader", agent_id="g1")
-        launch("grade second")
-        self.log("SubagentStart", agent_type="principal:grader", agent_id="g1")
-        for _ in range(4):
-            self.log("SubagentStart", agent_type="principal:grader", agent_id="g1")
-        self.log("SubagentStart", agent_type="principal:grader", agent_id="g2")
-        where = os.path.join(self.env["HOME"], ".claude", "principal", "brief")
-        [key] = os.listdir(where)
-        with open(os.path.join(where, key, "sessions", "sess-a", "launches.json")) as fh:
-            rows = json.load(fh)
-        self.assertEqual([(r["description"], r.get("agent_id")) for r in rows],
-                         [("grade first", "g1"), ("grade second", "g2")])
-        self.log("SubagentStop", agent_type="principal:grader", agent_id="g1")
-        said = self.hook("inhand-precompact.py", {"hook_event_name": "PreCompact",
-                                                  "session_id": "sess-a"})
-        self.assertIn("grade second", said)
-        self.assertNotIn("grade first", said)
+    def made_up(self):
+        self.home = kit.home(self)
+        self.env["PRINCIPAL_HOME"] = self.home
 
-    def test_the_record_is_bounded(self):
-        from hypo import inhand
-        rows = [{"id": "h%d" % n, "ended": "t" if n % 2 else None} for n in range(500)]
-        kept = inhand.trim(rows)
-        self.assertLessEqual(len(kept), inhand.KEPT)
-        self.assertLessEqual(sum(1 for r in kept if r.get("ended")), inhand.ENDED)
-        self.assertEqual(kept[-1]["id"], "h499")
-
-    def test_nothing_outside_a_project_or_without_a_session(self):
-        other = os.path.join(self.tmp, "elsewhere")
-        os.makedirs(other)
-        call = {"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Agent",
-                "tool_input": {"prompt": "x"}}
-        self.assertEqual(self.decision("inhand-log.py", call, cwd=other), {})
-        self.log("PreToolUse", session="../escape", tool_name="Agent",
-                 tool_input={"prompt": "x"})
-        self.assertFalse(os.path.exists(os.path.join(self.env["HOME"], ".claude", "principal",
-                                                     "escape")))
-
-
-class ConventionGateTest(Base):
-    def bash(self, command, agent=None):
-        call = {"tool_name": "Bash", "tool_input": {"command": command}}
-        if agent:
-            call["agent_type"] = agent
-        return self.decision("convention-gate.py", call)
-
-    def denied(self, got):
-        out = got.get("hookSpecificOutput", {})
-        return out.get("permissionDecision") == "deny" and out["permissionDecisionReason"]
-
-    def test_a_commit_message_calling_the_user_the_human(self):
+    def test_silent_at_store_and_unchanged_at_files(self):
         self.install()
-        reason = self.denied(self.bash("git commit -m 'Let the human choose the beds'"))
-        self.assertIn("[check:user-named]", reason)
-        self.assertIn("[wording/a1.s1] The one the record is kept for is named the user.", reason)
-        self.assertEqual(self.bash("git commit -m 'Let the user choose the beds'"), {})
-        self.assertEqual(self.bash("ls the human"), {})
-        for read in ('gh search issues "the human condition"', 'gh pr view 3 --comments',
-                     'gh api repos/x/y/issues -q ".[] | select(.title==\'the human\')"',
-                     'git log --grep "the human"'):
-            self.assertEqual(self.bash(read), {}, read)
-        self.assertTrue(self.denied(self.bash("git tag -a v1 -m 'for the human'")))
-        self.assertTrue(self.denied(self.bash("git notes add -m 'for the human'")))
-        # N3 of the loading review: a merge's own message leaves as a commit's does
-        self.assertTrue(self.denied(self.bash("git merge -m 'for the human' beds")))
-        self.assertTrue(self.denied(self.bash("git merge --no-ff --message='for the human' beds")))
-        self.assertTrue(self.denied(self.bash("git merge '-mfor the human' beds")))
-        self.assertEqual(self.bash("git merge the-human-branch"), {})
-        # N3 of the small-debts review: bundled flags, and a message file attached or bundled
-        self.assertTrue(self.denied(self.bash("git merge --no-ff -nm 'for the human' beds")))
-        msg = os.path.join(self.tmp, "msg.txt")
-        with open(msg, "w") as fh:
-            fh.write("Let the human choose the beds\n")
-        for cmd in ("git merge -F %s beds", "git merge -F%s beds", "git merge -nF %s beds",
-                    "git commit -F%s"):
-            self.assertTrue(self.denied(self.bash(cmd % msg)), cmd)
-        # a message file that cannot be read fails open
-        self.assertEqual(self.bash("git merge -F%s beds" % os.path.join(self.tmp, "none.txt")), {})
-        self.assertEqual(self.bash("git merge -s ours -Xpatience beds"), {})
-        self.assertTrue(self.denied(self.bash("cd x && git -C y commit -m 'the human'")))
-        self.assertTrue(self.denied(self.bash("gh issue comment 3 -b 'the human'")))
-        self.assertTrue(self.denied(self.bash(
-            "git commit -F - <<'EOF'\nLet the human choose\nEOF")))
+        before = self.outputs()                           # a home with no store
+        self.assertIn("# Brief: standing", before[0])
+        self.assertIn("Work in hand", before[4])
+        self.assertIn("# Brief: standing", before[5])
+        self.made_up()
+        started = [os.path.join(d, n) for d, _, names in os.walk(self.env["HOME"]) for n in names
+                   if n == "started.json"]
+        self.assertEqual(len(started), 1)
+        os.unlink(started[0])
+        self.assertEqual(self.outputs(), [""] * 5 + ["{}\n"] * 4)
+        self.assertTrue(os.path.isfile(started[0]))       # the start is recorded all the same
+        record.set_made_up(self.home, "files")
+        self.assertEqual(self.outputs(), before)
 
-    def test_the_review_s_reads_pass(self):
-        """RB2: every read the re-review saw refused now passes."""
+    def test_a_fault_is_one_line(self):
         self.install()
-        for read in ("gh api graphql -f query='{ search(query: \"the human\") { issueCount } }'",
-                     "gh api repos/x/y/issues -f title='the human'",
-                     "git merge-base main the-human-branch && echo the human",
-                     "git tag -l 'the human*'",
-                     "git cat-file commit HEAD | grep -i 'the human'",
-                     "git log --grep 'the human' -- tools/commit.py",
-                     "echo git commit -m 'the human'"):
-            self.assertEqual(self.bash(read), {}, read)
+        self.made_up()
+        os.rename(paths.db(self.home), paths.db(self.home) + ".aside")
+        got = self.outputs()
+        for i in (0, 4):
+            self.assertRegex(got[i], r"\ARECORD-FAULT [^\n]+\n\Z")
+        self.assertEqual(got[1:4], [""] * 3)
+        words = json.loads(got[5])["hookSpecificOutput"]["additionalContext"]
+        self.assertRegex(words, r"\ARECORD-FAULT [^\n]+\Z")
+        self.assertEqual(got[6:], ["{}\n"] * 3)
+        for agent in ("principal:grader", "principal:fetcher"):
+            self.assertEqual(self.hook("brief-session.py", dict(self.START, agent_type=agent), "1"), "")
+        self.assertEqual(self.decision("brief-subagent.py", dict(self.HELPER, agent_type="principal:fetcher")), {})
 
-    def test_masked_words_into_a_pull_request(self):
-        self.install()
-        body = os.path.join(self.tmp, "body.md")
-        with open(body, "w") as fh:
-            fh.write("Built so that the garden is kept to feed the house.")
-        reason = self.denied(self.bash("gh pr create --title Beds --body-file %s" % body))
-        self.assertEqual(self.bash("gh pr view --json body"), {})
-        self.assertIn("[check:masked]", reason)
-        blind = self.denied(self.bash("gh pr create --title Beds --body-file %s" % body,
-                                      agent="principal:checker"))
-        self.assertIn("[check:masked]", blind)
-        self.assertNotIn("feed the house", blind)
-
-    def test_the_store(self):
-        self.install()
-        got = self.decision("convention-gate.py", {
-            "tool_name": "ArtifactData",
-            "tool_input": {"action": "set", "collection": "ordo", "doc_id": "current",
-                           "data": {"context": {"paragraphs": ["The human is out today."]}}}})
-        self.assertTrue(self.denied(got))
-        rows = os.path.join(self.tmp, "scratch", "speaker", "out")
-        os.makedirs(rows)
-        with open(os.path.join(rows, "w.json"), "w") as fh:
-            json.dump({"why": "Here \"fallow\" means unweeded."}, fh)
-        got = self.decision("convention-gate.py", {
-            "tool_name": "ArtifactData",
-            "tool_input": {"action": "batch", "writes": [
-                {"op": "set", "collection": "lines", "doc_id": "l1",
-                 "file_path": os.path.join(rows, "w.json")}]}})
-        self.assertIn("[check:definition-in-glossary]", self.denied(got))
-        self.assertEqual(self.decision("convention-gate.py", {
-            "tool_name": "ArtifactData",
-            "tool_input": {"action": "get", "collection": "ordo", "doc_id": "current"}}), {})
-
-    def test_a_write_to_a_tab_out_of_reach(self):
-        self.install()
-        call = {"tool_name": "mcp__claude_ai_Claude_Docs__update",
-                "tool_input": {"container": {"kind": "project", "id": "x"},
-                               "ref": {"object": "node", "id": "g-03"},
-                               "payload": {"ops": [{"op": "insert", "markdown":
-                                                    "A fallow bed is left to rest."}]}}}
-        reason = self.denied(self.decision("convention-gate.py", call))
-        self.assertIn("[check:reach]", reason)
-        self.assertIn("[rotation/≡fallow.s1]", reason)
-        call["tool_input"]["ref"]["id"] = "g-04"
-        self.assertEqual(self.decision("convention-gate.py", call), {})
-
-    def test_fail_open_without_a_graph_and_outside_a_project(self):
-        got = self.bash("git commit -m 'Let the human choose'")
-        self.assertNotIn("permissionDecision", got["hookSpecificOutput"])
-        self.assertIn("went unchecked", got["hookSpecificOutput"]["additionalContext"])
-        other = os.path.join(self.tmp, "elsewhere")
-        os.makedirs(other)
-        call = {"tool_name": "Bash", "tool_input": {"command": "git commit -m 'the human'"}}
-        self.assertEqual(self.decision("convention-gate.py", call, cwd=other), {})
+    def test_a_fault_out_of_a_state_tool_is_said(self):
+        """The flag reads `files`, and a state tool the hook calls cannot tell where its own record is."""
+        session = load_hook("brief-session.py")
+        fault = record.RecordFault("elsewhere", "made-up words")
+        out = io.StringIO()
+        raw = json.dumps(dict(self.START, cwd=self.project)).encode()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(session, "inhand_words", side_effect=fault), \
+                mock.patch.object(session.sys, "stdin", mock.Mock(buffer=io.BytesIO(raw))), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(session.main(["brief-session.py", "inhand"]), 0)
+        self.assertEqual(out.getvalue(), str(fault) + "\n")
 
 
 class WiringTest(unittest.TestCase):
