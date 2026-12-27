@@ -42,8 +42,10 @@ is read anew, three times in all, then exits 3; a record that cannot be told
 is one `RECORD-FAULT` line and exit 2.
 
 There the graph is the store's own, the one `principal check` reads (every
-side, withdrawn nodes kept, so a use has the key the check printed), and no
-graph is named: `--graph`, or a graph as a word, is `USAGE` and exit 64.
+side, withdrawn nodes left out, so the uses are those the check prints), and
+no graph is named: `--graph`, or a graph as a word, is `USAGE` and exit 64.
+Whether a reading already made stands is told with the withdrawn nodes kept:
+one of a word fixed on a withdrawn node is there again if the node is.
 
     principal reach unread -o FILE
     principal reach take READINGS --by WHO
@@ -107,10 +109,11 @@ class _StoreParser(argparse.ArgumentParser):
 
 class Own:
     """The uses out of reach in the store's own graph, the one `principal check` reads, and which of them the one who
-    asks is shown: all at the principal's own terminal, else those `checkcmd.Shown` shows, as in the check."""
+    asks is shown: all at the principal's own terminal, else those `checkcmd.Shown` shows, as in the check. `whole` is
+    that graph with the withdrawn nodes kept, by which a reading stands or is gone."""
 
     def __init__(self):
-        from store import checkcmd
+        from store import checkcmd, transfer
         actor = roles.resolve_actor()
         if actor.kind is None:
             raise readings.Refused("the record is in the store, which takes no write from a call with no kind: "
@@ -118,23 +121,33 @@ class Own:
         roles.require_command(actor, "reach")
         self.shown = None
         try:
-            with checkcmd._export(None) as path:
+            made = checkcmd._Made(None, True)
+            with checkcmd._export(None, made.write) as path:
+                whole = path + ".whole"
+                transfer.write_private(whole, made.whole)
+                self.whole = self._load(whole)  # first: a node the check leaves out as unreadable is a refusal here
                 self.graph = self._load(path)
-                if not (actor.terminal and actor.kind == "principal"):
-                    with open(path, encoding="utf-8") as fh:
-                        self.shown = checkcmd.Shown(json.load(fh), checkcmd._sides(None))
+            if not (actor.terminal and actor.kind == "principal"):
+                self.shown = checkcmd.Shown(made.G, made.sides, made.whole)
         except checkcmd.Stopped as exc:
             sys.exit(128 + exc.signum)
         except OSError as exc:  # its own words name the export
             raise roles.StoreFail("the store's graph cannot be read (%s)" % (exc.strerror or "a fault of the files"))
         except sqlite3.Error as exc:
             raise roles.StoreFail("the store cannot be read: %s" % exc)
-        every = readings.uses(self.graph)
-        self.found = [f for f in every if self.shown is None or self.shown.finding(f.as_dict())]
-        seen = {id(f) for f in self.found}
-        self.hidden = [f for f in every if id(f) not in seen]
-        self._keys = {f.detail["key"] for f in self.hidden}
-        self._uses = {self._use(f.question, f.detail["word"], f.detail["part"]) for f in self.hidden}
+        self.found, self.hidden = self._parted(self.graph)
+        keys = {f.detail["key"] for f in self.found}
+        # a use the check no longer has may have been a hidden one: its reading stays hidden
+        hidden = self.hidden + [f for f in self._parted(self.whole)[1] if f.detail["key"] not in keys]
+        self._keys = {f.detail["key"] for f in hidden}
+        self._uses = {self._use(f.question, f.detail["word"], f.detail["part"]) for f in hidden}
+
+    def _parted(self, graph):
+        """(the uses of the graph that are shown, those that are not)."""
+        found, hidden = [], []
+        for f in readings.uses(graph):
+            (found if self.shown is None or self.shown.finding(f.as_dict()) else hidden).append(f)
+        return found, hidden
 
     @staticmethod
     def _load(path):
@@ -203,11 +216,11 @@ class Own:
     def prune(self, path: str):
         """(what `readings.prune` takes off, but no reading that is not shown; how many of those are left)."""
         if self.shown is None:
-            return readings.prune(path, self.graph), 0
+            return readings.prune(path, self.whole), 0
         gone, left = [], []
 
         def make(held):
-            state = readings.standing(self.graph, held)
+            state = readings.standing(self.whole, held)
             left[:] = [r for r in held if not self.sees(r)]
             gone[:] = [r for r in held if state.get(r.get("key")) == "gone" and self.sees(r)]
             return [r for r in held if not any(r is g for g in gone)] if gone else None
@@ -318,7 +331,7 @@ def main(argv=None) -> int:
                 print("%d more not shown" % hidden)
             return 0
         if args.mode == "list":
-            graph = own.graph if own else _graph(args.graph) if args.graph else None
+            graph = own.whole if own else _graph(args.graph) if args.graph else None
             state = readings.standing(graph, rows) if graph is not None else {}
             told = [r for r in rows if own.sees(r)] if own else rows
             for r in told:

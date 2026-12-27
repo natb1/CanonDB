@@ -28,6 +28,7 @@ AI = "machine-side"                                      # a node of side ai, an
 AI_TAB = "tab-of-the-machine"
 AI_WORDS = "zebras quietly fold umbrellas beside harbours"
 TERMINAL, SITTING, RECORDER = kit.actor("principal"), kit.actor("sitting"), kit.actor("recorder")
+GONE = ("canon", "funnel")                               # a use of a word fixed on a withdrawn node alone
 NOBODY = "f" * 16                                        # a key of no finding
 MODES = ("unread", "add", "take", "list", "prune")
 
@@ -40,17 +41,20 @@ def tool():
 
 
 def made_up():
-    """The store's graph. `canon` (user) uses `grade`, fixed on a user node; `kettle`, fixed on a withdrawn one; and
-    `lantern`, fixed on a user node and on the machine's. `plato` (tradition) uses `grade`;
-    the machine's node, `kettle`."""
+    """The store's graph. `canon` (user) uses `grade` and `kettle`, each fixed on a user node; `lantern`, fixed on
+    a user node and on the machine's; and `funnel`, fixed on a withdrawn node alone, which the check leaves out.
+    `plato` (tradition) uses `grade`; the machine's node, `kettle`."""
     with open(os.path.join(HERE, "fixtures", "invalid-reach.json"), encoding="utf-8") as fh:
         G = json.load(fh)
     q = {x["id"]: x for x in G["questions"]}
     q["canon"]["notes"] = [{"section": "thesis", "body": "A kettle is said here."},
-                           {"section": "thesis", "body": "And a lantern, otherwise."}]
-    q["attenuation"]["definitions"].append({"word": "lantern", "body": "What is carried at night.", "tradition": None})
+                           {"section": "thesis", "body": "And a lantern, otherwise."},
+                           {"section": "thesis", "body": "A funnel too."}]
+    q["attenuation"]["definitions"] += [
+        {"word": "lantern", "body": "What is carried at night.", "tradition": None},
+        {"word": "kettle", "body": "What is set to boil.", "tradition": None}]
     q["plato"]["theses"][0]["text"] += " So a grade is given."
-    for id_, side, words in (("old-shed", "in the shed", "kettle"), (AI, AI_WORDS, "lantern")):
+    for id_, side, words in (("old-shed", "in the shed", "funnel"), (AI, AI_WORDS, "lantern")):
         new = copy.deepcopy(q["attenuation"])
         new.update(id=id_, tab="tab-of-the-shed", body="body-of-" + id_, question="What stands %s?" % side,
                    state="withdrawn", notes=[],
@@ -111,7 +115,8 @@ class AtStore(Base):
         transfer.import_graph(self.graph, ai_root=root, actor=kit.IMPORTER, home=self.h)
         self.uses = {(f.question, f.detail["word"]): f for f in readings.uses(model.load(self.graph))}
         self.assertEqual(set(self.uses), {("canon", "grade"), ("canon", "kettle"), ("canon", "lantern"),
-                                          ("plato", "grade"), (AI, "kettle")})
+                                          ("plato", "grade"), (AI, "kettle"), GONE})
+        self.live = set(self.uses) - {GONE}                      # those of the graph the check is over
 
     def key(self, question, word):
         return self.uses[question, word].detail["key"]
@@ -179,7 +184,7 @@ class KeyTest(AtStore):
         for who in (SITTING, RECORDER, TERMINAL):
             self.put()
             found, errors = self.check(SITTING if who is RECORDER else who)
-            self.assertEqual(set(found), set(self.uses) if who is TERMINAL else self.SHOWN)
+            self.assertEqual(set(found), self.live if who is TERMINAL else self.SHOWN)
             for n, (use, key) in enumerate(sorted(found.items()), 1):
                 out, _ = self.add(key, who=who)
                 self.assertTrue(out.startswith("read: %s %r" % use), out)
@@ -215,6 +220,16 @@ class KeyTest(AtStore):
         self.add(self.key("canon", "lantern"), who=TERMINAL)
         self.assertEqual(self.check()[1], errors - 2)
 
+    def test_a_word_fixed_on_a_withdrawn_node_alone_is_no_use(self):
+        """The check does not find it, so there is nothing to read: neither is it counted, nor has it a key."""
+        for who in (SITTING, TERMINAL):
+            self.assertNotIn(GONE, self.check(who)[0])
+            self.reach("unread", "-o", self.out, who=who)
+            self.assertNotIn("funnel", {i["word"] for i in self.handed()})
+            self.assertNotIn("funnel", self.reach("list", who=who)[0])
+            self.assertIn("no reach finding", self.add(self.key(*GONE), who=who, code=1)[1])
+        self.assertEqual(self.rows(), [])
+
     def test_a_record_that_says_principal_is_not_the_terminal(self):
         who = roles.Actor(kind="principal", session="s1", terminal=False)
         self.assertIn("2 more not shown", self.reach("list", who=who)[0])
@@ -238,6 +253,20 @@ class SideTest(AtStore):
             self.assertEqual(out.splitlines()[1:], ["4 reading(s) not shown, left as they are"])
         self.assertEqual(len(self.rows()), 4)
         self.assertIn(AI, self.reach("list", who=TERMINAL)[0])
+
+    def test_a_reading_of_a_word_fixed_on_a_withdrawn_node_of_the_machine_s(self):
+        """The check has the use no more, and its reading is still not shown, nor taken off."""
+        def apply(t):
+            t.put("node", {"owner": core.DEFAULT_OWNER, "id": "old-shed"}, {"side": "ai", "seq": t.seq})
+        kit._attempt(self.h, "import", "the shed is the machine's", apply)
+        rows = [self.row(*GONE), dict(self.row(*GONE), key="an-earlier-key")]
+        self.put(*rows)
+        out, _ = self.reach("list")
+        self.assertNotIn("funnel", out)
+        self.assertIn("4 more not shown", out)
+        self.assertIn("2 reading(s) not shown, left as they are", self.reach("prune")[0])
+        self.assertEqual(self.rows(), rows)
+        self.assertIn("funnel", self.reach("list", who=TERMINAL)[0])
 
     def test_a_replaced_reading_s_words_are_held_to_the_same(self):
         self.put(self.row("canon", "grade", by="one who read " + AI))
@@ -327,24 +356,22 @@ class PruneTest(AtStore):
     def test_a_word_changed_and_its_reading_taken_off(self):
         self.add(self.key("canon", "grade"))
         self.assertNotIn(("canon", "grade"), self.check()[0])
-        real = transfer.export_graph
+        real, made = transfer.graph_of, []
 
-        def changed(out, home=None):
-            """The store's export with the word fixed anew, as after a write of its definition."""
-            got = real(out, home=home)
-            with open(out, encoding="utf-8") as fh:
-                G = json.load(fh)
+        def changed(*a, **k):
+            """The store's graph with the word fixed anew, as after a write of its definition."""
+            G, left = real(*a, **k)
             for q in G["questions"]:
                 for d in q.get("definitions") or []:
                     if d["word"] == "grade":
                         d["body"] = "Another sense of it."
-            with open(out, "w", encoding="utf-8") as fh:
-                json.dump(G, fh)
-            return got
-        with mock.patch.object(transfer, "export_graph", changed):
+                        made.append(q["id"])
+            return G, left
+        with mock.patch.object(transfer, "graph_of", changed):
             self.assertIn(("canon", "grade"), self.check()[0])
             self.assertIn("[gone]", self.reach("list")[0])
             self.assertIn("1 reading(s) pruned", self.reach("prune")[0])
+        self.assertTrue(made)
         self.assertEqual(self.rows(), [])
 
 
@@ -353,10 +380,11 @@ import sys, time
 sys.path.insert(0, %r)
 import reach
 from store import checkcmd
-def slow(home):
+def slow(conn):
     print("up", flush=True)
-    time.sleep(60)
-checkcmd._sides = slow
+    for _ in range(600):                 # a signal just before one long sleep would wait for its end
+        time.sleep(0.1)
+checkcmd._sides_of = slow
 print("ended", reach.main(sys.argv[1:]), flush=True)
 """
 
@@ -374,7 +402,7 @@ class GoneTest(AtStore):
         made, real = [], checkcmd._export
 
         def seen(home, write=None):
-            self.assertIsNone(write)
+            self.assertIsInstance(write.__self__, checkcmd._Made)        # the check's own graph
             made.append(home)
             return real(home, write)
         with mock.patch.object(checkcmd, "_export", seen):
@@ -388,17 +416,17 @@ class GoneTest(AtStore):
         self.assertEqual(len(made), len(MODES) + 3)
 
     def test_after_a_fault_whose_words_name_no_export(self):
-        real = transfer.export_graph
+        real = transfer.write_private
 
-        def full(out, home=None):
-            real(out, home=home)
+        def full(out, obj):
+            real(out, obj)
             raise OSError(28, "No space left on device", out)
 
-        def shapeless(out, home=None):
-            transfer.write_private(out, {"questions": [{"id": AI, "state": 3}]})
-        for bad, code in ((full, 2), (shapeless, 1)):
+        def shapeless(*a, **k):
+            return {"questions": [{"id": AI, "state": 3}]}, {}
+        for name, bad, code in (("write_private", full, 2), ("graph_of", shapeless, 1)):
             for who in (SITTING, TERMINAL):
-                with mock.patch.object(transfer, "export_graph", bad):
+                with mock.patch.object(transfer, name, bad):
                     out, err = self.reach("list", who=who, code=code)
                 self.assertEqual((out, len(err.splitlines())), ("", 1))
                 self.assertNotIn("check-", err)
