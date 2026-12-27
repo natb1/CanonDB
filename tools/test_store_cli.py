@@ -335,6 +335,44 @@ class T5Journal(Base):
         self.assertEqual(self.js(self.cli("failed", call=self.call("sitting", session="other")))["lines"], [])
         self.assertTrue(self.js(self.cli("failed", "--all", call=self.call("sitting", session="other")))["lines"])
 
+    def test_failed_keeps_an_ai_side_s_cause(self):
+        """By the hook's one rule (`journal.cause_unsaid`): of these the list says that a cause is withheld, never it."""
+        from store import journal
+        rows = [("ai-recorder", None), ("sitting", "ai-recorder"), ("comparer", None), ("reviewer", None), ("ai-work", None),
+                ("sitting", None), ("recorder", None), ("ai-recorder", "sitting")]
+        J, planted = journal.journal(self.h), "node zeta-hidden moved"
+        for state in ("stale", "refused"):
+            for n, (kind, made) in enumerate(rows):
+                J.claim({"id": "%s-%d" % (state, n), "session": "s1", "state": state, "kind": kind, "cause": planted,
+                         **({"made_by": made} if made else {})})
+        J.claim({"id": "fault", "session": "s1", "state": "failed", "kind": "ai-recorder", "cause": "the disk is full"})
+        for kind in ("sitting", "ai-recorder"):
+            for more in ((), ("--all",)):
+                got = {r["id"]: r for r in self.js(self.cli("failed", *more, call=self.call(kind, session="s1")))["lines"]}
+                self.assertEqual(len(got), 17)
+                for i, r in got.items():
+                    if i == "fault":
+                        self.assertEqual(r["cause"], "the disk is full")
+                    elif int(i[-1]) < 5:
+                        self.assertNotIn("zeta-hidden", json.dumps(r), (kind, i))
+                        self.assertTrue(r["cause"].startswith("withheld"), r)
+                    else:
+                        self.assertEqual(r["cause"], planted, (kind, i))
+        self.assertEqual(self.as_owner_reads(), 16)
+
+    def as_owner_reads(self):
+        """How many causes the owner's own terminal is shown whole."""
+        import contextlib
+        import io
+        from unittest import mock
+        from store import cli
+        from store.roles import Actor
+        o = io.StringIO()
+        with mock.patch.dict(os.environ, {"PRINCIPAL_HOME": self.h}), contextlib.redirect_stdout(o), \
+                mock.patch.object(cli, "actor", return_value=Actor(kind="principal", session="terminal", terminal=True)):
+            self.assertEqual(cli.main(["failed", "--all"]), 0)
+        return o.getvalue().count("zeta-hidden")
+
     def test_undo(self):
         c = self.call("sitting")
         s = self.node_seq("beta")

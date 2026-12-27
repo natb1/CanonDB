@@ -114,6 +114,14 @@ class Rows(Base):
         self.both(docs_frozen=..., freeze_id=...)
         self.where("store", 0, key=None, key_frozen=True)
 
+    def test_the_other_address_of_the_frozen_document_is_the_same(self):
+        long, short = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa", "WkDgykNX5Knm7Hzv1BMgxy"
+        self.init()
+        for kept, named in ((long, short), (short, long), (long, "https://example.invalid/artifact/A-title-" + short)):
+            self.both(record="store", docs_frozen=kept, freeze_id=FID)
+            self.key(artifact=named)
+            self.where("store", 0, ok=True, key="same")
+
     def test_elsewhere_by_the_record(self):
         self.init()
         self.both(record="store", **FROZEN)

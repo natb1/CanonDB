@@ -47,6 +47,22 @@ def own_left(rec: dict) -> bool:
                 and (rec.get("state") != "open" or not alive(rec)))
 
 
+#: the kinds whose lines' cause may name a node of the AI's side: it is not said (whoever hears it may be of the user's)
+CAUSE_UNSAID = ("ai-recorder", "comparer", "reviewer", "ai-work")
+
+
+def made(rec: dict):
+    """The kind that made the write: after another's resend `kind` is the resender's."""
+    return rec.get("made_by") or rec.get("kind")
+
+
+def cause_unsaid(rec: dict) -> bool:
+    """Whether a line's cause is kept from a session: the one rule of the hook's words and of `principal failed`. Of a
+    write judged and turned down alone (`stale`, `refused`), whose words are of its rows; what else fails is a fault of
+    the store, and its cause is said whoever's write it was."""
+    return made(rec) in CAUSE_UNSAID and rec.get("state") in ("stale", "refused")
+
+
 def encode(rec: dict) -> bytes:
     """The slot's bytes: JSON, ASCII-escaped, its longest string fields cut until it fits, those of WHOLE never."""
     rec = dict(rec)

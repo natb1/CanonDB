@@ -710,6 +710,53 @@ class T13Paths(Base):
             self.assertTrue(denied(self.ev("pre", tool_name="Bash", tool_input={"command": c}, cwd=self.work, agent_id="ag1",
                                            agent_type="principal:comparer")), c)
 
+    def search(self, tool, tin, cwd=None, agent=None):
+        return denied(self.ev("pre", tool_name=tool, tool_input=tin, cwd=cwd or self.work, agent_id=agent))
+
+    def test_a_search_over_the_home_is_refused(self):
+        """It names no file of the store's and would print the saved payloads: the home whole, and what is above it."""
+        h, up = self.h, self.tmp
+        link = os.path.join(self.work, "to-home")
+        os.symlink(h, link)
+        calls = [("Grep", {"pattern": "x", "path": p}, None) for p in (h, h + "/", up, link, "../home", "..")]
+        calls += [("Grep", {"pattern": "x"}, h), ("Grep", {"pattern": "x", "path": h, "glob": "*.json"}, None),
+                  ("Grep", {"pattern": "x", "path": h, "type": "json"}, None), ("Grep", {"pattern": "x", "path": h, "glob": "*.{py,json}"}, None)]
+        calls += [("Bash", {"command": c}, None) for c in (
+            "grep -r x " + h, "grep -rn x %s/" % h, "grep -R x " + up, "grep -inr -A 3 x " + h, "grep --recursive -e x " + h, "egrep -r x " + h,
+            "grep -d recurse x " + h, "grep -r x ../home", "grep -r x $PRINCIPAL_HOME", "cd %s && grep -r x" % h, "cd %s; grep -rl x ." % h,
+            "D=%s; grep -r x $D" % h, "grep -r --include '*.json' x " + h, "rg x " + h, "rg -t json x " + h, "cd %s && rg x" % h, "ag x " + h,
+            "git grep --no-index x " + h, "timeout 9 grep -r x " + h, "sh -c 'grep -r x %s'" % h, "echo a | cat; (grep -r x %s | head)" % h,
+            "find %s -type f -exec grep x {} +" % h, "find %s -type f | xargs grep x" % h, "grep -r x %s/ho*" % up, "grep -r x " + link)]
+        for tool, tin, cwd in calls:
+            for agent in (None, "ag1"):
+                self.assertTrue(self.search(tool, tin, cwd, agent), (tool, tin, cwd, agent))
+        self.assertTrue(self.search("Monitor", {"command": "grep -r x " + h}))
+
+    def test_a_search_elsewhere_and_a_listing_stay_free(self):
+        h, up = self.h, self.tmp
+        os.makedirs(os.path.join(h, "switch"))
+        os.makedirs(os.path.join(self.work, "home"))
+        calls = [("Grep", {"pattern": h, "path": self.work}, None), ("Grep", {"pattern": "x"}, None), ("Grep", {"pattern": "x", "path": "home"}, None),
+                 ("Grep", {"pattern": "x", "path": up, "glob": "*.py"}, None), ("Grep", {"pattern": "x", "path": up, "type": "py"}, None),
+                 ("Grep", {"pattern": "x", "path": h + "/state.json"}, None), ("Grep", {"pattern": "x", "path": h + "/switch"}, None),
+                 ("Glob", {"pattern": "*", "path": h}, None)]
+        calls += [("Bash", {"command": c}, cwd) for c, cwd in (
+            ("ls " + h, None), ("ls -la " + h, None), ("grep x %s/state.json" % h, None), ("grep x " + h, None), ("grep -r x .", None), ("grep -r x", None),
+            ("grep -r / .", None), ("grep -rA 3 / .", None), ("grep -r -e x .", None), ("rg / .", None), ("grep -r x %s/switch" % h, None),
+            ("cd %s && grep -r x ." % self.work, up), ("cd work && grep -r x", up), ("grep -r --include='*.py' x " + up, None),
+            ("grep -r --exclude-dir=home x " + up, None), ("rg -t py x " + up, None), ("rg -g '*.py' x " + up, None), ("git grep x", up),
+            ("find %s -maxdepth 1" % h, None), ("find %s -name '*.py' -exec grep x {} +" % up, None), ("echo grep -r x " + h, None),
+            ("cd $(echo x) && grep -r x", None), ("stat %s | grep x" % h, None))]
+        for tool, tin, cwd in calls:
+            self.assertFalse(self.search(tool, tin, cwd), (tool, tin, cwd))
+
+    def test_a_hidden_home_is_passed_by_a_search_that_passes_hidden_ones(self):
+        env = dict(self.env, PRINCIPAL_HOME=os.path.join(self.tmp, ".conf", "principal"))
+        os.makedirs(env["PRINCIPAL_HOME"])
+        for c, want in (("rg x " + self.tmp, None), ("rg --hidden x " + self.tmp, 1), ("rg -uu x " + self.tmp, 1), ("grep -r x " + self.tmp, 1),
+                        ("rg x " + env["PRINCIPAL_HOME"], 1)):
+            self.assertEqual(bool(hook.names_store("Bash", {"command": c}, env, self.work)), bool(want), c)
+
     def test_a_project_s_own_payload_stays_free(self):
         own = os.path.join(self.work, "payload")
         os.makedirs(own)
@@ -913,6 +960,12 @@ class T14Answered(unittest.TestCase):
         said = self.file(os.path.join(scratch, "round.json"), {"section": "aims", "text": "a made-up admission, restated"})
         self.good("admit", "--n", "1", "--from", said)
         self.bad("admit", "--n", "3", "--from", said)           # a gap
+        r = next(r for r in journal.lines(home=self.h) if "n-gap" in str(r.get("cause")))
+        code, _, words = self.run_one("admit", "--n", "3", "--from", said)
+        self.assertEqual(code, 4)                               # refused under the lock: owed, and what is said to do can be done
+        self.assertIn(": n-gap: ", words)
+        self.assertIn("; it is not sent again: `principal withdraw %s REASON`, then, if it is still wanted, its own command again" % r["id"], words)
+        self.assertNotIn("write --retry %s" % r["id"], words)
         self.assertEqual(self.seen, set(roles.JOURNALED))
 
     def test_only_the_command_s_own_words_answer(self):

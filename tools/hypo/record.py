@@ -70,7 +70,8 @@ UNSET = _Side(None, None, None)
 # ---------------------------------------------------------------- one form of a value
 
 def document_id(value) -> Optional[str]:
-    """The trailing id of an address or an id, as the first import reads it; None where there is none in it."""
+    """The trailing id of an address or an id, as the first import reads it, the same one for each address of a document
+    (`views.trailing_id`); None where there is none in it."""
     if not isinstance(value, str) or not value.strip():
         return None
     from hypo import views

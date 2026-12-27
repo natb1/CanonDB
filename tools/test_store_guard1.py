@@ -104,6 +104,18 @@ class Refuses(fetch.Fetch):
                 self.reset()
         self.assertEqual(self.state_()["state"], "offered")
 
+    def test_the_notebook_named_by_its_other_address(self):
+        long, short = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa", "WkDgykNX5Knm7Hzv1BMgxy"
+        for named, kept in ((long, short), (short, long)):
+            with open(os.path.join(self.project, ".principal", "notebook.json"), "w") as fh:
+                json.dump({"artifact": "https://example.invalid/artifact/" + named, "ai_root": []}, fh)
+            freeze(self.ph, "")
+            freeze(self.ph, kept)
+            self.assertEqual(self.state_()["state"], "offered")
+            nb = first_import.read_notebook(self.env, self.project)
+            self.assertEqual(nb["document"], long)
+            self.assertTrue(first_import.frozen_here(self.ph, nb["document"]))
+
     def reset(self):
         """Frozen on the notebook again, whatever a case left."""
         set_meta(self.ph, record="files")

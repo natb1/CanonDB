@@ -648,7 +648,10 @@ def run(args, runner=None):
     behind(args, a)
     if c == 'failed':
         session = None if args.all else a.session
-        return {'lines': [l for l in journal.lines(session=session, open_only=True)
+        # by the rule of the hook's words: an AI side's cause can hold an AI node's id, and the owner alone reads it here
+        return {'lines': [{**l, 'cause': 'withheld: a write of the AI side; its job is given again'}
+                          if a.kind != 'principal' and journal.cause_unsaid(l) else l
+                          for l in journal.lines(session=session, open_only=True)
                           if l.get('state') not in ('struck', 'withdrawn')]}
     if c == 'role':
         return view.role_act(a, args.kind)

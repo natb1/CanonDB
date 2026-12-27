@@ -427,6 +427,23 @@ class Keys(Base):
         self.assertNotIn("PRIVATE", json.dumps(got))
         self.assertNotIn(DOC, json.dumps(got))
 
+    def test_the_other_address_of_the_notebook_is_the_notebook(self):
+        long, short = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa", "WkDgykNX5Knm7Hzv1BMgxy"
+        a, ka = self.project("a", artifact=LINK + short)
+        b, kb = self.project("b", artifact=LINK + "A-title-" + long.upper())
+        self.said("-p/s.jsonl", a, b)
+        os.chdir(b)
+        code = switch.freeze(ME)["code"]
+        for d in (a, b):                                              # each is the frozen one, and no new freeze is made
+            os.chdir(d)
+            got = switch.freeze(ME)
+            self.assertEqual((got["already"], got["code"]), (True, code))
+            self.assertEqual(self.marks(mark=True), {ka: True, kb: True})
+        self.assertTrue(record.set_flag(ME, frozen=LINK + short, home=self.h)["already"])
+        os.chdir(a)
+        self.assertFalse(switch.unfreeze(ME)["frozen"])
+        self.assertEqual(self.marks(unmark=True), {ka: False, kb: False})
+
     def test_a_line_whose_own_directory_comes_after_a_tool_s(self):
         a, ka = self.project("a")
         self.said("-p/s.jsonl", extra=[json.dumps({"toolUseResult": {"cwd": self.top}, "cwd": self.p}),

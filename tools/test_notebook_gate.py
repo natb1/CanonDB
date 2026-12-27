@@ -656,14 +656,15 @@ class PageAddressTest(Base):
                 for tool, given in self.calls(doc):
                     self.assertIsNone(self.decision(tmp.name, tool, given), (key, tool, given))
 
-    def test_the_two_gates_read_the_short_form_alike(self):
+    def test_the_two_gates_and_the_tools_read_the_short_form_alike(self):
+        from hypo import views
         spec = importlib.util.spec_from_file_location("docs_write_gate", os.path.join(ROOT, "hooks",
                                                                                       "docs-write-gate.py"))
         docs = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(docs)
         for word, want in ((self.SHORT, self.LONG), (self.SHORT2, self.LONG2), (self.SHORT.lower(), None),
                            (self.SHORT + "1", None), ("z" * 22, None), ("0" * 22, None), ("made-up", None), ("", None)):
-            self.assertEqual((self.gate.long_id(word), docs.long_id(word)), (want, want), word)
+            self.assertEqual((self.gate.long_id(word), docs.long_id(word), views.long_id(word)), (want,) * 3, word)
             text = "https://claude.ai/artifact/%s?x=1" % word
             self.assertEqual(self.gate.long_ids(text), docs.long_ids(text), word)
             self.assertEqual(self.gate.long_ids(text), {want} - {None}, word)

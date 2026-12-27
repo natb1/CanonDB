@@ -425,6 +425,21 @@ class ByReads(Reads):
             got = self.go("compare", *order)
             self.assertEqual([(r["node"], r["rev"]) for r in got["changed"]], [("beta", "7")])
 
+    def test_a_read_by_the_other_address_is_a_read_of_the_notebook(self):
+        """Left out as another document's, a later read would hide a late write behind the earlier one."""
+        long, short = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa", "WkDgykNX5Knm7Hzv1BMgxy"
+        record.set_flag(USER, frozen="", home=self.h)
+        record.set_flag(USER, frozen=long, home=self.h)
+        self.now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        frozen.line(ME, act="open", home=self.h)
+        frozen.line(ME, act="done", home=self.h)
+        self.tick(minutes=5)
+        self.assertEqual(self.go("save", self.put("s1", self.script(short).every(BEFORE)))["saved"], len(BEFORE))
+        self.tick(minutes=5)
+        self.put("e1", Script(self.now - datetime.timedelta(minutes=2), long).every(BEFORE))
+        self.put("l1", self.script("https://example.invalid/artifact/" + short).outline("beta", 7))
+        self.assertEqual([(r["node"], r["rev"]) for r in self.go("compare", "e1", "l1")["changed"]], [("beta", "7")])
+
     def test_a_tab_list_not_whole_or_of_another_document(self):
         self.refused("revs-not-whole", self.go, "save", self.put("a1", self.script().every(BEFORE).list(
             BEFORE, complete=False)))

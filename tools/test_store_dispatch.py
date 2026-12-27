@@ -725,9 +725,11 @@ class AtFiles(Base):
                     self.assertEqual(code, 2, err)
                     self.assertIn("RECORD-FAULT differs", err)
                     self.assertFalse(js["ok"])
-        with mock.patch.object(core, "health", return_value={"ok": True}) as health:
-            self.assertEqual(self.run_(["health"], "sitting")[0], 0)
-            health.assert_called_once_with()
+        with mock.patch.object(core, "health", side_effect=lambda home=None: {"ok": True}):
+            code, js, _, err = self.run_(["health"], "sitting")     # it answers, and says that the record is not to be told
+        self.assertEqual((code, js["branch"], js["ok"], js["store"]), (2, "untold", True, True))
+        self.assertTrue(js["fault"].startswith("RECORD-FAULT differs"), js)
+        self.assertTrue(err.startswith("STORE-FAIL RECORD-FAULT differs"), err)
         self.assertEqual(self.run_(["failed"], "sitting")[0], 0)
         self.stub("switch", check_cmd={"ok": True})
         self.assertEqual(self.run_(["switch", "check"], "sitting")[0], 0)
