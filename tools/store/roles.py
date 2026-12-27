@@ -69,9 +69,11 @@ def _k(read, write):
 
 _SPOKEN = frozenset({"user", "line", "line_round", "case", "case_node", "owed"})     # what a dictation leaves behind
 
-# PRIMING §1, the "graph" and "writes" columns. "through the recorder" is read as the kind's own write set.
+# PRIMING §1, the "graph" and "writes" columns. "through the recorder" is read as the kind's own write set,
+# but for a sitting's side `user`.
 KINDS: dict[str, dict] = {
-    "sitting": _k(USER, {"user", "line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
+    # no `user`: a recorder writes it for a sitting; a retry and an undo go with the recorder's right (core.attempt, undo)
+    "sitting": _k(USER, {"line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
                          "report", "job"}),
     "anticipate": _k(USER, _SPOKEN),
     "dictate": _k(USER, _SPOKEN),
@@ -216,14 +218,20 @@ def require_read(actor: Actor, sides):
             raise Refused(f"{_who(actor)} may not read {s}{_because(actor)}")
 
 
+def _instead(actor, sides):
+    """Who writes it now, where a sitting asks for the user's side."""
+    return "; a recorder writes it: give the ops to a record job" if (
+        actor and actor.kind == "sitting" and "user" in sides) else ""
+
+
 def require_write(actor: Actor, side: str):
     if not may_write(actor, side):
-        raise Refused(f"{_who(actor)} may not write {side}{_because(actor)}")
+        raise Refused(f"{_who(actor)} may not write {side}{_instead(actor, (side,))}{_because(actor)}")
 
 
 def require_any_write(actor: Actor, sides):
     if not any(may_write(actor, s) for s in sides):
-        raise Refused(f"{_who(actor)} may not write {' or '.join(sides)}{_because(actor)}")
+        raise Refused(f"{_who(actor)} may not write {' or '.join(sides)}{_instead(actor, sides)}{_because(actor)}")
 
 
 # ---------------------------------------------------------------- a file handed to a command

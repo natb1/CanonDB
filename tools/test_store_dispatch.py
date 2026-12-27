@@ -846,7 +846,7 @@ def commands():
 class Rights(Base):
     USER = {"user", "tradition"}
     ROWS = {
-        "sitting": (USER, {"user", "line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
+        "sitting": (USER, {"line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
                            "report", "job"}),
         "dictate": (USER, {"user", "line", "line_round", "case", "case_node", "owed"}),
         "anticipate": (USER, {"user", "line", "line_round", "case", "case_node", "owed"}),

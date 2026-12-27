@@ -72,16 +72,22 @@ class Base(unittest.TestCase):
             json.dump({"ops": list(ops)}, fh)
         return p
 
+    def own_payload(self):
+        """A write the sitting itself may do: a line's row."""
+        self.n += 1
+        return self.payload({"op": "row", "table": "line", "key": {"id": "alpha%d" % self.n}, "fields": {"state": "open"}})
+
     def node_payload(self):
+        """A write of the user's side: a recorder's."""
         self.n += 1
         return self.payload({"op": "node", "id": "alpha%d" % self.n, "root": True, "side": "user",
                              "fields": {"question": "is alpha%d so" % self.n}})
 
-    def run_call(self, command, fault=None, path=True, busy=None, agent_id=None, tuid=None, post=True):
+    def run_call(self, command, fault=None, path=True, busy=None, agent_id=None, tuid=None, post=True, agent_type=None):
         """Pre, then the (rewritten) command in a shell, then post or failure by its exit. -> (proc, post output)."""
         tuid = tuid or "tu%d" % self.n
         pre = self.ev("pre", tool_name="Bash", tool_input={"command": command}, tool_use_id=tuid,
-                      agent_id=agent_id, cwd=self.work)
+                      agent_id=agent_id, agent_type=agent_type, cwd=self.work)
         hso = pre.get("hookSpecificOutput") or {}
         self.assertNotIn("permissionDecision", hso, pre)
         cmd = hso["updatedInput"]["command"]
@@ -94,7 +100,7 @@ class Base(unittest.TestCase):
             env["PRINCIPAL_FAULT"] = fault
         if busy:
             env["PRINCIPAL_BUSY_MS"] = str(busy)
-        p = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, env=env, timeout=60, cwd=self.work)
+        p = subprocess.run(["/bin/sh", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=60, cwd=self.work)
         if not post:                                   # the session died with its call: no Post event
             return p, {}
         event = "post" if p.returncode == 0 else "failure"
@@ -285,21 +291,43 @@ class T2cRegistryHome(unittest.TestCase):
 
 class T3Kill(Base):
     def test_kill_before_commit(self):
-        for p, out in self.both(lambda: "principal write --from %s" % self.node_payload(), fault="kill_before_commit"):
+        for p, out in self.both(lambda: "principal write --from %s" % self.own_payload(), fault="kill_before_commit"):
             self.assertIn("STORE FAULT", self.words(out))
             self.assertIn("died before its commit", self.words(out))
         # told once
         self.assertNotIn("died before", self.words(self.ev("prompt")))
 
+    def test_a_recorder_s_killed_write_is_sent_again_as_the_hook_says(self):
+        """The helper is gone with its call; the sitting's own session runs the command the words hold, and no helper may."""
+        self.run_call("principal write --from %s" % self.node_payload(), fault="kill_before_commit", agent_id="rec-1",
+                      agent_type="principal:recorder", post=False)
+        w = self.words(self.ev("prompt"))
+        self.assertIn("died before its commit", w)
+        self.assertIn("(from the sitting's own session, with no payload; no other helper's)", w)
+        again = re.search(r"`(principal write --retry a[0-9a-f]{12})`", w).group(1)
+        p, _ = self.run_call(again, agent_id="cmp-1", agent_type="principal:comparer", tuid="h1")
+        self.assertIn("resend-not-yours", p.stderr.decode())
+        p, out = self.run_call(again, tuid="m1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("STORE", self.words(out))
+        c = sqlite3.connect(paths.db(self.h))
+        try:
+            self.assertEqual(c.execute("SELECT t.actor, t.session FROM node n JOIN txn t ON t.seq=n.seq WHERE n.id LIKE 'alpha%'").fetchall(),
+                             [("recorder", S)])
+        finally:
+            c.close()
+        self.assertEqual(journal.lines(S, home=self.h), [])
+
     def test_kill_after_commit_struck(self):
-        for p, out in self.both(lambda: "principal write --from %s" % self.node_payload(), fault="kill_after_commit"):
+        for p, out in self.both(lambda: "principal write --from %s" % self.own_payload(), fault="kill_after_commit"):
             self.assertNotIn("STORE FAULT", self.words(out))
         self.assertEqual([r for r in journal.lines(S, home=self.h) if r["kind"] == "sitting"], [])
         self.assertTrue(any(r.get("by") == "hook found it landed"
                             for r in journal.lines(S, open_only=False, home=self.h)))
 
     def test_plain_write_no_fault(self):
-        for p, out in self.both(lambda: "principal write --from %s" % self.node_payload()):
+        for p, out in self.both(lambda: "principal write --from %s" % self.own_payload()):
+            self.assertIn('"ok"', p.stdout.decode())
             self.assertNotIn("STORE", self.words(out))
 
 
@@ -308,7 +336,7 @@ class T4Failed(Base):
         c = sqlite3.connect(paths.db(self.h), isolation_level=None)
         c.execute("BEGIN IMMEDIATE")
         try:
-            for p, out in self.both(lambda: "principal write --from %s" % self.node_payload(), busy=200):
+            for p, out in self.both(lambda: "principal write --from %s" % self.own_payload(), busy=200):
                 self.assertIn("STORE FAULT", self.words(out))
                 self.assertIn("failed", self.words(out))
         finally:
@@ -322,7 +350,7 @@ class T4Failed(Base):
         self.assertIn("never started", self.words(post))
 
     def test_command_not_found(self):
-        for p, out in self.both(lambda: "principal write --from %s" % self.node_payload(), path=False):
+        for p, out in self.both(lambda: "principal write --from %s" % self.own_payload(), path=False):
             self.assertIn("never started", self.words(out))
 
     def test_read_never_flagged(self):
@@ -334,15 +362,15 @@ class T4Failed(Base):
 class T5Owed(Base):
     def seed(self):
         p, _ = self.run_call("principal write --from %s" % self.payload(
-            {"op": "node", "id": "beta", "root": True, "side": "user", "fields": {"question": "beta?"}}))
+            {"op": "row", "table": "line", "key": {"id": "beta"}, "fields": {"state": "open"}}))
         self.assertEqual(p.returncode, 0, p.stderr)
 
     def test_stale_and_refused_owed_at_stop(self):
         self.seed()
         stale = lambda: "principal write --from %s" % self.payload(  # noqa: E731
-            {"op": "set", "node": "beta", "if_seq": 1, "fields": {"question": "beta again"}})
+            {"op": "row", "table": "line", "key": {"id": "beta"}, "if_seq": 1, "fields": {"state": "x"}})
         refused = lambda: "principal write --from %s" % self.payload(  # noqa: E731
-            {"op": "node", "id": "beta", "root": True, "side": "user", "fields": {}})
+            {"op": "row", "table": "line", "key": {"id": "beta"}, "fields": {"state": "x"}})
         for mk in (stale, refused):
             for p, out in self.both(mk):
                 self.assertNotIn("STORE", self.words(out))
@@ -356,7 +384,7 @@ class T5Owed(Base):
     def test_withdrawn_says_nothing(self):
         self.seed()
         p, _ = self.run_call("principal write --from %s" % self.payload(
-            {"op": "set", "node": "beta", "if_seq": 1, "fields": {"question": "beta again"}}))
+            {"op": "row", "table": "line", "key": {"id": "beta"}, "if_seq": 1, "fields": {"state": "x"}}))
         aid = [r for r in journal.lines(S, home=self.h) if r["state"] == "stale"][0]["id"]
         p, out = self.run_call("principal withdraw %s 'given up'" % aid)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -456,7 +484,7 @@ class T5bWhoseLine(Base):
 class T6Unreadable(Base):
     def test_store_unreadable(self):
         for piped in ("", " | tail -1"):                   # lines no Post has told yet
-            self.run_call("principal write --from %s%s" % (self.node_payload(), piped), fault="kill_before_commit",
+            self.run_call("principal write --from %s%s" % (self.own_payload(), piped), fault="kill_before_commit",
                           post=False)
         os.chmod(paths.db(self.h), 0)
         out = self.ev("prompt")
@@ -464,7 +492,7 @@ class T6Unreadable(Base):
         self.assertIn("store unreadable", self.words(out))
         os.chmod(paths.db(self.h), 0o600)
         os.remove(paths.db(self.h))
-        p, out = self.run_call("principal write --from %s" % self.node_payload())
+        p, out = self.run_call("principal write --from %s" % self.own_payload())
         self.assertIn("STORE FAULT", self.words(out))
         self.assertIn("store unreadable", self.words(out))
 
@@ -478,7 +506,7 @@ class T6Unreadable(Base):
 
 class T7DeadSession(Base):
     def test_dead_session_line_at_next_start(self):
-        p, out = self.run_call("principal write --from %s | tail -1" % self.node_payload(), fault="kill_before_commit",
+        p, out = self.run_call("principal write --from %s | tail -1" % self.own_payload(), fault="kill_before_commit",
                                post=False)
         st = self.ev("start", session_id="sess-2", source="startup")
         self.assertIn("Another session", self.words(st))
@@ -831,10 +859,12 @@ class T14Answered(unittest.TestCase):
         self.assertEqual(code, 0)
         return json.loads(text) if text else {}
 
-    def run_one(self, *argv, answers=("made up",), stderr=True):
-        """-> (exit, the command's JSON, the Post hook's words)."""
+    RECORDER = {"agent_id": "rec-1", "agent_type": "principal:recorder"}
+
+    def run_one(self, *argv, answers=("made up",), stderr=True, who={}):
+        """-> (exit, the command's JSON, the Post hook's words); by the sitting, or by the helper `who`."""
         self.n += 1
-        out = self.ev("pre", tool_name="Bash", tool_use_id="t%d" % self.n, tool_input={"command": shlex.join(["principal", *argv])})
+        out = self.ev("pre", **who, tool_name="Bash", tool_use_id="t%d" % self.n, tool_input={"command": shlex.join(["principal", *argv])})
         self.assertFalse(denied(out), (argv, out))
         cmd = out["hookSpecificOutput"]["updatedInput"]["command"]
         o, e = io.StringIO(), io.StringIO()
@@ -843,7 +873,7 @@ class T14Answered(unittest.TestCase):
             code = cli.main(list(argv), runner=self.K.Stub(answers=answers))
         res = {"tool_response": {"stdout": o.getvalue(), "stderr": "", "interrupted": False}} if code == 0 else {
             "error": "Exit code %d\n%s" % (code, e.getvalue() if stderr else o.getvalue())}
-        post = self.ev("failure" if code else "post", tool_name="Bash", tool_use_id="t%d" % self.n,
+        post = self.ev("failure" if code else "post", **who, tool_name="Bash", tool_use_id="t%d" % self.n,
                        tool_input={"command": cmd}, **res)
         words = ((post.get("hookSpecificOutput") or {}).get("additionalContext") or "")
         later = json.dumps([self.ev("prompt", prompt="x"), self.ev("stop", stop_hook_active=False)])
@@ -874,10 +904,11 @@ class T14Answered(unittest.TestCase):
         self.seen = set()
         node = self.file("n.json", {"ops": [{"op": "node", "id": "delta", "root": True, "side": "user",
                                              "fields": {"question": "is delta so"}}]})
-        wrote = self.good("write", "--from", node)
-        self.bad("write", "--from", node)                       # the id is taken: a refused line
+        self.bad("write", "--from", node)                       # of the user's side: not the sitting's to write
+        wrote = self.good("write", "--from", node, who=self.RECORDER)
+        self.bad("write", "--from", node, who=self.RECORDER)    # the id is taken: a refused line
         wrote = self.good("write", "--from", self.file("s.json", {"ops": [
-            {"op": "set", "node": "delta", "if_seq": wrote["seq"], "fields": {"question": "is delta so now"}}]}))
+            {"op": "set", "node": "delta", "if_seq": wrote["seq"], "fields": {"question": "is delta so now"}}]}), who=self.RECORDER)
         self.good("undo", str(wrote["seq"]))
         self.bad("undo", "999999")
         J = journal.journal(self.h)
@@ -1278,7 +1309,7 @@ class T17Own(Base):
         self.assertEqual([r["state"] for r in journal.journal(self.h).read() if r and str(r.get("own")).startswith("ack ")], ["struck"])
 
     def test_a_view_s_ledger(self):
-        self.run_call("principal write --from %s" % self.node_payload())
+        self.run_call("principal write --from %s" % self.own_payload())
         with self.locked():
             w = self.words(self.ev("post", tool_name="Bash", tool_use_id="r", tool_input={"command": self.role_call()}))
             self.assertIn("ledger not written: lock wait: database is locked; the hook's own note, no write of this session's", w)
@@ -1316,7 +1347,7 @@ class T17Own(Base):
     def test_the_session_s_own_failed_write_stands(self):
         """Told as a fault, counted, and a later line of the hook's own answers for no call that never started."""
         with self.locked():
-            p, out = self.run_call("principal write --from %s" % self.node_payload(), busy=200)
+            p, out = self.run_call("principal write --from %s" % self.own_payload(), busy=200)
             self.ev("start", session_id="new", source="startup")
         self.assertIn("STORE FAULT: attempt", self.words(out))
         self.assertEqual([r["state"] for r in journal.lines(home=self.h)], ["failed"])

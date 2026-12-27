@@ -11,6 +11,7 @@ import unittest
 
 from hypo import lines, share, model
 from store import core, owing, paths, rank, transfer
+from store_testkit import call
 from test_lines import T, T1, Dir, rec
 from test_ops_lines import Store, at_files
 
@@ -69,6 +70,15 @@ class World(Store):
         self.sql(("INSERT INTO edge(src, thesis, kind, dst, relation, title, cue, ord) SELECT a.rid, 0, ?, b.rid, ?,"
                   " 'a clause', 'a cue', ? FROM node a, node b WHERE a.id=? AND b.id=?",
                   (kind, "support" if kind == "tradition" else "", n[0], src, dst)))
+
+    def recorded(self, doc):
+        """A write of the user's side: a recorder's, as a helper of the sitting's; the lines stay the sitting's."""
+        was = os.environ["PRINCIPAL_CALL"]
+        os.environ["PRINCIPAL_CALL"] = call(self.h, "recorder", agent_id="rec-1")["PRINCIPAL_CALL"]
+        try:
+            self.write(doc)
+        finally:
+            os.environ["PRINCIPAL_CALL"] = was
 
     def world(self, given):
         self.put(given)
@@ -159,7 +169,7 @@ class Order(World):
         self.nodes({"aa-kid": ("user", "p1", 0, 0, []), "mid": ("user", "p1", 0, 0, ["aa-kid"])})
         self.edge("alpha", "mid")
         self.assertNotIn("WARN", self.cli("ops", "lines", "order", "--at", T1)[2])
-        self.write({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0}]})
+        self.recorded({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0}]})
         err = self.cli("ops", "lines", "order", "--at", T1)[2]
         self.assertIn("WARN the project p1 has 2 entries (aa-kid, alpha): the first is taken as its root", err)
         self.assertEqual(err.count("WARN"), 1)
@@ -208,7 +218,7 @@ class Ground(World):
         return {x["id"]: x["anchors"] for x in out["moved"]}, out["unjudged_anchors"], len(out["ops"])
 
     def set_text(self, node, text):
-        self.write({"ops": [{"op": "thesis", "node": node, "ord": 0, "fields": {"text": text}, "if_seq":
+        self.recorded({"ops": [{"op": "thesis", "node": node, "ord": 0, "fields": {"text": text}, "if_seq":
                              self.query("SELECT seq FROM node WHERE id=?", node)[0][0]}]})
 
     def test_a_changed_thesis_flags_its_line(self):
@@ -249,7 +259,7 @@ class Ground(World):
         self.world([rec("a", anchors=[to("beta", "thesis:7", h="0")]), rec("b", anchors=[to("gamma", h=h("Words of gamma."))]),
                     rec("c", anchors=[to("nowhere", h="0")]), rec("d", anchors=[to("was-eps", h=h("Words of eps."))])])
         self.sql(("INSERT INTO alias(owner, old, new) VALUES(?, 'was-eps', 'mid'), (?, 'mid', 'eps')", (OWN, OWN)))
-        self.write({"ops": [{"op": "withdraw_node", "node": "gamma", "reason": "made up", "if_seq":
+        self.recorded({"ops": [{"op": "withdraw_node", "node": "gamma", "reason": "made up", "if_seq":
                              self.query("SELECT seq FROM node WHERE id='gamma'")[0][0]}]})
         got, blind, n = self.moved()
         self.assertEqual(({k: v[0].get("tab_gone", False) for k, v in got.items()}, blind, n),

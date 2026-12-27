@@ -119,7 +119,7 @@ class T1Store(Base):
 
 class T2Write(Base):
     def test_write_stdin_and_file(self):
-        c = self.call("sitting")
+        c = self.call("recorder", agent_id="a1")
         ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps"}}]}
         r = self.cli("write", stdin=json.dumps(ops).encode(), call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -322,10 +322,10 @@ class T4View(Base):
 class T5Journal(Base):
     def test_failed_lists_stale_not_struck(self):
         c = self.call("sitting")
-        ok = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=c)
+        ok = self.cli("write", stdin=b'{"ops":[{"op":"row","table":"line","key":{"id":"eps"},"fields":{"state":"open"}}]}', call=c)
         self.assertEqual(ok.returncode, 0, ok.stderr)
         struck = self.js(ok)["client_id"]
-        bad = self.cli("write", stdin=b'{"ops":[{"op":"set","node":"alpha","if_seq":0,"fields":{"question":"q"}}]}',
+        bad = self.cli("write", stdin=b'{"ops":[{"op":"row","table":"line","key":{"id":"eps"},"if_seq":0,"fields":{"state":"x"}}]}',
                        call=c)
         self.assertEqual(bad.returncode, 3)
         d = self.js(self.cli("failed", call=c))
@@ -374,16 +374,22 @@ class T5Journal(Base):
         return o.getvalue().count("zeta-hidden")
 
     def test_undo(self):
-        c = self.call("sitting")
+        """What a recorder wrote of the user's side, taken back by the sitting's own session; so too its own row."""
+        c, rec = self.call("sitting"), self.call("recorder", agent_id="a1")
         s = self.node_seq("beta")
         r = self.cli("write", stdin=json.dumps({"ops": [{"op": "thesis", "node": "beta", "if_seq": s, "ord": 3,
-                                                         "fields": {"title": "beta later"}}]}).encode(), call=c)
+                                                         "fields": {"title": "beta later"}}]}).encode(), call=rec)
         seq = self.js(r)["seq"]
+        r = self.cli("undo", str(seq), call=self.call("sitting", agent_id="a2"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(len(self.js(self.cli("show", "beta", call=c))["theses"]), 1)
         r = self.cli("undo", str(seq), call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.js(self.cli("show", "beta", call=c))["theses"], [])
         r = self.cli("undo", "99999", call=c)
         self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli("write", stdin=b'{"ops":[{"op":"row","table":"line","key":{"id":"L9"},"fields":{"state":"open"}}]}', call=c)
+        self.assertEqual(self.cli("undo", str(self.js(r)["seq"]), call=c).returncode, 0)
 
     def test_backup_by_the_speaker_restore_terminal_only(self):
         for c in (self.call("recorder"), self.call(None), None):
@@ -425,9 +431,9 @@ class T6Turn(Base):
                    {"op": "turn", "id": "t1"}):
             r = self.cli("write", stdin=json.dumps({"ops": [op]}).encode(), call=c)
             self.assertEqual(r.returncode, 4, r.stderr)
-        c = self.call("sitting")
-        r = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=c)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        for kind, code in (("sitting", 4), ("recorder", 0)):                    # and of the user's side, a recorder's alone
+            r = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=self.call(kind))
+            self.assertEqual(r.returncode, code, (kind, r.stderr))
 
 
 class T7Transfer(Base):

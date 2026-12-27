@@ -14,7 +14,7 @@ import inplace as tool
 import store_testkit as kit
 from hypo import appline, inplace, model, page, record
 from store import core, reads, transfer
-from store.roles import Actor, Stale
+from store.roles import Actor, Refused, Stale
 from support import fixture, load, run
 from test_apply import outline_of
 from test_appline import broken_view, tab_view, view as line_view
@@ -54,7 +54,12 @@ def acts(parser=None) -> list:
     return sorted((part, mode) for part, p in subs(parser or tool._parser()).items() for mode in subs(p))
 
 
+#: who writes the ops a sitting printed: a helper of its session
+RECORDER = Actor(kind="recorder", session="s1", agent_id="rec-1")
+
+
 class AtStore(unittest.TestCase):
+    """The tools run as the sitting, which reads and prints; what they printed is written by a recorder."""
     kind = "sitting"
 
     def setUp(self):
@@ -94,9 +99,14 @@ class AtStore(unittest.TestCase):
         self.err = done.stderr
         return got["ops"]
 
-    def land(self, script, *words, read=None, kind=None) -> list:
+    def land(self, script, *words, read=None) -> list:
+        """Printed by the sitting, refused of it, written by the recorder, whole."""
         ops = self.ops(script, *words, read=read)
-        self.assertTrue(core.write(ops, kit.actor(kind or self.kind))["ok"])
+        before = kit.txn_count(self.h)
+        with self.assertRaisesRegex(Refused, "^kind 'sitting' may not write user"):
+            core.write(ops, kit.actor("sitting"))
+        self.assertEqual(kit.txn_count(self.h), before)
+        self.assertTrue(core.write(ops, RECORDER)["ok"])
         return ops
 
     def refused(self, why, script, *words, read=None):
@@ -328,7 +338,7 @@ class Application(AtStore):
 
     def land_thesis(self):
         core.write([{"op": "thesis", "node": "ti-esti", "ord": 1, "if_seq": self.show("ti-esti")["node"]["seq"],
-                     "fields": {"title": "Another", "text": "Other words.", "state": "held"}}], kit.actor("sitting"))
+                     "fields": {"title": "Another", "text": "Other words.", "state": "held"}}], RECORDER)
 
     def test_replace(self):
         self.land("application", "replace", "-", "--block", "application:0:1", "--note", "n", "--what", "7",
@@ -372,12 +382,12 @@ class Rules(AtStore):
         self.land("inplace", "glossary", "insert", "--after", "canon", "--word", "mark", "--body", "A sign.")
         done = run("inplace.py", *words, stdin=read)
         with self.assertRaises(Stale):
-            core.write(json.loads(done.stdout)["ops"], kit.actor("sitting"))
+            core.write(json.loads(done.stdout)["ops"], RECORDER)
         self.refused("names no part of canon", "inplace", *words[:-1], "party/note:0", read="canon")
 
     def test_the_recorder_writes_what_the_speaker_printed(self):
-        self.land("inplace", *Case.INSERT, kind="recorder")
-        self.land("inplace", "note", "delete", "-", "--block", "note:0", read="canon", kind="recorder")
+        self.land("inplace", *Case.INSERT)
+        self.land("inplace", "note", "delete", "-", "--block", "note:0", read="canon")
 
     def test_printing_writes_nothing(self):
         before = kit.txn_count(self.h)

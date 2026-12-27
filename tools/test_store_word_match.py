@@ -504,7 +504,7 @@ class T7Told(Home):
     def test_died_before_its_commit_and_the_stop_hold(self):
         p = os.path.join(self.work, "p.json")
         with open(p, "w") as fh:
-            json.dump({"ops": [{"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "is alpha so"}}]}, fh)
+            json.dump({"ops": [{"op": "row", "table": "line", "key": {"id": "alpha"}, "fields": {"state": "open"}}]}, fh)
         cmd = self.call("principal write --from " + p, "t")
         env = {**self.env, "PRINCIPAL_FAULT": "kill_before_commit", "PATH": os.path.dirname(BIN) + ":" + os.environ["PATH"]}
         r = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, env=env, timeout=60)
