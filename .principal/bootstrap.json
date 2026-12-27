@@ -1166,6 +1166,7 @@
         "tools/store/paths.py",
         "tools/store/reads.py",
         "tools/store/roles.py",
+        "tools/store/session.py",
         "tools/store/schema.sql",
         "tools/store/seal_open.py",
         "tools/store/switch.py",
@@ -1204,6 +1205,7 @@
         "tools/test_store_putback.py",
         "tools/test_store_seal_open.py",
         "tools/test_store_switch.py",
+        "tools/test_store_word_match.py",
         "tools/test_store_transfer.py"
       ],
       "pull_request": "https://github.com/natb1/CanonDB/pull/3239",

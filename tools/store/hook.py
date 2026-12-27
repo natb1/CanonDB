@@ -404,6 +404,12 @@ def _option_text(rest, letter, long):
     return None
 
 
+def _nix_runs(rest) -> bool:
+    """`nix run PKG -- ARGS`: the program is the package's own and stands nowhere in the line."""
+    head = rest[:rest.index("--")] if "--" in rest else rest
+    return "run" in head and not any(w in ("-c", "--command") for w in head)
+
+
 def _carried(b, rest):
     """What carrier `b` runs: (words, None) of a program, or (None, text) of a shell's text; `(None, None)` where it runs
     its input."""
@@ -493,7 +499,7 @@ class _Runs:
         if b == "principal":
             self.hits.append((depth, rest))
         elif b in CARRIERS:
-            if any(_base(w) in LEAVERS for w in words):
+            if any(_base(w) in LEAVERS for w in words) or (b == "nix" and _nix_runs(rest)):
                 self.leaves = True
                 return
             for prog, text in _carried(b, rest):

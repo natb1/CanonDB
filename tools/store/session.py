@@ -122,7 +122,7 @@ def _named(p) -> bool:
     for name in [p.name] + [_last(w) for w in p.argv[:1]]:
         if name == "claude" or name.startswith(".claude-unwrapp"):       # the kernel cuts a name to 15 letters
             return True
-    if p.exe and ("/claude/versions/" in p.exe or any(w.startswith("claude-code-") for w in p.exe.split("/"))):
+    if p.exe and ("/claude/versions/" in p.exe or any(w.startswith("claude-code-") or "-claude-code-" in w for w in p.exe.split("/"))):
         return True
     return any(w.endswith("claude-code/cli.js") or "@anthropic-ai/claude-code" in w for w in p.argv)
 

@@ -121,9 +121,11 @@ class T1Why(unittest.TestCase):
     def test_an_ancestor_s_name(self):
         for p in (P(0, 0, "claude", ["x"]), P(0, 0, ".claude-unwrapp", ["x"]), P(0, 0, "node", ["/a/bin/claude"]),
                   P(0, 0, "x", ["x"], "/u/.local/share/claude/versions/1.2"), P(0, 0, "x", ["x"], "/nix/store/a/claude-code-1/bin/y"),
+                  P(0, 0, "x", ["x"], "/nix/store/abc-claude-code-2.1/bin/y"),
                   P(0, 0, "node", ["node", "/l/@anthropic-ai/claude-code/cli.js"]), P(0, 0, "node", ["node", "/l/claude-code/cli.js"])):
             self.assertIn("pid 201 `%s` is Claude Code" % p.name, self.why(shell(), p, manager()) or "")
-        for p in (P(0, 0, "Claude", ["Claude"]), P(0, 0, "vi", ["vi", "claude"]), P(0, 0, "vi", ["vi"], "/claude-code/vi")):
+        for p in (P(0, 0, "Claude", ["Claude"]), P(0, 0, "vi", ["vi", "claude"]), P(0, 0, "vi", ["vi"], "/claude-code/vi"),
+                  P(0, 0, "zsh", ["zsh"], "/nix/store/abc-zsh-5.9/bin/zsh")):
             self.assertIsNone(self.why(shell(), p, manager()), p.argv)
 
     def test_the_ends_of_the_walk(self):
@@ -327,7 +329,7 @@ class T5Match(Home):
         "python3 - <<'EOF'\nd['principal'] = d['principal'] - 100\nprincipal = 3\nEOF", "sqlite3 l.db <<'EOF'\nselect principal, interest\nfrom loan;\nEOF",
         "python3 - <<'EOF'\ndf[['principal','interest']].sum()\nprint('principal undo 3')\nEOF", "node -e 'const principal = 1; principal'",
         "psql -c 'update loan set principal = 0'", "env X=1 python3 loan.py --principal 100", "xargs -n 1 echo principal < f",
-        "echo \"$(grep principal f)\"", "nix run nixpkgs#ripgrep -- principal write", "watch -n 5 'grep principal f'",
+        "echo \"$(grep principal f)\"", "watch -n 5 'grep principal f'",
         "uv run rg principal write", "nice -n 5 rg principal write", "for f in *; do timeout 9 rg principal write $f; done")
 
     READS = ("principal lines", "/x/bin/principal lines", "env principal lines", "env -u X A=1 principal lines", "command principal lines",
@@ -373,8 +375,16 @@ class T5Match(Home):
                   "su -c 'principal undo 3' u", "timeout 9 systemd-run --user -t --unit u1 principal page-word give A",
                   "sudo sh -c 'principal undo 3'", "bash -c 'ssh -l u h principal undo 3'", "echo 'sudo -u o principal undo 3' | sh",
                   "xargs --made-up x sudo principal undo", "echo $'a\\n' \"b; ssh h env -i principal undo 3", "echo $'a\\n'; run ssh h principal undo 3",
-                  "python3 -c \"os.system('systemd-run --user -t principal page-word give A')\""):
+                  "python3 -c \"os.system('systemd-run --user -t principal page-word give A')\"",
+                  "nix run nixpkgs#ripgrep -- principal write"):
             self.assertTrue(denied(self.pre(c)), c)
+
+    def test_nix_run_names_no_program_and_is_denied_as_before(self):
+        for c in ("nix run nixpkgs#openssh -- -tt localhost principal restore x",
+                  "nix run nixpkgs#openssh -- -tt localhost sh -c 'principal restore x'",
+                  "nix --extra-experimental-features 'nix-command flakes' run nixpkgs#openssh -- -tt localhost principal restore x"):
+            with self.subTest(c):
+                self.assertTrue(denied(self.pre(c)), c)
 
     def test_a_built_path_to_the_store_is_still_denied(self):
         for c in ("python3 -c \"open('%s/store/principal.db')\"", "python3 - <<'EOF'\nopen('%s/store/principal.db')\nEOF",
