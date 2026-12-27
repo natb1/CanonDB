@@ -863,7 +863,7 @@ def run(args, runner=None):
 
 def hook(event):
     """Always exit 0: the harness sees a hook's exit; the hook says faults in its JSON. One that comes before the hook has
-    judged a call goes out, and `bin/principal` refuses the call: the harness lets it run after any exit but 2."""
+    judged a call goes out, and `bin/principal` judges the call itself: the harness lets it run after any exit but 2."""
     if importlib.util.find_spec('store.hook') is None:
         sys.stderr.write('STORE-FAIL not built\n')
         out({'ok': False, 'error': 'STORE-FAIL not built'})

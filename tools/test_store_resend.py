@@ -392,6 +392,31 @@ class TResend(Base):
         self.assertEqual(self.line(aid)["state"], "withdrawn")
         self.assertNotEqual(self.body(), "too late")
 
+    def test_a_withdrawal_that_lands_while_the_retry_runs(self):
+        """The withdrawal's own write is in and its line not yet marked: the retry may not land after it, or what was given
+        up would stand in the graph while the journal says withdrawn."""
+        for bare in (True, False):
+            with self.subTest(bare=bare):
+                body = "too late %s" % bare
+                aid = self.failed(ops=self.ops(body))
+                J, real, said = journal.journal(self.home), core.attempt, []
+                J.set(J.find(aid)[0], pid=None)
+
+                def then_a_retry(kind, *a, **k):
+                    got = real(kind, *a, **k)
+                    if kind == "withdraw":
+                        with self.assertRaisesRegex(Refused, "^resend-withdrawn: line %s " % aid) as cm:
+                            core.write(None if bare else self.ops(body), RECORDER, retry=aid)
+                        said.append((str(cm.exception), self.line(aid)["state"]))
+                    return got
+                with mock.patch.object(core, "attempt", then_a_retry):
+                    core.withdraw(aid, "given up", SITTING)
+                self.assertEqual([s for _, s in said], ["withdrawn"])
+                self.assertEqual(self.line(aid)["state"], "withdrawn")
+                self.assertNotEqual(self.body(), body)
+                self.assertFalse(os.path.exists(paths.payload_file(aid, self.home)))
+                self.assertEqual(self.q("SELECT count(*) FROM txn WHERE client_id=?", aid), [(0,)])
+
     def test_a_retry_s_line_is_not_marked_as_told(self):
         """What the hook said of the first attempt it has not said of the retry: `told` goes when the line is taken."""
         for fault, state in (("kill_before_commit", "open"), (None, "failed")):

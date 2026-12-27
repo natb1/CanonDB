@@ -33,7 +33,8 @@ import store_testkit as kit
 from store import reading
 def slow(name):
     print("up", file=sys.__stdout__, flush=True)
-    time.sleep(60)
+    for _ in range(600):                 # a signal just before one long sleep would wait for its end
+        time.sleep(0.1)
 reading._tool = slow
 sys.exit(reading.reading(kit.actor("sitting"), "shares"))
 """

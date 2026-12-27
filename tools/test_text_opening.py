@@ -346,6 +346,18 @@ class Run(test_progress.Base):
         return subprocess.run([os.path.join(S.ROOT, "bin", "principal"), "check"], cwd=self.project, env=env,
                               capture_output=True, timeout=60).returncode
 
+    def unread(self, look):
+        """The revisions saved, spoiled for a moment: each table's word for it, and what is tried again after."""
+        path = os.path.join(self.h, "switch", "revs.json")
+        with open(path, encoding="utf-8") as fh:
+            was = fh.read()
+        for bad, word in (("[]", "revs-unread"), (was.replace(json.loads(was)["freeze_id"], "another"), "revs-other-freeze")):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(bad)
+            self.assertIn(word, look("save", "save", 4).stderr)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(was)
+
     def late(self, T):
         go, compare = self.go, "principal switch revs compare --helper ID --helper ID"
         both = "principal switch revs compare --helper %s --helper %s"
@@ -363,6 +375,7 @@ class Run(test_progress.Base):
         self.put("save", self.script().every(self.tabs))
         self.switch("revs", "save", "--helper", "save")
         self.assertIn("revs-old", look("save", "save", 4).stderr)
+        self.unread(look)
         self.later()
         now = {**self.tabs, self.user: ("ti-esti", 2), self.ai: ("x", 3), "b-new": ("New", 1)}
         gone = sorted(set(self.tabs) - {self.user, self.ai})[0]
@@ -397,6 +410,21 @@ class Run(test_progress.Base):
         self.assertIn("late-ai", go(lifted, 4, ID="whole", NODE=self.ai, FILE=out + "2").stderr)
         self.assertIn("late-not-whole", go(lifted, 4, ID="whole", NODE=gone, FILE=out + "3").stderr)
         go("principal show ID --whole", ID="ti-esti")
+
+    def test_every_refusal_of_a_look_at_the_revisions_has_its_row(self):
+        """The words `frozen.py` raises where the reads are a helper's, in the table of the text that runs the command: the
+        night's save, and the days' comparison."""
+        code = S._read(S.ROOT, "tools/store/frozen.py")
+        words = set(re.findall(r'Refused\(\s*f?"(revs-[a-z-]+): ', code)) | {"revs-reread"}
+        words -= {"revs-malformed"}                                          # of the list given as a file, which no text gives
+        self.assertIn("revs-unread", words)
+        for text, not_said in ((SWITCH, {"revs-not-saved", "revs-other-form", "revs-other-freeze"}), (TEXT, {"revs-saved"})):
+            cells = " ".join(re.findall(r"(?m)^\| (`[a-z-]+`(?:, `[a-z-]+`)*) \|", text))
+            self.assertEqual({w for w in re.findall(r"`(revs-[a-z-]+)`", cells)}, words - not_said)
+        row = next(ln for ln in SWITCH.split("\n") if ln.startswith("| `revs-unread` |"))
+        for said in ("`HOME/switch/revs.json`", "nothing was saved now", "No session may move that file",
+                     "the user, who moves it out of `HOME/switch` in a terminal"):
+            self.assertIn(said, row)
 
     def test_the_files_of_tabs(self):
         """The text's own line writes every tab saved once, at most 40 a file, its node id alone on a line; the night's

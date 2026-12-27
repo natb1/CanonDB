@@ -255,9 +255,11 @@ class Own:
         gone, left = [], []
 
         def make(held):
-            state = self.standing(held)
-            left[:] = [r for r in held if not self.sees(r)]
-            gone[:] = [r for r in held if state.get(r.get("key")) == "gone" and self.sees(r)]
+            # the graph as it is after the rows were read: a use that came since the first look may have been read already
+            now = type(self)() if held else self
+            state = now.standing(held)
+            left[:] = [r for r in held if not now.sees(r)]
+            gone[:] = [r for r in held if state.get(r.get("key")) == "gone" and now.sees(r)]
             return [r for r in held if not any(r is g for g in gone)] if gone else None
         readings._change(path, make)
         return gone, len(left)

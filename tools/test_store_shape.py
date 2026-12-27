@@ -470,6 +470,29 @@ class T6Types(Base):
         self.assertEqual(self.extra("alpha"), {})
 
 
+class T6HalfAPair(Base):
+    """Half a surrogate pair lands as an escape, and then neither the check nor an export can be made of the graph."""
+
+    def test_in_no_field_of_any_op(self):
+        self.pair()
+        half, note = "half \ud800 a pair", {"section": "thesis"}
+        for names, op, nid, more in (
+                (["question"], "set", "r", {"fields": {"question": half}}),
+                (["question"], "set", "r", {"fields": {"question": json.dumps(half)}}),      # read back as the half itself
+                (["body"], "item", "r", {"kind": "note", "fields": {"body": {**note, "body": half}}}),
+                (["text"], "thesis", "c", {"ord": 0, "fields": {**THESIS, "text": half}}),
+                (["note"], "edge", "r", {"dst": "c", "kind": "mention", "fields": {"title": "t", "note": [half]}})):
+            with self.subTest(op=op, names=names):
+                self.refused("shape", names, op, nid, **more)
+        transfer.export_graph(os.path.join(self.h, "export.json"), home=self.h)
+
+    def test_a_whole_pair_and_an_escape_that_is_words_land(self):
+        self.pair()
+        self.w("item", "r", kind="note", fields={"body": {"section": "thesis", "body": "a lamp \U0001f4a1"}})
+        self.w("set", "r", fields={"question": "what is \\ud800"})
+        transfer.export_graph(os.path.join(self.h, "export.json"), home=self.h)
+
+
 class T7Side(Base):
     def test_an_ai_s_answer_on_a_user_s_node_keeps_its_mark(self):
         """A null side is the node's: an AI's answer without its mark would be read as the user's words."""

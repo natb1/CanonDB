@@ -324,6 +324,23 @@ class T5SameAsTheCheck(Base):
         self.assertLessEqual(set(sound.RULES), {c.id for c in spec.CHECKS if c.severity == spec.ERROR})
         self.assertEqual(set(sound.SAID), set(sound.RULES) | {"no-thesis"})
 
+    def test_the_nodes_are_not_gone_through_once_for_each(self):
+        """`Graph.by_id` goes through every node: called for each, a write of a large graph takes seconds."""
+        from hypo import model
+
+        def calls():
+            c = core.open_store(self.h, "ro")
+            try:
+                with mock.patch.object(model.Graph, "by_id", autospec=True, side_effect=model.Graph.by_id) as by_id:
+                    self.assertEqual(sound.faults(c)[0], {})
+                return by_id.call_count
+            finally:
+                c.close()
+        few = calls()
+        for i in range(12):
+            self.w(self.child("more%d" % i, "B"))
+        self.assertEqual(calls(), few)
+
     def test_on_graphs_made_at_random(self):
         """Forty graphs of seven nodes, most with a fault: the bare graph gives an ERROR of a rule where the check does and
         only there, and of every node the check names."""

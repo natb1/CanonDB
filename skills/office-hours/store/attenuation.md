@@ -67,9 +67,10 @@ A gate is a hook of the installed plugin. It holds only where the plugin is load
   moves one that is `held`, by a row that carries it and that came after; a question is judged once, and
   `the redraft is spent` ends an aim. What the verdict means is a model's reading, and a floor of words
   beneath it; a fact of the user's life said in new words passes both.
-- **No answer is chosen.** The answer of record is the first one kept, whatever is drawn after:
-  `not-of-record` refuses the placing of another. The store copies the words of a placed answer itself, so
-  none is retyped.
+- **No answer is chosen.** The answer of record is the first one kept, and no later draw changes it while it
+  stands: `not-of-record` refuses the placing of another. Only where it was set aside is a later draw placed:
+  after `drawn-again` the newest one alone, or `draw-anew` where none is later. The store copies the words of a
+  placed answer itself, so none is retyped. Read, not held: that the reason it was set aside for is the true one.
 - **What an answer presupposes.** `no-hinge` refuses an answer that does not give it in its form. Whether
   what it names is all that it presupposes, whether a later answer bears it out, is read.
 - **The speaker is not shown the AI's words.** It has no right to read that side; a report a helper makes is

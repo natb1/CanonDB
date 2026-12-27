@@ -15,6 +15,9 @@ from . import paths
 SLOT, NSLOT = paths.SLOT, paths.NSLOT
 JOURNAL_STATES = ("open", "failed", "stale", "refused", "unconfirmed", "struck", "withdrawn")
 REUSABLE = ("struck", "withdrawn")
+# the refusal of a retry of a line that was withdrawn; core.py says it too, where the withdrawal landed meanwhile
+GIVEN_UP = ("resend-withdrawn: line %s is withdrawn and is not sent again; nothing written; what is still to be written is a "
+            "new write")
 # what is said of the attempt a line held, and so not of the retry that takes the line over: why it did not land, who
 # settled it, and that the hook has spoken of it (`told` carried over, a retry that died would never be said)
 OF_ITS_ATTEMPT = ("cause", "by", "told")
@@ -160,8 +163,7 @@ class Slots:
                 old = S[i]
                 if old.get("state") == "withdrawn":
                     from .roles import Refused           # here: roles imports this module
-                    raise Refused(f"resend-withdrawn: line {reuse_id} is withdrawn and is not sent again; nothing "
-                                  "written; what is still to be written is a new write")
+                    raise Refused(GIVEN_UP % reuse_id)
                 fresh = rec
                 rec = {k: v for k, v in old.items() if k not in OF_ITS_ATTEMPT}
                 rec.update(fresh)

@@ -774,6 +774,10 @@ def _bare_words(word, aid, seq):
             "job again")
 
 
+class _Withdrawn(Refused):
+    """A retry whose line's withdrawal landed first."""
+
+
 def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], retry=None, sealed=False,
             home=None, client_id=None, own=None, stand=None) -> dict:
     """DESIGN §5 steps 1-9. Returns the ack {ok, seq, client_id[, earlier, same_payload]}; raises StoreFail,
@@ -896,6 +900,10 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
                 j.set(slot, state="struck", seq=r[0], by="retry found it landed")
                 _rm(pf)
                 return {"ok": True, "seq": r[0], "client_id": aid, "earlier": True, "same_payload": True}
+            # a withdrawal that landed since the line was taken: under this lock it is either seen here or finds this landed
+            if retry and c.execute("SELECT 1 FROM txn JOIN change USING(seq) WHERE kind='withdraw' AND tbl='journal'"
+                                   " AND key=? LIMIT 1", (_jdump({"id": aid}),)).fetchone():
+                raise _Withdrawn(journal.GIVEN_UP % aid)
             if stand:
                 as_ = stand(c) or actor
             # 4. the txn row, client_id the attempt id
@@ -918,6 +926,11 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
                      if as_ is not actor and actor.kind != "principal" else f"read again, then write --retry {aid}"
                      + (" with its ops made anew" if maker in NOT_RESENT else ""))
             fail(Stale(f"{e}; {again}"), "stale")
+        except _Withdrawn:                               # the line as the withdrawal leaves it, whichever ends first
+            _rollback(c)
+            j.set(slot, state="withdrawn", by="a retry found it withdrawn")
+            _rm(pf)
+            raise
         except Refused as e:
             _rollback(c)
             fail(Refused(f"{e} (attempt {aid})"), "refused")
@@ -1005,7 +1018,25 @@ def _fields(op, forbid=frozenset()):
     bad = [k for k in f if k in forbid]
     if bad:
         raise Refused(f"fields may not set {', '.join(bad)}")
+    halves = [str(k) for k in f if _half(f[k])]
+    if halves:                                           # it would land as an escape, and no check or export be made after
+        _shape("shape", "half a surrogate pair is no word, and no file could hold it", halves)
     return f
+
+
+def _half(v) -> bool:
+    """Whether a value holds half a surrogate pair, as itself or as the escape that `transfer.dec` reads back."""
+    from . import transfer                               # it imports this module
+    try:
+        _udump(v).encode("utf-8")
+        _udump(transfer.dec(v) if isinstance(v, str) else v).encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _udump(v) -> str:
+    return json.dumps(v, ensure_ascii=False, default=str)
 
 
 def _need(op, *names):

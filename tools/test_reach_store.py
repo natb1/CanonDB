@@ -419,6 +419,23 @@ class BothTest(AtStore):
                     self.assertEqual([r["key"] for r in self.rows()], [key])
                     self.assertIsNone(self.now())
 
+    def test_a_use_that_came_and_was_read_while_prune_ran_is_kept(self):
+        self.put()
+        new, real = ("plato", "kettle"), readings._change
+        self.assertNotIn(new, self.check(TERMINAL)[0])
+
+        def then(path, make):
+            """Between prune's first look at the graph and its look at the rows."""
+            with mock.patch.object(readings, "_change", real):
+                kit._attempt(self.h, "import", "a note", lambda t: t.put(
+                    "item", {"node": t.node(core.DEFAULT_OWNER, "plato")["rid"], "kind": "note", "ord": 50},
+                    {"body": json.dumps({"section": "thesis", "body": "A kettle here too."})}))
+                self.add(self.check(SITTING)[0][new], who=SITTING)
+            return real(path, make)
+        with mock.patch.object(readings, "_change", then):
+            self.assertIn("0 reading(s) pruned", self.reach("prune", who=TERMINAL)[0])
+        self.assertEqual([r["question"] for r in self.rows()], ["plato"])
+
     def test_a_reading_made_before_a_withdrawal_is_kept_and_holds_again(self):
         """Though another node that fixes the word was withdrawn already, and is still."""
         self.write("old-shed", state="held")

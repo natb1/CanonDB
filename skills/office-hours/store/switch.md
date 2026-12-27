@@ -762,6 +762,7 @@ principal ops lines late --compare FILE --at T
 | `revs-missing` | tabs were not read, or their read says no revision. It names them by node id, 40 at the most, and says how many more: write those ids, one a line, to the new `tabs` file of one more job, then again with its fetcher's id added |
 | `revs-not-whole` | the list was not read to its end: one more job, then again with its id added |
 | `revs-no-transcript`, `revs-other-document` | a wrong id, or reads of another document: look at the ids |
+| `revs-unread` | the file `HOME/switch/revs.json`, saved before, cannot be read: nothing was saved now. No session may move that file: tell the user, who moves it out of `HOME/switch` in a terminal, then again |
 | `revs-saved` | it is saved already: read the newest file `revs-since-copy-` in `HOME/switch` for what it found |
 
 If it stops here: before the edit, nothing is changed, and it is tried again. After the edit, Again and Back

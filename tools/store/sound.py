@@ -78,7 +78,7 @@ def _bare(conn):
     for rid, n, o in conn.execute("SELECT node, thesis, ord FROM application"):
         if rid in where:
             at(rid, n, "application", o)
-    gone = {i for i in side if i not in graph.by_id()}
+    gone = side.keys() - graph.by_id().keys()
     for rid, body in conn.execute("SELECT node, body FROM item WHERE kind='definition' ORDER BY node, ord"):
         if rid not in where:
             continue

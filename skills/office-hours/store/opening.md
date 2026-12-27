@@ -269,7 +269,8 @@ refuse:
 | `revs-no-transcript` | a helper's id is wrong, or its reads cannot be found: the ids are looked at once more, then those jobs are run again |
 | `revs-not-whole`, `revs-other-document` | the list of tabs was not read to its end, or is another document's: that job again, the address looked at |
 | `revs-other-form` | the revisions saved were not saved from a helper's reads, so nothing can be compared: tell the user |
-| `revs-not-saved`, `not-frozen` | the night saved none, or the notebook is not frozen: tell the user, and look no further |
+| `revs-unread` | the revisions saved cannot be read, so nothing can be compared: tell the user, and look no further |
+| `revs-not-saved`, `revs-other-freeze`, `not-frozen` | the night saved none, or none of this freeze, or the notebook is not frozen: tell the user, and look no further |
 
 None of them means that nothing changed. A look that could not be ended is said to the user in one line, the
 step is marked blocked, and the opening goes on.

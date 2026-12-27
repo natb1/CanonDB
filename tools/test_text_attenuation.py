@@ -189,6 +189,14 @@ class TheText(unittest.TestCase):
                       "the share codes differ", "Two nodes cannot be merged, nor one parted in two", "it is given a count"):
             self.assertIn(words, lacks)
 
+    def test_which_answer_is_of_record_once_one_was_set_aside(self):
+        """As `place` takes them (test_store_draws DrawnAgain): "whatever is drawn after" was so only until F6."""
+        for words in ("no later draw changes it while it stands", "`not-of-record` refuses the placing of another",
+                      "Only where it was set aside is a later draw placed",
+                      "after `drawn-again` the newest one alone, or `draw-anew` where none is later"):
+            self.assertIn(words, self.flat)
+        self.assertNotIn("whatever is drawn after", self.flat)
+
     def test_the_user_is_named_the_user(self):
         said = self.flat.replace('finds "the human"', "")                # the words the gate looks for
         self.assertEqual(re.findall(r"(?i)\bthe (?:human|principal)\b|\b(?:he|she|his|her|him)\b", said), [])
