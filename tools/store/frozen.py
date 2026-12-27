@@ -18,11 +18,12 @@ import os
 import re
 import secrets
 
-from hypo import record, views
+from hypo import read as hread, record, views
 
 from . import core, paths, roles
 from .carry import no_swap
 from .roles import Actor, Refused
+from .transfer import dec
 
 MINUTES = 10
 OPEN = "line-open.json"
@@ -194,7 +195,9 @@ def _frozen(home) -> record.Flag:
 def revs(actor: Actor, act, file=None, helpers=(), home=None) -> dict:
     """`save`: the revisions kept. `compare`: the revisions now against those kept.
     Of FILE: an earlier save of a FILE set aside; {changed, gone, new} as counts, the names in a 0600 file under
-    `<home>/switch/`. Of `helpers`: the baseline is written once for a freeze and never moved; a compare gives, and
+    `<home>/switch/`. Of `helpers`: the baseline is written once for a freeze and never moved, and its save says what
+    differs from the import's copy, {since_copy: {file, changed, gone, new, left_out, no_rev}}, ids alone, the rows in
+    that 0600 file, which `ops lines late` takes as a compare; a compare gives, and
     writes 0600, {ok, at, freeze_id, compares, days, file, changed, gone, new}, a row for each tab. Both say the tabs whose
     latest read gave no revision, {reread_failed, reread_tabs}: a compare with one is not `ok`, nor one of `compares`."""
     if act not in ("save", "compare"):
@@ -329,10 +332,10 @@ def _fresh(at, floor):
 
 
 def _lifted(helpers, flag, floor) -> tuple:
-    """({node: (rev, the tab's name or None)} of every tab of the tab list, the tabs whose latest read gave no revision),
-    from the reads of `helpers`: the latest whole tab list, the latest read of each tab that gave a revision, its first
-    page or its outline enough. Such a revision is true, and a write since is not seen by it: hence the second. Refused
-    where one tab was not read."""
+    """({node: (rev, the tab's name or None)} of every tab of the tab list, the tabs whose latest read gave no revision,
+    those the import leaves out, by its own rule over the list), from the reads of `helpers`: the latest whole tab list,
+    the latest read of each tab that gave a revision, its first page or its outline enough. Such a revision is true,
+    and a write since is not seen by it: hence the second. Refused where one tab was not read."""
     lists, tabs, others = [], [], False
     for helper in dict.fromkeys(helpers):
         for at, read, found, error in _Transcript(helper, flag.frozen).looks():
@@ -373,15 +376,34 @@ def _lifted(helpers, flag, floor) -> tuple:
             out[body] = (rev, name if isinstance(name, str) and name else None)
     if not n or len(out) != n:
         raise Refused("revs-missing: %d of %d tabs were not read, or their read says no revision" % (n - len(out), n))
-    return out, sorted(b for b in out if not last[b])
+    metas = {t: m for t, m in names.items() if isinstance(m, dict)} if isinstance(names, dict) else {}
+    return out, sorted(b for b in out if not last[b]), {bodies[t] for t in hread.reserved(metas) if t in bodies}
 
 
 def _reread(tabs) -> dict:
     return {"reread_failed": len(tabs), "reread_tabs": tabs}
 
 
+def _copied(c) -> dict:
+    """{the id of a tab's body: [(side, the node's id, the revision copied or None)]} of the nodes the import made from a
+    tab: `extra.tab` names it, where a node made of a draw has its own id there and in `body` (draws.py) and any other has
+    none, its `body` being words. A `body` that is no single word was set since, and is no id."""
+    out = {}
+    for side, name, body, rev in c.execute(
+            "SELECT side, id, body, rev FROM node WHERE owner = ? AND body IS NOT NULL "
+            "AND json_extract(extra, '$.tab') <> id ORDER BY rid", (core.DEFAULT_OWNER,)):
+        body = dec(body)
+        if isinstance(body, str) and re.fullmatch(r"\S+", body):
+            out.setdefault(body, []).append((side, name, _rev({"rev": dec(rev)})))
+    return out
+
+
 def _side(c, node) -> str:
-    """The side of the store's node of a tab, its aliases followed; `unknown` where it has none."""
+    """The side of the store's node of a tab: the one whose body it is, an imported node's `id` being the tab's name;
+    else the one of that id, its aliases followed. `unknown` where it has none, or two of two sides."""
+    sides = {side for side, _, _ in _copied(c).get(node, ())}
+    if sides:
+        return sides.pop() if len(sides) == 1 else UNKNOWN
     for _ in range(16):
         r = c.execute("SELECT side FROM node WHERE owner = ? AND id = ?", (core.DEFAULT_OWNER, node)).fetchone()
         if r:
@@ -401,6 +423,30 @@ def _late(node, rev) -> str:
 def _stands(c, line) -> bool:
     """The line row stands, in any state."""
     return c.execute("SELECT 1 FROM line WHERE owner = ? AND id = ?", (core.DEFAULT_OWNER, line)).fetchone() is not None
+
+
+def _row(c, node, was, now) -> dict:
+    """A tab's difference; `was` and `now` are (revision, name), or None where it was not or is not there."""
+    side, rev = _side(c, node), now[0] if now else None
+    return {"node": node, "side": side, "name": (now or was)[1] if side in NAMED else None,
+            "rev_was": was[0] if was else None, "rev": rev, "line": _late(node, rev), "open": _stands(c, _late(node, rev))}
+
+
+def _since_copy(c, now, reserved) -> tuple:
+    """What the notebook holds otherwise than the import copied it: (as it is printed, by the ids of the tabs' bodies
+    alone; the rows of a compare). Of the tabs no node has the body of, `left_out` are those the import never takes
+    (`reserved`), which have no row; the others are `new`. `no_rev`: copied, at no revision known."""
+    copied = _copied(c)
+    was = {n: [r for _, _, r in at if r is not None] for n, at in copied.items()}
+    moved = {n: next((r for r in was[n] if r != now[n][0]), None) for n in sorted(set(was) & set(now))}
+    moved = {n: r for n, r in moved.items() if r is not None}
+    gone, new = sorted(set(was) - set(now)), sorted(set(now) - set(was) - reserved)
+    said = {"changed": [{"node": n, "rev_was": r, "rev": now[n][0]} for n, r in moved.items()], "gone": gone,
+            "new": new, "left_out": sorted((set(now) - set(was)) & reserved),
+            "no_rev": sorted(n for n in set(was) & set(now) if not was[n])}
+    return said, {"changed": [_row(c, n, (r, None), now[n]) for n, r in moved.items()],
+                  "gone": [_row(c, n, ((was[n] or [UNKNOWN])[0], copied[n][0][1]), None) for n in gone],
+                  "new": [_row(c, n, None, now[n]) for n in new]}
 
 
 def _compares(d, flag) -> list:
@@ -433,31 +479,31 @@ def _by_reads(act, helpers, flag, home) -> dict:
         if floor is None:
             raise Refused("line-not-done: the revisions are saved after the line on the notebook: `switch line done`, "
                           "then read, then save")
-        now, unread = _lifted(helpers, flag, floor)
+        now, unread, reserved = _lifted(helpers, flag, floor)
         c = core.open_store(home, "ro")
         try:
             tabs = {n: [rev, name if _side(c, n) in NAMED else None] for n, (rev, name) in now.items()}
+            said, rows = _since_copy(c, now, reserved)
         finally:
             c.close()
+        since = os.path.join(d, "revs-since-copy-%s.json" % _stamp())     # before the baseline, which hides them after
+        _new(since, {"ok": True, "at": _said(_now()), "freeze_id": flag.freeze_id, **_reread(unread), **rows})
         if old is not None:
             _aside(path, "aside")
         try:
             _new(path, {"form": READS, "tabs": tabs, "freeze_id": flag.freeze_id, "at": _said(_now())})
         except FileExistsError:
             raise Refused("revs-saved: another save of this freeze was made just now; it is not moved") from None
-        return {"ok": True, "saved": len(tabs), **_reread(unread)}
+        return {"ok": True, "saved": len(tabs), **_reread(unread), "since_copy": {"file": since, **said}}
     was = _baseline(path, flag, READS)
     since = _when(was.get("at"))
     if since is None:
         raise Refused("revs-unread: the revisions saved name no time")
-    a, (b, unread) = was["tabs"], _lifted(helpers, flag, since)
+    a, (b, unread, _) = was["tabs"], _lifted(helpers, flag, since)
     c = core.open_store(home, "ro")
     try:
         def row(n):
-            side, rev = _side(c, n), b[n][0] if n in b else None
-            name = (b[n][1] if n in b else a[n][1]) if side in NAMED else None
-            return {"node": n, "side": side, "name": name, "rev_was": a[n][0] if n in a else None, "rev": rev,
-                    "line": _late(n, rev), "open": _stands(c, _late(n, rev))}
+            return _row(c, n, a.get(n), b.get(n))
         rows = {"changed": [row(n) for n in sorted(set(a) & set(b)) if a[n][0] != b[n][0]],
                 "gone": [row(n) for n in sorted(set(a) - set(b))], "new": [row(n) for n in sorted(set(b) - set(a))]}
     finally:

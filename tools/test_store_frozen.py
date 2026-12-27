@@ -19,8 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
-from hypo import record  # noqa: E402
-from store import frozen, paths  # noqa: E402
+from hypo import lines, record  # noqa: E402
+from store import core, frozen, paths, transfer  # noqa: E402
 from store.roles import Refused, Usage  # noqa: E402
 
 ME = kit.actor("sitting", "sess-now")
@@ -371,7 +371,9 @@ def line_of(node, rev):
 
 class ByReads(Reads):
     def test_a_transcript_saves(self):
-        self.assertEqual(self.saved(), {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})
+        said = self.saved()
+        self.assertEqual(sorted(said.pop("since_copy")), ["changed", "file", "gone", "left_out", "new", "no_rev"])
+        self.assertEqual(said, {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})
         got = self.js(os.path.join(self.d, "revs.json"))
         self.assertEqual((got["form"], got["tabs"]), ("reads", {
             "alpha": ["3", "Alpha"], "beta": ["5", "Beta"], "trad": ["1", "Old reading"], "ai-one": ["2", None]}))
@@ -405,8 +407,9 @@ class ByReads(Reads):
         self.assertNotIn("Beta", said)
         self.assertFalse(os.path.exists(os.path.join(self.d, "revs.json")))
         two = self.script().list(BEFORE).outline("beta", 5)
-        self.assertEqual(self.go("save", self.put("a1", self.script().every(BEFORE, ["beta"])), self.put("a2", two)),
-                         {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})             # what one helper left out another read
+        got = self.go("save", self.put("a1", self.script().every(BEFORE, ["beta"])), self.put("a2", two))
+        del got["since_copy"]
+        self.assertEqual(got, {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})             # what one helper left out another read
 
     def test_nothing_lifted_is_no_look(self):
         s = self.script().list(BEFORE)
@@ -425,8 +428,9 @@ class ByReads(Reads):
         for n, (_, rev) in BEFORE.items():
             s.outline(n, rev)
         s.denied("beta")                                       # after a read: that read stands, and it is said
-        self.assertEqual(self.go("save", self.put("a1", s)),
-                         {"ok": True, "saved": 4, "reread_failed": 1, "reread_tabs": ["beta"]})
+        got = self.go("save", self.put("a1", s))
+        del got["since_copy"]
+        self.assertEqual(got, {"ok": True, "saved": 4, "reread_failed": 1, "reread_tabs": ["beta"]})
 
     def test_a_later_read_that_gave_nothing_is_said(self):
         """Each way a later read can give no revision: the earlier one stands, the compare is not whole and not counted."""
@@ -635,6 +639,199 @@ class ByReads(Reads):
                 frozen.revs(ME, act="save", home=self.h, **kw)
         self.swap()
         self.refused("swap-pending", self.go, "save", "a1")
+
+
+#: An import as read.py makes it: `id` the question's name, `tab`, `body` and `rev` all of other forms. The AI's names hold
+#: SECRET; one body's id is digits alone, which the store holds in quotes.
+COPIED = [("Which day is market day", "user", "b-user", 4), ("Who mends the gate", "user", "12345", 6),
+          ("An old almanac", "tradition", "b-trad", 1), (SECRET + " first", "ai", "b-ai", 2),
+          (SECRET + " second", "ai", "b-ai2", 9)]
+SAME = {body: (name, rev) for name, _, body, rev in COPIED}
+ROW = {"node", "side", "name", "rev_was", "rev", "line", "open"}
+NO_LINES = lines.Lines({}, {}, lines.Found([], [], []))
+
+
+def question(name, side, body, rev, **more):
+    return {"id": name, "tab": "tab-of-" + (body or name[-3:]), "body": body, "question": name, "kind": "question",
+            "state": "held", "theses": [], **({} if rev is None else {"rev": rev}),
+            **({"project": "tradition"} if side == "tradition" else {}), **more}
+
+
+class Imported(Reads):
+    """The tabs of a store the import made: found by their bodies' ids, and set against the notebook at the save."""
+    def setUp(self):
+        super().setUp()
+        self.take(COPIED)
+
+    def take(self, rows, **more):
+        """One made-up import more; the store takes no top-level key twice, so it states none."""
+        G = {"questions": [question(*r, **more) for r in rows], "projects": []}
+        transfer.import_graph(None, actor=kit.IMPORTER, home=self.h, payload=json.dumps(G).encode("utf-8"),
+                              ai_tabs={"tab-of-" + (r[2] or r[0][-3:]) for r in rows if r[1] == "ai"})
+
+    def put_node(self, nid, **vals):
+        kit._attempt(self.h, "import", {"node": nid, "v": repr(vals)}, lambda t: t.put(
+            "node", {"owner": "principal", "id": nid}, {**vals, "seq": t.seq}))
+
+    def side(self, node):
+        c = core.open_store(self.h, "ro")
+        try:
+            return frozen._side(c, node)
+        finally:
+            c.close()
+
+    def since(self, tabs):
+        """(what the save prints of it, the rows it keeps)."""
+        said = self.saved(tabs)["since_copy"]
+        kept = self.js(said.pop("file"))
+        return said, {k: kept[k] for k in ("changed", "gone", "new")}
+
+    def ops_late(self, path):
+        """The ops of `ops lines late --compare`, over no line yet."""
+        ops, _ = lines.late_ops(NO_LINES, self.js(path), "2026-12-27T12:30:00Z")
+        for op in ops:
+            self.row(op["key"]["id"], body=op["fields"]["body"])
+        return {op["fields"]["body"]["late"]["node"]: op["fields"]["body"] for op in ops}
+
+    # ---- the side, by the body's id
+
+    def test_the_side_is_the_bodys(self):
+        self.assertEqual({b: self.side(b) for b in (*SAME, "b-none", "alpha", "")},
+                         {"b-user": "user", "12345": "user", "b-trad": "tradition", "b-ai": "ai", "b-ai2": "ai",
+                          "b-none": "unknown", "alpha": "user", "": "unknown"})
+
+    def test_two_nodes_of_one_body(self):
+        self.take([("Two of a side", "user", "b-user", 4), ("Two of two", "user", "b-ai", 2)])
+        self.assertEqual((self.side("b-user"), self.side("b-ai")), ("user", "unknown"))
+
+    def test_words_in_a_body_give_no_side(self):
+        self.put_node("beta", body="b-none")                   # `set` may write it on any node; it made no tab
+        self.assertEqual(self.side("b-none"), "unknown")
+
+    def test_a_withdrawn_node_keeps_its_side(self):
+        self.put_node("Which day is market day", state="withdrawn")
+        self.assertEqual(self.side("b-user"), "user")
+
+    def test_a_compare_and_late(self):
+        self.saved(SAME)
+        now = {**SAME, "b-user": ("Which day is market day", 5), "b-ai": (SECRET + " first", 3),
+               "b-new": (SECRET + " new", 1)}
+        got = self.go("compare", self.put("c1", self.script().every(now)))
+        self.assertEqual([(r["node"], r["side"], r["name"]) for r in got["changed"] + got["new"]],
+                         [("b-ai", "ai", None), ("b-user", "user", "Which day is market day"), ("b-new", "unknown", None)])
+        self.assertNotIn(SECRET, json.dumps(got) + self.tree())
+        self.ops_late(got["file"])
+        self.read_late(5)
+
+    def read_late(self, rev):
+        out = os.path.join(self.scratch, "late.txt")
+        self.put("f1", self.script().view("b-user", rev, WORDS).view("b-ai", 3, WORDS))
+        self.assertEqual(frozen.late(ME, "f1", "b-user", out=out, home=self.h)["rev"], str(rev))
+        self.refused("late-ai", frozen.late, ME, "f1", "b-ai", home=self.h)
+        self.assertIn(WORDS, frozen.late(kit.actor("reviewer"), "f1", "b-ai", home=self.h)["text"])
+
+    # ---- since the copy
+
+    def test_nothing_moved(self):
+        self.assertEqual(self.since(SAME), (dict(changed=[], gone=[], new=[], left_out=[], no_rev=[]),
+                                            dict(changed=[], gone=[], new=[])))
+
+    def test_what_moved(self):
+        now = {**SAME, "b-user": ("Which day is market day", 5), "12345": ("Who mends the gate", 60),
+               "b-new": (SECRET + " new", 1)}
+        del now["b-ai"], now["b-trad"]
+        said, kept = self.since(now)
+        self.assertEqual(said, {"changed": [{"node": "12345", "rev_was": "6", "rev": "60"},
+                                            {"node": "b-user", "rev_was": "4", "rev": "5"}],
+                                "gone": ["b-ai", "b-trad"], "new": ["b-new"], "left_out": [], "no_rev": []})
+        self.assertEqual({k: [(r["node"], r["side"], r["name"], r["rev_was"], r["rev"]) for r in v]
+                          for k, v in kept.items()}, {
+            "changed": [("12345", "user", "Who mends the gate", "6", "60"),
+                        ("b-user", "user", "Which day is market day", "4", "5")],
+            "gone": [("b-ai", "ai", None, "2", None), ("b-trad", "tradition", "An old almanac", "1", None)],
+            "new": [("b-new", "unknown", None, None, "1")]})
+        self.assertEqual([r["line"] for r in kept["changed"]], [line_of("12345", 60), line_of("b-user", 5)])
+        self.assertTrue(all(set(r) == ROW for v in kept.values() for r in v))
+
+    def test_no_name_of_the_ai_side(self):
+        """An imported node's `id` is its tab's name."""
+        now = {**SAME, "b-ai2": (SECRET + " second", 10)}
+        del now["b-ai"]
+        got = self.saved(now)
+        self.assertEqual((got["since_copy"]["gone"], [r["node"] for r in got["since_copy"]["changed"]]),
+                         (["b-ai"], ["b-ai2"]))
+        self.assertNotIn(SECRET, json.dumps(got) + self.tree())
+
+    def test_the_printed_answer_holds_no_name(self):
+        now = {**SAME, "b-user": ("Which day is market day", 5)}
+        del now["b-trad"]
+        said = json.dumps(self.saved(now))
+        for name, _, _, _ in COPIED:
+            self.assertNotIn(name, said)
+
+    def test_a_revision_not_known(self):
+        self.take([("No number", "user", "b-null", None), ("No number, gone", "user", "b-null2", None)])
+        said, kept = self.since({**SAME, "b-null": ("No number", 3)})
+        self.assertEqual(said, {"changed": [], "gone": ["b-null2"], "new": [], "left_out": [], "no_rev": ["b-null"]})
+        self.assertEqual((kept["changed"], kept["new"], kept["gone"][0]["rev_was"]), ([], [], "unknown"))
+        self.assertEqual(lines.late_ops(NO_LINES, {"ok": True, **kept}, "2026-12-27T12:30:00Z")[1]["gone"], 1)
+
+    def test_a_node_of_no_tab_is_not_gone(self):
+        self.put_node("beta", body="made-up-word", rev="3")    # `set` on a node the store made
+        self.put_node("gamma", body="gamma", extra={"tab": "gamma"})                     # one made of a draw
+        self.put_node(SECRET + " first", body="made-up words set since")                 # an imported one's
+        self.take([("An empty one", "user", "", 3)])
+        said, _ = self.since(SAME)
+        self.assertEqual(said, {"changed": [], "gone": [], "new": ["b-ai"], "left_out": [], "no_rev": []})
+
+    def test_left_out_and_new_and_no_revision(self):
+        """The lease tab the import never takes, one added since, one copied at no revision known: three lists."""
+        self.take([("No number", "user", "b-null", None)])
+        got = self.saved({**SAME, "b-null": ("No number", 3), "b-lease": ("lease", 8), "b-new": (SECRET + " new", 1)})
+        said = got["since_copy"]
+        self.assertEqual((said["left_out"], said["new"], said["no_rev"]), (["b-lease"], ["b-new"], ["b-null"]))
+        self.assertEqual((said["changed"], said["gone"]), ([], []))
+        self.assertEqual(sorted(self.ops_late(said["file"])), ["b-new"])                 # no row, and so no line
+        self.assertNotIn("b-lease", json.dumps(self.js(said["file"])))
+
+    def test_it_is_kept_before_the_baseline(self):
+        new, now = frozen._new, {**SAME, "b-user": ("Which day is market day", 5)}
+
+        def fails(path, data):
+            if path.endswith("revs.json"):
+                raise OSError("no room")
+            new(path, data)
+        with mock.patch.object(frozen, "_new", fails), self.assertRaises(OSError):
+            self.saved(now)
+        names = os.listdir(self.d)
+        self.assertNotIn("revs.json", names)
+        name, = [n for n in names if n.startswith("revs-since-copy-")]
+        self.assertEqual([r["node"] for r in self.js(os.path.join(self.d, name))["changed"]], ["b-user"])
+
+    def test_it_outlives_its_answer_and_is_no_compare(self):
+        self.saved({**SAME, "b-user": ("Which day is market day", 5)})                   # the answer thrown away
+        self.refused("revs-saved", self.go, "save", "save1")
+        name, = [n for n in os.listdir(self.d) if n.startswith("revs-since-copy-")]
+        path = os.path.join(self.d, name)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        got = self.js(path)
+        self.assertEqual((got["ok"], got["freeze_id"], got["at"]), (True, record.read(self.h).freeze_id,
+                                                                   "2026-12-27T12:05:00Z"))
+        self.assertEqual(self.go("compare", self.put("c1", self.script().every(SAME)))["compares"], 1)
+
+    def test_a_write_in_the_night_has_its_line_and_is_read(self):
+        got = self.saved({**SAME, "b-user": ("Which day is market day", 5), "b-ai": (SECRET + " first", 3)})
+        opened = self.ops_late(got["since_copy"]["file"])
+        self.assertEqual(sorted(opened), ["b-ai", "b-user"])
+        self.assertIn("Which day is market day", opened["b-user"]["title"])
+        self.assertNotIn(SECRET, json.dumps(opened))
+        self.read_late(5)
+
+    def test_a_list_read_by_the_link(self):
+        now = {**SAME, "b-user": ("Which day is market day", 5)}
+        s = self.script("https://example.invalid/artifact/" + DOC).every(now)
+        got = self.go("save", self.put("save1", s))["since_copy"]
+        self.assertEqual((got["changed"], got["gone"]), ([{"node": "b-user", "rev_was": "4", "rev": "5"}], []))
 
 
 LETTER = "é — a \"made-up\" line of a tab"

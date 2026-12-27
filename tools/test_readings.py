@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
 from hypo import model, readings, record, state  # noqa: E402
-from store import core, doc_rows, journal  # noqa: E402
+from store import core, doc_rows, journal, transfer  # noqa: E402
 from support import fixture  # noqa: E402
 
 GRAPH = fixture("invalid-reach")
@@ -75,6 +75,8 @@ FILE = """{
 
 
 class Base(unittest.TestCase):
+    at_store = False
+
     def setUp(self):
         self.h = kit.home(self)
         self.tmp = os.path.dirname(self.h)
@@ -112,8 +114,12 @@ class Base(unittest.TestCase):
         self.assertEqual(done.returncode, code, (done.stdout, done.stderr))
         return done
 
+    def graph(self, project="one", option="--graph"):
+        """The words that name the graph: none where the store keeps the readings and the graph is its own."""
+        return [] if project == "one" and self.at_store else [option, GRAPH] if option else [GRAPH]
+
     def add(self, verdict="ordinary", by="a reader", reason="The plain word for a level.", at=T1, **kw):
-        return self.tool("add", "--graph", GRAPH, "--key", self.key, "--verdict", verdict, "--by", by,
+        return self.tool("add", *self.graph(kw.get("project", "one")), "--key", self.key, "--verdict", verdict, "--by", by,
                          "--reason", reason, "--at", at, **kw)
 
     def file(self, project="one"):
@@ -130,8 +136,8 @@ class Base(unittest.TestCase):
         """What each command prints, the temporary directory aside."""
         handed = os.path.join(self.tmp, "handed.json")
         said = {}
-        for name, args in (("unread", ("unread", GRAPH, "-o", handed)),
-                           ("list-before", ("list", "--graph", GRAPH)), ("prune", ("prune", "--graph", GRAPH))):
+        for name, args in (("unread", ("unread", *self.graph(option=None), "-o", handed)),
+                           ("list-before", ("list", *self.graph())), ("prune", ("prune", *self.graph()))):
             said[name] = self.tool(*args).stdout
         said["add"] = self.add().stdout
         said["again"] = self.add("term", "another reader", "The defined sense.").stdout
@@ -141,8 +147,8 @@ class Base(unittest.TestCase):
             item.update(verdict="ordinary", reason="Read once more.")
         with open(handed, "w") as fh:
             json.dump(items, fh)
-        said["take"] = self.tool("take", handed, "--graph", GRAPH, "--by", "a third", "--at", T1).stdout
-        said["list"] = self.tool("list", "--graph", GRAPH).stdout
+        said["take"] = self.tool("take", handed, *self.graph(), "--by", "a third", "--at", T1).stdout
+        said["list"] = self.tool("list", *self.graph()).stdout
         return {k: v.replace(self.tmp, "TMP") for k, v in said.items()}
 
     def main(self, *args, kind="sitting"):
@@ -198,13 +204,23 @@ class FilesTest(Base):
 
 
 class StoreTest(Base):
+    """The graph is the store's own, so none is named; what a sitting is not shown of it: tools/test_reach_store.py."""
+    at_store = True
+
     def setUp(self):
         super().setUp()
         self.record("store")
+        transfer.import_graph(GRAPH, actor=kit.IMPORTER, home=self.h)
 
     def test_the_same_output_and_no_file(self):
+        """But for the reading of a tab the store does not hold, which a sitting is told of by number alone."""
+        want = dict(SAID)
+        for name in ("list-before", "list"):
+            want[name] = "".join(line for line in SAID[name].splitlines(True) if "kettle" not in line) + \
+                "1 more not shown\n"
+        want["prune"] += "1 reading(s) not shown, left as they are\n"
         doc_rows.put(kit.actor("sitting"), "reach", "readings", {"readings": [GONE, AFAR]}, None, home=self.h)
-        self.assertEqual(self.run_through(), SAID)
+        self.assertEqual(self.run_through(), want)
         self.assertEqual(self.row()[0], json.loads(FILE))
         self.assertEqual(os.listdir(self.dirs["one"]), [])
 
@@ -224,7 +240,7 @@ class StoreTest(Base):
     def test_the_file_left_behind_is_not_read(self):
         with open(self.file(), "w") as fh:
             json.dump({"readings": [AFAR]}, fh)
-        self.assertEqual(self.tool("list").stdout, "")
+        self.assertNotIn("kettle", self.tool("list").stdout)
 
     def test_another_file_beside_it_is_refused(self):
         other = os.path.join(self.dirs["one"], "copy.json")
@@ -256,7 +272,7 @@ class StoreTest(Base):
 
     def test_another_write_between_is_read_again(self):
         seen = self.between(2)
-        code, out, err = self.main("add", "--graph", GRAPH, "--key", self.key, "--verdict", "ordinary", "--by",
+        code, out, err = self.main("add", "--key", self.key, "--verdict", "ordinary", "--by",
                                    "a reader", "--reason", "Plain.", "--at", T1)
         self.assertEqual((code, out, err), (0, SAID["add"], ""))
         self.assertEqual(len(seen), 3)
@@ -265,7 +281,7 @@ class StoreTest(Base):
 
     def test_the_third_time_it_exits_3(self):
         seen = self.between(9)
-        code, out, err = self.main("add", "--graph", GRAPH, "--key", self.key, "--verdict", "ordinary", "--by",
+        code, out, err = self.main("add", "--key", self.key, "--verdict", "ordinary", "--by",
                                    "a reader", "--reason", "Plain.", "--at", T1)
         self.assertEqual((code, out, len(seen)), (3, "", 3))
         open_ = journal.lines(home=self.h)
@@ -276,7 +292,7 @@ class StoreTest(Base):
     def test_nothing_left_to_prune_names_the_line_left_open(self):
         doc_rows.put(kit.actor("sitting"), "reach", "readings", {"readings": [GONE]}, None, home=self.h)
         self.between(1, after=1)                                 # the tool reads the list once before it prunes
-        code, out, err = self.main("prune", "--graph", GRAPH)
+        code, out, err = self.main("prune")
         self.assertEqual((code, out.splitlines()[0][:23]), (0, "0 reading(s) pruned fro"))
         self.assertIn("attempt %s," % journal.lines(home=self.h)[0]["id"], err)
 

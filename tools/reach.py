@@ -40,6 +40,21 @@ is read and written as a row of the store and no file is; run it there as
 `principal reach …`. A write another write came before is made again on what
 is read anew, three times in all, then exits 3; a record that cannot be told
 is one `RECORD-FAULT` line and exit 2.
+
+There the graph is the store's own, the one `principal check` reads (every
+side, withdrawn nodes kept, so a use has the key the check printed), and no
+graph is named: `--graph`, or a graph as a word, is `USAGE` and exit 64.
+
+    principal reach unread -o FILE
+    principal reach take READINGS --by WHO
+    principal reach add --key KEY --verdict ordinary|term --by WHO --reason R
+    principal reach list
+    principal reach prune
+
+The principal's own terminal is shown every use. Any other kind is shown those
+`principal check` shows it: the rest is a number, a key of one of them is a key
+of no finding, and `prune` leaves its reading as it is. The private export the
+graph is read from is gone before anything is printed or written.
 """
 
 from __future__ import annotations
@@ -47,11 +62,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli, readings, record, spec  # noqa: E402
+from hypo import brief, cli, model, readings, record, spec  # noqa: E402
 from store import roles  # noqa: E402
 
 cli.quiet_pipe()
@@ -75,13 +91,151 @@ def _use(f: spec.Finding) -> str:
                                 f.detail["key"])
 
 
-def main(argv=None) -> int:
-    if cli.mount_absent(argv):
-        return 1
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def _refused(what) -> int:
+    print("REFUSED: %s" % what, file=sys.stderr)
+    return 1
+
+
+# ---------------------------------------------------------------- at the store
+
+class _StoreParser(argparse.ArgumentParser):
+    """Words it does not take are one USAGE line and exit 64, as `principal`'s own are."""
+
+    def error(self, message):
+        self.exit(64, "USAGE: %s: %s\n" % (self.prog, message))
+
+
+class Own:
+    """The uses out of reach in the store's own graph, the one `principal check` reads, and which of them the one who
+    asks is shown: all at the principal's own terminal, else those `checkcmd.Shown` shows, as in the check."""
+
+    def __init__(self):
+        from store import checkcmd
+        actor = roles.resolve_actor()
+        if actor.kind is None:
+            raise readings.Refused("the record is in the store, which takes no write from a call with no kind: "
+                                   "run it as `principal reach …`")
+        roles.require_command(actor, "reach")
+        self.shown = None
+        try:
+            with checkcmd._export(None) as path:
+                self.graph = self._load(path)
+                if not (actor.terminal and actor.kind == "principal"):
+                    with open(path, encoding="utf-8") as fh:
+                        self.shown = checkcmd.Shown(json.load(fh), checkcmd._sides(None))
+        except checkcmd.Stopped as exc:
+            sys.exit(128 + exc.signum)
+        except OSError as exc:  # its own words name the export
+            raise roles.StoreFail("the store's graph cannot be read (%s)" % (exc.strerror or "a fault of the files"))
+        except sqlite3.Error as exc:
+            raise roles.StoreFail("the store cannot be read: %s" % exc)
+        every = readings.uses(self.graph)
+        self.found = [f for f in every if self.shown is None or self.shown.finding(f.as_dict())]
+        seen = {id(f) for f in self.found}
+        self.hidden = [f for f in every if id(f) not in seen]
+        self._keys = {f.detail["key"] for f in self.hidden}
+        self._uses = {self._use(f.question, f.detail["word"], f.detail["part"]) for f in self.hidden}
+
+    @staticmethod
+    def _load(path):
+        try:
+            return model.load(path)
+        except model.ShapeError as exc:  # its problems can name any side's nodes
+            raise readings.Refused("the store's graph has %d problem(s) of shape; `principal check` says them"
+                                   % len(exc.problems)) from None
+
+    @staticmethod
+    def _use(question, word, part):
+        return str(question), str(word).lower(), str(part)
+
+    def sees(self, row: dict) -> bool:
+        """Whether a reading is shown: its question is on a side that is, it names nothing of another, and no finding
+        that is hidden is of its use, though the key be an earlier one."""
+        return self.shown is None or (
+            isinstance(row.get("question"), str) and row.get("key") not in self._keys
+            and self._use(row["question"], row.get("word"), row.get("part")) not in self._uses
+            and self.shown.finding(row))
+
+    def by_key(self, key: str) -> spec.Finding:
+        """`readings.by_key` over the uses shown: a hidden one's key is no finding's."""
+        for f in self.found:
+            if f.detail["key"] == key:
+                return f
+        raise readings.Refused("no reach finding of the graph has the key %s" % key)
+
+    def resolve(self, wanted):
+        """`readings.resolve` over the uses shown: a hidden one is not among those an item names."""
+        out, problems = [], []
+        for i, row in enumerate(wanted):
+            if not isinstance(row, dict):
+                problems.append("item %d is not an object" % (i + 1))
+                continue
+            q, word, where, key, digest = (str(row.get(k) or "") for k in
+                                           ("question", "word", "where", "key", "hash"))
+            of = [f for f in self.found if f.question == q and f.detail["word"].lower() == word.lower()]
+            if key:
+                match = [f for f in self.found if f.detail["key"] == key]
+                how = "the key %s" % key
+            elif digest:
+                match = [f for f in of if f.detail["hash"] == digest]
+                how = "the hash %s with %s, %r" % (digest, q, word)
+            else:
+                match = [f for f in of if not where or f.detail["part"] == where]
+                how = "%s, %r, %r" % (q, word, where)
+            if len(match) != 1:
+                problems.append("item %d (%s) names %d reach findings, and must name one" % (i + 1, how, len(match)))
+                continue
+            out.append((match[0], row))
+        return out, problems
+
+    def unread(self, rows):
+        """(the uses shown that no reading covers, how many more are not shown)."""
+        keys = {r.get("key") for r in rows}
+        return ([f for f in self.found if f.detail["key"] not in keys],
+                sum(1 for f in self.hidden if f.detail["key"] not in keys))
+
+    def said(self, line: str) -> str:
+        """A line of `readings.add`. That a reading was replaced says who had read it, in whatever words they put."""
+        if self.shown is None or self.shown.finding({"message": line}):
+            return line
+        return "replaced: an earlier reading of the same use"
+
+    def prune(self, path: str):
+        """(what `readings.prune` takes off, but no reading that is not shown; how many of those are left)."""
+        if self.shown is None:
+            return readings.prune(path, self.graph), 0
+        gone, left = [], []
+
+        def make(held):
+            state = readings.standing(self.graph, held)
+            left[:] = [r for r in held if not self.sees(r)]
+            gone[:] = [r for r in held if state.get(r.get("key")) == "gone" and self.sees(r)]
+            return [r for r in held if not any(r is g for g in gone)] if gone else None
+        readings._change(path, make)
+        return gone, len(left)
+
+
+def _at_store(argv) -> bool:
+    """Whether the store keeps the readings asked for. The option that names their file is read first, by itself:
+    which words the tool takes turns on it. RecordFault or Refused where it cannot be told."""
+    if record.which() == record.FILES:
+        return False
+    ap = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    ap.add_argument("--file")
+    try:
+        args = ap.parse_known_args(argv)[0]
+    except argparse.ArgumentError:
+        args = argparse.Namespace(file=None)
+    return readings.kept(_file(args))
+
+
+def _parser(store: bool = False) -> argparse.ArgumentParser:
+    ap = (_StoreParser(prog="principal reach", description=__doc__.splitlines()[0]) if store
+          else argparse.ArgumentParser(description=__doc__.splitlines()[0]))
     sub = ap.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("add")
-    p.add_argument("--graph", required=True)
+    if not store:
+        p.add_argument("--graph", required=True)
     p.add_argument("--key", required=True)
     p.add_argument("--verdict", required=True, choices=spec.VERDICTS)
     p.add_argument("--by", required=True)
@@ -90,33 +244,52 @@ def main(argv=None) -> int:
     p.add_argument("--file")
     p = sub.add_parser("take")
     p.add_argument("source")
-    p.add_argument("--graph", required=True)
+    if not store:
+        p.add_argument("--graph", required=True)
     p.add_argument("--by", required=True)
     p.add_argument("--at")
     p.add_argument("--file")
     p = sub.add_parser("unread")
-    p.add_argument("graph")
+    if not store:
+        p.add_argument("graph")
     p.add_argument("-o", "--out", required=True)
     p.add_argument("--file")
     p = sub.add_parser("list")
-    p.add_argument("--graph")
+    if not store:
+        p.add_argument("--graph")
     p.add_argument("--file")
     p = sub.add_parser("prune")
-    p.add_argument("--graph", required=True)
+    if not store:
+        p.add_argument("--graph", required=True)
     p.add_argument("--file")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    if cli.mount_absent(argv):
+        return 1
+    argv = sys.argv[1:] if argv is None else list(argv)
+    try:
+        store = _at_store(argv)
+    except (record.RecordFault, readings.Refused) as exc:
+        if {"-h", "--help"} & set(argv):
+            _parser(True).parse_args(argv)
+        return record.say(exc) if isinstance(exc, record.RecordFault) else _refused(exc)
+    args = _parser(store).parse_args(argv)
     try:
         path = _file(args)
+        own = Own() if store else None
         if args.mode == "add":
-            found = readings.by_key(_graph(args.graph), args.key)
+            found = own.by_key(args.key) if own else readings.by_key(_graph(args.graph), args.key)
             row = readings.entry(found, args.verdict, args.by, args.reason,
                                  args.at or readings.now())
             for line in readings.add(path, [row]):
-                print(line)
+                print(own.said(line) if own else line)
             return 0
         if args.mode == "take":
             wanted = readings.read_file(args.source)
-            found, problems = readings.resolve(_graph(args.graph), wanted)
+            found, problems = (own.resolve(wanted) if own
+                               else readings.resolve(_graph(args.graph), wanted))
             rows = []
             at = args.at or readings.now()
             for f, item in found:
@@ -131,44 +304,56 @@ def main(argv=None) -> int:
                 print("REFUSED: nothing recorded", file=sys.stderr)
                 return 1
             for line in readings.add(path, rows):
-                print(line)
+                print(own.said(line) if own else line)
             return 0
         rows = readings.load(path)
         if args.mode == "unread":
-            found = readings.unread_uses(_graph(args.graph), rows)
+            found, hidden = (own.unread(rows) if own
+                             else (readings.unread_uses(_graph(args.graph), rows), 0))
             with open(args.out, "w", encoding="utf-8") as fh:
                 json.dump(readings.handed(found), fh, indent=1, ensure_ascii=False)
                 fh.write("\n")
             print("%d use(s) not yet read -> %s" % (len(found), args.out))
+            if hidden:
+                print("%d more not shown" % hidden)
             return 0
         if args.mode == "list":
-            graph = _graph(args.graph) if args.graph else None
+            graph = own.graph if own else _graph(args.graph) if args.graph else None
             state = readings.standing(graph, rows) if graph is not None else {}
-            for r in rows:
+            told = [r for r in rows if own.sees(r)] if own else rows
+            for r in told:
                 print("%-8s %s %r in %s, by %s at %s%s: %s" % (
                     r.get("verdict"), r.get("question"), r.get("word"), r.get("part"),
                     r.get("by"), r.get("at"),
                     " [%s]" % state[r.get("key")] if r.get("key") in state else "",
                     r.get("reason")))
             if graph is not None:
-                for f in readings.unread_uses(graph, rows):
+                found, hidden = own.unread(rows) if own else (readings.unread_uses(graph, rows), 0)
+                for f in found:
                     print("unread   %s" % _use(f))
+                hidden += len(rows) - len(told)
+                if hidden:
+                    print("%d more not shown" % hidden)
             return 0
-        gone = readings.prune(path, _graph(args.graph))
+        gone, hidden = own.prune(path) if own else (readings.prune(path, _graph(args.graph)), 0)
         for r in gone:
             print("pruned: %s %r in %s, read %s by %s at %s" % (
                 r.get("question"), r.get("word"), r.get("part"), r.get("verdict"),
                 r.get("by"), r.get("at")))
         print("%d reading(s) pruned from %s" % (len(gone), path))
+        if hidden:
+            print("%d reading(s) not shown, left as they are" % hidden)
         return 0
     except record.RecordFault as exc:
         return record.say(exc)
     except roles.Stale as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return exc.code
-    except (readings.Refused, OSError) as exc:
-        print("REFUSED: %s" % exc, file=sys.stderr)
-        return 1
+    except (readings.Refused, roles.Refused, OSError) as exc:
+        return _refused(exc)
+    except roles.StoreFail as exc:
+        print("%s: %s" % (exc.word, exc), file=sys.stderr)
+        return exc.code
 
 
 if __name__ == "__main__":
