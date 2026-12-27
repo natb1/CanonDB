@@ -217,7 +217,7 @@ class TClosed(Home):
             with self.subTest(name):
                 code, err = self.entry(*argv, said=call, **env)
                 self.assertEqual(code, 2, err)
-                self.assertRegex(err.splitlines()[-1], "^STORE FAULT: the store's gate ended with a fault .* a call it did not judge is refused")
+                self.assertRegex(err.splitlines()[-1], "^STORE FAULT: the store's guard could not start .* this call is refused")
         self.assertNotEqual(self.entry("post", said=call, PYTHONPATH=bad)[0], 2)     # what is not the gate bars nothing
 
     def test_the_two_shown(self):
@@ -246,6 +246,160 @@ class TClosed(Home):
             code, out = hook.main("pre", json.dumps({"tool_name": "Bash", "tool_input": {"command": "principal lines"}, "cwd": self.up,
                                                      "session_id": "s", "tool_use_id": "t"}), self.env)
         self.assertEqual(list(json.loads(out)), ["systemMessage"])
+
+
+class TNoStart(Home):
+    """While the program cannot start, `bin/principal` judges in plain sh: only a call that plainly cannot reach the store passes."""
+
+    def setUp(self):
+        super().setUp()
+        self.proj = os.path.join(self.up, "proj")
+        none = os.path.join(self.up, "none")
+        os.makedirs(none)
+        os.makedirs(os.path.join(self.proj, "sub"))
+        os.makedirs(os.path.join(self.h, "store"), exist_ok=True)   # a machine that made a store
+        for w in ("dirname", "readlink", "cat"):
+            os.symlink(shutil.which(w), os.path.join(none, w))
+        with open(os.path.join(self.proj, "a.py"), "w") as fh:
+            fh.write("x\n")
+        os.symlink(self.h, os.path.join(self.proj, "link"))
+        os.symlink("/", os.path.join(self.proj, "top"))
+        os.symlink("a.py", os.path.join(self.proj, "near"))
+        self.fault = {**self.env, "PATH": none}                 # no python on it
+
+    def ends(self, tool, tin, raw=None, event="pre", env=None, **call):
+        said = raw if raw is not None else json.dumps({"session_id": "s", "cwd": self.proj, "tool_name": tool, "tool_input": tin, **call}).encode()
+        p = subprocess.run([os.path.join(ROOT, "bin", "principal"), "hook", event], input=said, capture_output=True,
+                           env={**self.fault, **(env or {})}, timeout=60)
+        words = p.stderr.decode()
+        if p.returncode == 0:
+            self.assertEqual(words, "")
+            words = json.loads(p.stdout)["systemMessage"]
+        self.assertIn(p.returncode, (0, 2), words)
+        for part in ("STORE FAULT", "guard could not start", "python3", "not found", "The user repairs it from a terminal outside a session",
+                     "`principal health`", "reinstall or reload", "turn the plugin off"):
+            self.assertIn(part, words)
+        return p.returncode
+
+    def each(self, code, calls, **kw):
+        for tool, tin in calls:
+            with self.subTest(tool, tin=tin):
+                self.assertEqual(self.ends(tool, tin, **kw), code)
+
+    def shell(self, code, *commands, **kw):
+        self.each(code, [("Bash", {"command": c}) for c in commands] + [("Monitor", {"command": commands[0]})], **kw)
+
+    def test_a_home_with_the_plugins_state_and_no_store_passes_too(self):
+        store = os.path.join(self.h, "store")
+        self.assertTrue(os.path.isdir(store))                   # the made-up home has a store: the strict rule holds
+        self.shell(2, "find /")
+        shutil.rmtree(store)                                    # the plugin's own state stays, the store is gone
+        self.assertTrue(os.listdir(self.h))
+        self.shell(0, "cat ~/.claude/principal/state.json", "find /")
+        self.each(0, [("Read", {"file_path": self.h + "/state.json"}), ("Grep", {"pattern": "x", "path": self.up})])
+
+    def test_no_store_and_every_call_passes(self):
+        shutil.rmtree(os.path.join(self.up, ".claude"))
+        self.shell(0, "cat ~/.claude/principal/journal.bin", "find /")
+        self.each(0, [("Read", {"file_path": self.h + "/journal.bin"}), ("Grep", {"pattern": "x", "path": self.up})])
+        self.assertEqual(self.ends("", {}, raw=b"{"), 0)
+        other = os.path.join(self.up, "other")                  # the home is where the program finds it
+        os.makedirs(os.path.join(other, "store"))
+        self.shell(2, "find /", env={"PRINCIPAL_HOME": other})
+        self.shell(2, "find /", env={"PRINCIPAL_HOME": "~/other"})
+        self.shell(0, "find /", env={"PRINCIPAL_HOME": self.up + "/away", "CLAUDE_CONFIG_DIR": other})
+
+    def test_a_store_moved_is_the_one_kept(self):
+        other = os.path.join(self.up, "other")
+        os.makedirs(os.path.join(other, "store"))
+        env = {"PRINCIPAL_HOME": other}
+        self.each(2, [("Read", {"file_path": other + "/journal.bin"})], env=env)
+        self.each(0, [("Read", {"file_path": self.up + "/none/x"})], env=env)
+        self.shell(2, "ls other", env=env)
+        for home in ("~someone/x", self.up + "/proj/../other"):
+            self.each(2, [("Read", {"file_path": self.proj + "/a.py"})], env={"PRINCIPAL_HOME": home})
+
+    def test_a_file_tool_plainly_elsewhere_passes(self):
+        there = self.proj + "/a.py"
+        self.each(0, [("Read", {"file_path": there}), ("Read", {"file_path": "a.py"}), ("Read", {"file_path": self.proj + "/near"}), ("Read", {"file_path": "/etc/hosts"}),
+                      ("Write", {"file_path": self.up + "/new/deep/x.txt", "content": "~/.claude/principal \"cwd\": \"/\" \\"}), ("Write", {"content": "\\\"", "file_path": there}),
+                      ("Edit", {"file_path": there, "old_string": "\"file_path\":\"x\"", "new_string": "$HOME/.."}), ("NotebookEdit", {"notebook_path": self.proj + "/n.ipynb", "new_source": ""}),
+                      ("Grep", {"pattern": "~/.claude|\\d"}), ("Grep", {"pattern": "x", "path": "sub"}), ("Glob", {"pattern": "**/*.{py,md}"}), ("Glob", {"pattern": "sub/*", "path": self.proj})])
+
+    def test_a_file_tool_at_the_home_in_it_or_above_is_refused(self):
+        os.symlink(self.h + "/journal.bin", os.path.join(self.proj, "one"))
+        for at in (self.h, self.h + "/", self.h + "/store", self.h + "/not-yet/x", os.path.dirname(self.h), self.up, self.up + "/", "/", "link", "link/store", "one", "top",
+                   self.up + "/.claude//principal/./store", "../.claude/principal", self.proj + "/sub/../a.py", "~/proj/a.py", "$HOME/x", "/proc/self/cwd/x"):
+            self.each(2, [("Read", {"file_path": at}), ("Grep", {"pattern": "x", "path": at}), ("Glob", {"pattern": "*", "path": at}), ("Write", {"file_path": at, "content": ""}),
+                          ("Edit", {"file_path": at, "old_string": "a", "new_string": "b"}), ("NotebookEdit", {"notebook_path": at, "new_source": ""})])
+        self.each(2, [("Glob", {"pattern": g}) for g in (self.h + "/*", "../*", "sub/../../*", "~/*", "{/,x}*", "{..,x}/*", "link/*", "top/*", "$HOME/*")])
+        self.each(2, [("Read", {}), ("Read", {"file_path": 3}), ("Read", {"file_path": ""})])
+
+    def test_a_root_not_given_counts_by_the_directory(self):
+        for at in (self.h, self.h + "/store", os.path.dirname(self.h), self.up, "/", self.proj + "/link"):
+            self.each(2, [("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*"})], cwd=at)
+            self.shell(2, "ls", "git status", cwd=at)
+        self.each(2, [("Read", {"file_path": "journal.bin"})], cwd=self.h)
+        self.shell(2, "ls", cwd="")
+        self.shell(2, "ls", cwd=None)
+
+    def test_a_plain_command_passes(self):
+        self.shell(0, "ls", "ls -la sub", "git status && git diff --stat", "cat a.py | head -5; wc -l < near", "make test 2>&1", "python3 -m unittest sub.test_x",
+                   "git commit -m \"it's mended\"" .replace("'", ""), "git commit -m 'one\n\ntwo'", "cat %s/a.py %s" % (self.proj, self.proj), "echo x > sub/new.txt")
+        self.shell(0, "cat %s/a.py" % self.kept_tree(), cwd=self.kept_tree())
+
+    def kept_tree(self):
+        """A working tree under a project's own `.claude`."""
+        d = os.path.join(self.proj, ".claude", "worktrees", "w")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def test_any_other_command_is_refused(self):
+        self.shell(2, "cat %s/journal.bin" % self.h, "cat ~/.claude/principal/journal.bin", "ls ~", "ls $HOME", "ls ${HOME}", "ls `pwd`", "ls ..", "cat ../x", "ls sub/../..",
+                   "find /", "cat /etc/hosts", "ls %s2" % self.proj, "ls -I/usr", "grep x --file=/etc/hosts", "cat </etc/hosts", "cat '/etc/hosts'", "tar -C/ x",
+                   "principal health", "PRINCIPAL lines", "cat .claude/x", "cat prin'c'ipal/x", "cat .cl\"au\"de/x", "cat .cla\\ude/x", "ls *", "ls .?", "ls [.]x", "ls {a,b}",
+                   "cd && grep -r x", "cd - ; ls", "c'd'; ls", "printenv HOME | xargs ls", "ssh there ls", "cat link/journal.bin", "cat top/x", "cat --file=link/x", "ls " + "a" * 11000,
+                   "ls \u00e9/x", "ls %s" % os.path.basename(self.up), "", "ls\n/etc", "ls\t~")
+
+    def test_what_cannot_be_read_is_refused(self):
+        ok = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": self.proj})
+        self.assertEqual(self.ends("", {}, raw=ok.encode()), 0)
+        self.assertEqual(self.ends("", {}, raw=ok.replace(": ", ":").replace(", ", ",").encode()), 0)
+        for raw in ("", "{", "[]", "x", ok[:-1], ok[:-3], ok[:ok.index("ls") + 2], ok[:-1] + ', "cwd": "/x"}', ok.replace('"ls"', '["ls"]'), ok.replace("Bash", "Other"),
+                    ok.replace('"Bash"', "null"), ok.replace("Bash", "Ba\\u0073h")):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.ends("", {}, raw=raw.encode()), 2)
+        self.assertEqual(self.ends("Read", {"file_path": self.proj + "/\udc00"}), 2)
+        for size, code in ((900000, 0), (2100000, 2)):          # past that the harness's time could run out
+            self.assertEqual(self.ends("Write", {"file_path": self.proj + "/x", "content": "\\ a" * (size // 4)}), code)
+
+    def test_a_shell_that_has_not_what_it_needs_refuses(self):
+        os.remove(os.path.join(self.up, "none", "readlink"))
+        self.shell(2, "ls")
+
+    def test_each_fault_at_the_start(self):
+        bad = os.path.join(self.up, "bad")
+        os.makedirs(bad)
+        with open(os.path.join(bad, "bisect.py"), "w") as fh:
+            fh.write("raise RuntimeError('made \"up\" \\\\ here')\n")
+        for argv, env, what in ((["pre"], {"PYTHONPATH": bad}, "RuntimeError: made"), (["pre", "more"], {}, "USAGE")):
+            for command, code in (("ls", 0), ("ls ~", 2)):
+                said = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": self.proj})
+                p = subprocess.run([os.path.join(ROOT, "bin", "principal"), "hook", *argv], input=said.encode(), capture_output=True, env={**self.env, **env}, timeout=60)
+                self.assertEqual(p.returncode, code, p.stderr)
+                self.assertIn(what, p.stderr.decode() if code else json.loads(p.stdout)["systemMessage"])
+
+    def test_with_no_fault_the_program_answers(self):
+        for command in ("ls", "cat ~/.claude/principal/journal.bin"):
+            said = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": self.proj, "session_id": "s"})
+            p = subprocess.run([os.path.join(ROOT, "bin", "principal"), "hook", "pre"], input=said.encode(), capture_output=True, env=self.env, timeout=60)
+            self.assertEqual((p.returncode, p.stderr), (0, b""))
+            self.assertEqual("deny" in p.stdout.decode(), command != "ls")
+
+    def test_a_session_s_start_says_it(self):
+        self.assertEqual(self.ends("", {}, raw=b"{}", event="start"), 0)
+        shutil.rmtree(os.path.join(self.up, ".claude"))
+        self.assertEqual(self.ends("", {}, raw=b"{}", event="start"), 0)
 
 
 class TKept(Home):
