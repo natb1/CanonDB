@@ -427,15 +427,87 @@ class ThePlan(Base):
         self.write({"ops": [dict(op, fields={"extra": {"tab": "new", **off, "hinge": {"question": "only this"}}})]})
         self.assertEqual(json.loads(self.node("new")["extra"]), {"tab": "new", "hinge": {"question": "only this"}})
 
-    def test_what_the_check_says_and_what_a_raw_op_may_still_do(self):
+    def test_what_the_check_says_and_that_no_raw_op_leaves_a_child_unraised(self):
         said = flat(self.plan)
         self.assertIn("names a node the check could not read and left out, with the part at fault. The rest is read;", said)
         with open(os.path.join(S.ROOT, "tools", "store", "checkcmd.py"), encoding="utf-8") as fh:
             self.assertIn("it cannot be read and is left out of the check", fh.read())
-        self.assertIn("a child left with no raiser both land", said)
-        self.write({"ops": [{"op": "unedge", "src": "ti-esti", "dst": "party", "kind": "term", "thesis": 0,
-                             "if_seq": self.node("ti-esti")["seq"]}]})
-        self.assertIn("nothing raises it", self.run_("principal check", "sitting", code=1))
+        self.assertIn("one-root", self.write({"ops": [{"op": "unedge", "src": "ti-esti", "dst": "party", "kind": "term", "thesis": 0,
+                                                      "if_seq": self.node("ti-esti")["seq"]}]}, code=4))
+        self.assertIn("party", self.terms("ti-esti"))
+        for words in ("a write that would leave one so is refused whole, `one-root`",
+                      "A write that would add an error of structure is refused whole by the name of the check's rule",
+                      "No write and no undo lands that would leave a node with no raiser, a circle of terms, or an edge at an "
+                      "answer that is not there.",
+                      "The store holds its right, its seq, its shape and the structure it leaves, not its sense: a hinge given "
+                      "with a part missing lands"):
+            self.assertIn(words, said)
+        self.assertNotIn("no raiser both land", said)
+
+    def test_the_structure_no_write_leaves(self):
+        """The two others of **Held by the store**: a circle, and an edge at an answer that is not there."""
+        self.new()
+        self.send("A new answer takes the next", seqs=["new"], NODE="new", N=0, HEADLINE="The standing.",
+                  ANSWER="The standing is owed first.", ASSENT="made up")
+        edge = {"op": "edge", "src": "new", "dst": "ti-esti", "kind": "term", "thesis": 0, "if_seq": self.node("new")["seq"],
+                "fields": {"title": "Round", "anchor": ["The standing"]}}
+        self.assertRegex(self.write({"ops": [edge]}, code=4), "one-root|acyclic")
+        self.assertIn("no-thesis", self.write({"ops": [dict(edge, dst="party", kind="mention", thesis=7)]}, code=4))
+
+    def test_a_withdrawal_before_what_it_raises_is_moved_is_refused(self):
+        self.new()
+        self.send("A new answer takes the next", seqs=["new"], NODE="new", N=0, HEADLINE="The standing.",
+                  ANSWER="The standing is owed first.", ASSENT="made up")
+        self.send("**A node moved** from", seqs=["new", "ti-esti"], OLD="ti-esti", NEW="new", CHILD="party", N=0,
+                  HEADLINE="Two sides", ANCHOR="The standing is owed", CUE="made up")
+        got = self.send("**A node withdrawn**: first", code=4, seqs=["new", "ti-esti"], NODE="new", RAISER="ti-esti", N=0,
+                        REASON="made up")
+        self.assertRegex(got, r"one-root: .*\(party\)")
+        self.assertEqual(self.node("new")["state"], "held")
+        self.assertIn("OLD the node to be withdrawn: a withdrawal sent before that is refused, `one-root`.", flat(self.plan))
+
+    def unraised(self, nid):
+        """A store that held it from before: no write leaves it."""
+        with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, c:
+            c.execute("DELETE FROM edge WHERE kind='term' AND dst=(SELECT rid FROM node WHERE id=?)", (nid,))
+
+    def test_a_node_with_no_raiser_gets_one_and_the_undo_of_that_is_refused(self):
+        said = flat(self.plan)
+        self.unraised("party")
+        self.assertIn("one-root", self.run_("principal check", "sitting", code=1))
+        block = json.loads(filled(re.sub(r"\bSEQ\b", "0", self.block("**A node moved** from")), OLD="ti-esti", NEW="ti-esti",
+                                  CHILD="party", N=0, HEADLINE="Two sides", ANCHOR="the other holds the work", CUE="made up"))
+        seq = self.write({"ops": [dict(block["ops"][0], if_seq=self.node("ti-esti")["seq"])]})["seq"]
+        self.sound()
+        self.assertIn("no write leaves one so. The shares do not rank until it has one, which is given by the `edge` op of a "
+                      "move alone, with no `unedge`.", said)
+        self.assertIn("one-root", self.run_("principal undo SEQ", code=4, SEQ=seq))
+        self.assertIn("It refuses, by the rule's name as a write is, where what it puts back would bring an error of structure "
+                      "with it", said)
+
+    def test_what_the_user_wrote_in_the_terminal_is_undone_there(self):
+        seq = self.write({"ops": [{"op": "item", "node": "canon", "kind": "note", "if_seq": self.node("canon")["seq"],
+                                   "fields": {"body": {"section": "thesis", "body": "x"}}}]}, kind="principal")["seq"]
+        self.assertIn("undo-the-user-s", self.run_("principal undo SEQ", code=4, SEQ=seq))
+        self.assertIn("`undo-the-user-s`: the user wrote that seq in the terminal, and it is undone there alone",
+                      flat(self.plan))
+        self.run_("principal undo SEQ", "principal", SEQ=seq)
+
+    def test_an_answer_is_taken_off_only_when_nothing_stands_at_it(self):
+        row, = [ln for ln in self.plan.split("\n") if ln.startswith("| an answer taken off")]
+        self.assertIn('a raw `thesis` op with `"drop": true`', row)
+        self.assertIn("`thesis-stands-under`", row)
+        self.new()
+        self.send("A new answer takes the next", seqs=["new"], NODE="new", N=0, HEADLINE="The standing.",
+                  ANSWER="The standing is owed first.", ASSENT="made up")
+        self.send("**A node moved** from", seqs=["new", "ti-esti"], OLD="ti-esti", NEW="new", CHILD="party", N=0,
+                  HEADLINE="Two sides", ANCHOR="The standing is owed", CUE="made up")
+        drop = lambda: {"ops": [{"op": "thesis", "node": "new", "ord": 0, "if_seq": self.node("new")["seq"],  # noqa: E731
+                                 "drop": True}]}
+        self.assertIn("thesis-stands-under", self.write(drop(), code=4))
+        self.send("**A node moved** from", seqs=["ti-esti", "new"], OLD="new", NEW="ti-esti", CHILD="party", N=0,
+                  HEADLINE="Two sides", ANCHOR="the other holds the work", CUE="made up")
+        self.write(drop())
 
     def test_a_pending_note_is_found_by_its_words(self):
         self.write({"ops": [{"op": "item", "node": "canon", "kind": "note", "if_seq": self.node("canon")["seq"],

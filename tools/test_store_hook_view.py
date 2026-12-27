@@ -40,7 +40,8 @@ class Base(unittest.TestCase):
         core.init(home=self.h)
         record.set_made_up(self.h, "store")
         self.w({"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "alpha asks"}})
-        s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai", "fields": {"question": "zeta hidden"}})
+        s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai",
+                    "fields": {"question": "zeta hidden", "project": "machine"}})
         self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0, 
                     "fields": {"title": "zeta answer", "text": "", "voice": "draft", "state": "held", "assent": "none"}})
 

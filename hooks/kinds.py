@@ -661,6 +661,11 @@ def under(where: str, name: str, env, last: bool = False) -> bool:
 
 #: what of the store's home is no session's: a directory with all in it, or a file
 STORE_LEAVES = ("store", "payload", "calls.bin", "journal.bin")
+#: what a gate reads to let the frozen notebook's one insert pass, by the beginning of its name in the home: the
+#: opening, under each name a gate gives it, and the mark that the line is done. Held as the store's own files are
+SWITCH_MARKS = ("line-open.json", "line-done-")
+#: what a session may read and never change: the flag of the record, and the directory that holds those marks
+KEPT_LEAVES = ("state.json", "switch")
 
 def store_home(env) -> str:
     """The store's home, resolved: PRINCIPAL_HOME, else ~/.claude/principal."""
@@ -669,15 +674,11 @@ def store_home(env) -> str:
     return _real(os.path.abspath(os.path.expanduser(h)))
 
 
-def in_store(path, env, cwd=None) -> bool:
-    """Whether ``path`` is the store's directory or under it, the call record
-    (<home>/calls.bin, which holds every call's id), the journal
-    (<home>/journal.bin), or the directory of saved payloads
-    (<home>/payload) or under it: `~` and `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
-    resolved and case folded (refusing a little more, admitting nothing
-    more). Not a string, or empty: False."""
+def _in_home(path, env, cwd):
+    """(the homes, as resolved and as given; ``path``, absolute) for `in_store` and `in_kept`: `~` and
+    `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``. None where it is no path, or relative to nowhere."""
     if not isinstance(path, str) or not path:
-        return False
+        return None
     env = os.environ if env is None else env
     home = store_home(env)
     p = path
@@ -688,12 +689,42 @@ def in_store(path, env, cwd=None) -> bool:
     p = os.path.expanduser(p)
     if not os.path.isabs(p):
         if not cwd:
-            return False
+            return None
         p = os.path.join(cwd, p)
     raw = os.path.abspath(os.path.expanduser(
         env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal")))
-    for h in {home, raw}:
+    return {home, raw}, p
+
+
+def in_store(path, env, cwd=None) -> bool:
+    """Whether ``path`` is the store's directory or under it, the call record
+    (<home>/calls.bin, which holds every call's id), the journal
+    (<home>/journal.bin), the directory of saved payloads
+    (<home>/payload) or under it, or one of the `SWITCH_MARKS` of
+    <home>/switch: `~` and `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
+    resolved and case folded (refusing a little more, admitting nothing
+    more). Not a string, or empty: False."""
+    got = _in_home(path, env, cwd)
+    if got is None:
+        return False
+    homes, p = got
+    for h in homes:
         for root in (os.path.join(h, leaf) for leaf in STORE_LEAVES):
             if within_folded(_real(p), _real(root)) or within_folded(os.path.normpath(p), root):
                 return True
+        switch = os.path.join(h, "switch")
+        for where, top in ((_real(p), _real(switch)), (os.path.normpath(p), switch)):
+            if where.casefold().startswith(tuple((top.rstrip(os.sep) + os.sep + m).casefold() for m in SWITCH_MARKS)):
+                return True
     return False
+
+
+def in_kept(path, env, cwd=None) -> bool:
+    """Whether ``path``, read as `in_store` reads it, is one of `KEPT_LEAVES`: a session may read it, and the
+    `principal` program alone changes it."""
+    got = _in_home(path, env, cwd)
+    if got is None:
+        return False
+    homes, p = got
+    return any(where.casefold() == top.casefold() for h in homes for leaf in KEPT_LEAVES
+               for where, top in ((_real(p), _real(os.path.join(h, leaf))), (os.path.normpath(p), os.path.join(h, leaf))))

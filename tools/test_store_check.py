@@ -553,6 +553,30 @@ class ShapeTest(Kept):
         got = self.check(TERMINAL, "--json")
         self.assertEqual((self.found(got, "shape"), got["exit"]), ([None], 1))
 
+    def test_a_top_row_that_is_no_object_is_one_error(self):
+        """The row of the graph's other top-level keys: any body can stand in it, and the rest is checked all the same."""
+        whole = self.check(TERMINAL, "--json")
+        for body in ("[1,2]", "not json", "null", "3", '"%s"' % AI_WORDS, "[" * 100000,
+                     '{"title": "\\ud800"}'):              # an object, and no file can hold it
+            self.put(("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top"}, {"body": body}))
+            with self.subTest(body[:20]):
+                got = self.check(TERMINAL, "--json")
+                self.assertEqual((self.found(got, "shape"), got["exit"]), ([None], 1))
+                self.assertEqual(json.loads(got["text"])["questions"], json.loads(whole["text"])["questions"])
+                line, = [x for x in self.check()["text"].splitlines() if " shape " in x]
+                self.assertRegex(line, "ERROR shape .*doc graph/top.* is not a JSON object")
+                got = self.check(kit.actor("sitting"))           # said to every kind that may check, and no word of the row's
+                self.assertIn("doc graph/top", got["text"])
+                self.assertNotIn("umbrellas", json.dumps(got))
+                with self.assertRaisesRegex(roles.Refused, "^shape: doc graph/top.* nothing exported"):
+                    with checkcmd._export(None):
+                        self.fail("exported")
+                self.assertEqual(self.left(), [])
+        with contextlib.closing(core.open_store(self.home, "ro")) as c:  # the row itself is as it was written
+            self.assertEqual(c.execute("SELECT body FROM doc WHERE kind = 'graph' AND id = 'top'").fetchone(), (body,))
+        self.put(("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top"}, {"body": "{}"}))
+        self.assertEqual(self.found(self.check(TERMINAL, "--json"), "shape"), [])
+
     def test_a_left_out_node_of_the_ai_side_is_still_known_as_theirs(self):
         G = {"questions": [{"id": "mine", "question": "a b c d e f"}]}
         theirs = {"id": AI, "tab": "t.zz9", "question": AI_WORDS}

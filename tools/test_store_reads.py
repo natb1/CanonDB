@@ -2,9 +2,11 @@
 of the AI's side and one that is not there, the projects, the words of the items. Made-up rows, temporary homes.
 
 Run: cd tools && python3 -m unittest test_store_reads"""
+import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -12,7 +14,7 @@ if HERE not in sys.path:
 
 import store_testkit as K  # noqa: E402
 import test_store_cli3 as cli3  # noqa: E402
-from store import cli, core, roles, rows  # noqa: E402
+from store import cli, core, reads, roles, rows  # noqa: E402
 
 OWNER = core.DEFAULT_OWNER
 COLUMNS = {"id", "side", "project", "question", "seq"}
@@ -62,6 +64,7 @@ class ByNumber(Base):
         for word in ("0", "987654", "9" * 18, "9" * 19, "9" * 5000, "\u0663", "1.0", "+1"):
             err = self.refused(["show", word], "sitting")
             self.assertIn(f"no node {word}", err)
+        self.refused(["show", "a\udcff"], "sitting", "no node 'a\\udcff'")
 
 
 class OneRefusal(Base):
@@ -172,6 +175,61 @@ class FindInItems(Base):
         rid = self.node("u-old", state="withdrawn")
         self.rows(("item", {"node": rid, "kind": "note", "ord": 0}, {"body": core._jdump({"body": "a heron"})}))
         self.assertEqual(self.found("heron"), ["u-old"])
+
+
+class AnotherSidesThesis(Base):
+    """A thesis of the AI's on a user's node, and what stands on it, by each side a kind reads."""
+    def setUp(self):
+        super().setUp()
+        self.rid = self.node("n-mixed", extra=json.dumps({"tab": "mixed-tab", "~theses": {
+            "0": {"extra": {"aside": "a gnu"}}, "1": {"extra": {"aside": "an ibex"}}}}))
+        beds, post, ai = (self.ids[i] for i in ("u-beds", "u-post", "a-one"))
+
+        def edge(thesis, dst):
+            return ("edge", {"src": self.rid, "thesis": thesis, "kind": "term", "dst": dst, "relation": ""}, {"cue": "cue-%d" % thesis})
+
+        def app(thesis, n, target):
+            return ("application", {"node": self.rid, "thesis": thesis, "ord": n},
+                    {"name": "app-%d-%d" % (thesis, n), "target": target})
+        self.rows(("thesis", {"node": self.rid, "ord": 0}, {"title": "quagga head", "text": "the machine first", "side": "ai"}),
+                  ("thesis", {"node": self.rid, "ord": 1}, {"title": "okapi head", "text": "the garden first"}),
+                  ("thesis", {"node": self.rid, "ord": 2}, {"title": "old craft", "text": "a tapir", "side": "tradition"}),
+                  edge(0, beds), edge(1, post), app(0, 0, beds), app(1, 0, beds), app(1, 1, ai), app(1, 2, None))
+
+    def test_show(self):
+        out, _ = self.ok(["show", "--whole", "n-mixed"])
+        for w in ("quagga", "machine first", "a-one", "cue-0", "app-0-0", "gnu", '"ai"'):
+            self.assertNotIn(w, core._jdump(out))
+        self.assertEqual(json.loads(out["node"]["extra"]), {"tab": "mixed-tab", "~theses": {"1": {"extra": {"aside": "an ibex"}}}})
+        self.assertEqual([t["ord"] for t in out["theses"]], [1, 2])
+        self.assertEqual([e["dst"] for e in out["edges"]], ["u-post"])
+        self.assertEqual([(a["name"], a["target"], a.get("target_hidden")) for a in out["applications"]],
+                         [("app-1-0", "u-beds", None), ("app-1-1", None, True), ("app-1-2", None, None)])
+        self.assertEqual([out[k + "_hidden"] for k in ("theses", "edges", "applications")], [1, 1, 1])
+
+    def test_show_to_who_reads_both(self):
+        out, _ = self.ok(["show", "--whole", "n-mixed"], "principal")
+        self.assertEqual([t["title"] for t in out["theses"]], ["quagga head", "okapi head", "old craft"])
+        self.assertIn("gnu", out["node"]["extra"])
+        self.assertEqual([e["dst"] for e in out["edges"]], ["u-beds", "u-post"])
+        self.assertEqual([a["target"] for a in out["applications"]], ["u-beds", "u-beds", "a-one", None])
+        self.assertFalse([k for k in out if k.endswith("_hidden")])
+
+    def test_held(self):
+        with mock.patch.object(reads, "_held", return_value=True):
+            self.assertEqual(self.ok(["show", "n-mixed"])[0]["headline"], "okapi head")
+            self.assertEqual(self.ok(["show", "n-mixed"], "principal")[0]["headline"], "quagga head")
+
+    def test_find(self):
+        for word, sitting in (("quagga", []), ("quagga machine first", []), ("okapi", ["n-mixed"]), ("tapir", ["n-mixed"])):
+            for kind, want in (("sitting", sitting), ("principal", ["n-mixed"])):
+                got = self.ok(["find", *word.split()], kind)[0]["nodes"]
+                self.assertEqual([n["id"] for n in got], want, (word, kind))
+
+    def test_near(self):
+        self.assertEqual([e["id"] for e in self.ok(["near", "n-mixed"])[0]["out"]], ["u-post"])
+        self.assertNotIn("n-mixed", [e["id"] for e in self.ok(["near", "u-beds"])[0]["in"]])
+        self.assertEqual([e["id"] for e in self.ok(["near", "n-mixed"], "principal")[0]["out"]], ["u-beds", "u-post"])
 
 
 class AiRootWord(Base):

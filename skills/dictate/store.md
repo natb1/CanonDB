@@ -304,7 +304,8 @@ party's node, which stands already; a divergence carries `counter`, a support do
 A node is moved, added above or withdrawn by raw ops, never by a new answer: **no `thesis` op stands in a
 change of structure**, so no word of the user's is retyped. A term's headline and cue are copied from the
 READ of the node it leaves; its anchor is a run of the new raiser's own answer. At no point does a child
-stand with no raiser: its new term and the loss of its old one are one write.
+stand with no raiser: its new term and the loss of its old one are one write, and a write that would leave one
+so is refused whole, `one-root`.
 
 **A new node** is one write, which makes it and its RAISER's term to it, HEADLINE and ANCHOR that term's. KIND
 is `definitional`, `case` or `consistency`, WHO is `principal` or `ai`, and `project` is the raiser's, the
@@ -340,8 +341,9 @@ OLD the old raiser and NEW the new node. The old term stands until that write, s
 where no answer is given yet, the move waits for it and is left `owed`.
 
 **A node withdrawn**: first each node it alone raises is moved to another raiser, one write each, by the op of
-**A node moved**, OLD the node to be withdrawn. Then, in one write, the withdrawal and the loss of its own term, an
-`unedge` for every raiser it has, each at the seq that raiser now stands at:
+**A node moved**, OLD the node to be withdrawn: a withdrawal sent before that is refused, `one-root`. Then, in
+one write, the withdrawal and the loss of its own term, an `unedge` for every raiser it has, each at the seq
+that raiser now stands at:
 
 ```
 {"ops": [{"op": "withdraw_node", "node": "NODE", "if_seq": SEQ, "reason": "REASON"},
@@ -355,8 +357,9 @@ left on is refused, `withdrawn-raised`, naming the node it leads from, and nothi
 names such a node as an ERROR `withdrawn-raised`, its `unedge`, or the definition changed, mends it.
 
 The node's row and its words stay, and it is left out of every view and of the check, whose last line counts
-the withdrawn. A `WARN` that a project has several entries means that a child was left unraised: the shares do
-not rank until it is moved.
+the withdrawn. A `WARN` that a project has several entries is of a node that stood with no raiser before: no
+write leaves one so. The shares do not rank until it has one, which is given by the `edge` op of a move alone,
+with no `unedge`.
 
 Two nodes made one, or one parted in two, wait: no command does it. Say so, and leave it `owed`.
 
@@ -382,7 +385,9 @@ Without it the store refuses: `a change of pressure names no pressure_by`.
   the node again, look at what changed, make the op anew from the new read, and send it as the message
   says, `principal write --retry ID --from FILE`. Where the change bears on the dictation, the plan is
   shown again first.
-- **`REFUSED`** is never sent the same again: the words after it say why.
+- **`REFUSED`** is never sent the same again: the words after it say why. A write that would add an error of
+  structure is refused whole by the name of the check's rule, `one-root` or `acyclic` among them, with the
+  nodes it is about: nothing of it landed, and the ops are made anew so that they leave none.
 - **Read back.** Run `principal show NODE --whole` for each node the write touched, hold what stands there
   against the plan's row, and tell the user the node, what changed, and the `seq` it stands at.
 - **A write that was wrong** is undone in this same session, before another touches the node, and said:
@@ -392,7 +397,9 @@ principal undo SEQ
 ```
 
 It refuses where a later write touched the same row, and for a write that made a node, `undo would delete
-a node; withdraw it instead`.
+a node; withdraw it instead`. It refuses, by the rule's name as a write is, where what it puts back would bring
+an error of structure with it: the mend is then new ops. And `undo-the-user-s`: the user wrote that seq in the
+terminal, and it is undone there alone, by the same line, if the user wants it.
 
 ### What is refused
 
@@ -408,6 +415,7 @@ Do not try these: each is refused, and nothing is written. The way there is stan
 | a link to another part of the notebook, inside words | `a link within the notebook has no meaning at the store` | a term where the clause raises the question, else a `mention`: the edge op of a move with that kind, and no `unedge` |
 | a new part placed before another of its kind | `the store holds no place` | it is written last; name the node after `--after` |
 | `term delete`, or `delete` of `application`, where a deadlock is kept by place | `it takes two writes of one node` | the raw op: `unedge`, or an `application` op with its `thesis`, its `ord` and `"drop": true` |
+| an answer taken off, a raw `thesis` op with `"drop": true`, while a term, a mention, a reading or an application stands at its number | `thesis-stands-under` | each is taken off or moved first, by an op of its own; a node that answer alone raises is moved |
 | a party's own node, or a new party | `may not write` | `owed`, below |
 
 What has no way at all is a row of what the tools owe, in words that need no memory of this session:
@@ -531,6 +539,8 @@ what no refusal will catch.
   only what the plan showed is held by nobody but this session.
 - *Pressure.* No change without `pressure_by`. That the row it names is the user's word, and that it is the
   user's priority and no number made to come out, is read.
+- *Structure.* No write and no undo lands that would leave a node with no raiser, a circle of terms, or an edge at
+  an answer that is not there. It does not see whether the raiser is the right one.
 - *The case's clause, the anchor, a definition's word twice on a node:* held by the commands, not by a raw
   op. The check finds the first two later.
 
@@ -567,8 +577,8 @@ what no refusal will catch.
 
 - *The yes.* No tool sees whether the user agreed to the plan, or whether the words written are its words.
 - *`voice`.* The store takes any of its words. An answer marked `user` that Claude composed is believed.
-- *A raw op.* The store holds its right, its seq and its shape, not its sense: a hinge given with a part
-  missing and a child left with no raiser both land, and at most the check says so.
+- *A raw op.* The store holds its right, its seq, its shape and the structure it leaves, not its sense: a hinge
+  given with a part missing lands, and at most the check says so.
 - *The check after a dictation.* No tool runs it, and none holds the run's end until it is run.
 
 **Gone with the thing it was about:** blocks and their ids, links retired and put back, the two calls of a

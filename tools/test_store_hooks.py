@@ -993,11 +993,12 @@ class T13Paths(Base):
                   "trash ~/.claude/principal", "gio trash ~/.claude", "find ~ -delete", "find ~/.claude/principal -type f -delete", "find ~ -name '*.json' -delete",
                   "find ~ -mtime +9 -delete", "find ~ -name principal -exec rm -rf {} +", "find ~ -type d -name .claude | xargs rm -rf",
                   "find ~ -maxdepth 1 -name '.c*' -exec mv {} /tmp ';'", "echo x | xargs rm -rf ~/.claude", "rsync -a --delete proj/ ~/.claude/",
-                  "rsync -a --remove-source-files ~/.claude /tmp/x"):
+                  "rsync -a --remove-source-files ~/.claude /tmp/x",
+                  "rm -rf ~/.claude/principal/switch"):                          # what the notebook gates read to decide
             why = self.said("Bash", {"command": c}, env, up)
             self.assertIn("would take away the principal store's home", why, c)
         self.assertTrue(self.said("Monitor", {"command": "rm -rf ~/.claude"}, env, up))
-        for c in ("rm -rf ~/proj", "rm -rf ~/*", "rm -rf ~/.claude/projects", "rm -f ~/.claude/*", "rm -rf ~/.claude/principal/switch", "rm ~/.claude/principal", "rm -rf link",
+        for c in ("rm -rf ~/proj", "rm -rf ~/*", "rm -rf ~/.claude/projects", "rm -f ~/.claude/*", "rm -rf ~/.claude/principal/other", "rm ~/.claude/principal", "rm -rf link",
                   "rm -rf ~/.claude/principal-old", "mv ~/x ~/.claude", "mv ~/x ~/.claude/principal", "mv -t ~/.claude proj", "find ~ -name '*.pyc' -delete",
                   "find ~ -name __pycache__ -exec rm -rf {} +", "find ~ -name node_modules -type d | xargs rm -rf", "find ~/proj -delete", "find ~ -path './proj/*' -delete",
                   "find ~ -type f -name principal -exec rm {} +", "find ~ -maxdepth 1 -type f -delete", "echo rm -rf ~/.claude", "git rm -r .claude", "ls ~/.claude", "cd ~/.claude && ls",

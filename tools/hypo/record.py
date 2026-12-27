@@ -228,24 +228,36 @@ def second_recorded(home=None) -> bool:
     return isinstance(d, dict) and bool(d.get("way")) and d.get("freeze_id") == f.freeze_id
 
 
-def key_file(cwd) -> Optional[tuple]:
-    """(real path, object) of the nearest `.principal/notebook.json`, found as the gates and the first import find it;
-    None where there is none. One that stands and cannot be read is a fault: what it says cannot be told."""
+def key_path(cwd) -> Optional[str]:
+    """The real path of the nearest `.principal/notebook.json` of `cwd` and what is above it, or None. The one place where
+    a command's key file is found: `health`, `switch keys`, the freeze and its undoing, and `which` all ask here. Never
+    CLAUDE_PROJECT_DIR, the project a session was started in: a command may be run in another checkout."""
     from store import hook
     K = hook.kinds_mod()
-    for root in K.places(cwd, os.environ):
+    for root in K.places(cwd, {}):
         p = os.path.join(root, K.NOTEBOOK)
-        if not os.path.lexists(p):
-            continue
-        try:
-            with open(p, "rb") as fh:
-                d = json.loads(fh.read())
-        except (OSError, ValueError):
-            d = None
-        if not isinstance(d, dict):
-            raise RecordFault("bad-value", "the project's notebook file cannot be read")
-        return os.path.realpath(p), d
+        if os.path.lexists(p):
+            return os.path.realpath(p)
     return None
+
+
+def key_says(path) -> dict:
+    """The object in a key file; a RecordFault where it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            d = json.loads(fh.read())
+    except (OSError, ValueError, RecursionError):
+        d = None
+    if not isinstance(d, dict):
+        raise RecordFault("bad-value", "the project's notebook file cannot be read")
+    return d
+
+
+def key_file(cwd) -> Optional[tuple]:
+    """(real path, object) of the key file of `cwd` (`key_path`); None where there is none. One that stands and cannot be
+    read is a fault: what it says cannot be told."""
+    path = key_path(cwd)
+    return None if path is None else (path, key_says(path))
 
 
 def _key_frozen(cwd) -> bool:
@@ -253,7 +265,7 @@ def _key_frozen(cwd) -> bool:
         try:
             cwd = os.getcwd()
         except OSError:
-            pass
+            raise RecordFault("no-directory", "the directory this was run in is gone") from None
     got = key_file(cwd)
     v = got[1].get("frozen") if got else None
     if v is not None and not isinstance(v, bool):

@@ -6,7 +6,9 @@ their own exit, and so does `reading`; `check` prints its JSON object and gives 
 errors. Where the record cannot be told (`hypo.record`), exit 2.
 """
 import argparse
+import bisect
 import contextlib
+import html
 import importlib
 import importlib.util
 import inspect
@@ -16,6 +18,7 @@ import os
 import re
 import socket
 import sys
+import unicodedata
 
 if __package__ in (None, ''):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -153,8 +156,91 @@ def by_file(name, args):
     return got, words
 
 
+THE_WORDS = '(the file\'s words)'
+RUN, PIECE = 8, 4         # letters in a row that are the file's; the fewest of a cut or a quoted piece
+_SIGN = re.compile(r'(?P<u>(?:\\u[0-9a-fA-F]{4})+)|\\x(?P<x>[0-9a-fA-F]{2})|\\U(?P<w>[0-9a-fA-F]{8})|(?P<e>&#?\w+;)|'
+                   r'(?P<out>\\[abfnrtv0])|(?P<ch>.)', re.S)
+_TAGGED = re.compile(r'(?P<tag></?[A-Za-z][^<>]*>)|' + _SIGN.pattern, re.S)
+_QUOTED = re.compile(r'(?<!\w)([\'"`])(.+?)(?<!\\)\1(?!\w)', re.S)
+
+
+def _letters(text, tags):
+    """[(letter or digit, where it begins, where it ends)] of `text`: escapes and entities read, no capitals, accents,
+    blanks or signs; with `tags`, what stands in a tag left out."""
+    got = []
+    for m in (_TAGGED if tags else _SIGN).finditer(text):
+        how = m.lastgroup
+        if how in ('out', 'tag'):
+            continue
+        said = m[how]
+        if how == 'u':
+            said = json.loads('"%s"' % said)
+        elif how == 'e':
+            said = html.unescape(said)
+        elif how in 'xw':
+            n = int(said, 16)
+            said = chr(n) if n < 0x110000 else ''
+        got += [(c, m.start(), m.end()) for c in unicodedata.normalize('NFKD', said).casefold() if c.isalnum()]
+    return got
+
+
+def _without(text, words, tags):
+    """`text` with each piece of `words` in it made THE_WORDS, whatever cut, folded or quoted it: eight letters in a row;
+    a whole one, or its beginning, that parts from the words round it; what a pair of quotes holds. `words`: the letters of
+    each, and every RUN of them."""
+    at = _letters(text, tags)
+    s, n = ''.join(c for c, _, _ in at), len(at)
+    first = [i == 0 or at[i - 1][2] < at[i][1] for i in range(n)]
+    last = [i == n - 1 or at[i][2] < at[i + 1][1] for i in range(n)]
+    gone = [False] * n
+
+    def take(a, b):
+        gone[a:b] = [True] * (b - a)
+
+    for w, runs in words:
+        for i in range(n):
+            if s[i:i + RUN] in runs:
+                take(i, i + RUN)
+            if first[i] and s[i] == w[0]:
+                j = i
+                while j < n and j - i < len(w) and s[j] == w[j - i]:
+                    j += 1
+                while j - i >= min(PIECE, len(w)) and not last[j - 1]:
+                    j -= 1
+                if j - i >= min(PIECE, len(w)):
+                    take(i, j)
+    begins = [a for _, a, _ in at]
+    for m in _QUOTED.finditer(text):
+        i, j = bisect.bisect_left(begins, m.start(2)), bisect.bisect_left(begins, m.end(2))
+        if j - i >= PIECE and any(s[i:j] in w for w, _ in words):
+            take(i, j)
+    out, end, i = [], 0, 0
+    while i < n:
+        j = i
+        while j < n and gone[j]:
+            j += 1
+        if j > i:
+            out += [text[end:at[i][1]], THE_WORDS]
+            end = at[j - 1][2]
+        i = max(j, i + 1)
+    return ''.join(out) + text[end:]
+
+
+def none_of(words, said):
+    """`said` with none of `words` in it, whole or in pieces. Not told from the tool's own words, and left: a piece of
+    fewer than eight letters from their middle that no quotes hold."""
+    for w in sorted(filter(None, words), key=len, reverse=True):
+        for form in (w, repr(w)[1:-1], json.dumps(w)[1:-1]):
+            said = re.sub(r'(?<!\w)%s(?!\w)' % re.escape(form), lambda _m: THE_WORDS, said)
+    for tags in (False, True):
+        bare = [''.join(c for c, _, _ in _letters(w, tags)) for w in words]
+        bare = [(w, {w[i:i + RUN] for i in range(len(w) - RUN + 1)}) for w in bare if w]
+        said = THE_WORDS.join(_without(part, bare, tags) for part in said.split(THE_WORDS))
+    return said
+
+
 def shut(words, call):
-    """`call()`, which gives an exit; where it fails, what it says on stderr says none of `words`."""
+    """`call()`, which gives an exit; where it fails, what it says on stderr, or by what it raises, says none of `words`."""
     if not words:
         return call()
     err, code = io.StringIO(), None
@@ -162,13 +248,12 @@ def shut(words, call):
         with contextlib.redirect_stderr(err):
             code = call()
         return code
+    except Exception as e:
+        e.args = tuple(none_of(words, a) if isinstance(a, str) else a for a in e.args)
+        raise
     finally:
         said = err.getvalue()
-        if code != 0:
-            for w in sorted(words, key=len, reverse=True):
-                for form in (w, repr(w)[1:-1], json.dumps(w)[1:-1]):
-                    said = re.sub(r'(?<!\w)%s(?!\w)' % re.escape(form), lambda _m: '(the file\'s words)', said)
-        sys.stderr.write(said)
+        sys.stderr.write(said if code == 0 else none_of(words, said))
 
 
 def one_of(plain, path, form):
@@ -777,7 +862,8 @@ def run(args, runner=None):
 
 
 def hook(event):
-    """Always exit 0: the harness sees a hook's exit; the hook says faults in its JSON."""
+    """Always exit 0: the harness sees a hook's exit; the hook says faults in its JSON. One that comes before the hook has
+    judged a call goes out, and `bin/principal` refuses the call: the harness lets it run after any exit but 2."""
     if importlib.util.find_spec('store.hook') is None:
         sys.stderr.write('STORE-FAIL not built\n')
         out({'ok': False, 'error': 'STORE-FAIL not built'})

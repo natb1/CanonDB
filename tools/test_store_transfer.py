@@ -338,6 +338,7 @@ class T6bGraphOf(Base):
                 terms=[{"to": "gamma", "title": "y", "deadlock": {"counter": "kept"}},
                        {"to": "beta", "title": "z", "deadlock": {"counter": "gone"}}],
                 applications=[{"name": "a", "odd": 1}, {"name": "b", "odd": 2}], mentions=[], traditions=[])
+            q["gamma"]["theses"][0]["terms"] = [{"to": "beta", "title": "z"}]     # so that beta keeps a raiser
         self.load(change)
         me = Actor(kind="principal", session="s1", terminal=True)
         was = json.dumps(transfer._graph(self.db())[0])
@@ -364,6 +365,8 @@ class T6bGraphOf(Base):
         """The fields of an ord are the first's alone; they go with it and not with the second."""
         def change(q):
             q["alpha"]["theses"][0]["terms"] = [{"to": "gamma", "title": "one", "deadlock": {"counter": "the first's"}}]
+            q["delta"]["theses"] = [{**q["gamma"]["theses"][0], "traditions": [], "terms": [     # so that both keep a raiser
+                {"to": "beta", "title": "x"}, {"to": "gamma", "title": "y"}]}]
         self.load(change)
         me = Actor(kind="principal", session="s1", terminal=True)
 

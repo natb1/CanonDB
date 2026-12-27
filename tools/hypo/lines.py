@@ -1516,7 +1516,7 @@ def overrides_of(bodies: Iterable[str]) -> List[dict]:
     for n, text in enumerate(bodies, 1):
         try:
             entry = json.loads(text)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             entry = None
         if not _entry(entry):
             raise Refused(["the store's override %d is not an override" % n])

@@ -17,7 +17,7 @@ import store_testkit as kit
 import test_ops_inplace as inplace
 import test_store_draws as D
 from hypo import record
-from store import checkcmd, cli, core, draws, journal, paths, roles, transfer
+from store import checkcmd, cli, core, doc_rows, draws, journal, paths, roles, rows, transfer
 from store.roles import Actor, Refused, Stale, StoreFail
 
 ME = kit.actor("principal")
@@ -51,10 +51,10 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.h = kit.home(self)
-        for nid, side in (("u", "user"), ("p", "tradition"), ("o", "ai")):
-            self.w(ME, {"op": "node", "id": nid, "root": True, "side": side, "fields": {"question": "what is " + nid}})
+        for nid, side, of in (("u", "user", {}), ("p", "tradition", {"party": "One party"}), ("o", "ai", {"project": "m"})):
+            self.w(ME, {"op": "node", "id": nid, "root": True, "side": side, "fields": {"question": "what is " + nid, **of}})
             self.on(ME, "thesis", nid, ord=0, fields=THESIS)
-            self.w(ME, {"op": "node", "id": nid + "1", "raiser": nid, "fields": {"question": "what comes of " + nid}})
+            self.w(ME, {"op": "node", "id": nid + "1", "raiser": nid, "fields": {"question": "what comes of " + nid, **of}})
 
     def q(self, sql, *a):
         c = sqlite3.connect("file:%s?mode=ro" % paths.db(self.h), uri=True)
@@ -263,12 +263,33 @@ class R2TakenBack(Base):
         self.w(RECORDER, self.note())
         self.refused(seq, word="a later write touched")
 
-    def test_not_with_anything_beside_it(self):
-        for beside in (self.at("item", "u", kind="note", fields={"body": READING}),
-                       {"op": "row", "table": "case", "key": {"id": "c1"}, "fields": {}}):
-            with self.subTest(beside["op"]):
-                seq = self.w(RECORDER, self.note(), beside)["seq"]
-                self.refused(seq)
+    def test_with_what_else_the_recorder_wrote_beside_it(self):
+        """The write was the recorder's by right, whole; so its undo is, and that undo's."""
+        for who in (SITTING, RECORDER):
+            for n, beside in enumerate((lambda: self.at("item", "u", kind="note", fields={"body": READING}),
+                                        lambda: self.at("thesis", "u", ord=0, fields={"text": "other words"}),
+                                        lambda: {"op": "row", "table": "case", "key": {"id": "c1"}, "fields": {}})):
+                with self.subTest(who=who.kind, beside=n):
+                    stood = self.graph()
+                    seq = self.w(RECORDER, self.note(), beside())["seq"]
+                    landed = self.graph()
+                    self.assertNotEqual(landed, stood)
+                    back = core.undo(seq, who, home=self.h)["seq"]
+                    self.assertEqual(self.graph(), stood)
+                    again = core.undo(back, who, home=self.h)["seq"]
+                    self.assertEqual(self.graph(), landed)
+                    core.undo(again, who, home=self.h)
+
+    def graph(self):
+        return [self.q(f"SELECT {cols} FROM {tbl} ORDER BY 1, 2, 3") for tbl, cols in (
+            ("item", "node, kind, ord, body"), ("thesis", "node, ord, text"), ('"case"', "id, state, source"))]
+
+    def test_not_beside_a_row_of_a_side_that_is_not_its_own(self):
+        """A seq that says it is a recorder's: a reading beside a row of the AI's clears the reading alone."""
+        rid = self.q("SELECT rid FROM node WHERE id='o'")[0][0]
+        self.refused(self.rows(("item", {"kind": "note", "ord": 0}, {"body": core._jdump(READING)}),
+                               ("item", {"node": rid, "kind": "note", "ord": 0}, {"body": core._jdump(READING)})),
+                     word="kind 'recorder' may not write ai")
 
     def test_nor_what_another_wrote(self):
         for more in ({}, {"kind": "work", "fields": {"body": {"key": "W-1"}}}):
@@ -506,7 +527,7 @@ class Unplace(D.UnBase):
         self.assertNotIn("withdrawn-raised", checkcmd.check(ME, home=self.h)["text"])
 
     def test_by_the_command_and_placed_again(self):
-        ack = self.cmd(AI_RECORDER, "write", "--from", "-", stdin=[self.op()])
+        ack = self.cmd(AI_RECORDER, "write", "--from", "-", stdin=[self.op("check-error")])
         self.assertEqual(ack["placed"], [{"rid": self.rid, "unplaced": True}])
         self.is_("withdrawn")
         again = self.cmd(AI_RECORDER, "write", "--from", "-", stdin=[{"op": "place", "turn": self.first}])["placed"][0]
@@ -563,6 +584,10 @@ class Unplace(D.UnBase):
                 with self.subTest(by=by.kind, who=who.kind), self.assertRaisesRegex(Refused, "^" + word):
                     core.undo(seq, who, home=self.h)
             self.assertEqual(self.state(), was)
+            if by is ME:                                 # what the user set aside, no session puts back
+                with self.assertRaisesRegex(Refused, "^undo-the-user-s"):
+                    core.undo(seq, other, home=self.h)
+                other = ME
             back = core.undo(seq, other, home=self.h)["seq"]
             self.is_("in thread")
             with self.assertRaisesRegex(Refused, "^undo-unplace"):          # that undo's undo sets it aside again
@@ -576,14 +601,22 @@ class Unplace(D.UnBase):
         self.is_("in thread")
 
     def test_a_withdrawal_that_is_no_unplace_is_undone_as_before(self):
-        """The terminal's, for a reason in free words, by who holds the side: it was theirs to undo, and so its undo."""
+        """For a reason in free words, by who holds the side: it was theirs to undo, and so its undo. The terminal's own,
+        by the terminal alone."""
         for who in (helper("ai-work"), kit.IMPORTER, AI_RECORDER):
             with self.subTest(who.kind):
                 seq = core.write([{"op": "withdraw_node", "node": self.nid, "if_seq": self.node(self.rid)["seq"],
                                    "reason": "leaked, I think"},
                                   {"op": "unedge", "src": "ai-one", "dst": self.nid, "kind": "term",
                                    "if_seq": self.node(self.one)["seq"]}], ME, home=self.h)["seq"]
-                back = core.undo(seq, ME, home=self.h)["seq"]
+                with self.assertRaisesRegex(Refused, "^undo-the-user-s"):
+                    core.undo(seq, who, home=self.h)
+                core.undo(seq, ME, home=self.h)
+                seq = core.write([{"op": "withdraw_node", "node": self.nid, "if_seq": self.node(self.rid)["seq"],
+                                   "reason": "leaked, I think"},
+                                  {"op": "unedge", "src": "ai-one", "dst": self.nid, "kind": "term",
+                                   "if_seq": self.node(self.one)["seq"]}], helper("ai-work"), home=self.h)["seq"]
+                back = core.undo(seq, helper("ai-work"), home=self.h)["seq"]
                 again = core.undo(back, who, home=self.h)["seq"]
                 self.is_("withdrawn")
                 core.undo(again, who, home=self.h)
@@ -622,17 +655,18 @@ class Withdrawn(Base):
             self.assertEqual(self.q("SELECT state FROM node WHERE id='u1'"), [("held",)])
 
     def test_nor_a_mention_or_a_definition_s_pointer(self):
-        self.w(ME, {"op": "node", "id": "alone", "root": True, "side": "user", "fields": {"question": "what is alone"}})
-        for key in ("question", "tradition"):
-            body = {"word": "w", "body": "b", key: "alone" if key == "question" else {"to": "alone"}}
+        for nid, side, of in (("alone", "user", {"project": "z"}), ("far", "tradition", {"party": "Another party"})):
+            self.w(ME, {"op": "node", "id": nid, "root": True, "side": side, "fields": {"question": "what is " + nid, **of}})
+        for key, to in (("question", "alone"), ("tradition", "far")):
+            body = {"word": "w", "body": "b", key: to if key == "question" else {"to": to}}
             self.on(ME, "item", "u", kind="definition", ord=0, fields={"body": body})
             with self.subTest(key), self.nothing("withdrawn-raised"):
-                self.on(ME, "withdraw_node", "alone", reason="made up")
+                self.on(ME, "withdraw_node", to, reason="made up")
         self.on(ME, "item", "u", kind="definition", ord=0, drop=True)
         self.on(ME, "edge", "u", dst="alone", kind="mention", fields={"title": "t"})
         with self.nothing("withdrawn-raised"):
             self.on(ME, "withdraw_node", "alone", reason="made up")
-        with self.nothing("withdrawn-raised"):
+        with self.nothing("set-withdrawn"):
             self.on(ME, "set", "alone", fields={"state": "withdrawn"})
         self.on(ME, "unedge", "u", dst="alone", kind="mention")
         self.on(ME, "withdraw_node", "alone", reason="made up")
@@ -644,7 +678,7 @@ class Withdrawn(Base):
 
     def test_the_undo_of_a_withdrawal(self):
         """`o1` withdrawn, then what it leads to: `o1` does not come back before that has."""
-        self.w(ME, {"op": "node", "id": "o2", "root": True, "side": "ai", "fields": {"question": "what is o2"}})
+        self.w(ME, {"op": "node", "id": "o2", "root": True, "side": "ai", "fields": {"question": "what is o2", "project": "m2"}})
         self.on(ME, "edge", "o1", dst="o2", kind="mention", fields={"title": "t"})
         one = self.w(ME, self.at("withdraw_node", "o1", reason="x"), self.at("unedge", "o", dst="o1", kind="term"))["seq"]
         two = self.on(ME, "withdraw_node", "o2", reason="x")["seq"]
@@ -656,12 +690,15 @@ class Withdrawn(Base):
         self.sound()
 
     def test_the_terminal_s_withdrawal_on_the_user_s_side_is_undone_as_it_was(self):
+        """By the terminal alone (A session takes back no write of the user's own)."""
         seq = self.w(ME, self.at("withdraw_node", "u1", reason="x"), self.at("unedge", "u", dst="u1", kind="term"))["seq"]
-        core.undo(seq, helper("dictate"), home=self.h)
+        with self.nothing("undo-the-user-s"):
+            core.undo(seq, helper("dictate"), home=self.h)
+        core.undo(seq, ME, home=self.h)
         self.sound()
 
     def test_a_reason_of_unplace_s_list_on_the_user_s_side_bars_no_undo(self):
-        seq = self.w(ME, self.at("withdraw_node", "u1", reason="leaked"), self.at("unedge", "u", dst="u1", kind="term"))["seq"]
+        seq = self.w(helper("dictate"), self.at("withdraw_node", "u1", reason="leaked"), self.at("unedge", "u", dst="u1", kind="term"))["seq"]
         core.undo(seq, helper("dictate"), home=self.h)
         self.sound()
 
@@ -680,7 +717,7 @@ class Withdrawn(Base):
         self.sound()
 
     def test_no_id_of_a_side_it_does_not_read(self):
-        self.on(ME, "edge", "o", dst="u1", kind="tradition", relation="support")
+        self.on(ME, "edge", "o", dst="u1", kind="mention", fields={"title": "t"})
         off = self.at("withdraw_node", "u1", reason="made up"), self.at("unedge", "u", dst="u1", kind="term")
         with self.nothing("withdrawn-raised") as cm:
             self.w(RECORDER, *off)
@@ -695,6 +732,172 @@ class Withdrawn(Base):
         self.w(ME, {"op": "node", "id": "u2", "raiser": "u", "fields": {"question": "x"}})
         with self.nothing(r"withdrawn-raised"):          # and is no leave for a second one from the same node
             self.on(ME, "withdraw_node", "u2", reason="x")
+
+
+class TheUsersOwn(Base):
+    """What the user wrote in the terminal no session takes back, nor one session what is another's in hand."""
+
+    def test_no_session_undoes_what_the_terminal_wrote(self):
+        for words in ("first", "second"):
+            seq = doc_rows.put(ME, "conventions", "sitting", {"text": words},
+                               if_seq=None if words == "first" else seq, home=self.h)["seq"]        # noqa: F821
+        for who in (SITTING, OTHER):
+            with self.nothing("undo-the-user-s: seq %d was written from the user's own terminal" % seq):
+                core.undo(seq, who, home=self.h)
+        line = self.w(ME, {"op": "row", "table": "line", "key": {"id": "l1"}, "fields": {"state": "open"}})["seq"]
+        node = self.on(ME, "set", "u1", fields={"question": "the user's own"})["seq"]
+        for at, who in ((line, SITTING), (line, helper("dictate")), (node, helper("dictate")), (node, RECORDER)):
+            with self.subTest(who.kind), self.nothing("undo-the-user-s"):
+                core.undo(at, who, home=self.h)
+        back = core.undo(node, ME, home=self.h)["seq"]
+        with self.nothing("undo-the-user-s"):            # the terminal's undo is the user's act too
+            core.undo(back, helper("dictate"), home=self.h)
+        core.undo(line, ME, home=self.h)
+
+    def test_nor_another_session_s_intent(self):
+        seq = doc_rows.intend(SITTING, "a made-up batch", home=self.h)["seq"]
+        with self.nothing("undo-another-s"):
+            core.undo(seq, OTHER, home=self.h)
+        core.undo(seq, SITTING, home=self.h)
+        self.assertEqual(self.q("SELECT count(*) FROM intent"), [(0,)])
+
+
+class Rev(Base):
+    def test_a_rev_only_rises_as_a_number(self):
+        for low, high in ((9, 10), (99, 100), ("9", "10"), (12, 13)):
+            self.on(ME, "set", "u1", fields={"rev": low, "question": f"at {low}"})
+            seq = self.on(ME, "set", "u1", fields={"rev": high, "question": f"at {high}"})["seq"]
+            core.undo(seq, ME, home=self.h)
+            with self.subTest(low=low):
+                self.assertEqual(self.q("SELECT rev, question FROM node WHERE id='u1'"), [(str(high), f"at {low}")])
+        seq = self.on(ME, "set", "u1", fields={"rev": 2})["seq"]                   # lowered: the undo brings the higher back
+        core.undo(seq, ME, home=self.h)
+        self.assertEqual(self.q("SELECT rev FROM node WHERE id='u1'"), [("13",)])
+
+
+class Rounds(Base):
+    """What a kind that reads both sides writes on a round, and the one key a row has."""
+
+    def setUp(self):
+        super().setUp()
+        self.w(SITTING, {"op": "row", "table": "line", "key": {"id": "l1"}, "fields": {"state": "open"}})
+
+    def round(self, who, rid, if_seq=None, line="l1", **fields):
+        return self.w(who, {"op": "row", "table": "line_round", "key": {"line": line, "id": rid}, "fields": fields,
+                            **({} if if_seq is None else {"if_seq": if_seq})})["seq"]
+
+    def seen(self, who=SITTING):
+        got = rows.rows(who, "round", line="l1", home=self.h)
+        return [r["id"] for r in got["rows"]], got["held"], json.dumps(got)
+
+    def test_no_free_words_in_its_turn(self):
+        seq = self.round(SITTING, "r1", state="open", body={})
+        for kind in ("comparer", "reviewer"):
+            for more in ({"turn": SECRET}, {"turn": None}, {"state": "open", "turn": SECRET}):
+                with self.subTest(kind=kind, more=more), self.nothing("round-fields") as cm:
+                    self.round(helper(kind), "r1", seq, **more)
+                self.assertNotIn(SECRET, str(cm.exception))
+            with self.subTest(kind=kind), self.nothing("round-fields"):
+                self.round(helper(kind), "cmp-1", turn=SECRET)
+        for who in (SITTING, helper("dictate"), RECORDER, ME):
+            for turn in (SECRET, 5, ""):
+                with self.subTest(who=who.kind, turn=turn), self.nothing("round-turn") as cm:
+                    self.round(who, "r1", seq, turn=turn)
+                self.assertNotIn(SECRET, str(cm.exception))
+        self.assertEqual(self.seen()[:2], (["r1"], 0))
+        self.assertNotIn(SECRET, self.seen()[2])
+
+    def test_a_turn_of_the_store_and_its_own_row_land(self):
+        kit._attempt(self.h, "write", {"turn": 1}, lambda t: t.put("turn", {"id": "t-made-up"}, {"kind": "draft-question"}))
+        seq = self.round(SITTING, "r1", state="open", turn="t-made-up")
+        self.round(SITTING, "r1", seq, turn="t-made-up", state="closed")
+        for i, kind in enumerate(("comparer", "reviewer")):
+            seq = self.round(helper(kind), f"cmp-{i}", state="open", body={"support": [SECRET]})
+            self.round(helper(kind), f"cmp-{i}", seq, state="closed")
+        self.assertEqual(self.seen()[:2], (["r1"], 2))
+
+    def test_a_key_given_as_a_number_is_the_row_s_own(self):
+        one = self.round(SITTING, "3", state="open", body={"q": "the sitting's"})
+        two = self.round(helper("comparer"), 3, one, body={"q": SECRET})
+        self.assertEqual(len(set(self.q("SELECT key FROM change WHERE tbl='line_round'"))), 1)
+        ids, held, said = self.seen()
+        self.assertEqual((ids, held), ([], 1))
+        self.assertNotIn(SECRET, said)
+        with self.nothing("a later write touched"):
+            core.undo(one, SITTING, home=self.h)
+        self.w(SITTING, {"op": "row", "table": "line", "key": {"id": 7}, "fields": {"state": "open"}})
+        self.w(SITTING, {"op": "row", "table": "line_round", "key": {"line": 7, "id": True}, "fields": {}})
+        self.assertEqual(self.q("SELECT key FROM change WHERE tbl IN ('line', 'line_round') ORDER BY seq DESC LIMIT 2"),
+                         [('{"id":"1","line":"7","owner":"principal"}',), ('{"id":"7","owner":"principal"}',)])
+        self.assertGreater(two, one)
+
+    def test_a_number_for_an_interview_s_line_is_that_line(self):
+        kit_line = Actor(kind="interview", session="s-int")
+        core.attempt("write", kit_line, b"{}", lambda t: t.put("line", {"owner": core.DEFAULT_OWNER, "id": "42"},
+                                                                  {"state": "open", "seq": t.seq}), home=self.h)
+        for key in ("42", 42):
+            with self.subTest(key=key), self.nothing("interview-line"):
+                self.round(SITTING, "r1", line=key)
+
+    def test_the_other_keys(self):
+        self.w(SITTING, {"op": "owed", "id": 12, "kind": "job", "text": "made up"})
+        self.w(SITTING, {"op": "close_owed", "id": 12})
+        self.on(ME, "edge", "u", dst="p", kind="tradition", relation=5, fields={})
+        self.on(ME, "unedge", "u", dst="p", kind="tradition", relation="5")
+        self.w(SITTING, {"op": "row", "table": "case", "key": {"id": "c1"}, "fields": {}})
+        rid = self.q("SELECT rid FROM node WHERE id='u'")[0][0]
+        self.w(RECORDER, {"op": "row", "table": "case_node", "key": {"case": "c1", "node": "u"}, "fields": {}})
+        for tbl, keys in (("owed", {'{"id":"12"}'}), ("case_node", {core._jdump(
+                {"owner": core.DEFAULT_OWNER, "case": "c1", "node": rid})})):
+            with self.subTest(tbl):
+                self.assertEqual({k for k, in self.q("SELECT key FROM change WHERE tbl=?", tbl)}, keys)
+        self.assertEqual(len(set(self.q("SELECT key FROM change WHERE tbl='edge' AND key LIKE '%tradition%'"))), 1)
+
+
+class Closing(Base):
+    """A report is closed by whom it is made to; by a helper that wrote it, its own alone, and with no words."""
+
+    def report(self, who, oid):
+        self.w(who, {"op": "owed", "id": oid, "kind": "report", "text": {"kind": "case", "n": 1}})
+
+    def close(self, who, oid, **more):
+        return self.w(who, {"op": "close_owed", "id": oid, **more})
+
+    def open(self):
+        return {i for i, in self.q("SELECT id FROM owed WHERE closed IS NULL")}
+
+    def test_a_helper_closes_its_own_and_no_other(self):
+        for oid in ("report-held-ab12", "report-sample-cd34"):
+            self.w(SITTING, {"op": "owed", "id": oid, "kind": "report", "text": "a made-up report"})
+        self.report(helper("reviewer"), "report-case-ef56")
+        for kind in ("comparer", "questioner"):
+            for oid in sorted(self.open()):
+                for more in ({}, {"closed_to": 3}, {"closed_to": SECRET}):
+                    with self.subTest(kind=kind, oid=oid), self.nothing("report-not-yours") as cm:
+                        self.close(helper(kind), oid, **more)
+                    self.assertNotIn(SECRET, str(cm.exception))
+        with self.nothing("report-not-yours"):           # its kind, of another session
+            self.close(Actor(kind="reviewer", session="s2", agent_id="h9"), "report-case-ef56")
+        for to in (SECRET, "3", True, -1, 2 ** 63, [3], {"a": SECRET}, 1.5):
+            with self.subTest(to=to), self.nothing("report-shape") as cm:
+                self.close(helper("reviewer"), "report-case-ef56", closed_to=to)
+            self.assertNotIn(SECRET, str(cm.exception))
+        self.close(helper("reviewer"), "report-case-ef56", closed_to=3)
+        self.assertEqual(self.open(), {"report-held-ab12", "report-sample-cd34"})
+
+    def test_two_sessions_with_no_name_are_not_one(self):
+        for n, session in enumerate(("", "unknown")):
+            with self.subTest(session=session):
+                self.report(Actor(kind="reviewer", session=session, agent_id="h1"), f"report-case-ab1{n}")
+                with self.nothing("report-not-yours"):
+                    self.close(Actor(kind="reviewer", session=session, agent_id="h9"), f"report-case-ab1{n}")
+
+    def test_the_speaker_closes_any(self):
+        self.report(helper("comparer"), "report-case-ab12")
+        self.report(helper("comparer"), "report-case-cd34")
+        self.close(SITTING, "report-case-ab12", closed_to="the line l1")
+        self.close(ME, "report-case-cd34")
+        self.assertEqual(self.open(), set())
 
 
 class Shape(Base):

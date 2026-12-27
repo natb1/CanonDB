@@ -21,6 +21,7 @@ packet's boundary, that mark or an id of the other side still stands.
 Reads only: every function takes a connection and writes nothing."""
 from __future__ import annotations
 
+import bisect
 import html
 import json
 import re
@@ -91,15 +92,46 @@ def _mark_at(raw) -> int:
     return start
 
 
-def _names(text, barred) -> bool:
-    """Whether an id of `barred` stands in the text as a whole word. An id that is one plain lower-case word is also a
-    word of anyone's prose: it is sought as `[ID]` and as a pointer's whole value alone."""
+#: letters, digits, underscores and single hyphens with no break; two hyphens are a dash, which parts words
+_RUN = re.compile(r"\w+(?:-\w+)*")
+
+
+def _joined(run, sought, ids, longest) -> bool:
+    """Whether an id of `sought` stands in `run`, no letter or digit touching it, and past a hyphen on either side of it
+    only another of `ids`, and so on: `_ID_`, `ID_v2`, `ID-ID`. An id joined by a hyphen to a word that is no id (`x-ID`,
+    `ID-like`) is not found: prose makes such words. `longest`: the length of the longest of `ids`."""
+    n = len(run)
+    starts = [0] + [i + 1 for i, ch in enumerate(run) if ch in "-_"]
+    ends = [i for i, ch in enumerate(run) if ch in "-_"] + [n]
+    found = [(a, b) for a in starts for b in ends[bisect.bisect_right(ends, a):bisect.bisect_right(ends, a + longest)]
+             if run[a:b] in ids]
+    left = {0} | {i + 1 for i, ch in enumerate(run) if ch == "_"}
+    right = {n} | {i for i, ch in enumerate(run) if ch == "_"}
+    for a, b in found:                                   # in the order of `a`: what ends before it is known
+        if a in left and run[b:b + 1] == "-":
+            left.add(b + 1)
+    for a, b in reversed(found):
+        if b in right and run[a - 1:a] == "-":
+            right.add(a - 1)
+    return any(a in left and b in right and run[a:b] in sought for a, b in found)
+
+
+def _names(text, barred, own=frozenset()) -> bool:
+    """Whether an id of `barred` stands in the text as a whole word, or joined as `_joined` says; `own`: the ids a packet
+    may print. An id that is one plain lower-case word is also a word of anyone's prose: it is sought as `[ID]` and as a
+    pointer's whole value alone."""
     plain = {i for i in barred if i.isalpha() and i == i.lower()}
 
     def any_of(ids):
         return "(?:%s)" % "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
     if barred - plain and re.search(r"(?<![\w-])" + any_of(barred - plain) + r"(?![\w-])", text):
         return True
+    runs = {r for r in _RUN.findall(text) if "-" in r or "_" in r} if barred - plain else ()
+    if runs:
+        sought, ids = barred - plain, barred | own
+        longest = max(map(len, ids))
+        if any(_joined(r, sought, ids, longest) for r in runs if r not in own and r.strip("_") not in own):
+            return True
     return bool(plain and re.search(r'\[%s\]|"(?:question|to)"\s*:\s*"%s"' % (any_of(plain), any_of(plain)), text))
 
 
@@ -131,25 +163,28 @@ def _readings(text) -> set:
 
 
 def _disguised(conn, barred) -> tuple:
-    """(exact, any): the ids of `barred` in plain letters, to be sought in a text's `_readings`. An id of letters alone is
-    also a word: with a capital it is sought as it is written (`exact`), and, as `_names` seeks a plain word, in brackets.
-    All are sought in any capitals (`any`), but for one that is so read in an id or an address of a node read here, which
-    every packet may print."""
+    """(exact, any, own, own in any capitals): the ids of `barred` in plain letters, to be sought in a text's `_readings`,
+    and the runs (`_RUN`) of the ids and addresses of the nodes read here, which every packet may print. An id of letters
+    alone is also a word: with a capital it is sought as it is written (`exact`), and, as `_names` seeks a plain word, in
+    brackets. All are sought in any capitals (`any`), but for one that is so read in an id or an address of a node read
+    here."""
     own = [x for r in conn.execute("SELECT id, json_extract(extra, '$.tab') FROM node WHERE side IN (%s)"
                                    % ",".join("?" * len(READ_SIDES)), READ_SIDES) for x in r if isinstance(x, str)]
+    read = frozenset(r for x in own for form in (x, _plainly(x)) for r in _RUN.findall(form))
+    folded = frozenset(x.casefold() for x in read)
     own = "\n".join(_plainly(x).casefold() for x in own)
     ids = {_plainly(i) for i in barred} - {""}
     exact = {i for i in ids if i.isalpha() and i != i.lower()}
     return exact, {f for f in (i.casefold() for i in ids)
-                   if not re.search(r"(?<![\w-])" + re.escape(f) + r"(?![\w-])", own)}
+                   if not re.search(r"(?<![\w-])" + re.escape(f) + r"(?![\w-])", own)}, read, folded
 
 
 def _held(text, barred, disguised) -> bool:
     """Whether an id of the other side's stands in the text, as it is written or in a disguise."""
-    if _names(text, barred) or _names(_unescaped(text), barred):
+    exact, folded, own, own_folded = disguised
+    if _names(text, barred, own) or _names(_unescaped(text), barred, own):
         return True
-    exact, folded = disguised
-    return any(_names(t, exact) or _names(t.casefold(), folded) for t in _readings(text))
+    return any(_names(t, exact, own) or _names(t.casefold(), folded, own_folded) for t in _readings(text))
 
 
 def _packet(conn, text, ids) -> packets.Packet:
@@ -323,8 +358,9 @@ def _anchor(conn, anchor_rid):
     if n is None:
         raise Refused(f"no node of rid {anchor_rid}")
     if n[2] != "user":
-        raise Refused(f"the walk's anchor [{n[1]}] is not a node of the user's side: a U packet reads the user's "
-                      f"graph only")
+        named = f" [{n[1]}]" if n[2] in READ_SIDES else ""        # no id of the other side's is said
+        raise Refused(f"the walk's anchor{named} is not a node of the user's side: a U packet reads the user's graph "
+                      f"only")
     if n[3] == "withdrawn":
         raise Refused(f"the walk's anchor [{n[1]}] is withdrawn")
     return n

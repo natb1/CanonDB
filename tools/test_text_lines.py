@@ -182,12 +182,13 @@ class Acts(World):
         self.nodes({"aa-kid": ("user", "p1", 0, 0, []), "mid": ("user", "p1", 0, 0, ["aa-kid"])})
         self.edge("alpha", "mid")
         self.assertNotIn("WARN", self.act("ops lines order")[1])
-        self.recorded({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0},
-                               {"op": "unedge", "src": "alpha", "dst": "mid", "kind": "term", "if_seq": 0}]})
+        self.leaves_a_child(self.recorded)                # no write leaves it; a store may hold it from before
+        self.sql("UPDATE node SET state='withdrawn' WHERE id='mid'")
         said = self.act("ops lines order")[1]
         named = "the first is taken as its root, and the shares stand on it"
         self.assertIn("`%s`" % named, flat(LINES))
         self.assertRegex(said, r"(?m)^WARN .*2 entries .*%s" % named)
+        self.assertIn("comes of a node that stood with nothing to raise it before, since no write leaves one so", flat(LINES))
 
     def test_an_unreadable_graph_orders_nothing(self):
         self.world([rec("a")])

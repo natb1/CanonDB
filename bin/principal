@@ -1,4 +1,11 @@
 #!/bin/sh
 # The store's CLI: launches tools/store/cli.py next to this file's real path.
+# The gate before a tool call (`hook pre`) lets by no call it did not judge: the harness runs the call after any exit but
+# 2, so where the program could not start, or ended in a fault, this one refuses, exit 2, and says why.
 here=$(dirname "$(readlink -f "$0")")
+if [ "$1" = hook ] && [ "$2" = pre ]; then
+  python3 "$here/../tools/store/cli.py" "$@" && exit 0
+  echo "STORE FAULT: the store's gate ended with a fault (exit $?) before it judged this call, and a call it did not judge is refused; the user puts the plugin right, or turns it off, at their own terminal" >&2
+  exit 2
+fi
 exec python3 "$here/../tools/store/cli.py" "$@"

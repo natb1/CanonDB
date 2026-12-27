@@ -440,6 +440,13 @@ class Run(unittest.TestCase):
         self.good(back, SEQ=str(second))
         items = json.loads(self.good(line(self.round, "show"), NODE="trad"))["items"]
         self.assertEqual([i["kind"] for i in items], ["note"])
+        # a write that holds more than readings is taken back whole
+        both = json.loads(self.note(words, "trad"))["ops"] + json.loads(self.note(words, "beta"))["ops"]
+        self.good(back, SEQ=str(self.write({"ops": both}, kind="recorder")))
+        for nid, left in (("trad", 1), ("beta", 0)):
+            self.assertEqual(len(json.loads(self.good(line(self.round, "show"), NODE=nid))["items"]), left, nid)
+        self.assertIn("It takes back the write whole, with whatever else the recorder wrote in it, and only while no later "
+                      "write has touched the node.", flat(self.round))
 
     def test_a_reading_of_a_party_with_no_node(self):
         _, words = self.readings()

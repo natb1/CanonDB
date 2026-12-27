@@ -313,7 +313,8 @@ leave it.
    principal draw TURN
    ```
 
-   TURN the question's. It changes no answer of record. Where the draws part in what they would do, that is
+   TURN the question's. It changes no answer of record, unless the node that holds the answer is then set aside as
+   `drawn-again` (rule 9). Where the draws part in what they would do, that is
    the finding, and the question is drawn higher.
 
    *A question that led, or leaked, all the same,* cuts the line there: nothing more is drawn or placed on
@@ -371,7 +372,8 @@ leave it.
    |---|---|
    | `no-hinge` | the answer does not say what it presupposes in the form asked for: the question is worded anew, by a new draft, and drawn again |
    | `not-carried` | the question or answer holds a mark no later question could be put over: the same |
-   | `not-of-record` | another draw is the answer of record: the job is given that turn |
+   | `not-of-record` | another draw is the answer of record: the job is given that turn. Where an answer was set aside as `drawn-again` and a later draw is kept, that is the newest later draw, and no older answer is given again |
+   | `draw-anew` | no answer kept is left to be placed: one was set aside as `drawn-again`, and none was drawn after the last set aside. No older answer is given again: the question is drawn once more, by the command of rule 4, and the job is given the new draw's `id` |
    | `placed` | a node holds that question already: nothing is owed |
    | `not-put` | the question is neither clear nor approved: step 2 |
    | `leaked` | the question is marked as leaked: never placed; rule 4 |
@@ -396,10 +398,14 @@ leave it.
    ```
 
    The reason is one of three words, and no other is taken: `check-error`, the check rose; `leaked`, its question is
-   marked as leaked; `drawn-again`, its question was drawn anew and that answer is to stand in its place. The node goes
-   from every view with its raiser's term, in one write, and its row is kept. It is said in the action context, and the check is
-   run after it as after a placing. To **put it back**, the job of step 5 with the same turn: the node it makes has a
-   new `rid`, and the old one is used no more. A setting aside refused writes nothing:
+   marked as leaked; `drawn-again`, its question was drawn anew and that answer is to stand in its place. The node
+   goes from every view with its raiser's term, in one write, and its row is kept. It is said in the action context,
+   and the check is run after it as after a placing. After `drawn-again` the new answer is placed by the job of step
+   5, TURN the newest later draw's `id`. The old one is refused, `not-of-record`, or `draw-anew` while no later draw is
+   kept, and is not given again. To **put it back**, only after `check-error`, and only where no answer to that question
+   was ever set aside as `drawn-again`, the job of step 5 with the same turn: the node it makes has a new `rid`, and the
+   old one is used no more. The later draw's own node, set aside in its turn, is not put back even after
+   `check-error`: the question is drawn once more. A setting aside refused writes nothing:
 
    | the refusal | what follows |
    |---|---|
@@ -423,8 +429,10 @@ leave it.
    ```
 
    and says what it does and what to give back: owner, in the terminal: `principal write --from FILE`, which prints
-   `"ok": true` and a `seq`. An `unedge` for each node that leads to it, else it is refused, `withdrawn-raised`. Until the
-   user says that it landed, the undoing is said on the page and carried as an open line.
+   `"ok": true` and a `seq`. An `unedge` for each node that leads to it, else it is refused, `withdrawn-raised`. A
+   node it alone raises, which `principal near NODE` lists under `out`, is withdrawn first, by such a file of its own,
+   else it is refused, `one-root`. Until the user says that it landed, the undoing is said on the page and carried as
+   an open line.
 
    *An id that is also a word.* The packet of a clean process is refused, `packet-leak`, where the user's own words hold an
    id of the AI's, which an older node of the AI's may have for a plain word of prose. `round.md` says what is done for the

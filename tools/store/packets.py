@@ -150,8 +150,24 @@ def of_record(conn, qsha, on):
     return first[0] if first else None
 
 
+def _held(conn, rid, qsha, on):
+    """The answer turn whose words node `rid` holds, its first thesis first: once a question drawn again is placed it is not
+    the first kept. Where no kept draw gave the node's words, the one `of_record` tells."""
+    on = [r for r in on if r is not None]
+    marks = ",".join("?" * len(on))
+    for (text,) in conn.execute("SELECT text FROM thesis WHERE node=? ORDER BY ord", (rid,)).fetchall():
+        got = conn.execute(
+            f"SELECT id FROM turn WHERE kind='answer' AND kept=1 AND question_sha=? AND node IN ({marks})"
+            " AND output_sha IN (?, ?) AND coalesce(json_extract(meta, '$.origin'), '') <> 'case'"
+            " ORDER BY seq, coalesce(draw_index, 0), id LIMIT 1",
+            (qsha, *on, bound.sha_text(text), bound.sha_text(text.strip()))).fetchone() if text else None
+        if got:
+            return got[0]
+    return of_record(conn, qsha, on)
+
+
 def _entry(conn, rid, parent, question) -> dict:
-    """One AI node's block: its question when shown, the answer of record when shown, the turn id shown."""
+    """One AI node's block: its question when shown, the answer it holds when shown, the turn id shown."""
     e = {"rid": rid, "parent": parent, "question": None, "answer": None, "turn": None}
     q = (question or "").strip()
     if not q:
@@ -160,7 +176,7 @@ def _entry(conn, rid, parent, question) -> dict:
     v = bound.verdict_of(conn, qsha)
     if v is None or v["state"] == "leak":
         return e
-    tid = of_record(conn, qsha, [rid] + ([parent] if parent is not None else []))
+    tid = _held(conn, rid, qsha, [rid, parent])
     if tid is None:
         return e
     e["question"] = _clean(q, f"node {rid}'s question")

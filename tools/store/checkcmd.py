@@ -12,7 +12,8 @@ store is behind; a helper, which was handed views to check, is refused there.
 The export is the store without its withdrawn nodes: one line says how many. What check.py cannot say of it is found
 here and stands among its findings, counted, compared by `--since` and shown by the same rule: `withdrawn-raised`, a
 live node that leads to a withdrawn one, which the export drops without a word; and `shape`, a node hypo's reader
-cannot read, left out so that every other is still checked. `--only` leaves neither out."""
+cannot read, or the row of the graph's other top-level keys where it is no JSON object, left out so that every other is
+still checked. `--only` leaves neither out."""
 from __future__ import annotations
 
 import contextlib
@@ -131,7 +132,7 @@ def _export(home, write=None):
         fd = _hold(d)
         path = os.path.join(d, FILE)
         if write is None:
-            transfer.export_graph(path, home=home)
+            _whole(path, home)
         else:
             write(path)
             os.chmod(path, 0o600)
@@ -150,6 +151,18 @@ def _export(home, write=None):
                 signal.signal(s, was if was is not None else signal.SIG_DFL)
             if state["late"] is not None:
                 raise Stopped(state["late"])
+
+
+def _whole(path, home):
+    """The whole export at `path`; refused, with the reason, where the row of its top-level keys cannot be read."""
+    conn = core.open_store(home, "ro")
+    try:
+        why = _top_fault(conn)
+    finally:
+        conn.close()
+    if why:
+        raise Refused("shape: %s; nothing exported" % why)
+    transfer.export_graph(path, home=home)
 
 
 # ---------------------------------------------------------------- what is shown to whom
@@ -226,6 +239,29 @@ class Shown:
 
 # ---------------------------------------------------------------- the graph that is checked
 
+def _top_fault(conn):
+    """What is wrong with the row that holds the graph's other top-level keys, where it is no JSON object, or one the
+    graph file cannot hold (half a surrogate pair): no word of the row's, whoever wrote it. None where there is no fault, or
+    no row."""
+    row = conn.execute("SELECT body FROM doc WHERE owner=? AND kind=? AND id=?",
+                       (transfer.OWNER, *transfer.TOP_DOC)).fetchone()
+    if not row or not row[0]:                               # as the export reads it
+        return None
+    try:
+        top = json.loads(row[0])
+        json.dumps(top, ensure_ascii=False).encode("utf-8")
+        sound = isinstance(top, dict)
+    except (ValueError, TypeError, RecursionError):         # UnicodeEncodeError is a ValueError
+        sound = False
+    return None if sound else ("doc %s/%s, the graph's other top-level keys, is not a JSON object the graph file can hold"
+                               % transfer.TOP_DOC)
+
+
+def _hide_top(conn):
+    """The connection reads the store as if that row were not there: a view of its own, in no file of the store's."""
+    conn.execute("CREATE TEMP VIEW doc AS SELECT * FROM main.doc WHERE NOT (kind = '%s' AND id = '%s')" % transfer.TOP_DOC)
+
+
 def _raising_withdrawn(conn) -> list:
     """The ids of the live nodes with an edge, or a definition's pointer, that leads to a withdrawn node."""
     live = "(s.state IS NULL OR s.state <> 'withdrawn')"
@@ -280,12 +316,15 @@ class _Made:
     def __init__(self, home, whole):
         self.home, self.with_whole = home, whole
         self.G = self.whole = self.sides = None
-        self.withdrawn, self.raising, self.unread = 0, [], {}
+        self.withdrawn, self.raising, self.unread, self.top = 0, [], {}, None
 
     def write(self, path):
         conn = core.open_store(self.home, "ro")
         try:
             conn.execute("BEGIN")                           # one state of the store, however many reads
+            self.top = _top_fault(conn)
+            if self.top:
+                _hide_top(conn)
             self.G = transfer.graph_of(conn, tuple(sorted(roles.SIDES)))[0]
             self.withdrawn = conn.execute("SELECT count(*) FROM node WHERE state = 'withdrawn'").fetchone()[0]
             self.raising = _raising_withdrawn(conn) if self.withdrawn else []
@@ -298,7 +337,8 @@ class _Made:
         transfer.write_private(path, self.G)
 
     def findings(self, spec) -> list:
-        return [spec.Finding("shape", spec.ERROR, q, "it cannot be read and is left out of the check: %s%s" % (
+        top = [spec.Finding("shape", spec.ERROR, None, self.top + "; it is left out of the check")] if self.top else []
+        return top + [spec.Finding("shape", spec.ERROR, q, "it cannot be read and is left out of the check: %s%s" % (
             said[0], " and %d more" % (len(said) - 1) if len(said) > 1 else "")) for q, said in self.unread.items()] + [
             spec.Finding("withdrawn-raised", spec.ERROR, q, "an edge or a definition of it leads to a withdrawn node")
             for q in self.raising]

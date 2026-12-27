@@ -59,7 +59,8 @@ _TRIGGERS = frozenset(TRIGGERS) | {str(n) for n in range(1, len(TRIGGERS) + 1)}
 def writers(conn, *tables) -> dict:
     """{(table, *key): the kinds that wrote the row}, None among them for a writer with no kind. One read of `change`,
     which has no index by key, however many the tables. Of a `line_round` those alone who changed `body`: `state`
-    mirrors a verdict and is moved by whoever ran it (bound.move_verdict)."""
+    mirrors a verdict and is moved by whoever ran it (bound.move_verdict), and `turn` names a turn of the store and holds
+    no words (core.py `_round_fields`)."""
     out: dict = {}
     for tbl, key, kind in conn.execute(
             "SELECT DISTINCT c.tbl, c.key, t.actor FROM change c LEFT JOIN txn t ON t.seq=c.seq"

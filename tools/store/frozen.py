@@ -195,7 +195,7 @@ def _frozen(home) -> record.Flag:
 
 def revs(actor: Actor, act, file=None, helpers=(), home=None) -> dict:
     """`save`: the revisions kept. `compare`: the revisions now against those kept.
-    Of FILE: an earlier save of a FILE set aside; {changed, gone, new} as counts, the names in a 0600 file under
+    Of FILE: an earlier save of a FILE set aside, by a save of `helpers` too, so `revs-saved` is said of reads alone; {changed, gone, new} as counts, the names in a 0600 file under
     `<home>/switch/`. Of `helpers`: the baseline is written once for a freeze and never moved, and its save says what
     differs from the import's copy, {since_copy: {file, changed, gone, new, left_out, no_rev}}, ids alone, the rows in
     that 0600 file, which `ops lines late` takes as a compare; a compare gives, and
@@ -478,7 +478,9 @@ def _by_reads(act, helpers, flag, home) -> dict:
         old = None
         if os.path.lexists(path):
             old = _load(path)
-            if not isinstance(old, dict) or old.get("freeze_id") == flag.freeze_id:
+            if not isinstance(old, dict):
+                raise Refused("revs-unread: the revisions saved are not in their form")
+            if old.get("form") == READS and old.get("freeze_id") == flag.freeze_id:      # a FILE's is set aside, below
                 raise Refused("revs-saved: the revisions of this freeze are saved; they are not moved")
         try:
             floor = _when(_load(_done_path(d, flag))["at"])

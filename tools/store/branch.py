@@ -22,27 +22,8 @@ from . import core, paths
 
 # ---------------------------------------------------------------- the key of a directory
 
-def key_path(cwd):
-    """The nearest `.principal/notebook.json` of `cwd` and what is above it, or None."""
-    from . import hook
-    K = hook.kinds_mod()
-    for root in K.places(cwd, {}):
-        p = os.path.join(root, K.NOTEBOOK)
-        if os.path.lexists(p):
-            return os.path.realpath(p)
-    return None
-
-
-def key_says(path) -> dict:
-    """The object in a key file; a RecordFault where it cannot be read."""
-    try:
-        with open(path, "rb") as fh:
-            d = json.loads(fh.read())
-    except (OSError, ValueError, RecursionError):
-        d = None
-    if not isinstance(d, dict):
-        raise record.RecordFault("bad-value", "the project's notebook file cannot be read")
-    return d
+#: found and read in one place for every command (hypo/record.py)
+key_path, key_says = record.key_path, record.key_says
 
 
 def says_frozen(named) -> bool:

@@ -598,6 +598,25 @@ class ByReads(Reads):
         self.assertEqual((got["compares"], got["days"], len(got["changed"])), (3, 15, 2))
         self.assertEqual(self.js(path), before)
 
+    def test_a_save_of_a_file_does_not_shut_the_save_from_reads(self):
+        listed = os.path.join(os.path.dirname(self.h), "read.json")
+        with open(listed, "w", encoding="utf-8") as fh:
+            json.dump(tab_list(TABS), fh)
+        frozen.revs(ME, act="save", file=listed, home=self.h)
+        self.put("a1", self.script().every(BEFORE))
+        self.refused("revs-other-form", self.go, "compare", "a1")
+        self.assertIn("since_copy", self.go("save", "a1"))
+        self.assertEqual(len([n for n in os.listdir(self.d) if n.startswith("revs.json.aside-")]), 1)
+        self.assertEqual(self.js(os.path.join(self.d, "revs.json"))["form"], "reads")
+        self.tick(minutes=5)
+        self.assertEqual(self.go("compare", self.put("a2", self.script().every(AFTER)))["compares"], 1)
+        self.refused("revs-saved", self.go, "save", "a2")
+
+    def test_a_baseline_not_in_its_form_is_not_said_to_be_saved(self):
+        with open(os.path.join(self.d, "revs.json"), "w", encoding="utf-8") as fh:
+            fh.write("[]")
+        self.refused("revs-unread", self.go, "save", self.put("a1", self.script().every(BEFORE)))
+
     def test_a_new_freeze_keeps_the_old_baseline_aside(self):
         self.compared()
         record.set_flag(USER, frozen="", home=self.h)

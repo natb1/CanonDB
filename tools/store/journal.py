@@ -15,6 +15,9 @@ from . import paths
 SLOT, NSLOT = paths.SLOT, paths.NSLOT
 JOURNAL_STATES = ("open", "failed", "stale", "refused", "unconfirmed", "struck", "withdrawn")
 REUSABLE = ("struck", "withdrawn")
+# what is said of the attempt a line held, and so not of the retry that takes the line over: why it did not land, who
+# settled it, and that the hook has spoken of it (`told` carried over, a retry that died would never be said)
+OF_ITS_ATTEMPT = ("cause", "by", "told")
 COMMAND_MAX = 160
 # what a line is found and judged by: never cut to make it fit (a `made_by` or `psha` cut short would refuse a resend)
 WHOLE = ("id", "state", "kind", "made_by", "psha")
@@ -142,7 +145,9 @@ class Slots:
 
     def claim(self, rec: dict, reuse_id=None):
         """Write `rec` into a slot; return its index. With reuse_id, the line of that id is taken over, what
-        `rec` does not name (`made_by`, `psha`) as it was (None if there is none).
+        `rec` does not name (`made_by`, `psha`) as it was, but for OF_ITS_ATTEMPT (None if there is none). A line that
+        was withdrawn is given up for good, whoever asks: Refused, the line as it was. It is judged here, under the lock
+        the line is taken with, so that a withdrawal made while a retry was starting holds too.
         When full: the oldest reusable slot (journal: struck|withdrawn, then the hook's own left lines; calls: any);
         None if there is none."""
         fd = self._open(fcntl.LOCK_EX)
@@ -153,8 +158,12 @@ class Slots:
                 if i is None:
                     return None
                 old = S[i]
+                if old.get("state") == "withdrawn":
+                    from .roles import Refused           # here: roles imports this module
+                    raise Refused(f"resend-withdrawn: line {reuse_id} is withdrawn and is not sent again; nothing "
+                                  "written; what is still to be written is a new write")
                 fresh = rec
-                rec = {k: v for k, v in old.items() if k not in ("cause", "by")}
+                rec = {k: v for k, v in old.items() if k not in OF_ITS_ATTEMPT}
                 rec.update(fresh)
                 rec[self.key] = reuse_id
                 rec["tries"] = int(old.get("tries", 1)) + 1

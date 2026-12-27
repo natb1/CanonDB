@@ -270,6 +270,40 @@ class Commands(D.Base):
         self.place(below)
         self.unplaced("raises", again["rid"])
 
+    def test_a_later_draw_takes_the_place_of_one_set_aside(self):
+        """`drawn-again`: the new answer is placed and the old one refused."""
+        draft, (first, _second) = self.draws_of()
+        rid = self.place(first)["rid"]
+        kind, words = self.line("principal draw TURN", TURN=draft)
+        new = self.run_(kind, words, runner=A.model(answer=[D.TEXT % "three"]))["turn"]
+        kind, ops = self.ops('"unplace"', RID=rid)
+        self.write(kind, {"ops": [dict(ops["ops"][0], reason="drawn-again")]})
+        self.refused("not-of-record", first)
+        kind, ops = self.ops('"place"', TURN=new)
+        again = self.write(kind, ops)["placed"][0]
+        self.assertEqual(again["turn"], new)
+        self.unplaced(None, again["rid"])                                   # the later draw's own: drawn once more
+        for old in (first, new):                                            # nor is the older put back for it
+            self.refused("draw-anew", old)
+        self.place(self.redraw(draft, D.TEXT % "four"))
+        row = table("| the word |")["draw-anew"]
+        for said in ("no answer kept is left to be placed: one was set aside as `drawn-again`, and none was drawn after the "
+                     "last set aside.",
+                     "No older answer is given again: the question is drawn once more, by the command of rule 4, and the job "
+                     "is given the new draw's `id`"):
+            self.assertIn(said, row)
+        for said in ("It changes no answer of record, unless the node that holds the answer is then set aside as `drawn-again` "
+                     "(rule 9).",
+                     "Where an answer was set aside as `drawn-again` and a later draw is kept, that is the newest later draw, "
+                     "and no older answer is given again",
+                     "TURN the newest later draw's `id`. The old one is refused, `not-of-record`, or `draw-anew` while no "
+                     "later draw is kept, and is not given again.",
+                     "The later draw's own node, set aside in its turn, is not put back even after `check-error`: the "
+                     "question is drawn once more.",
+                     "To **put it back**, only after `check-error`, and only where no answer to that question was ever set "
+                     "aside as `drawn-again`, the job of step 5 with the same turn"):
+            self.assertIn(said, FLAT)
+
     def test_an_idea_is_read_by_the_user_s_own_line(self):
         draft, _answers = self.draws_of()
         got = [c for c in S.commands(PATH) if c.text == "principal drawn TURN"]
@@ -339,6 +373,26 @@ class Commands(D.Base):
         self.assertIn("withdrawn-raised", str(e.exception))
         core.write(ops, K.actor(kind), home=self.h)
         self.assertEqual(self.node(rid)["state"], "withdrawn")
+
+    def test_a_node_that_raises_another_is_withdrawn_after_it(self):
+        _d, (first, _second) = self.draws_of()
+        rid = self.place(first)["rid"]
+        _d, (below,) = self.draws_of(question=A.Q2, aim="node:%d:unsettled" % rid, answers=[D.TEXT % "three"])
+        under, me = self.place(below)["rid"], K.actor("principal")
+
+        def gone(node, raiser):
+            n, r = self.node(node), self.node(raiser)
+            return [{"op": "withdraw_node", "node": n["id"], "if_seq": n["seq"], "reason": "made up"},
+                    {"op": "unedge", "src": r["id"], "if_seq": r["seq"], "dst": n["id"], "kind": "term", "thesis": 0}]
+        with self.assertRaisesRegex(roles.Refused, "^one-root"):
+            core.write(gone(rid, self.one), me, home=self.h)
+        c = core.open_store(self.h, "ro")
+        self.addCleanup(c.close)
+        self.assertEqual([e["id"] for e in reads.near(c, me, self.node(rid)["id"])["out"]], [self.node(under)["id"]])
+        core.write(gone(under, rid), me, home=self.h)
+        core.write(gone(rid, self.one), me, home=self.h)
+        self.assertIn("A node it alone raises, which `principal near NODE` lists under `out`, is withdrawn first, by such a "
+                      "file of its own, else it is refused, `one-root`.", FLAT)
 
     def test_the_builder_s_view(self):
         got = [c for c in S.commands(PATH) if c.text.startswith("principal view")]

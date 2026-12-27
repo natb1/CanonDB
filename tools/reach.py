@@ -44,8 +44,8 @@ is one `RECORD-FAULT` line and exit 2.
 There the graph is the store's own, the one `principal check` reads (every
 side, withdrawn nodes left out, so the uses are those the check prints), and
 no graph is named: `--graph`, or a graph as a word, is `USAGE` and exit 64.
-Whether a reading already made stands is told with the withdrawn nodes kept:
-one of a word fixed on a withdrawn node is there again if the node is.
+A reading of a use the check has stands, always. One it has not stands too
+where only a withdrawal took its use away: it holds again if the node does.
 
     principal reach unread -o FILE
     principal reach take READINGS --by WHO
@@ -62,6 +62,7 @@ graph is read from is gone before anything is printed or written.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import sqlite3
@@ -110,7 +111,9 @@ class _StoreParser(argparse.ArgumentParser):
 class Own:
     """The uses out of reach in the store's own graph, the one `principal check` reads, and which of them the one who
     asks is shown: all at the principal's own terminal, else those `checkcmd.Shown` shows, as in the check. `whole` is
-    that graph with the withdrawn nodes kept, by which a reading stands or is gone."""
+    that graph with the withdrawn nodes kept: a reading of a use that is in it alone is not gone (`standing`)."""
+
+    MANY = 10  # withdrawn nodes that fix one word, past which a reading of it is kept with no key made
 
     def __init__(self):
         from store import checkcmd, transfer
@@ -136,9 +139,11 @@ class Own:
         except sqlite3.Error as exc:
             raise roles.StoreFail("the store cannot be read: %s" % exc)
         self.found, self.hidden = self._parted(self.graph)
-        keys = {f.detail["key"] for f in self.found}
+        self._found = {f.detail["key"]: self._use(f.question, f.detail["word"], f.detail["part"]) for f in self.found}
+        shown, hidden = self._parted(self.whole)
+        self._once = shown + hidden  # the uses with the withdrawn nodes kept
         # a use the check no longer has may have been a hidden one: its reading stays hidden
-        hidden = self.hidden + [f for f in self._parted(self.whole)[1] if f.detail["key"] not in keys]
+        hidden = self.hidden + [f for f in hidden if f.detail["key"] not in self._found]
         self._keys = {f.detail["key"] for f in hidden}
         self._uses = {self._use(f.question, f.detail["word"], f.detail["part"]) for f in hidden}
 
@@ -162,12 +167,44 @@ class Own:
         return str(question), str(word).lower(), str(part)
 
     def sees(self, row: dict) -> bool:
-        """Whether a reading is shown: its question is on a side that is, it names nothing of another, and no finding
-        that is hidden is of its use, though the key be an earlier one."""
-        return self.shown is None or (
-            isinstance(row.get("question"), str) and row.get("key") not in self._keys
-            and self._use(row["question"], row.get("word"), row.get("part")) not in self._uses
-            and self.shown.finding(row))
+        """Whether a reading is shown: its question is on a side that is, it names nothing of another, and it is of a
+        finding that is shown, or no finding that is hidden is of its use, though the key be an earlier one."""
+        if self.shown is None:
+            return True
+        if not isinstance(row.get("question"), str) or not self.shown.finding(row):
+            return False
+        use = self._use(row["question"], row.get("word"), row.get("part"))
+        return self._found.get(row.get("key")) == use or (row.get("key") not in self._keys and use not in self._uses)
+
+    def standing(self, rows) -> dict:
+        """`readings.standing`, by the check's own keys first: a reading the check goes by is never gone. One it does
+        not go by is gone only where its use would not be back were withdrawn nodes held again."""
+        state = readings.standing(self.whole, rows)
+        now = {f.detail["key"] for f in self.found + self.hidden}
+        for r in rows:
+            if state[r["key"]] == "gone" and (r["key"] in now or self._withdrawn(r)):
+                state[r["key"]] = "stands"
+        return state
+
+    def _withdrawn(self, row) -> bool:
+        """Whether the reading is of a use as it was before a withdrawal: its key is that of the live nodes fixing the
+        word with some of the withdrawn ones, since not all of them need have been withdrawn at once, or with none,
+        where the node that uses it was withdrawn after."""
+        live = {q.id for q in self.graph.questions}
+        for f in self._once:
+            d = f.detail
+            of = (f.question, d["word"], d["part"], d["hash"])
+            if of != tuple(row.get(k) for k in ("question", "word", "part", "hash")):
+                continue
+            away = [s["tab"] for s in d["senses"] if s["tab"] not in live]
+            if len(away) > self.MANY:
+                return True
+            for n in range(len(away) + 1):
+                for some in itertools.combinations(away, n):
+                    if row["key"] == spec.reading_key(*of, [s for s in d["senses"]
+                                                            if s["tab"] in live or s["tab"] in some]):
+                        return True
+        return False
 
     def by_key(self, key: str) -> spec.Finding:
         """`readings.by_key` over the uses shown: a hidden one's key is no finding's."""
@@ -214,13 +251,11 @@ class Own:
         return "replaced: an earlier reading of the same use"
 
     def prune(self, path: str):
-        """(what `readings.prune` takes off, but no reading that is not shown; how many of those are left)."""
-        if self.shown is None:
-            return readings.prune(path, self.whole), 0
+        """(the readings that are `gone`, taken off, but none that is not shown; how many of those are left)."""
         gone, left = [], []
 
         def make(held):
-            state = readings.standing(self.whole, held)
+            state = self.standing(held)
             left[:] = [r for r in held if not self.sees(r)]
             gone[:] = [r for r in held if state.get(r.get("key")) == "gone" and self.sees(r)]
             return [r for r in held if not any(r is g for g in gone)] if gone else None
@@ -332,7 +367,7 @@ def main(argv=None) -> int:
             return 0
         if args.mode == "list":
             graph = own.whole if own else _graph(args.graph) if args.graph else None
-            state = readings.standing(graph, rows) if graph is not None else {}
+            state = own.standing(rows) if own else readings.standing(graph, rows) if graph is not None else {}
             told = [r for r in rows if own.sees(r)] if own else rows
             for r in told:
                 print("%-8s %s %r in %s, by %s at %s%s: %s" % (

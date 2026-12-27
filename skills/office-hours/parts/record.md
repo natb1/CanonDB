@@ -227,9 +227,10 @@ Who may send what again:
 - a comparer's or a reviewer's, and any helper's of another session: nobody. Withdraw it, then give
   the job again.
 
-Four refusals of a resend, nothing written by any: `resend-only`, send it with no payload;
+Five refusals of a resend, nothing written by any: `resend-only`, send it with no payload;
 `resend-not-yours`, `resend-changed` and `resend-unheld`, withdraw it and give the job, or the
-command, again.
+command, again; `resend-withdrawn`, or `line ID is withdrawn`: the line was given up and stays so.
+Send nothing again, say it in one line and go on.
 
 ## When the store cannot be reached
 

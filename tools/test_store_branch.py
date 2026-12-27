@@ -14,7 +14,8 @@ sys.path.insert(0, HERE)
 
 import test_record as made  # noqa: E402
 from hypo import record  # noqa: E402
-from store import branch, cli, core, paths  # noqa: E402
+from store import branch, cli, core, paths, switch  # noqa: E402
+from store.roles import Actor  # noqa: E402
 
 DOC, DOC2, FID = made.DOC, made.DOC2, made.FID
 FIELDS = {"branch", "ok", "store", "key", "key_frozen", "fault", "exit", "said"}
@@ -199,6 +200,63 @@ class Rows(Base):
         self.assertEqual(branch.where(self.h, os.path.join(self.cwd, "deep"))["key"], "same")
         self.assertEqual(branch.where(self.h, started)["branch"], "other")
         self.assertEqual(branch.where(self.h)["branch"], "store")
+
+
+class OneKeyFile(Base):
+    """`health`, `switch keys`, the freeze and its undoing, and `record.which` name one key file: the directory's own, with
+    another project in CLAUDE_PROJECT_DIR."""
+
+    def setUp(self):
+        super().setUp()
+        self.started = os.path.join(self.tmp, "started")
+        os.makedirs(os.path.join(self.started, ".principal"))
+        self.theirs = os.path.join(self.started, ".principal", "notebook.json")
+        self.ours = os.path.join(self.cwd, ".principal", "notebook.json")
+        self.key(artifact=DOC)
+        os.environ.update(CLAUDE_PROJECT_DIR=self.started, PRINCIPAL_HOME=self.h,
+                          CLAUDE_CONFIG_DIR=os.path.join(self.tmp, "conf"))
+        self.addCleanup(os.environ.pop, "CLAUDE_CONFIG_DIR", None)
+
+    def other(self, **named):
+        with open(self.theirs, "w") as fh:
+            json.dump(named, fh)
+
+    def says(self, path):
+        with open(path) as fh:
+            return json.load(fh).get("frozen", False)
+
+    def test_the_freeze_and_its_undoing(self):
+        self.init()
+        me = Actor(kind="sitting", session="s1")
+        for doc in (DOC2, DOC):
+            with self.subTest(same=doc == DOC):
+                self.other(artifact=doc)
+                self.assertTrue(switch.freeze(me)["key_file"])
+                self.assertEqual((self.says(self.ours), self.says(self.theirs)), (True, False))
+                self.assertEqual(record.read(self.h).frozen, DOC)
+                got = branch.where(self.h)
+                self.assertEqual((got["branch"], got["key_frozen"]), ("moving", True))
+                self.assertEqual([(k["path"], k["marked"]) for k in switch.keys(me)["keys"]], [(os.path.realpath(self.ours), True)])
+                switch.unfreeze(me)
+                self.assertEqual((self.says(self.ours), self.says(self.theirs)), (False, False))
+                self.assertEqual(branch.where(self.h)["branch"], "files")
+
+    def test_which(self):
+        self.other(artifact=DOC)
+        self.key(artifact=DOC, frozen=True)
+        self.fault("elsewhere", record.which)
+        self.assertEqual(branch.where(self.h)["branch"], "elsewhere")
+        self.other(artifact=DOC, frozen=True)
+        self.key(artifact=DOC)
+        self.assertEqual((record.which(), branch.where(self.h)["branch"]), ("files", "files"))
+
+    def test_which_in_a_directory_that_is_gone(self):
+        self.other(artifact=DOC, frozen=True)
+        os.mkdir(os.path.join(self.tmp, "lost"))
+        os.chdir(os.path.join(self.tmp, "lost"))
+        os.rmdir(os.path.join(self.tmp, "lost"))
+        self.fault("no-directory", record.which)
+        self.assertEqual(branch.where(self.h)["branch"], "untold")
 
 
 class Health(Base):

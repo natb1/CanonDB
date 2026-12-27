@@ -76,12 +76,15 @@ class Base(unittest.TestCase):
                            "assent": "none"}})
         self.w({"op": "node", "id": "beta", "raiser": "alpha", "fields": {"project": "p1", "question": "is beta near"}})
         self.w({"op": "node", "id": "trad", "root": True, "side": "tradition",
-                "fields": {"project": "p1", "question": "an old reading"}})
+                "fields": {"project": "p1", "party": "a made-up party", "question": "an old reading"}})
         s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai",
-                    "fields": {"project": "p1", "question": "zeta machine question"}})
+                    "fields": {"project": "p2", "question": "zeta machine question"}})
         self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0,
                 "fields": {"title": "zeta machine answer", "text": "", "voice": "draft", "state": "held", "assent": "none"}})
-        self.w({"op": "node", "id": "delta", "raiser": "gamma", "fields": {"project": "p1", "question": "zeta two"}})
+        self.w({"op": "node", "id": "delta", "raiser": "gamma", "fields": {"project": "p2", "question": "zeta two"}})
+        # two roots of one project, which no write leaves: as an older store may hold them
+        core.attempt("write", ME, b"{}", lambda t: [t.put("node", {"owner": core.DEFAULT_OWNER, "id": n}, {"project": "p1"})
+                                                    for n in ("gamma", "delta")], home=self.h)
 
     def node_seq(self, nid):
         c = sqlite3.connect("file:%s?mode=ro" % os.path.join(self.h, "store", "principal.db"), uri=True)
@@ -121,7 +124,7 @@ class T1Store(Base):
 class T2Write(Base):
     def test_write_stdin_and_file(self):
         c = self.call("recorder", agent_id="a1")
-        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps"}}]}
+        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps", "project": "p1"}}]}
         r = self.cli("write", stdin=json.dumps(ops).encode(), call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
         ack = self.js(r)
@@ -129,14 +132,15 @@ class T2Write(Base):
         self.assertIn("seq", ack)
         f = os.path.join(self.tmp, "ops.json")
         with open(f, "w") as fh:
-            json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha", "fields": {"question": "zed"}}]}, fh)
+            json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha",
+                                "fields": {"question": "zed", "project": "p1"}}]}, fh)
         r = self.cli("write", "--from", f, call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_a_dash_is_standard_input(self):
         """A helper with no Write tool hands its payload so."""
         c = self.call("recorder", agent_id="a1")
-        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps"}}]}
+        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps", "project": "p1"}}]}
         r = self.cli("write", "--from", "-", stdin=json.dumps(ops).encode(), call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.cli("write", "--from", "-", stdin=b"no", call=c).returncode, 64)

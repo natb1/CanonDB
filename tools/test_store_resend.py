@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import test_store_core as C  # noqa: E402
-from store import core, journal, paths, roles  # noqa: E402
+from store import core, hook, journal, paths, roles  # noqa: E402
 from store.roles import Actor, Refused, Stale, StoreFail  # noqa: E402
 
 SITTING = Actor(kind="sitting", session="s-sit", call="c-sit")
@@ -295,12 +295,12 @@ class TResend(Base):
 
     def test_the_stand_in_is_of_the_line_s_own_session(self):
         for made, node in ((RECORDER, "beta"), (AI_RECORDER, "omega")):
-            aid = self.failed(made, self.ops("stood for", node))
+            aid = self.failed(made, self.ops("stood for " + node, node))
             for ses in ("s-other", "unknown", None):
                 with self.subTest(made=made.kind, session=ses):
                     self.refused_whole("resend-not-yours", aid, Actor(kind="sitting", session=ses))
             ack = core.write(None, SITTING, retry=aid)
-            self.assertEqual((self.by(ack["seq"]), self.body(node)), ((made.kind, "s-sit"), "stood for"))
+            self.assertEqual((self.by(ack["seq"]), self.body(node)), ((made.kind, "s-sit"), "stood for " + node))
         for ses in ("unknown", None):                    # two sessions not known are not one
             aid = self.failed(Actor(kind="recorder", session=ses), self.ops("lost"))
             self.refused_whole("resend-not-yours", aid, Actor(kind="sitting", session=ses))
@@ -363,6 +363,63 @@ class TResend(Base):
         journal.journal(self.home).set(journal.journal(self.home).find(aid)[0], pid=None)
         core.withdraw(aid, "given up", SITTING)
         self.refused_whole(f"line {aid} is withdrawn", aid, SITTING)
+
+    def test_a_withdrawn_line_stays_so_for_its_maker_and_the_terminal(self):
+        for made in (SITTING, RECORDER, COMPARER):
+            ops = self.ops("given up", "omega" if made is not RECORDER else "beta")
+            if made is SITTING:
+                ops = [{"op": "row", "table": "page_doc", "key": {"name": "p"}, "fields": {"body": "x"}}]
+            aid = self.failed(made, ops)
+            self.clear(aid, SITTING)
+            for who in (made, C.PRINCIPAL):
+                for sent in (None, ops):
+                    with self.subTest(made=made.kind, by=who.kind, bare=sent is None):
+                        self.refused_whole("resend-withdrawn", aid, who, sent)
+                        self.assertEqual(self.line(aid)["state"], "withdrawn")
+            self.assertEqual(self.q("SELECT count(*) FROM txn WHERE client_id=?", aid), [(0,)])
+
+    def test_withdrawn_while_the_retry_started(self):
+        """The line is given up between the retry's look at it and its taking the line."""
+        aid = self.failed()
+        real = core._resend
+
+        def then_withdrawn(*a):
+            got = real(*a)
+            self.clear(aid, SITTING)
+            return got
+        with mock.patch.object(core, "_resend", then_withdrawn), self.assertRaisesRegex(Refused, "^resend-withdrawn"):
+            core.write(self.ops("too late"), RECORDER, retry=aid)
+        self.assertEqual(self.line(aid)["state"], "withdrawn")
+        self.assertNotEqual(self.body(), "too late")
+
+    def test_a_retry_s_line_is_not_marked_as_told(self):
+        """What the hook said of the first attempt it has not said of the retry: `told` goes when the line is taken."""
+        for fault, state in (("kill_before_commit", "open"), (None, "failed")):
+            aid = self.failed(SITTING, [{"op": "row", "table": "page_doc", "key": {"name": "p"}, "fields": {"body": "x"}}])
+            J = journal.journal(self.home)
+            J.set(J.find(aid)[0], told=journal.now(), by="made up")
+            with self.subTest(state):
+                if fault:
+                    pid = os.fork()
+                    if not pid:
+                        os.environ["PRINCIPAL_FAULT"] = fault
+                        with contextlib.suppress(BaseException):
+                            core.write(None, SITTING, retry=aid)
+                        os._exit(3)
+                    self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -9)
+                else:
+                    self.failed(SITTING, retry=aid)
+                line = self.line(aid)
+                self.assertEqual((line["state"], line["tries"]), (state, 2))
+                self.assertFalse({"told", "by"} & set(line))
+                self.assertEqual(line["made_by"], "sitting")     # what is of the write itself is kept
+                if fault:
+                    c = object.__new__(hook.Check)
+                    c.lines, c.J, c.faults, c.owed, c.settled, c.mark_lines = J.read(), J, [], [], [], []
+                    c.landed = lambda _id: None
+                    c.judge_lines(lambda s: s == "s-sit")
+                    said, = [f for f in c.faults if aid in f]
+                    self.assertIn("died before its commit", said)
 
     def unwrite(self, aid, *fields):
         J = journal.journal(self.home)

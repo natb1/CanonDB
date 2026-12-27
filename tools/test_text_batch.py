@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -16,9 +17,10 @@ import unittest
 import offsite as offsite_tool
 import test_offsite
 import test_ops_inplace as ops_inplace
+import test_store_resend
 import test_text_store as S
 from hypo import offsite, persist
-from store import checkcmd, cli, core, reading
+from store import checkcmd, cli, core, journal, paths, reading
 from store.roles import Actor, Refused, Stale
 
 PART = os.path.join(S.ROOT, "skills", "office-hours", "store", "batch-point.md")
@@ -29,7 +31,8 @@ HEADLINE = "Each side owes the other what only it can give."
 BACKUP, START, CHECK, OFF = ("principal backup", "offsite.py start", "offsite.py check --wait 300", "state.py close")
 REFUSED_UNDO = {"later": "a later write touched a row of seq",
                 "made": "undo would delete a node; withdraw it instead",
-                "right": "a recorder writes it: give the ops to a record job"}
+                "right": "a recorder writes it: give the ops to a record job",
+                "user": "undo-the-user-s", "other": "undo-another-s", "structure": "one-root"}
 
 
 def text() -> str:
@@ -365,8 +368,10 @@ class Structure(AtStore):
     def test_the_child_moved_before_the_answer_has_no_raiser(self):
         """Why the text has the move wait."""
         before, old = self.before(), self.added()
-        core.write(filled(self.move, dict(self.NAMES, NEW="new", ANCHOR="x"), [self.seq("new"), old]), RECORDER)
-        self.assertIn("nothing raises it", self.errors("--since", before)["text"])
+        with self.assertRaisesRegex(Refused, r"^one-root: .*\(party\)"):
+            core.write(filled(self.move, dict(self.NAMES, NEW="new", ANCHOR="x"), [self.seq("new"), old]), RECORDER)
+        self.no_new_error(before)
+        self.assertIn("so sent before it the move is refused, `one-root`", flat(section(text(), "Moves and structure")))
 
     def test_an_added_node_is_structure_and_no_review(self):
         said = flat(section(text(), "Moves and structure"))
@@ -381,8 +386,10 @@ class Structure(AtStore):
         said = flat(section(text(), "Moves and structure"))
         self.assertIn("is the recipe of `${CLAUDE_PLUGIN_ROOT}/skills/dictate/store.md`, **A node withdrawn**", said)
         self.assertNotIn('"withdraw_node"', text())
-        for word in ("vocabulary", "one-root"):
-            self.assertNotIn(word, text() + self.dictate)
+        self.assertNotIn("vocabulary", text() + self.dictate)
+        for part in (text(), self.dictate):                                 # the rule is a refusal, and no error that lands
+            for m in re.finditer("one-root", flat(part)):
+                self.assertRegex(flat(part)[max(0, m.start() - 200):m.end() + 90], "refused", m)
         # a node `leaf` that canon alone raises
         self.lands([{"op": "node", "id": "leaf", "raiser": "canon", "title": "The book", "anchor": ["in the repository"],
                      "fields": {"question": "What is a made-up book?", "extra": {"hinge": {
@@ -416,12 +423,32 @@ class Structure(AtStore):
     def test_the_warn_of_two_entries_is_the_code_s(self):
         said = "the first is taken as its root, and the shares stand on it"
         self.assertIn(said, flat(text()))
-        core.write([{"op": "unedge", "src": "ti-esti", "dst": "party", "kind": "term", "thesis": 0,
-                     "if_seq": self.seq("ti-esti")}], RECORDER)
+        with self.assertRaisesRegex(Refused, r"^one-root: .*\(party\)"):          # no write leaves it: an older store may
+            core.write([{"op": "unedge", "src": "ti-esti", "dst": "party", "kind": "term", "thesis": 0,
+                         "if_seq": self.seq("ti-esti")}], RECORDER)
+        self.assertIn("taken off alone it is refused, `one-root`", flat(text()))
+        self.assertIn("nothing landed, so there is nothing to undo", flat(section(text(), "The record job")))
+        with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, c:
+            c.execute("DELETE FROM edge WHERE kind='term' AND dst=(SELECT rid FROM node WHERE id='party')")
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             reading.reading(SITTING, "shares", [], home=self.h)
         self.assertIn(said, err.getvalue())
+        # the mend the text gives, and an undo of it, which would bring the fault back
+        self.assertIn("A node stood with no raiser before, since no write leaves one so: the shares rank nothing until it has "
+                      "one again, and giving it one, by the `edge` op of the move above with no `unedge`, is the next thing "
+                      "done.", flat(text()))
+        mend = filled(self.move, dict(self.NAMES, NEW="ti-esti", ANCHOR="the other holds the work"),
+                      [self.seq("ti-esti"), 0])[:1]
+        seq = self.lands(mend)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            reading.reading(SITTING, "shares", [], home=self.h)
+        self.assertNotIn(said, err.getvalue())
+        with self.assertRaisesRegex(Refused, "^one-root"):
+            core.undo(seq, SITTING)
+        self.assertIn("`one-root`, or another rule of the check by its name, as a write is refused: what it puts back would "
+                      "bring an error of structure with it", flat(text()))
 
 
 class Undo(AtStore):
@@ -441,6 +468,19 @@ class Undo(AtStore):
         with self.assertRaisesRegex(Refused, re.escape(REFUSED_UNDO[why])):
             core.undo(seq, SITTING)
 
+    def test_what_is_the_user_s_or_another_session_s(self):
+        doc = [{"op": "row", "table": "page_doc", "key": {"name": "made-up"}, "fields": {"body": "x"}}]
+        self.refused("user", core.write(doc, Actor(kind="principal", session="s9", call="made-up"))["seq"])
+        self.refused("right", self.note(Actor(kind="principal", session="s9", call="made-up")))
+        held = [{"op": "row", "table": "intent", "key": {"id": "i1"}, "fields": {"session": "s2", "what": "x"}}]
+        self.refused("other", core.write(held, Actor(kind="sitting", session="s2", call="made-up"))["seq"])
+        said = flat(text())
+        self.assertIn("the import's or the user's own.", said)
+        self.assertIn("`undo-the-user-s`: the user wrote it in the terminal, and no session undoes it.", said)
+        self.assertIn("`undo-another-s`: it is what another session holds in hand", said)
+        self.assertEqual([c.kind for c in S.commands("skills/office-hours/store/batch-point.md")
+                          if c.text == "principal undo SEQ"], ["sitting", "principal"])
+
     def test_the_three_refusals(self):
         first = self.note()
         self.note()
@@ -448,6 +488,28 @@ class Undo(AtStore):
         self.refused("right", self.note(Actor(kind="dictate", session="s2", call="made-up")))
         self.refused("made", core.write([{"op": "node", "id": "new", "raiser": "ti-esti", "fields": {"question": "q"}}],
                                         RECORDER)["seq"])
+
+
+class GivenUp(test_store_resend.Base):
+    """`parts/record.md`: a line withdrawn is sent again by nobody."""
+
+    def test_a_withdrawn_line_is_not_sent_again(self):
+        with open(os.path.join(S.ROOT, S.RECORD), encoding="utf-8") as fh:
+            said = flat(fh.read())
+        named = said[said.index("Five refusals of a resend"):said.index("## When the store cannot be reached")]
+        code = inspect.getsource(core) + inspect.getsource(journal)
+        self.assertEqual(set(re.findall(r"`(resend-[a-z]+)`", named)), set(re.findall(r"\b(resend-[a-z]+): ", code)))
+        self.assertIn("`resend-withdrawn`, or `line ID is withdrawn`: the line was given up and stays so. Send nothing again, "
+                      "say it in one line and go on.", named)
+        mine = self.failed(SITTING, [{"op": "row", "table": "page_doc", "key": {"name": "p"}, "fields": {"body": "x"}}])
+        theirs = self.failed(RECORDER)
+        for aid, why in ((mine, "^resend-withdrawn: "), (theirs, "resend-withdrawn|line a[0-9a-f]+ is withdrawn")):
+            slots = journal.journal(self.home)
+            slots.set(slots.find(aid)[0], pid=None)                          # its writer is gone
+            core.withdraw(aid, "made up", SITTING)
+            with self.assertRaisesRegex(Refused, why):
+                core.write(None, SITTING, retry=aid)
+            self.assertEqual(self.line(aid)["state"], "withdrawn")
 
 
 class Exits(test_offsite.Base):

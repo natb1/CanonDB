@@ -103,10 +103,13 @@ class Base(unittest.TestCase):
 
 
 class AtStore(Base):
+    made_up = staticmethod(made_up)
+    USES = {("canon", "grade"), ("canon", "kettle"), ("canon", "lantern"), ("plato", "grade"), (AI, "kettle"), GONE}
+
     def setUp(self):
         super().setUp()
         record.set_made_up(self.h, "store", carried={"reach": [self.project]})
-        G = made_up()
+        G = self.made_up()
         with open(self.graph, "w", encoding="utf-8") as fh:
             json.dump(G, fh)
         root = os.path.join(self.tmp, "root.json")
@@ -114,8 +117,7 @@ class AtStore(Base):
             json.dump([{"node": AI, "tab": None}], fh)
         transfer.import_graph(self.graph, ai_root=root, actor=kit.IMPORTER, home=self.h)
         self.uses = {(f.question, f.detail["word"]): f for f in readings.uses(model.load(self.graph))}
-        self.assertEqual(set(self.uses), {("canon", "grade"), ("canon", "kettle"), ("canon", "lantern"),
-                                          ("plato", "grade"), (AI, "kettle"), GONE})
+        self.assertEqual(set(self.uses), self.USES)
         self.live = set(self.uses) - {GONE}                      # those of the graph the check is over
 
     def key(self, question, word):
@@ -373,6 +375,104 @@ class PruneTest(AtStore):
             self.assertIn("1 reading(s) pruned", self.reach("prune")[0])
         self.assertTrue(made)
         self.assertEqual(self.rows(), [])
+
+
+class BothTest(AtStore):
+    """A word fixed on a live node and on withdrawn ones: its key in the check is of the live one alone."""
+    KETTLE = ("canon", "kettle")
+
+    @staticmethod
+    def made_up():
+        """`kettle` is fixed on `attenuation`, which is live, and on two withdrawn sheds."""
+        G = made_up()
+        shed = next(q for q in G["questions"] if q["id"] == "old-shed")
+        older = copy.deepcopy(shed)
+        older.update(id="older-shed", body="body-of-older-shed", definitions=[])
+        for q in (shed, older):
+            q["definitions"].append({"word": "kettle", "body": "What was once boiled in the %s." % q["id"],
+                                     "tradition": None})
+        G["questions"].append(older)
+        return G
+
+    def write(self, node, **cols):
+        kit._attempt(self.h, "import", "made up", lambda t: t.put(
+            "node", {"owner": core.DEFAULT_OWNER, "id": node}, dict(cols, seq=t.seq)))
+
+    def now(self, who=TERMINAL):
+        """The use's key as the check prints it; None where the check has no such finding."""
+        return self.check(who)[0].get(self.KETTLE)
+
+    def test_a_reading_just_taken_is_not_gone(self):
+        for side in ("user", "ai"):
+            self.write("old-shed", side=side)
+            for who in (SITTING, RECORDER, TERMINAL):
+                with self.subTest(side, who=who.kind):
+                    self.put()
+                    key = self.now(TERMINAL if who is TERMINAL else SITTING)
+                    self.assertNotIn(key, (None, self.key(*self.KETTLE)))
+                    self.add(key, who=who)
+                    out = self.reach("list", who=who)[0]
+                    self.assertRegex(out, r"(?m)^ordinary canon 'kettle' .*\[stands\]")
+                    self.assertNotIn("unread   canon 'kettle'", out)
+                    for one in (who, TERMINAL):
+                        self.assertIn("0 reading(s) pruned", self.reach("prune", who=one)[0])
+                    self.assertEqual([r["key"] for r in self.rows()], [key])
+                    self.assertIsNone(self.now())
+
+    def test_a_reading_made_before_a_withdrawal_is_kept_and_holds_again(self):
+        """Though another node that fixes the word was withdrawn already, and is still."""
+        self.write("old-shed", state="held")
+        key = self.now()
+        self.add(key)
+        self.write("old-shed", state="withdrawn")
+        self.assertNotIn(self.now(), (None, key, self.key(*self.KETTLE)))
+        for who in (SITTING, TERMINAL):
+            self.assertIn("0 reading(s) pruned", self.reach("prune", who=who)[0])
+        self.assertEqual([r["key"] for r in self.rows()], [key])
+        self.write("old-shed", state="held")
+        self.assertIsNone(self.now())
+
+    def test_a_reading_is_kept_when_the_node_that_uses_the_word_is_withdrawn(self):
+        self.add(self.now(), who=TERMINAL)
+        self.write("canon", state="withdrawn")
+        self.assertIsNone(self.now())
+        self.assertIn("0 reading(s) pruned", self.reach("prune", who=TERMINAL)[0])
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_what_a_withdrawal_did_not_take_away_is_gone(self):
+        """A key of no definition the nodes have, live or withdrawn, or of another block."""
+        self.put(self.row(*self.KETTLE, key="k-of-another-sense"), self.row(*self.KETTLE, key="k-two", hash="0" * 12))
+        self.assertEqual(self.reach("list")[0].count("[gone]"), 2)
+        self.assertIn("2 reading(s) pruned", self.reach("prune")[0])
+        self.assertEqual(self.rows(), [])
+
+    def test_with_very_many_withdrawn_nodes_a_reading_of_the_block_is_kept(self):
+        self.put(self.row(*self.KETTLE, key="k-of-another-sense"), self.row(*self.KETTLE, key="k-two", hash="0" * 12))
+        with self.as_(TERMINAL):
+            own = tool().Own()
+            own.MANY = 0
+            self.assertEqual(own.standing(self.rows()), {"k-of-another-sense": "stands", "k-two": "gone"})
+
+
+class AboveTest(AtStore):
+    """A withdrawn node that stood above `canon` fixes `kettle` too: with it kept, `canon` reaches the word."""
+    @staticmethod
+    def made_up():
+        G = made_up()
+        shed = next(q for q in G["questions"] if q["id"] == "old-shed")
+        shed["definitions"].append({"word": "kettle", "body": "What was once boiled there.", "tradition": None})
+        shed["theses"][0]["terms"] = [{"title": "What is kept", "to": "canon", "anchors": ["It stands in the shed."]}]
+        return G
+
+    USES = {("canon", "grade"), ("canon", "lantern"), ("plato", "grade"), (AI, "kettle")}
+
+    def test_a_use_the_check_alone_has_stands(self):
+        for who in (SITTING, TERMINAL):
+            self.put()
+            self.add(self.check(who)[0]["canon", "kettle"], who=who)
+            self.assertRegex(self.reach("list", who=who)[0], r"(?m)^ordinary canon 'kettle' .*\[stands\]")
+            self.assertIn("0 reading(s) pruned", self.reach("prune", who=who)[0])
+            self.assertEqual(len(self.rows()), 1)
 
 
 SLOW = """

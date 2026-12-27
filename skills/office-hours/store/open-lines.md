@@ -207,9 +207,9 @@ never written by hand.
   else 1, or 3 for the user's own work. The line put comes first, then the heaviest; ties go to the oldest.
 - **It is a proposal** (rule 5 of the round), and the user's override always stands.
 - **A `WARN` that a project has more than one entry**, `the first is taken as its root, and the shares stand
-  on it`, comes of a node withdrawn, or of one that nothing raises: the shares do not rank until the others
-  are pointed to what raises them (`batch-point.md`). It is relayed to the user as printed, whole, and with
-  it that the order is not to be relied on yet.
+  on it`, comes of a node that stood with nothing to raise it before, since no write leaves one so: the
+  shares do not rank until the others are pointed to what raises them (`batch-point.md`). It is relayed to
+  the user as printed, whole, and with it that the order is not to be relied on yet.
 - **`left out of it: N question(s)`** is the AI's side, which no line is weighed by. It is no fault.
 - **`REFUSED: the graph cannot be read`**, after lines of `ERROR shape:`: nothing is ordered. The graph is
   in error, and `batch-point.md` says what is done.

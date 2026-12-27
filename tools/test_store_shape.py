@@ -36,10 +36,16 @@ class Base(unittest.TestCase):
     def seq(self, nid):
         return self.q("SELECT seq FROM node WHERE id=?", nid)[0][0]
 
-    def w(self, op, nid=None, **more):
+    def op(self, op, nid=None, **more):
         """One op; `nid` is the node edited, at the seq it has."""
         at = {} if nid is None else {"src" if op in ("edge", "unedge") else "node": nid, "if_seq": self.seq(nid)}
-        return core.write([{"op": op, **at, **more}], ME, home=self.h)
+        return {"op": op, **at, **more}
+
+    def w(self, op, nid=None, **more):
+        """`op` written; `with`: another op of the same write."""
+        beside = more.pop("with", None)
+        return core.write([self.op(op, nid, **more)] + ([self.op(beside[0], beside[1], **beside[2])] if beside else []),
+                          ME, home=self.h)
 
     def refused(self, word, names, op, nid=None, **more):
         """Refused by its class word, naming these and no value, and nothing is written."""
@@ -90,9 +96,10 @@ class T1EveryOp(Base):
         steps = [("node", None, {"id": "r", "root": True, "side": "user", "fields": {"question": "what is r"}}),
                  ("thesis", "r", {"ord": 0, "fields": THESIS}),
                  ("node", None, {"id": "c", "raiser": "r", "fields": {"question": "what is c"}}),
-                 ("node", None, {"id": "m", "raiser": "r", "edge_kind": "mention",
-                                "fields": {"question": "what is m"}}),
-                 ("node", None, {"id": "a", "root": True, "side": "ai", "fields": {"question": "what is a"}}),
+                 ("node", None, {"id": "m", "raiser": "r", "fields": {"question": "what is m"}}),
+                 ("edge", "r", {"dst": "m", "kind": "mention", "fields": {"title": "a title"}}),
+                 ("node", None, {"id": "a", "root": True, "side": "tradition",
+                                "fields": {"question": "what is a", "party": "a made-up party"}}),
                  ("set", "c", {"fields": {"question": "what is c now"}}),
                  ("set", "c", {"fields": {"extra": {"tab": "c", "fenced": True}}}),
                  ("thesis", "r", {"ord": 0, "fields": {"text": "other words"}}),
@@ -107,7 +114,7 @@ class T1EveryOp(Base):
                  ("unedge", "c", {"dst": "m", "kind": "term"}),
                  ("unedge", "c", {"dst": "m", "kind": "mention"}),
                  ("unedge", "r", {"dst": "m", "kind": "mention"}),       # what leads to it goes before it
-                 ("withdraw_node", "m", {"reason": "made up"})]
+                 ("withdraw_node", "m", {"reason": "made up", "with": ("unedge", "r", {"dst": "m", "kind": "term"})})]
         self.assertEqual({op for op, *_ in steps}, set(core.OPS) - APART)
         for i, (op, nid, more) in enumerate(steps):
             with self.subTest(i=i, op=op):
@@ -267,8 +274,7 @@ class T4Set(Base):
 
     def test_the_round_trip_on_a_withdrawn_node(self):
         self.pair()
-        self.w("unedge", "r", dst="c", kind="term")
-        self.w("withdraw_node", "c", reason="made up")
+        self.w("withdraw_node", "c", reason="made up", **{"with": ("unedge", "r", {"dst": "c", "kind": "term"})})
         self.assertEqual(set(self.extra("c")), {"tab", "withdrawn"})
         self.round_trip("c")
 
@@ -394,7 +400,8 @@ class T6Types(Base):
         self.refused("edge-shape", ["relation"], "edge", "c", dst="r", kind="tradition", fields={"note": SECRET})
         self.refused("edge-shape", ["relation"], "node", id="x", raiser="r", edge_kind="tradition",
                      fields={"question": "q"})
-        self.w("node", id="x", raiser="r", edge_kind="tradition", relation="support", fields={"question": "q"})
+        self.w("node", id="x", raiser="r", edge_kind="tradition", relation="support",
+               fields={"question": "q", "kind": "root", "party": "a made-up party"})
 
     EXTRAS = [("~theses", v) for v in (
         5, {"0": 5}, {"0": {"fields": 5}}, {"0": {"fields": {"term:0": 5}}}, {"0": {"fields": {"odd:0": {}}}},
@@ -511,7 +518,7 @@ class T8Again(Base):
                 ("thesis", "alpha", {"ord": 0, "fields": {"text": "42"}}),
                 ("thesis", "delta", {"ord": 0, "fields": THESIS}),
                 ("edge", "beta", {"dst": "gamma", "kind": "mention", "fields": {"title": "7", "anchor": ["w"]}}),
-                ("edge", "alpha", {"dst": "delta", "kind": "term", "fields": {"title": "7"}})):
+                ("edge", "gamma", {"dst": "beta", "kind": "term", "fields": {"title": "7"}})):
             with self.subTest(op=op, nid=nid):
                 before = self.export()
                 ack = self.w(op, nid, **more)

@@ -80,6 +80,12 @@ class World(Store):
         finally:
             os.environ["PRINCIPAL_CALL"] = was
 
+    def leaves_a_child(self, write):
+        """`mid` withdrawn with its raiser's term, over the living node it alone raises: refused, whoever writes it."""
+        with self.assertRaisesRegex(Exception, r"one-root: .*\(aa-kid\)"):
+            write({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0},
+                           {"op": "unedge", "src": "alpha", "dst": "mid", "kind": "term", "if_seq": 0}]})
+
     def world(self, given):
         self.put(given)
         self.nodes(NODES)
@@ -163,14 +169,16 @@ class Order(World):
         self.assertEqual(self.ops("order", "--at", T1)["ops"], [])
 
     def test_a_project_of_two_entries_is_said(self):
-        """A node withdrawn leaves what it raised with no raiser: by its name it may stand as the project's root, and
-        the shares are then not the notebook's. The share code is as it was; the order says what it stands on."""
+        """A node withdrawn would leave what it raised with no raiser: the write is refused. A store that holds such a
+        node from before: by its name it may stand as the project's root, and the shares are then not the notebook's. The
+        share code is as it was; the order says what it stands on."""
         self.world(on_each())
         self.nodes({"aa-kid": ("user", "p1", 0, 0, []), "mid": ("user", "p1", 0, 0, ["aa-kid"])})
         self.edge("alpha", "mid")
         self.assertNotIn("WARN", self.cli("ops", "lines", "order", "--at", T1)[2])
-        self.recorded({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0},
-                               {"op": "unedge", "src": "alpha", "dst": "mid", "kind": "term", "if_seq": 0}]})
+        self.leaves_a_child(self.recorded)
+        self.assertNotIn("WARN", self.cli("ops", "lines", "order", "--at", T1)[2])
+        self.sql("UPDATE node SET state='withdrawn' WHERE id='mid'")
         err = self.cli("ops", "lines", "order", "--at", T1)[2]
         self.assertIn("WARN the project p1 has 2 entries (aa-kid, alpha): the first is taken as its root", err)
         self.assertEqual(err.count("WARN"), 1)

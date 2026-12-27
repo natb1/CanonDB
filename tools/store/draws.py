@@ -7,7 +7,8 @@
   a refusal opens with its one word.
 - `unplace`: the write op that sets such a node aside, for the ai-recorder and the terminal. The rows file gives the
   node's `rid` and a word of `REASONS`. The node is withdrawn and never deleted; `place` of the same turn puts the answer
-  back, on a new node. No id, no word of a node and no reason that was given is in a refusal."""
+  back, on a new node, but never one set aside as `drawn-again`: then `place` takes the newest later draw, and refuses
+  every one, `draw-anew`, while there is none (`_takeable`). No id, no word of a node and no reason that was given is in a refusal."""
 from __future__ import annotations
 
 import json
@@ -27,7 +28,8 @@ KIND = "definitional"
 IN_THREAD = hinges.IN_THREAD
 UNPLACERS = ("ai-recorder", "principal")          # by kind: others hold the side `ai` too
 #: why a placed node is set aside. None says the user's word: the user withdraws a node in the terminal
-REASONS = ("check-error", "leaked", "drawn-again")
+AGAIN = "drawn-again"
+REASONS = ("check-error", "leaked", AGAIN)
 #: the note `place` puts on its edge, and by which `_placed` finds, in `change`, the write that made a node: never reworded
 EDGE_NOTE = "The anchor and the title were set by the store when the answer was placed; no reader chose the sentence."
 
@@ -53,10 +55,67 @@ def _standing(conn, node, qsha):
 
 # ---------------------------------------------------------------- drawn
 
+def _set_aside(conn, qsha) -> list:
+    """[(the hash of the answer, the write that made the node, the reason)] of the nodes `unplace` set aside whose question
+    hashes to `qsha`, but for a leaked one, whose question is never placed again. The answer is the one placed, whatever
+    became of the node's words since; the write is None where the record does not tell it."""
+    out = []
+    for rid, question, text, extra in conn.execute(
+            "SELECT n.rid, n.question, h.text, n.extra FROM node n LEFT JOIN thesis h ON h.node=n.rid AND h.ord=0"
+            " WHERE n.side='ai' AND n.state='withdrawn'").fetchall():
+        gone = _meta(extra).get("withdrawn")
+        reason = gone.get("reason") if isinstance(gone, dict) else None
+        if reason not in ("check-error", AGAIN) or not question or bound.sha_text(question.strip()) != qsha:
+            continue
+        made, first = conn.execute(
+            "SELECT n.seq, json_extract(h.new, '$.text') FROM change n JOIN change h ON h.seq=n.seq WHERE n.tbl='node'"
+            " AND n.op='ins' AND json_extract(n.new, '$.rid')=? AND h.tbl='thesis' AND h.op='ins'"
+            " AND json_extract(h.new, '$.node')=? AND json_extract(h.new, '$.ord')=0 LIMIT 1",
+            (rid, rid)).fetchone() or (None, None)
+        if first or text:
+            out.append((bound.sha_text(first or text), made, reason))
+    return out
+
+
+def _takeable(conn, node, qsha) -> list:
+    """The ids of the answers to `qsha` drawn under `node` that `place` takes, the one of record first. It is the first
+    kept, and where one of them is blind the first that is: no later question is shown the answer of one that is not. Where
+    the answer placed was set aside for the check and the question drawn after that answer, any later draw is taken too.
+    Once one was set aside as `drawn-again`, only the newest kept draw is, and only where it is later than every answer set
+    aside; else none, until the question is drawn again."""
+    rows = conn.execute(
+        "SELECT id, coalesce(seq, 0), blind, output_sha, kept FROM turn WHERE kind='answer' AND question_sha=? AND node=?"
+        " AND coalesce(json_extract(meta, '$.origin'), '') <> 'case' ORDER BY seq, coalesce(draw_index, 0), id",
+        (qsha, node)).fetchall()
+    kept = [r for r in rows if r[4]]
+    gone, again = [], False                              # the turns whose answers were set aside; whether one to draw again
+    for sha, made, why in _set_aside(conn, qsha):
+        # of two draws of the same words, the later that was there when the node was made
+        was = next((r for r in reversed(rows) if r[3] == sha and (made is None or r[1] < made)), None)
+        if was and (was[4] or why == AGAIN):
+            gone.append(was)
+            again = again or why == AGAIN
+    later = [r for r in kept if gone and r[1] > max(g[1] for g in gone)]
+    later = [r for r in later if r[2]] or later
+    if again:
+        return [r[0] for r in later[-1:]]
+    first = next((r for r in kept if r[2]), kept[0] if kept else None)
+    return [first[0]] + [r[0] for r in later if r != first] if first else []
+
+
 def _of_record(conn, node, qsha, parents):
-    """As the packet tells it: on the node that holds the question and its parent, once there is one; before, on `node`."""
+    """The answer that stands on the node that holds the question, once there is one, and where its words are no draw's the
+    one the packet tells; before, the one `place` takes."""
     held = _standing(conn, node, qsha) if node is not None else None
-    return packets.of_record(conn, qsha, [node] if held is None else [held, parents.get(held)])
+    if held is None:
+        return next(iter(_takeable(conn, node, qsha)), None) if node is not None else None
+    on = [held, parents.get(held)]
+    text = conn.execute("SELECT text FROM thesis WHERE node=? AND ord=0", (held,)).fetchone()
+    stands = conn.execute(
+        "SELECT id FROM turn WHERE kind='answer' AND kept=1 AND question_sha=? AND node IN (?, ?) AND output_sha=?"
+        " AND coalesce(json_extract(meta, '$.origin'), '') <> 'case' ORDER BY seq, coalesce(draw_index, 0), id LIMIT 1",
+        (qsha, *on, bound.sha_text(text[0]))).fetchone() if text and text[0] else None
+    return stands[0] if stands else packets.of_record(conn, qsha, on)
 
 
 def _question(conn, draft, parents) -> dict:
@@ -259,7 +318,10 @@ def place(t: core.Txn, op, actor) -> dict:
         raise Refused("no-parent: the node the question was drawn under is withdrawn; draw it under one that stands")
     if _standing(t.c, parent["rid"], qsha) is not None:
         raise Refused("placed: a node of the AI's holds that question already, there or directly below")
-    if packets.of_record(t.c, qsha, [parent["rid"]]) != tu["id"]:
+    takes = _takeable(t.c, parent["rid"], qsha)
+    if not takes:
+        raise Refused("draw-anew: no answer kept to that question is left to be placed; draw the question again")
+    if tu["id"] not in takes:
         raise Refused("not-of-record: another draw of that question is the answer of record")
     question, answer = bound.get_text(t.c, qsha), bound.get_text(t.c, tu["output_sha"])
     if question is None or answer is None:

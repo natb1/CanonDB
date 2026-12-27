@@ -124,7 +124,8 @@ class Base(unittest.TestCase):
         core.init(self.home)
         record.set_made_up(self.home, "store")
         core.write([{"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "a?"}},
-                    {"op": "node", "id": "omega", "root": True, "side": "ai", "fields": {"question": "o?"}},
+                    {"op": "node", "id": "omega", "root": True, "side": "ai",
+                     "fields": {"question": "o?", "project": "machine"}},
                     {"op": "node", "id": "beta", "raiser": "alpha", "fields": {"question": "b?"}}], IMPORT)
 
     def q(self, sql, *a):
@@ -465,7 +466,8 @@ class T4Rules(Base):
     def test_no_raiser_no_root(self):
         self.seeded()
         self.refused([{"op": "node", "id": "loose", "fields": {"question": "l?"}}])
-        core.write([{"op": "node", "id": "root2", "root": True, "side": "user", "fields": {"question": "r?"}}], PRINCIPAL)
+        core.write([{"op": "node", "id": "root2", "root": True, "side": "user",
+                     "fields": {"question": "r?", "project": "another"}}], PRINCIPAL)
 
     def test_kind_side(self):
         self.seeded()

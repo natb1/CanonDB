@@ -36,8 +36,8 @@ FORBIDDEN = frozenset({"turn", "seal", "txn", "change", "meta", "view", "session
                        # wave 3: each has its own path (subject and log by hooks and the log step, ledger and
                        # projection by delivery and projection, job/inhand/session by board_rows and inhand_rows)
                        "subject", "log", "ledger", "projection", "job", "inhand", "session", "inbox"})
-# doc kinds written only through their own modules (doc_rows, board_rows, inhand_rows: WAVE W8)
-DOC_OWN_PATH = frozenset({"board", "inhand", "progress", "reach", "smoke", "conventions"})
+# doc kinds written only through their own modules (doc_rows, board_rows, inhand_rows: WAVE W8; graph: transfer's import)
+DOC_OWN_PATH = frozenset({"board", "inhand", "progress", "reach", "smoke", "conventions", "graph"})
 OLDEST_RW = 3                                   # wave 3: no migration (no store holds data before S1)
 NODE_FIXED = frozenset({"rid", "owner", "id", "side", "seq", "root", "loose"})
 now = journal.now
@@ -484,6 +484,27 @@ def _pk(c, tbl) -> frozenset:
     return frozenset(r[1] for r in c.execute(f'PRAGMA table_info("{tbl}")') if r[5] > 0)
 
 
+_AFFINITY: dict = {}
+
+
+def _as_kept(c, tbl, key: dict) -> dict:
+    """`key` as the row holds it: a number given for a text column is the text SQLite keeps, a text for a whole-number
+    column the number. `change.key` is what the writer rule (rows.py) and an undo tell a row by, so a row has one key there
+    however an op spells it."""
+    if tbl not in _AFFINITY:
+        _AFFINITY[tbl] = {r[1]: r[2].upper() for r in c.execute(f'PRAGMA table_info("{tbl}")')}
+    out = {}
+    for k, v in key.items():
+        kind, v = _AFFINITY[tbl].get(k), _val(v)
+        v = int(v) if isinstance(v, bool) else v
+        if v is not None and kind == "TEXT" and not isinstance(v, str):
+            v = c.execute("SELECT CAST(? AS TEXT)", (v,)).fetchone()[0]
+        elif kind == "INTEGER" and (isinstance(v, float) and v.is_integer() or isinstance(v, str) and re.fullmatch(r"-?[0-9]+", v)):
+            v = int(v)
+        out[k] = v
+    return out
+
+
 def _val(v):
     return _jdump(v) if isinstance(v, (dict, list)) else v
 
@@ -553,8 +574,8 @@ class Txn:
     def put(self, tbl, key: dict, vals: dict) -> bool:
         """Insert or update the one row of `key`; False (nothing recorded) when it changes nothing."""
         vals = {k: _val(v) for k, v in vals.items() if k not in key}
-        key = {k: _val(v) for k, v in key.items()}
         self._check(tbl, {**key, **vals})
+        key = _as_kept(self.c, tbl, key)
         if tbl == "prediction" and vals.get("target", key.get("target")) == "ai":
             raise Refused("prediction target 'ai' is refused until its trial")
         self._held(tbl, key)
@@ -576,7 +597,8 @@ class Txn:
         return True
 
     def drop(self, tbl, key) -> bool:
-        key = {k: _val(v) for k, v in key.items()}
+        self._check(tbl, key)
+        key = _as_kept(self.c, tbl, key)
         self._held(tbl, key)
         old = self.row(tbl, key)
         if old is None:
@@ -1140,6 +1162,8 @@ def _op_node(t, op, actor):
         raiser = t.node(owner, op["raiser"])
         if raiser is None:
             raise Refused(f"no raiser {op['raiser']}")
+        if raiser["state"] == "withdrawn":
+            raise Refused(f"withdrawn-raiser: {raiser['id']} is withdrawn, and raises nothing")
         side = raiser["side"]
         if op.get("side") not in (None, side):
             raise Refused(f"a new node takes its raiser's side ({side})")
@@ -1190,6 +1214,18 @@ def _pressure_by(fields, n):
         raise Refused("a change of pressure names no pressure_by (the row stating the priority)")
 
 
+def _state_moved(actor, n, to):
+    """A node is withdrawn by the op that keeps the reason, and no `set` puts back what `unplace` set aside. Whether one
+    put back has a raiser, `_left_sound` judges."""
+    from .draws import REASONS, UNPLACERS
+    if to == "withdrawn":
+        raise Refused("set-withdrawn: a node is withdrawn by the op withdraw_node, which names the reason")
+    if n["state"] == "withdrawn" and n["side"] == "ai" and actor.kind not in UNPLACERS:
+        aside = json.loads(n["extra"] or "{}").get("withdrawn")
+        if isinstance(aside, dict) and aside.get("reason") in REASONS:
+            raise Refused(f"undo-unplace: only {', '.join(UNPLACERS)} undo the setting aside of a node of the AI's")
+
+
 def _op_set(t, op, actor):
     _need(op, "node")
     n = t.guard(_owner(op), op["node"], op.get("if_seq"))
@@ -1208,6 +1244,8 @@ def _op_set(t, op, actor):
         fields = {**fields, "extra": {k: v for k, v in extra.items() if k not in hides}}
     if all(n.get(k) == _val(v) for k, v in fields.items()):
         return                                           # changes nothing; an attempt changing no row is refused
+    if fields.get("state", n["state"]) != n["state"]:
+        _state_moved(actor, n, fields["state"])
     _pressure_by(fields, n)
     _wholes(fields, n)
     fields = _words("node-shape", fields, n, ("body",), NODE_WORDS)
@@ -1227,8 +1265,12 @@ def _op_thesis(t, op, actor):
     for s in sides:                                      # an AI answer on a user's node carries side on its thesis
         require_write(actor, s)
     if op.get("drop"):
+        _nothing_at(t, n, key["ord"])
         if not t.drop("thesis", key):
             raise Refused(f"no thesis {op['ord']} on {n['id']}")
+        extra = json.loads(n["extra"] or "{}")           # how the import found it (transfer.py), as `_drop_fields`
+        if isinstance(extra.get("~theses"), dict) and extra["~theses"].pop(str(key["ord"]), None) is not None:
+            t.put("node", {"owner": n["owner"], "id": n["id"]}, {"extra": extra})
     else:
         if old is None:                                  # without a title or a text the check cannot read it either
             lacks = [k for k in ("state", "assent") if _empty(fields.get(k))]
@@ -1242,6 +1284,16 @@ def _op_thesis(t, op, actor):
             _shape("thesis-shape", "given as null", ["side"])
         t.put("thesis", key, _words("thesis-shape", fields, old, ("title", "text", "state", "assent")))
     t.touch(n["owner"], n["id"])
+
+
+def _nothing_at(t, n, ord_):
+    """Refused while an edge or an application stands at that thesis: the next one written at its number would take it
+    over. Nothing of them is said but how many."""
+    e, a = (t.c.execute(f"SELECT count(*) FROM {tbl} WHERE {col}=? AND thesis=?", (n["rid"], ord_)).fetchone()[0]
+            for tbl, col in (("edge", "src"), ("application", "node")))
+    if e or a:
+        raise Refused(f"thesis-stands-under: {e} edge(s) and {a} application(s) stand at thesis {ord_} of {n['id']}; "
+                      "each is taken off or moved first, by an op of its own")
 
 
 def _drop_fields(t, n, thesis, kind, ord_):
@@ -1451,12 +1503,29 @@ def _op_owed(t, op, actor):
     t.put("owed", {"id": oid}, {"kind": op["kind"], "text": op["text"], "opened": now()})
 
 
+# who closes any report: whom it is made to, the terminal and the import. Any other kind that may write one, its own alone
+CLOSERS = frozenset({"sitting", "principal", "import"})
+
+
+def _its_own_report(t, oid, op, actor):
+    """Refused unless this kind opened the report in this session, and `closed_to` is a seq or nothing: no words."""
+    by = t.c.execute("SELECT t.actor, t.session FROM change c JOIN txn t ON t.seq=c.seq WHERE c.tbl='owed' AND c.op='ins'"
+                     " AND c.key=? ORDER BY c.seq DESC LIMIT 1", (_jdump({"id": oid}),)).fetchone()
+    if by is None or actor.session in (None, "", "unknown") or tuple(by) != (actor.kind, actor.session):
+        raise Refused(f"report-not-yours: a {actor.kind} closes a report of its own and no other; the speaker closes the rest")
+    to = op.get("closed_to")
+    if to is not None and (isinstance(to, bool) or not isinstance(to, int) or not 0 <= to < 2 ** 63):
+        raise Refused("report-shape: closed_to is the seq that settled it, a whole number, or nothing")
+
+
 def _op_close_owed(t, op, actor):
     _need(op, "id")
     r = t.row("owed", {"id": op["id"]})
     if r is None:
         raise Refused(f"no owed {op['id']}")
     require_write(actor, "report" if r["kind"] == "report" else "owed")
+    if r["kind"] == "report" and actor.kind not in CLOSERS:
+        _its_own_report(t, r["id"], op, actor)
     if r["closed"]:
         raise Refused(f"owed {op['id']} is closed")
     t.put("owed", {"id": op["id"]}, {"closed": now(), "closed_to": op.get("closed_to")})
@@ -1495,6 +1564,19 @@ def _unseen(op, tbl, key, old):
         raise Stale(f"{tbl} {key} at seq {old['seq']}, read at {op['if_seq']}")
 
 
+def _round_fields(t, actor, fields, old):
+    """The columns of a round a `row` op may give. A round's `turn` is printed to whoever reads the round, and the writer rule
+    judges the body alone (rows.py `writers`): so it names a turn of the store or is refused, and the kinds that read both
+    sides give `state` and `body` and nothing else. The value is never said back."""
+    if actor.kind in SHAPED and set(fields) - {"state", "body"}:
+        raise Refused(f"round-fields: a {actor.kind} writes the state and the body of a round, and no other field")
+    turn = fields.get("turn")
+    if turn is None or (old is not None and old["turn"] == turn):
+        return
+    if not isinstance(turn, str) or t.row("turn", {"id": turn}) is None:
+        raise Refused("round-turn: the turn of a round is the id of a turn of the store, and no words")
+
+
 def _op_row(t, op, actor):
     tbl = op.get("table")
     if tbl in FORBIDDEN:
@@ -1521,9 +1603,12 @@ def _op_row(t, op, actor):
     if set(key) != pk:                                   # a part of a key would reach every row it matches
         raise Refused(f"row {tbl}: the key is the whole primary key ({', '.join(sorted(pk))}), "
                       f"not {', '.join(sorted(key))}")
+    key = _as_kept(t.c, tbl, key)
     t.not_an_interviews(tbl, key)
     fields = _fields(op, set(key) | {"seq"})
     old = t.row(tbl, key)
+    if tbl == "line_round":
+        _round_fields(t, actor, fields, old)
     if tbl == "proposal" and old is None and not (isinstance(key["id"], str) and PROPOSAL_ID.fullmatch(key["id"])):
         raise Refused("proposal-id: a proposal's id is `p` and 12 of 0-9a-f, and no words")
     if old is not None:
@@ -1598,11 +1683,27 @@ def _none_left_raised(t, actor):
                       "goes in the same write" + (f" ({', '.join(ids)})" if ids else ""))
 
 
+@contextlib.contextmanager
+def _left_sound(t, actor):
+    """No write and no undo lands that adds a structural ERROR to what `principal check` says of the graph (sound.py),
+    whatever its ops and their order: refused by the first such rule's word. One that stood before is no bar."""
+    from . import sound
+    was = sound.faults(t.c)[0]
+    with _none_left_raised(t, actor):
+        yield
+    now_, side = sound.faults(t.c)
+    new = [k for k in now_ if k not in was]
+    if new:
+        rule = min((k[0] for k in new), key=list(sound.SAID).index)
+        ids = sorted({i for k in new if k[0] == rule for i in now_[k] if side.get(i) in KINDS[actor.kind]["read"]})
+        raise Refused(f"{rule}: {sound.SAID[rule]}; nothing is written" + (f" ({', '.join(ids)})" if ids else ""))
+
+
 def apply_ops(t: Txn, ops, actor: Actor) -> list:
     """Every op in its order; returns what the ops have to say in the ack (`place` and `unplace` alone have)."""
     if not isinstance(ops, list) or not ops:
         raise Refused("no ops")
-    with _none_left_raised(t, actor):
+    with _left_sound(t, actor):
         return _apply_each(t, ops, actor)
 
 
@@ -1802,26 +1903,37 @@ def _side_token(t, tbl, img):
     return tbl
 
 
-def _undoes_a_reading(t, seq, rows) -> bool:
-    """Whether the rows of `seq` are a recorder's readings (`_is_reading`) and nothing else: notes put on nodes of side
+def _readings_of(t, seq, rows) -> set:
+    """The numbers `n` of the rows of `seq` that are a recorder's readings (`_is_reading`): notes put on nodes of side
     `tradition`, or taken off again where `seq` is itself an undo, and those nodes' own rows changed in `seq` and `rev`
-    alone."""
+    alone. Whatever stands beside them in the write is not of them, and is judged by its own side."""
     by, undoes = t.c.execute("SELECT actor, undoes FROM txn WHERE seq=?", (seq,)).fetchone() or (None, None)
     if by != "recorder":
-        return False
+        return set()
     ways = ("ins",) if undoes is None else ("ins", "del")
-    on, own = set(), set()
-    for _, tbl, _key, op, old, new in rows:
+    notes, own = {}, {}
+    for n, tbl, _key, op, old, new in rows:
         old, new = old and json.loads(old), new and json.loads(new)
         it = new or old
         if tbl == "item" and op in ways and it["kind"] == "note" and _side_token(t, tbl, it) == "tradition":
-            on.add(it["node"])
+            notes[n] = it["node"]
         elif tbl == "node" and op == "upd" and old["side"] == new["side"] == "tradition" and all(
                 old[k] == new[k] for k in old if k not in ("seq", "rev")):
-            own.add(old["rid"])
-        else:
-            return False
-    return bool(on) and own <= on
+            own[n] = old["rid"]
+    return set(notes) | {n for n, rid in own.items() if rid in notes.values()}
+
+
+def _undoes_anothers_act(t, seq, rows):
+    """What the user wrote from the terminal is the user's own act, and no session takes it back; nor one session what
+    another holds in hand (`intent`), which `done` asks too."""
+    if t.actor.kind == "principal":
+        return
+    by = t.c.execute("SELECT actor FROM txn WHERE seq=?", (seq,)).fetchone()
+    if by and by[0] == "principal":
+        raise Refused(f"undo-the-user-s: seq {seq} was written from the user's own terminal, and is undone there alone")
+    for _, tbl, _key, _op, old, new in rows:
+        if tbl == "intent" and json.loads(new or old)["session"] != t.actor.session:
+            raise Refused(f"undo-another-s: seq {seq} is of another session's intent")
 
 
 def _not_anothers_unplace(t, seq, rows):
@@ -1841,13 +1953,23 @@ def _not_anothers_unplace(t, seq, rows):
                 raise Refused(f"undo-unplace: only {', '.join(UNPLACERS)} undo the setting aside of a node of the AI's")
 
 
+def _later_rev(now_, old):
+    """The higher of two `node.rev`, which are kept as text and compared as the numbers they are; one that is none is lowest."""
+    from . import transfer
+
+    def number(v):
+        v = transfer.dec(v)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else float("-inf")
+    return old if now_ is None or number(old) > number(now_) else now_
+
+
 def undo(seq, actor: Actor, home=None) -> dict:
     """DESIGN §12: write the old images of seq as a new write; refused when a later seq touched the same row.
     `rev` only rises; a node row is never deleted (an inserted node is withdrawn instead, by withdraw_node).
     The main thread of a sitting undoes a recorder's seq by the recorder's right, and as `recorder` (CODE-C §3): it
     carries no new words, and an undo so made can be undone the same way. Any other seq by its own right. A recorder's
-    reading on a node of side `tradition` is taken back, and put back, by that right too, where the seq holds nothing
-    else."""
+    reading on a node of side `tradition` is taken back, and put back, by that right too, whatever else of its own the seq
+    holds. A seq of the terminal's is undone at the terminal alone."""
     if actor is None or actor.kind is None:
         raise Refused("an actor with no kind undoes nothing")
     seq = int(seq)
@@ -1870,13 +1992,14 @@ def undo(seq, actor: Actor, home=None) -> dict:
         for n, tbl, *_ in rows:
             if tbl in FORBIDDEN or tbl == "journal":
                 raise Refused(f"seq {seq} touched {tbl}, which undo does not restore")
-        if not (t.actor.kind == "recorder" and _undoes_a_reading(t, seq, rows)):     # all judged before the first write
-            for n, tbl, key, op, old, new in rows:
-                tok = _side_token(t, tbl, json.loads(old or new))
-                if tok is not None:
-                    require_write(t.actor, tok)
+        readings = _readings_of(t, seq, rows) if t.actor.kind == "recorder" else ()     # all judged before the first write
+        for n, tbl, key, op, old, new in rows:
+            tok = _side_token(t, tbl, json.loads(old or new))
+            if tok is not None and n not in readings:
+                require_write(t.actor, tok)
         _not_anothers_unplace(t, seq, rows)
-        with _none_left_raised(t, t.actor):
+        _undoes_anothers_act(t, seq, rows)
+        with _left_sound(t, t.actor):
             put_back(t, rows)
         t.c.execute("UPDATE txn SET undoes=? WHERE seq=?", (seq, t.seq))
 
@@ -1893,7 +2016,7 @@ def undo(seq, actor: Actor, home=None) -> dict:
                     cur = t.row("node", key)
                     vals["seq"] = t.seq
                     if cur is not None:
-                        vals["rev"] = cur["rev"] if (cur["rev"] or "") >= (old.get("rev") or "") else old.get("rev")
+                        vals["rev"] = _later_rev(cur["rev"], old.get("rev"))
                     if op == "del":
                         raise Refused("a node row is never deleted, so never restored")
                 t.put(tbl, key, vals)

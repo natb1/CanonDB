@@ -70,8 +70,8 @@ NAME
 
 A write refused is not sent again, not altered and not sent in part: hand it back. The refusal opens
 with its word, one of `no-turn`, `imported`, `leaked`, `not-put`, `no-parent`, `parent-side`,
-`placed`, `not-of-record`, `words-gone`, `not-carried`, `no-round` or `no-hinge` for an answer, and
-`no-node`, `not-placed`, `withdrawn`, `not-leaked`, `raises`, `cited` or `reason` for a node to be set
+`placed`, `not-of-record`, `draw-anew`, `words-gone`, `not-carried`, `no-round` or `no-hinge` for an
+answer, and `no-node`, `not-placed`, `withdrawn`, `not-leaked`, `raises`, `cited` or `reason` for a node to be set
 aside: what follows on each is the session's to do.
 
 Hand back, and no word of a question or an answer: `seq` and its number for each write that landed;

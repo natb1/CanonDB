@@ -3,20 +3,24 @@ seed_view); temporary homes whose state.json holds other keys; no model is calle
 bin/principal subprocess is refused before any run)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import store_testkit as K  # noqa: E402
-from store import ask, bound, core, paths, rank, upacket, view  # noqa: E402
+from store import ask, bound, cli, core, paths, rank, upacket, view  # noqa: E402
 from store.roles import Refused  # noqa: E402
 
 BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
@@ -106,8 +110,9 @@ class TWalk(Base):
 
     def test_anchor_must_be_user(self):
         for nid in ("a-one", "a-root"):
-            with self.assertRaisesRegex(Refused, "not a node of the user's side"):
+            with self.assertRaisesRegex(Refused, "not a node of the user's side") as e:
                 upacket.walk_packet(self.conn, self.r[nid])
+            self.assertNotIn(nid, str(e.exception))
         with self.assertRaisesRegex(Refused, "not a node of the user's side"):
             upacket.walk_packet(self.conn, self.r["t-almanac"])
         with self.assertRaisesRegex(Refused, "no node"):
@@ -404,6 +409,26 @@ class TLeaks(Base):
             with self.subTest(text=text), self.assertRaisesRegex(Refused, "^packet-leak"):
                 upacket._packet(self.conn, text, [])
 
+    def test_an_id_by_an_underscore_or_in_a_compound_of_ids(self):
+        self.put(*[("node", {"owner": core.DEFAULT_OWNER, "id": i}, {"side": side, "question": "x", "seq": 1})
+                   for i, side in (("a_two", "ai"), ("ai-0123456789ab", "ai"), ("clay", "ai"), ("a-one_bed", "user"),
+                                   ("a-one-a-two", "user"))])
+        long = "ai-0123456789ab"
+        for text in ("_a_two_ says", "__a_two__ says", "a_two_v2", "v_a-one", "_a-one", "a-one-a-two-a-one", "a_two-a-one",
+                     "%s-a-one-u-water" % long, "u-water-%s" % long, "clay-a-one", "%s--%s" % (long, long), "%s--it" % long,
+                     "_A_Two_", "a-one_beds", "a-<b>one</b>-u-water"):
+            with self.subTest(text=text), self.assertRaisesRegex(Refused, "^packet-leak"):
+                upacket._packet(self.conn, "see %s now" % text, [])
+            with self.subTest(question=text), self.assertRaisesRegex(Refused, "^packet-leak"):
+                ask._question_filtered(self.conn, "see %s now" % text)
+        for text in ("x-a-one", "a-ones", "xa_two", "a_twos", "x-%s" % long, "the clay-water pot", "a-one_bed", "_a-one_bed_",
+                     "a-one-a-two", "water_beds"):              # the last but one an id of the user's own
+            with self.subTest(stands=text):
+                self.assertEqual(upacket._packet(self.conn, "see %s now" % text, []).text, "see %s now" % text)
+        for kind, t in self.each():                              # and each packet prints the user's own two
+            if kind != "walk":
+                self.assertIn("[a-one_bed]", t)
+
     def test_an_id_in_the_user_s_own_words_refuses_each_kind(self):
         self.put(self.thesis("u-water", 0, "see a-one", "as a-one says"))
         for kind in upacket.KINDS:
@@ -592,9 +617,10 @@ class TSealReader(Base):
             (self.sit, dict(packet="whole", anchor="u-water"), "takes no anchor"),
             (self.sit, dict(packet="walk"), "needs --anchor"),
             (self.sit, dict(packet="view", anchor="u-water"), "takes no anchor"),
-            (self.sit, dict(packet="walk", anchor="a-one"), "not a node of the user's side"),
-            (self.sit, dict(packet="walk", anchor=str(self.r["a-one"])), "not a node of the user's side"),
-            (self.sit, dict(packet="walk", anchor="no-such"), "no node"),
+            (self.sit, dict(packet="walk", anchor="a-one"), "^no node 'a-one' to anchor the walk$"),
+            (self.sit, dict(packet="walk", anchor=str(self.r["a-one"])), "^no node '%d' to anchor the walk$" % self.r["a-one"]),
+            (self.sit, dict(packet="walk", anchor="no-such"), "^no node 'no-such' to anchor the walk$"),
+            (self.sit, dict(packet="walk", anchor="t-craft"), "not a node of the user's side"),
         ]
         for a, kw, why in cases:
             with self.assertRaisesRegex(Refused, why, msg=kw):
@@ -613,6 +639,39 @@ class TSealReader(Base):
         # a fail: the same call by an allowed kind does run
         ask.seal_turn(K.actor("comparer"), "reader", ask_ok, packet="view", runner=stub, home=self.h)
         self.assertEqual(stub.runs(), 1)
+
+    def test_an_anchor_of_the_other_side_is_not_there(self):
+        """By the command: the refusals of an AI node's id, alias and number and of what is no node differ in the word given
+        alone, and a number past SQLite's is refused as they are."""
+        K._attempt(self.h, "import", {"alias": 1}, lambda t: [
+            t.put("alias", {"owner": core.DEFAULT_OWNER, "old": old}, {"new": new}) for old, new in (("old-one", "a-one"),
+                                                                                                  ("old-water", "u-water"))])
+        root = tempfile.mkdtemp(prefix="claude-", dir=os.path.realpath("/tmp"))
+        self.addCleanup(shutil.rmtree, root, True)
+        qfile = os.path.join(root, "made-up", "scratchpad", "q.txt")
+        os.makedirs(os.path.dirname(qfile))
+        with open(qfile, "w") as fh:
+            fh.write(QUESTION)
+        stub = K.Stub(answers=(ANSWER,))
+
+        def go(word):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, K.call(self.h, "sitting")), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                code = cli.main(["seal-turn", "reader", "--question", qfile, "--packet", "walk", "--anchor", word], runner=stub)
+            return code, out.getvalue(), err.getvalue()
+        said = set()
+        for word in ("a-one", "old-one", str(self.r["a-one"]), "nope", "987654", "9" * 20, "9" * 5000, "a\udcff"):
+            code, out, err = go(word)
+            self.assertEqual(code, 4, err)
+            self.assertIn(repr(word), err)
+            said.add(err.replace(repr(word), "WORD"))
+            if word != "a-one":
+                self.assertNotIn("a-one", out + err)
+        self.assertEqual(said, {"REFUSED no node WORD to anchor the walk\n"})
+        self.assertEqual(stub.runs(), 0)
+        for word in ("u-water", "old-water", str(self.r["u-water"])):
+            self.assertEqual(go(word)[0], 0, word)
 
     def test_bin_principal_refused(self):
         fd, qfile = tempfile.mkstemp(prefix="principal-q-")

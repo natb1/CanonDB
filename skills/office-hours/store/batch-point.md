@@ -107,7 +107,8 @@ writes it: give the ops to a record job`.
   Read the node again, look at what changed, make the ops anew, and give a new job. Where the change
   touches what the user approved, the row is put to the user again.
 - **`REFUSED`**: the same file is never sent again. The word says why; the ops are made anew, or the row
-  is carried as an open line of kind `work`.
+  is carried as an open line of kind `work`. A write that would add an error of structure is refused whole by
+  the name of the check's rule, `one-root` or `acyclic` among them: nothing landed, so there is nothing to undo.
 - **The reply says neither, or the recorder was cut off**: `parts/record.md`, **When a write did not end**.
 
 A failed job stops what waits on it. The speaker reads the reply, tells the user on the page, in the
@@ -171,18 +172,19 @@ principal reading shares
 
   It lands with no answer, and none is supplied: its question is put to the user as any question is
   (`round.md`), and the answer is written by `/principal:dictate`. The second write is the move shown above,
-  CHILD from OLD to NEW, and it waits for that answer: a term of a node with no answer raises nothing, and CHILD
-  would stand without a raiser. Until then CHILD stays under OLD, and the move owed is an open line of kind
-  `work`.
+  CHILD from OLD to NEW, and it waits for that answer: a term of a node with no answer raises nothing, and
+  CHILD would stand without a raiser, so sent before it the move is refused, `one-root`. Until then CHILD
+  stays under OLD, and the move owed is an open line of kind `work`.
 - **A term taken off** that was a node's only raiser: that node gets another raiser in the same write, by the
-  move above.
+  move above; taken off alone it is refused, `one-root`.
 - **A node withdrawn** is the recipe of `${CLAUDE_PLUGIN_ROOT}/skills/dictate/store.md`, **A node withdrawn**:
   that paragraph is read, and its files are made as it gives them, each sent by a `record` job of its own where
   it says one write, the next made once the one before has landed.
 
 **A WARN that a project has more than one entry** (`the first is taken as its root, and the shares stand on
-it`) is given to the user as it stands. A node has lost its raiser: the shares rank nothing until it has one
-again, and giving it one is the next thing done.
+it`) is given to the user as it stands. A node stood with no raiser before, since no write leaves one so: the
+shares rank nothing until it has one again, and giving it one, by the `edge` op of the move above with no
+`unedge`, is the next thing done.
 
 Two nodes made one, or one made two, is not done in a sitting: an open line of kind `change`.
 
@@ -230,8 +232,13 @@ run again after it, and a row of the sitting's own that names the seq undone is 
 - `undo would delete a node; withdraw it instead`: the write made a node. Mend the node by an op `set` or
   `edge`; where it must go, withdraw it as above;
 - `a recorder writes it: give the ops to a record job`: the write was no recorder's,
-  but a dictation's, an anticipation's or the import's. A recorder writes the old words back, by ops made
-  anew.
+  but a dictation's, an anticipation's, the import's or the user's own. A recorder writes the old words back, by
+  ops made anew;
+- `undo-the-user-s`: the user wrote it in the terminal, and no session undoes it. Where the user wants it undone:
+  owner, in the terminal: `principal undo SEQ`;
+- `undo-another-s`: it is what another session holds in hand, and is left to that session;
+- `one-root`, or another rule of the check by its name, as a write is refused: what it puts back would bring an
+  error of structure with it. The mend is made by new ops.
 
 A refused undo leaves a line the hook will name: withdraw it, as `parts/record.md` says.
 

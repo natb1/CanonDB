@@ -113,7 +113,7 @@ class EveryLine(Rig):
             home=self.h)
         core.write([{"op": "item", "node": "beta", "kind": "note", "if_seq": 1, "fields": {
             "body": {"section": "thesis", "body": "a made-up zyzzyva"}}},
-            {"op": "node", "id": "zeta", "raiser": "gamma", "fields": {"question": "what is zeta", "project": "early"}}],
+            {"op": "node", "id": "zeta", "side": "user", "root": 1, "fields": {"question": "what is zeta", "project": "early"}}],
             kit.actor("principal"), home=self.h)
         for kind in ("consult", "anticipate"):
             with self.subTest(kind):

@@ -484,17 +484,17 @@ def _question_filtered(conn, q) -> None:
 
 
 def _reader_anchor(conn, anchor):
-    """--anchor ID: a node's id (or its rid, a whole number) -> rid; the walk refuses a node not of the user's side."""
+    """--anchor ID -> rid, the word read as `show` reads it (`reads._node`): by id, alias or rid. A node of the AI's side
+    is refused to every kind in the words of a node that is not there, the walk never reading one."""
+    from . import reads, upacket
     if anchor is None:
         return None
     if not isinstance(anchor, str) or not anchor:
         raise Refused("--anchor names a node of the user's side by its id")
-    r = conn.execute("SELECT rid FROM node WHERE owner=? AND id=?", (core.DEFAULT_OWNER, anchor)).fetchone()
-    if r is None and anchor.isascii() and anchor.isdigit():
-        r = conn.execute("SELECT rid FROM node WHERE rid=?", (int(anchor),)).fetchone()
-    if r is None:
-        raise Refused(f"no node {anchor!r} to anchor the walk")
-    return r[0]
+    try:
+        return reads._node(conn, anchor, upacket.READ_SIDES)["rid"]
+    except Refused:
+        raise Refused(f"no node {anchor!r} to anchor the walk") from None
 
 
 def _seal_reader(actor, words, packet, anchor, runner, home) -> dict:

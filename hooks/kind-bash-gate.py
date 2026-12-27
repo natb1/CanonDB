@@ -772,13 +772,20 @@ def import_here(call, env, plugin, own, text) -> bool:
 
 def helper_init(call, env, plugin, own: str = AGENTS) -> dict:
     """G5 (item 42): a deny where a turn with an `agent_id` (a helper) runs a
-    command holding the init flag, wherever it stands in the command; else
+    command holding the init flag, wherever it stands in the command, save in
+    the payload of a `principal write` in the form `payload_here` admits; else
     None, and the kind dispatch runs after it. It never returns no-opinion
     itself. A turn with `agent_type` and no `agent_id` is a main thread
     (the confined speaker) and gets nothing from it."""
     if not call.get("agent_id"):
         return None
     tool_input = call.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    try:                                          # a payload given in the one form is data: its words run nothing
+        if isinstance(command, str) and payload_here(command):
+            tool_input = {**tool_input, "command": command.partition("\n")[0]}
+    except Refused:                               # not that form: every word counts
+        pass
     try:
         text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
     except (TypeError, ValueError):

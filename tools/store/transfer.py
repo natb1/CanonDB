@@ -389,7 +389,7 @@ def _build(conn, sides=None, withdrawn=True) -> tuple[dict, dict]:
     G = {}
     row = conn.execute("SELECT body FROM doc WHERE owner=? AND kind=? AND id=?", (OWNER, *TOP_DOC)).fetchone()
     if row and row[0]:
-        G.update(json.loads(row[0]))
+        G.update(_top(row[0]))
     if sides is not None and sides != SIDES and isinstance(G.get("unread"), list):
         left["questions"] += len(G.pop("unread"))        # tabs that are no node: of no side known
     projects = [p for p, in conn.execute("SELECT id FROM project WHERE owner=? ORDER BY ord, id", (OWNER,))
@@ -398,6 +398,19 @@ def _build(conn, sides=None, withdrawn=True) -> tuple[dict, dict]:
         G["projects"] = projects
     G["questions"] = Q
     return G, left
+
+
+def _top(body) -> dict:
+    """The graph's other top-level keys, of the row that holds them; Refused where it is no JSON object a file can hold."""
+    try:
+        top = json.loads(body)
+        json.dumps(top, ensure_ascii=False).encode("utf-8")
+        if isinstance(top, dict):
+            return top
+    except (ValueError, TypeError, RecursionError):
+        pass
+    raise Refused("shape: doc %s/%s, the graph's other top-level keys, is not a JSON object the graph file can hold; "
+                  "no graph is made of the store" % TOP_DOC)
 
 
 def _unpointed(d, gone, left):

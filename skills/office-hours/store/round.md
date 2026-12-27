@@ -440,8 +440,8 @@ write gave, and the right one is then recorded as above:
 principal undo SEQ
 ```
 
-It takes back a write that holds such notes and nothing else, and only while no later write has touched the
-node.
+It takes back the write whole, with whatever else the recorder wrote in it, and only while no later write has
+touched the node.
 
 While the job runs the answered action stays `next`. The speaker writes the action context with the readings,
 adds the `record` job, and once it is done appends to the context, in `context.log`, that the readings were

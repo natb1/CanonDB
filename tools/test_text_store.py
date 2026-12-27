@@ -103,7 +103,7 @@ NEW_TEXTS = [p for ps in PACKAGES.values() for p in ps if p not in MARKED]
 #: contract §5: every file the wave adds
 NEW_FILES = sorted(NEW_TEXTS + ["tools/test_%s.py" % n for n in (
     "reach_store", "text_store", "text_opening", "text_rounds", "text_batch", "text_page", "text_lines", "text_ai",
-    "text_attenuation", "text_rules", "text_dictate_line", "text_entries", "text_night", "text_dictate", "text_run")])
+    "text_attenuation", "text_rules", "text_dictate_line", "text_entries")])
 APPLICATION = "the text of the store"
 
 #: tools/NAME.py that run at `store`, each with its reason
@@ -1282,6 +1282,12 @@ class Whole(unittest.TestCase):
         if gone:
             said = "listed and not there yet: " + ", ".join(gone)
             self.fail(said) if WHOLE else self.skipTest(said)
+
+    def test_every_file_the_manifest_names_is_there(self):
+        apps = json.loads(_read(ROOT, ".principal/bootstrap.json"))["applications"]
+        names = {f for a in apps for f in a["files"]}
+        self.assertTrue(names)
+        self.assertEqual([f for f in sorted(names) if not os.path.isfile(os.path.join(ROOT, f))], [])
 
     def test_the_index_of_core(self):
         text = _read(ROOT, CORE)

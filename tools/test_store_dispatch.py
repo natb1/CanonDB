@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import types
@@ -22,8 +23,8 @@ sys.path.insert(0, HERE)
 HOOKS = os.path.join(os.path.dirname(HERE), "hooks")
 
 import store_testkit as K  # noqa: E402
-from hypo import record  # noqa: E402
-from store import cli, core, roles  # noqa: E402
+from hypo import lines, record  # noqa: E402
+from store import cli, core, paths, roles  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
 TERMINAL = Actor(kind="principal", session="terminal", terminal=True)
@@ -587,6 +588,43 @@ class FromAFile(Base):
         self.assertEqual(self.run_(["ops", "inplace", "--text-file", self.file("a\nb's")], "sitting")[3],
                          "REFUSED \"(the file's words)\"\n")
 
+    LONG = 'quagga walks by the "made-up" hedge in the *long* rain,\nand then über alles it rests\u2014twice'
+    TOLD = ("'%s'" % LONG[:60], repr(LONG[:33]), " ".join(LONG.split()), LONG.replace("*", ""), json.dumps(LONG[9:70]),
+            json.dumps(LONG, ensure_ascii=False), repr(LONG.split()), LONG.upper(), LONG.replace("*long*", "<b>long</b>"),
+            LONG.replace('"', "&quot;"), "%r..." % LONG[:9], "'%s'" % LONG[7:15], ascii(LONG), LONG[-30:])
+
+    def left(self, said):
+        """The longest run of letters of `said` that LONG holds, the mark that stands for the words apart."""
+        def bare(t):
+            return "".join(c for c in t.casefold() if c.isalnum())
+        s, w = [bare(p) for p in said.split(cli.THE_WORDS)], bare(self.LONG)
+        return max((j - i for p in s for i in range(len(p)) for j in range(i, len(p) + 1) if p[i:j] in w), default=0)
+
+    def test_the_words_cut_folded_or_quoted_anew(self):
+        for said in self.TOLD:
+            with self.subTest(said=said):
+                got = cli.none_of([self.LONG], "REFUSED the block no longer stands: %s (block b1)\n" % said)
+                self.assertTrue(got.startswith("REFUSED the block no longer stands: "), got)
+                self.assertTrue(got.endswith(" (block b1)\n"), got)
+                self.assertLess(self.left(got[36:-12]), 7, got)
+
+    def test_a_tool_s_own_words_stand(self):
+        for words, said in ((["no"], "nothing is not known here"), (["a hedge"], "hedges: 'text' is no heading"),
+                            ([self.LONG], "USAGE one of --text and --body, by 'b1'"), ([""], "x"), (["--"], "a-b")):
+            self.assertEqual(cli.none_of(words, said), said)
+
+    def test_a_tool_s_cut_anchor(self):
+        """By the command: a tool that says `anchor[:60]`, as tools/hypo/inplace.py does; and one that raises it."""
+        a = self.file(self.LONG, "a")
+        self.tools("def main(argv):\n    sys.stderr.write('REFUSED no longer: %r\\n' % argv[0][9:][:60])\n    return 1\n")
+        code, _, text, err = self.run_(["ops", "inplace", "--anchor-file", a], "sitting")
+        self.assertEqual((code, err), (1, "REFUSED no longer: '(the file's words) '\n"))      # the cut ends at a blank
+        self.tools("from store.roles import Refused\ndef main(argv):\n    raise Refused('no longer: %r' % argv[0][9:][:60])\n")
+        code, _, text, err = self.run_(["ops", "inplace", "--anchor-file", a], "sitting")
+        self.assertEqual(code, 4)
+        self.assertNotIn("quagga", err + text)
+        self.assertIn("no longer", err)
+
     def test_intend_and_withdraw(self):
         from store import doc_rows
         f, seen = self.file(self.WORDS + "\n"), []
@@ -895,6 +933,61 @@ class TerminalOnly(Base):
 def commands():
     sub = next(a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction))
     return sub.choices
+
+
+class ABodyNoObject(Base):
+    """A row the graph is made with whose body is no JSON object: each command that makes the graph refuses, exit 4, and says
+    which row; none of the row's words, no file, no traceback. A `row` op writes no such row."""
+    BODIES = ("[1,2]", "not json", "null", "3", '"umbrellas"', "[" * 100000, '{"umbrellas": "\\ud800"}')
+
+    def put(self, table, row):
+        with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, c:
+            c.execute("INSERT OR REPLACE INTO %s(%s) VALUES(%s)" % (table, ", ".join(row), ", ".join("?" * len(row))), tuple(row.values()))
+
+    def test_the_graph_s_top_row(self):
+        record.set_made_up(self.h, "store")
+        K.seed(self.h)
+        to = os.path.join(self.tmp, "g.json")
+        for body in self.BODIES:
+            self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top", "body": body, "seq": 1})
+            for argv, as_ in ((["export", "--out", to], {"who": TERMINAL}), (["reading", "shares"], {"kind": "sitting"}),
+                              (["reading", "crossing"], {"kind": "sitting"}), (["ops", "lines", "order", "--at", "2026-01-02T00:00:00Z"], {"kind": "sitting"}),
+                              (["ops", "lines", "check"], {"kind": "sitting"})):
+                with self.subTest(body=body[:14], argv=argv[:3]):
+                    code, _js, out, err = self.run_(argv, **as_)
+                    self.assertEqual(code, 4, err)
+                    self.assertRegex(err, "^REFUSED:? shape: doc graph/top, .* is not a JSON object")
+                    self.assertNotIn("umbrellas", out + err)
+                    self.assertFalse(os.path.exists(to))
+        self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top", "body": '{"artifact": 3}', "seq": 1})
+        self.assertNotEqual(self.run_(["reading", "shares"], "sitting")[0], 4)
+        self.assertEqual(self.run_(["export", "--out", to], who=TERMINAL)[0], 0)
+        with open(to, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["artifact"], 3)
+
+    def test_a_line_s_body_and_an_override_s(self):
+        """The lines' own read goes on over the others, the row named as a fault; an override that is none is refused."""
+        record.set_made_up(self.h, "store")
+        for body in ("[1,2]", "null", "3", '"umbrellas"'):   # the table takes JSON alone
+            with self.subTest(line=body):
+                self.put("line", {"owner": core.DEFAULT_OWNER, "id": "bad", "body": body, "state": "open", "seq": 1})
+                code, _js, out, err = self.run_(["ops", "lines", "check"], "sitting")
+                self.assertEqual(code, 1, err)
+                self.assertRegex(out, "(?m)^ERROR bad is not an object")
+                self.assertNotIn("umbrellas", out + err)
+        for body in self.BODIES:
+            with self.subTest(override=body[:14]):
+                self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": lines.OVERRIDE_KIND, "id": "o1", "body": body, "seq": 1})
+                code, _js, out, err = self.run_(["ops", "lines", "report"], "sitting")
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, "REFUSED: the store's override 1 is not an override\n")
+
+    def test_no_row_op_writes_the_top_row(self):
+        for kind in ("sitting", "principal"):
+            who = TERMINAL if kind == "principal" else K.actor(kind)
+            with self.assertRaisesRegex(core.Refused, "^doc kind graph has its own path"):
+                core.write([{"op": "row", "table": "doc", "key": {"kind": "graph", "id": "top"}, "fields": {"body": "[1]"}}], who,
+                           home=self.h)
 
 
 class Rights(Base):

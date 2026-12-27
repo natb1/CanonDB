@@ -312,11 +312,198 @@ class UnBase(Base):
                  f"item {self.n}")
 
 
+class DrawnAgain(UnBase):
+    """A question drawn again in the same words: its new answer can be placed, and the one it replaces does not come back."""
+
+    def words(self, rid):
+        return self.q("SELECT text FROM thesis WHERE node=? AND ord=0", (rid,))[0][0]
+
+    def of_record(self):
+        return [a["turn"] for a in self.drawn(turn=self.draft1)["questions"][0]["answers"] if a["of_record"]]
+
+    def test_the_new_answer_is_placed_and_the_old_is_not(self):
+        new = self.redraw(self.draft1, TEXT % "three")
+        self.assertEqual(self.of_record(), [self.first])
+        self.unplace()
+        self.assertEqual(self.of_record(), [new])
+        for old in (self.first, self.second):
+            self.refused("not-of-record", old)
+        rid = self.place(new)["rid"]
+        self.assertEqual(self.words(rid), TEXT % "three")
+        self.assertEqual(self.of_record(), [new])
+        self.unplace(rid)                                # and again
+        last = self.redraw(self.draft1, TEXT % "four")
+        self.refused("not-of-record", new)
+        self.assertEqual(self.words(self.place(last)["rid"]), TEXT % "four")
+
+    def test_a_later_packet_shows_the_answer_placed(self):
+        """Not the first kept: that one is the withdrawn node's. A draw that is not blind is still not shown."""
+        def packet():
+            c = core.open_store(self.h, "ro")
+            self.addCleanup(c.close)
+            aim = packets.parse_aim(c, self.aim1)
+            return packets.answerer_packet(c, aim, "q"), [r["row"] for r in packets.row_list(c, aim) if r["side"] == "ai"]
+        self.assertEqual(packet()[0].ids, [self.first])
+        self.unplace()
+        new = self.redraw(self.draft1, TEXT % "three")
+        self.assertEqual(packet()[0].ids, [])
+        rid = self.place(new)["rid"]
+        p, rows = packet()
+        self.assertIn(f"<<< node {rid} parent {self.one} >>>\n<<< question >>>\n{Q1}\n<<< answer >>>\n{TEXT % 'three'}", p.text)
+        self.assertNotIn(TEXT % "one", p.text)
+        self.assertEqual((p.ids, rows), ([new], ["answer:" + new]))
+        self.put(lambda t: t.put("turn", {"id": new}, {"blind": 0}), "not blind")
+        p, rows = packet()
+        self.assertEqual((p.ids, rows), ([], []))
+        self.assertNotIn(TEXT % "three", p.text)
+
+    def test_drawn_after_it_was_set_aside(self):
+        self.unplace()
+        got = ask.answer(self.sit, self.draft1, draws=2, runner=A.model(answer=[TEXT % "three", TEXT % "four"]), home=self.h)
+        self.refused("not-of-record", self.first)
+        self.assertEqual(self.words(self.place(got["turns"][1]["id"])["rid"]), TEXT % "four")
+
+    def test_the_same_question_drafted_again(self):
+        self.unplace()
+        _d, (new,) = self.draws_of(answers=[TEXT % "three"])
+        self.assertEqual(self.words(self.place(new)["rid"]), TEXT % "three")
+
+    def test_with_no_new_draw_none_is_placed(self):
+        self.unplace()
+        self.assertEqual(self.of_record(), [])
+        for old in (self.first, self.second):
+            self.refused("draw-anew", old)
+        self.place(self.redraw(self.draft1, TEXT % "three"))
+
+    def test_a_chain_each_set_aside_in_its_turn(self):
+        """None set aside comes back, whatever was set aside after it; and a new draw is always taken."""
+        gone, rid = [self.first, self.second], self.rid
+        for text in ("B", "C", "D"):
+            self.unplace(rid)
+            self.assertEqual(self.of_record(), [])
+            for old in gone:
+                self.refused("draw-anew", old)
+            new = self.redraw(self.draft1, TEXT % text)
+            self.assertEqual(self.of_record(), [new])
+            for old in gone:
+                self.refused("not-of-record", old)
+            rid = self.place(new)["rid"]
+            self.assertEqual(self.words(rid), TEXT % text)
+            gone.append(new)
+
+    def test_of_several_later_draws_the_newest_alone(self):
+        b, c = self.redraw(self.draft1, TEXT % "B"), self.redraw(self.draft1, TEXT % "C")
+        self.unplace()
+        self.assertEqual(self.of_record(), [c])
+        for old in (self.first, b):
+            self.refused("not-of-record", old)
+        self.unplace(self.place(c)["rid"])
+        for old in (self.first, b, c):
+            self.refused("draw-anew", old)
+
+    def test_a_chain_of_the_same_words(self):
+        """The node set aside is told apart by when it was made, not by its words alone."""
+        self.unplace()
+        same = self.redraw(self.draft1, TEXT % "one")
+        self.unplace(self.place(same)["rid"])
+        for old in (self.first, same):
+            self.refused("draw-anew", old)
+        self.place(self.redraw(self.draft1, TEXT % "one"))
+
+    def test_a_chain_whose_last_was_set_aside_for_the_check(self):
+        self.unplace()
+        new = self.redraw(self.draft1, TEXT % "three")
+        self.unplace(self.place(new)["rid"], reason="check-error")
+        for old in (self.first, new):
+            self.refused("draw-anew", old)
+
+    def test_a_chain_whose_first_was_set_aside_for_the_check(self):
+        self.unplace(reason="check-error")
+        new = self.redraw(self.draft1, TEXT % "three")
+        self.unplace(self.place(new)["rid"])
+        for old in (self.first, new):
+            self.refused("draw-anew", old)
+
+    def test_one_set_aside_and_kept_no_more_still_counts(self):
+        self.redraw(self.draft1, TEXT % "B")
+        new = self.redraw(self.draft1, TEXT % "C")
+        self.unplace()
+        self.unplace(self.place(new)["rid"])
+        self.put(lambda t: t.put("turn", {"id": new}, {"kept": 0}), "unkept")
+        self.assertEqual(self.of_record(), [])
+
+    def test_the_words_of_the_node_set_aside_changed_after(self):
+        self.unplace()
+        self.put(lambda t: t.put("thesis", {"node": self.rid, "ord": 0}, {"text": "Other words."}), "words")
+        self.refused("draw-anew", self.first)
+
+    def test_an_undo_of_the_setting_aside_gives_back_what_was_placeable(self):
+        self.unplace()
+        new = self.redraw(self.draft1, TEXT % "three")
+        rid = self.place(new)["rid"]
+        self.assertEqual(self.of_record(), [new])
+        self.unplace(rid)
+        self.assertEqual(self.of_record(), [])
+        core.undo(self.node(rid)["seq"], self.rec, home=self.h)
+        self.assertEqual(self.of_record(), [new])
+        self.refused("placed", new)
+        self.unplace(rid)
+        self.refused("draw-anew", new)
+
+    def test_an_undo_of_the_first_setting_aside(self):
+        self.unplace()
+        self.refused("draw-anew", self.first)
+        core.undo(self.node(self.rid)["seq"], self.rec, home=self.h)
+        self.assertEqual(self.of_record(), [self.first])
+        self.unplace(reason="check-error")
+        self.assertEqual(self.words(self.place(self.first)["rid"]), TEXT % "one")
+
+    def test_the_same_words_drawn_again(self):
+        self.unplace()
+        new = self.redraw(self.draft1, TEXT % "one")
+        self.refused("not-of-record", self.first)
+        self.place(new)
+
+    def test_only_a_kept_turn(self):
+        self.unplace()
+        new = self.redraw(self.draft1, TEXT % "three")
+        self.put(lambda t: t.put("turn", {"id": new}, {"kept": 0}), "unkept")
+        for old in (new, self.first):
+            self.refused("draw-anew", old)
+
+    def test_set_aside_for_the_check_either_is_placed(self):
+        self.unplace(reason="check-error")
+        new = self.redraw(self.draft1, TEXT % "three")
+        self.refused("not-of-record", self.second)
+        rid = self.place(new)["rid"]
+        self.unplace(rid, reason="check-error")
+        self.assertEqual(self.words(self.place(self.first)["rid"]), TEXT % "one")
+
+    def test_a_blind_one_goes_before_one_that_is_not(self):
+        """A question that stood after a leaked one, drawn again: no node of it stood."""
+        draft, (old,) = self.draws_of(question=Q2, answers=[TEXT % "old"])
+        self.put(lambda t: t.put("turn", {"id": old}, {"blind": 0}), "no longer blind")
+        self.assertEqual(self.drawn(turn=draft)["questions"][0]["answers"][0]["of_record"], True)
+        new = self.redraw(draft, TEXT % "new")
+        self.refused("not-of-record", old)
+        self.assertEqual(self.words(self.place(new)["rid"]), TEXT % "new")
+
+
+    def test_a_blind_later_draw_goes_before_a_newer_one_that_is_not(self):
+        self.unplace()
+        b, c = self.redraw(self.draft1, TEXT % "B"), self.redraw(self.draft1, TEXT % "C")
+        self.put(lambda t: t.put("turn", {"id": c}, {"blind": 0}), "not blind")
+        self.refused("not-of-record", c)
+        self.unplace(self.place(b)["rid"])
+        self.refused("not-of-record", b)
+        self.place(c)
+
+
 class Unplaced(UnBase):
     def test_set_aside_and_put_back_on_a_new_node(self):
         turn, said = (self.q("SELECT * FROM turn ORDER BY id"), self.q("SELECT * FROM turn_text ORDER BY sha"),
                       self.q("SELECT * FROM verdict")), self.q("SELECT * FROM thesis WHERE node=?", (self.rid,))
-        for reason, actor in (("drawn-again", self.rec), ("check-error", K.actor("principal"))):
+        for reason, actor in (("check-error", K.actor("principal")), ("drawn-again", self.rec)):
             was = json.loads(self.node(self.rid)["extra"])
             self.assertEqual(self.unplace(reason=reason, actor=actor), {"rid": self.rid, "unplaced": True})
             n = self.node(self.rid)
@@ -328,6 +515,9 @@ class Unplaced(UnBase):
             self.assertEqual(self.q("SELECT * FROM thesis WHERE node=?", (self.rid,)), said)
             self.assertEqual((self.q("SELECT * FROM turn ORDER BY id"), self.q("SELECT * FROM turn_text ORDER BY sha"),
                               self.q("SELECT * FROM verdict")), turn)
+            if reason == "drawn-again":
+                self.refused("draw-anew", self.first)
+                break
             again = self.place(self.first)["rid"]
             self.assertNotEqual(again, self.rid)
             self.rid = again
@@ -450,13 +640,17 @@ class Unplaced(UnBase):
         self.unplace()
 
     def test_a_withdrawn_raiser_loses_the_term_and_no_more(self):
-        """Its withdrawal undone after, it leads to no withdrawn node; and that undo is not barred."""
+        """Its withdrawal undone after, it leads to no withdrawn node; and that undo is not barred. No write now withdraws
+        a node over a living child: this one is of an older store."""
         n = self.node(self.one)
-        core.write([{"op": "withdraw_node", "node": "ai-one", "if_seq": n["seq"], "reason": "a made-up reason"},
-                    {"op": "unedge", "src": "ai-root", "if_seq": self.node(self.root)["seq"], "dst": "ai-one", "kind": "term"}],
-                   K.actor("ai-work"), home=self.h)
+        off = [{"op": "withdraw_node", "node": "ai-one", "if_seq": n["seq"], "reason": "a made-up reason"},
+                    {"op": "unedge", "src": "ai-root", "if_seq": self.node(self.root)["seq"], "dst": "ai-one", "kind": "term"}]
+        with self.assertRaisesRegex(Refused, "^one-root: "):
+            core.write(off, K.actor("ai-work"), home=self.h)
+        with mock.patch.object(core, "_left_sound", core._none_left_raised):
+            core.write(off, K.actor("ai-work"), home=self.h)
         was = self.node(self.one)
-        self.unplace()
+        self.unplace(reason="check-error")
         self.assertEqual(self.node(self.one), was)
         self.assertEqual(self.q("SELECT count(*) FROM edge WHERE dst=?", (self.rid,)), [(0,)])
         core.undo(was["seq"], K.actor("ai-work"), home=self.h)
