@@ -915,6 +915,13 @@ class T16Ack(Base):
             record.set_made_up(self.h, "files")
             self.assertEqual(self.ev("post", **call), {})
 
+    def test_a_record_that_cannot_be_told_is_not_silent(self):
+        call = {"tool_name": "ArtifactData", "tool_response": {"db_write": {}},
+                "tool_input": {"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}}}
+        with mock.patch.object(hook, "_open_ro", return_value=(None, "made up")), \
+                mock.patch.object(record, "at_store", side_effect=record.RecordFault("differs", "made up")):
+            self.assertIn("the page's ack was not kept (made up)", self.words(self.ev("post", **call)))
+
 
 class T17Own(Base):
     """The hook's own writes under a held lock: said as its own, tried again by it, barring nothing."""
@@ -975,6 +982,18 @@ class T17Own(Base):
         self.assertEqual(self.epochs("new"), [])
         view.role_act(Actor(kind=None, session="new"), "sitting", home=self.h)
         self.assertEqual(self.epochs("new"), [(1, 0, "startup")])
+
+    def test_a_line_that_is_not_this_start_s_promises_nothing(self):
+        """Another session's line left to try again, and one of this session's struck: neither will note this start."""
+        J = journal.journal(self.h)
+        line = {"pid": 1, "pstart": "0", "at": journal.now(), "call": None, "own": "epoch startup made-up"}
+        for n, (session, state) in enumerate((("other", "failed"), ("new", "struck"))):
+            with self.subTest(session=session, state=state):
+                J.claim({"id": "aown0000000%d" % n, "session": session, "state": state, **line})
+                with mock.patch.object(journal.Slots, "claim", return_value=None):
+                    w = self.words(self.ev("start", session_id="new", source="startup"))
+                self.assertIn("no note of it is left, so the hook does not try again", w)
+                self.assertNotIn("by itself", w)
 
     def test_each_next_call_opens_it(self):
         for n, (event, kw) in enumerate([("prompt", {}), ("stop", {}), ("post", {"tool_name": "Bash", "tool_input": {"command": "ls"}}),

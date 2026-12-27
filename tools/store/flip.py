@@ -78,6 +78,12 @@ def _aside(path, stamp) -> str:
     return at
 
 
+#: what follows a refusal for the page: the one way through, and what taking it asserts
+PAGE_WORD = ("; where the owner has looked at the page and it is as it was before the flip, --page-restored passes "
+             "page-projected: it is the owner's word for that, which no row here can show, and it is wanted at every "
+             "flip-back once anything was projected or a store restored")
+
+
 def _words(words, what):
     if words:
         raise Refused("%s: %s; nothing changed" % (", ".join(sorted(words)), what))
@@ -335,18 +341,39 @@ def _projected(c, seq, upto=None) -> set:
     return {n for n in names if n.startswith(PAGE)}
 
 
+def _unfolded(db) -> bool:
+    """Whether a -wal or a -journal that is not empty stands beside a kept store, or cannot be told not to."""
+    for suffix in ("-wal", "-journal"):
+        try:
+            if os.path.getsize(db + suffix) > 0:
+                return True
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return True
+    return False
+
+
 def _page(home, c, since) -> dict:
     """{what: n} of all that may stand in the page and not in the files. A file projected before this flip may have
     been set in the page after it and its ack lost: no row says so, so each projection there ever was counts, in this
-    store and in every one set aside. A store that cannot be asked, or one restored from a backup (it lacks the rows
-    after it), counts too."""
+    store and in every one set aside. A store that cannot be asked, one restored from a backup (it lacks the rows after
+    it), or one set aside with a -wal or -journal beside it (the read below would not see its rows) counts too."""
     before, silent = _projected(c, 0, since), 0
     silent += c.execute("SELECT count(*) FROM txn WHERE kind='restore'").fetchone()[0]
-    kept = ids.kept_dirs(home)
+    try:
+        kept = ids.kept_dirs(home)
+    except OSError:                                  # whatever stands there cannot be asked
+        kept = []
+        silent += 1
     silent += len(set(discard._discarded(discard._meta(c))) - {os.path.basename(d) for d in kept})
     for d in kept:
+        db = os.path.join(d, "store.db")
+        if _unfolded(db):
+            silent += 1
+            continue
         try:
-            with contextlib.closing(core._ro_immutable(os.path.join(d, "store.db"))) as k:
+            with contextlib.closing(core._ro_immutable(db)) as k:
                 before |= _projected(k, 0)
                 silent += k.execute("SELECT count(*) FROM txn WHERE kind='restore'").fetchone()[0]
         except (sqlite3.Error, ValueError, KeyError, TypeError):
@@ -424,8 +451,9 @@ def _back(c, f, want, stamp) -> tuple:
 
 def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
     """{record, returned {class: n}, rewritten {class: n}} of this run, and `set_aside`: files found standing where one
-    was to go back, and kept. `page_restored`: the session's word that the page is as it was before the flip; wanted wherever the store cannot
-    show that nothing it projected, in this flip or before, was set in the page (`_page`)."""
+    was to go back, and kept. `page_restored`: the owner's word that the page was looked at and is as it was before the
+    flip; wanted wherever the store cannot show that nothing it projected, in this flip or before, was set in the page
+    (`_page`)."""
     require_command(actor, "switch")
     carry.no_swap(home)
     try:
@@ -458,8 +486,8 @@ def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
         pages = {} if page_restored else _page(home, c, since)
         if pages:
             words["page-projected"] = sum(pages.values())
-        _words(words, "%s (%s)" % (what, ", ".join("%s %d" % kv for kv in sorted(
-            {**other, **pages}.items()))))
+        _words(words, "%s (%s)%s" % (what, ", ".join("%s %d" % kv for kv in sorted(
+            {**other, **pages}.items())), PAGE_WORD if pages else ""))
         return touched
 
     said = "the store holds, or the page may show, what the files and the notebook do not"

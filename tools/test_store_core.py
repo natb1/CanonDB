@@ -635,6 +635,20 @@ class T6Withdraw(Base):
         journal.journal(self.home).set(i, pid=None)
         self.refused_as_own(lambda: core.withdraw(line["id"], "given up", PRINCIPAL, home=self.home), gone)
 
+    def test_a_line_of_the_hook_s_own_open_or_unconfirmed_is_no_session_s(self):
+        """N2: refused in every state it can stand in, not in `failed` alone; its writer gone, no other bar stands."""
+        self.seeded()
+        line, _ = self.own_line()
+        J = journal.journal(self.home)
+        i, _ = J.find(line["id"])
+        ops = [{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"body": "a session's"}}]
+        for state in ("open", "unconfirmed", "failed"):
+            with self.subTest(state):
+                J.set(i, state=state, pid=None)
+                now = {**line, "state": state, "pid": None}
+                self.refused_as_own(lambda: core.write(ops, PRINCIPAL, retry=line["id"], home=self.home), now)
+                self.refused_as_own(lambda: core.withdraw(line["id"], "given up", PRINCIPAL, home=self.home), now)
+
 
 CONC = r"""
 import json, os, sqlite3, sys

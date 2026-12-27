@@ -16,7 +16,8 @@ RecordFault: no view, the fault's words.
 on_start, called by `principal hook start` (SessionStart):
 - `startup`: opens epoch 1 when the session has none. A role already recorded for the session's current epoch (a
   confined launch, which took its role before the harness's start) is delivered then: confined start only on `startup`.
-- `clear`: closes the epoch and opens the next; the new epoch has no role, so nothing is delivered.
+- `clear`: closes the epoch and opens the next; the new epoch has no role, so nothing is delivered. The store cannot
+  be opened: the fault, and that the role and view of before the clear still stand.
 - `compact`: opens no epoch; builds the view of the current epoch's role anew at the compaction's seq, clears the
   epoch's ledger and prompt parts, and delivers from the first part, all in one write. That write fails: the stored
   view, and why.
@@ -46,7 +47,7 @@ from collections import Counter
 from hypo import record
 
 from . import core, journal, ledger, paths, rank, view
-from .hook import not_noted, store_here
+from .hook import CLEAR_LOST, not_noted, store_here
 from .roles import Actor, StoreFail
 
 OUT_MAX = 9900                 # an output's characters, the caller's own among them; past 10,000 the harness cuts
@@ -319,10 +320,16 @@ def _note_left(session, home) -> bool:
 def on_start(payload, env, taken=0) -> str | None:
     home = _home(env)
     at_store, fault = _flag(home)
-    if not store_here(home):
-        return fault and _say(fault, taken)
-    session = _session(payload)
     source = (payload or {}).get("source") or "startup"
+
+    def unopened(words):
+        """`words`, and after a clear what it leaves standing: with no store to open, no line of it is kept."""
+        if source == "clear":
+            words = "%s. This clear could not be noted. %s" % (words.rstrip("."), CLEAR_LOST)
+        return _say(words, taken)
+    if not store_here(home):
+        return fault and unopened(fault)
+    session = _session(payload)
     if not session:
         return fault and _say(fault, taken)
     try:
@@ -352,7 +359,7 @@ def on_start(payload, env, taken=0) -> str | None:
             return _compact(session, epoch, home, taken)
         return None                                        # clear; resume, and any other source: as a prompt
     except ERRORS as e:
-        return _say(fault or "%s: %s" % (STORE_UNREACHABLE, e), taken)
+        return unopened(fault or "%s: %s" % (STORE_UNREACHABLE, e))     # of a clear: the store was not opened
 
 
 def on_role(payload, call_rec, env, taken=0) -> str | None:

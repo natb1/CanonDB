@@ -396,6 +396,74 @@ class AtStoreTest(Base):
                 self.doCleanups()
                 self.setUp()
 
+    def cut(self, at, now=T1, **patch):
+        """`remade` in this process, stopped where `patch` says."""
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(at, **patch):
+            return persist.remade({"destination": self.dest}, os.path.basename(os.path.dirname(self.copy["p"])),
+                                  self.state["p"], now)
+
+    def test_one_remade_at_a_time(self):
+        """N3: a second run while the first is between its rename and its end sets nothing aside."""
+        old = self.lost_at_store()
+        mirror, said = persist.mirror, []
+
+        def second(src, dst):
+            said.append(self.refused("another run of remade state is under way", "--now", T2))
+            return mirror(src, dst)
+        self.cut(persist, attribute="mirror", side_effect=second)
+        self.assertEqual(len(said), 1)
+        aside = self.copy["p"] + ".aside-20300102T040000Z"
+        self.assertEqual(self.asides(), [aside, aside + ".at"])
+        self.assertEqual(self.held(aside), old)
+        self.assertEqual(sorted(self.tree(self.state["p"])), [state.MARKER, "LAST-BACKUP"])   # no lock file in it
+
+    def test_the_time_a_cut_run_left_goes_with_the_copy(self):
+        """N3: cut before its rename, once and again: the time it left is the next run's, and none stands alone."""
+        old, rename = self.lost_at_store(), os.rename
+
+        def stop(src, dst):
+            if src == self.copy["p"]:
+                raise KeyboardInterrupt
+            return rename(src, dst)
+        for now in (T1, T2):
+            with self.assertRaises(KeyboardInterrupt):
+                self.cut(persist.os, now, attribute="rename", side_effect=stop)
+            self.assertEqual(len(self.asides()), 1)
+            self.assertEqual(self.held(self.copy["p"]), old)
+        self.tool("remade", "state", "--now", T2)                    # at the cut run's own time: its name, no second one
+        aside = self.copy["p"] + ".aside-20300102T050000Z"
+        self.assertEqual(self.asides(), [aside, aside + ".at"])
+        self.assertEqual((self.held(aside), self.read(aside + ".at")), (old, T0 + "\n"))
+
+    def test_a_time_that_is_not_the_copy_s_is_left(self):
+        self.lost_at_store()
+        other = self.copy["p"] + ".aside-20290101T000000Z.at"
+        self.write(other, "2029-01-01T00:00:00Z\n")
+        self.tool("remade", "state", "--now", T1)
+        aside = self.copy["p"] + ".aside-20300102T040000Z"
+        self.assertEqual(self.asides(), [other, aside, aside + ".at"])
+        self.assertEqual((self.read(other), self.read(aside + ".at")), ("2029-01-01T00:00:00Z\n", T0 + "\n"))
+
+    def test_an_older_aside_is_not_called_a_run_cut_off(self):
+        """N3: the copy a finished run made is gone, its time with it or not."""
+        for timed in (True, False):
+            with self.subTest(timed=timed):
+                old = self.lost_at_store()
+                self.tool("remade", "state", "--now", T1)
+                shutil.rmtree(self.copy["p"])
+                if not timed:
+                    os.remove(self.copy["p"] + ".at")
+                self.again()
+                said = self.tool("remade", "state", "--now", T2).stdout
+                aside = self.copy["p"] + ".aside-20300102T040000Z"
+                self.assertIn("no copy stands; an older aside does, and is left as it is: %s, %d file(s)\n"
+                              % (aside, len(old[0])), said)
+                self.assertNotIn("completed", said)
+                self.assertEqual((self.asides(), self.held(aside)), ([aside, aside + ".at"], old))
+                self.assertEqual(list(self.tree(self.copy["p"])), [state.MARKER])
+                self.doCleanups()
+                self.setUp()
+
     def test_remade_is_refused_in_every_other_case(self):
         self.tool("backup", "--now", T0)
         self.again()

@@ -16,7 +16,9 @@ What a close asked is kept in `$STATE/offsite.json`: `t0`, taken after the sitti
 The freshness rule. A status is **new** where `finished` is not before `t0` (after the one more start, not before
 that). The close is **saved** where a status is new, its result `ok`, its copy's `mtime` not before `t0`, and the copy
 named still has that very `mtime` and holds the last write. `ok` alone is never saved: the copy can fail and the older
-ones still go. A file remade under the same name is not the one that went, and proves nothing.
+ones still go. A file remade under the same name is not the one that went, and proves nothing. At the next open, where
+that copy cannot be looked into any more, the times alone may say it went, and then only of a run that `started` at or
+after `t0`: one under way at the close may have read the store before its last write.
 
 A copy is opened immutable, so that nothing is ever made beside it: the job refuses a folder holding any other name.
 Nothing here writes the store, its copies or the status."""
@@ -320,6 +322,9 @@ def last(directory: str, status_dir: str, copies: str) -> Verdict:
         why = proof(copies, status, kept)
         if why == "holds":
             return Verdict(SAVED, "%s went offsite at %s" % (asked, when(status.finished)))
+        if why != "lacks" and status.started < t0:
+            return Verdict(NOT_SAVED, "%s is not known to be offsite: the copy that went cannot be looked into here, and "
+                                      "its run began before the close" % asked)
         if why != "lacks":
             return Verdict(SAVED, "%s went offsite at %s, by the times alone: the copy that went cannot be looked into "
                                   "here any more" % (asked, when(status.finished)))

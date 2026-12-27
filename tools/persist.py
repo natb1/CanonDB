@@ -107,13 +107,15 @@ the directory where it carries no marker, renames the old copy,
 with it, mirrors the directory and writes the time, `--now` or the clock,
 beside the copy and to `$STATE/LAST-BACKUP`. The old copy stands byte for
 byte, is never removed, and is put back by renaming it again; `backup` never
-sets one aside. A run cut off is completed by a run again. Refused, with
-nothing written, where the record is not the store or the store keeps none
-of the project's files; where the copy holds a file of the project that was
-left on files (`restore state` is the way back); where the directory is
-missing, not private, or holds anything but its marker, a second run among
-these; where no copy stands; where `$STATE` is served; and where the
-destination is refused as `backup` refuses it.
+sets one aside. A run cut off is completed by a run again; where no copy
+stands and the newest aside is of a run that finished, that is what is said.
+Refused, with nothing written, where another run of it is under way; where
+the record is not the store or the store keeps none of the project's files;
+where the copy holds a file of the project that was left on files (`restore
+state` is the way back); where the directory is missing, not private, or
+holds anything but its marker, a second run among these; where no copy
+stands; where `$STATE` is served; and where the destination is refused as
+`backup` refuses it.
 Where it cannot be told where the record is, every mode prints
 `RECORD-FAULT`, does nothing and exits 2.
 """
@@ -173,8 +175,10 @@ def main(argv=None) -> int:
                                           "$STATE is served from %s and is not copied"
                                           % served["root"] if inside else
                                           "no backup is configured: %s is missing" % path, home))
-            aside, held, copy = persist.remade(persist.load(path), project, home, at)
+            aside, held, copy, older = persist.remade(persist.load(path), project, home, at)
             print("set aside, whole and never removed: %s, %d file(s)" % (aside, held) if aside
+                  else "no copy stands; an older aside does, and is left as it is: %s, %d file(s)"
+                  % (older, held) if older
                   else "the old copy was set aside by a run cut off; completed")
             print("the copy begun anew at %s: %s, of %s" % (at, copy, home))
             return 0

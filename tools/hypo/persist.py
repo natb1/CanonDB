@@ -85,6 +85,8 @@ beside the new one, whole, and begins the copy anew.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -590,19 +592,45 @@ def _beside_marker(directory: str) -> List[str]:
     return sorted(n for n in os.listdir(directory) if n != state_mod.MARKER)
 
 
+@contextlib.contextmanager
+def _alone(directory: str):
+    """Hold ``directory`` against a second `remade` while the block runs. The
+    lock is on the directory itself: a lock file in it would be more than its
+    marker. Refused where another holds it; a process that ends lets it go."""
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            raise Refused("another run of remade state is under way in %s" % directory) from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def _bytes(path: str) -> Optional[bytes]:
+    """The bytes of the file at ``path``, None where none stands."""
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
 def remade(config: dict, project: str, directory: str, now: str
-           ) -> Tuple[Optional[str], int, str]:
+           ) -> Tuple[Optional[str], int, str, Optional[str]]:
     """Begin the copy of ``directory`` anew, a `$STATE` that was lost and
     made again, empty, while the store holds its files as rows: mark it where
     it carries no marker, set the old copy aside as `state.aside-<stamp>`, its
     time beside it, and mirror the directory as it stands, writing the copy's
     time and `$STATE/LAST-BACKUP`. The old copy is renamed and never opened to
     be written, so that it is put back by renaming it again. Returns where it
-    stands, None where a run cut off had set it aside, the files it holds and
-    the new copy's path.
+    stands, None where none was set aside by this run, the files it holds, the
+    new copy's path, and, where no copy stood and the newest aside is of a run
+    that finished, that aside, None where a run cut off is completed.
 
     Refused, with nothing written, in every other case. A run cut off is
-    completed by a run again: `LAST-BACKUP`, written last, says it finished."""
+    completed by a run again: `LAST-BACKUP`, written last, says it finished.
+    One run at a time: ``directory`` is held from the checks to that."""
     if not board.is_time(now):
         raise Refused("the time %r is not an ISO 8601 UTC time ending in Z" % (now,))
     kept = kept_files(STATE_NAME, directory)
@@ -612,6 +640,13 @@ def remade(config: dict, project: str, directory: str, now: str
                       "missing)" % directory)
     if os.path.islink(directory) or not os.path.isdir(directory):
         raise Refused("%s is missing or not a directory: %s" % (directory, make_again(kept)))
+    with _alone(directory):
+        return _remade(config, project, directory, now, kept)
+
+
+def _remade(config: dict, project: str, directory: str, now: str, kept: Dict[str, str]
+            ) -> Tuple[Optional[str], int, str, Optional[str]]:
+    """`remade`, the directory held."""
     if os.path.lexists(restoring(directory)):
         raise Refused("a restore into %s is under way or was cut off: move %s aside, and run "
                       "this again" % (directory, restoring(directory)))
@@ -644,6 +679,11 @@ def remade(config: dict, project: str, directory: str, now: str
                       "stands in it" % (copy, directory))
     _private_dest(os.path.dirname(base))
     old = copy if whole else asides[-1]
+    # a run cut off after its rename had marked the directory, and leaves the copy's time and the aside's the same;
+    # one that finished wrote the copy a time of its own
+    older = None if whole or os.path.lexists(copy) or (
+        state_mod.marked(directory, state_mod.STATE_KIND)
+        and _bytes(copy + AT) == _bytes(old + AT)) else old
     left = [path for cls, path in sorted(CLASS_FILES.items())
             if cls not in kept and os.path.isfile(os.path.join(old, path))]
     if left:
@@ -654,18 +694,25 @@ def remade(config: dict, project: str, directory: str, now: str
     aside = None
     if whole:
         name = "%s%s%s" % (copy, ASIDE, re.sub(r"[^0-9A-Za-z]", "", now))
+        # the time a run cut off before its rename left, with no copy beside it: this run's, by a rename
+        at = _bytes(copy + AT)
+        orphan = next((p for p in sorted(os.path.join(base, n) for n in os.listdir(base)
+                                         if n.startswith(STATE_NAME + ASIDE) and n.endswith(AT))
+                       if at is not None and not os.path.lexists(p[:-len(AT)]) and _bytes(p) == at), None)
         aside, n = name, 1
-        while os.path.lexists(aside) or os.path.lexists(aside + AT):
+        while os.path.lexists(aside) or (os.path.lexists(aside + AT) and aside + AT != orphan):
             n += 1
             aside = "%s-%d" % (name, n)
-        if os.path.isfile(copy + AT):               # copied, so that a cut leaves the copy its time
+        if orphan:
+            os.rename(orphan, aside + AT)
+        elif at is not None:                        # copied, so that a cut leaves the copy its time
             shutil.copy2(copy + AT, aside + AT)
         os.rename(copy, aside)
         old = aside
     mirror(directory, copy)
     stamp(copy + AT, now)
     stamp(os.path.join(directory, LAST_BACKUP), now)
-    return aside, len(_files(old)), copy
+    return aside, len(_files(old)), copy, older
 
 
 def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,

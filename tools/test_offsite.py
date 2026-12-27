@@ -248,6 +248,19 @@ class FreshnessTest(Base):
         self.assertEqual(seen, [[name]])
         self.assertEqual(os.listdir(self.copies), [name])
 
+    def test_a_copy_changed_while_it_is_read_is_not_the_one_that_went(self):
+        self.asked()
+        name, mtime = self.copy()
+        path, real = os.path.join(self.copies, name), sqlite3.connect
+
+        class Changed(sqlite3.Connection):
+            def close(self_):
+                super().close()
+                os.utime(path, ns=(mtime + 1, mtime + 1))
+        with mock.patch.object(offsite.sqlite3, "connect", lambda *a, **kw: real(*a, factory=Changed, **kw)):
+            self.assertEqual(offsite.proof(self.copies, offsite.Status(0, 1, "ok", "0", name, mtime), self.kept()),
+                             "replaced")
+
     def test_saved_is_kept_when_todays_copy_is_made_again(self):
         self.asked()
         self.say(time.time_ns(), copy=self.copy())
@@ -388,6 +401,29 @@ class LastTest(Base):
         t0 = self.asked()
         self.say(t0 + MIN, copy=("principal-2030-01-02.db", t0 + 1), name=offsite.LAST_OK)
         self.assertIn("by the times alone", self.last(0))
+
+    def test_a_run_begun_before_the_close_is_not_passed_by_the_times(self):
+        """T1: the nightly was under way at the close: it read the store before the last write and ended after it; the
+        one more start remade the day's copy and could not send it."""
+        name, _ = self.copy()
+        self.write_more("the last")
+        t0 = self.asked()
+        path = os.path.join(self.copies, name)
+        os.utime(path, ns=(t0 + 1, t0 + 1))
+        self.say(t0 + 2, started=t0 - MIN, copy=(name, t0 + 1), name=offsite.LAST_OK)
+        self.assertIn("never went offsite", self.last(1))                       # it can be looked into: it lacks it
+        os.utime(path, ns=(t0 + MIN, t0 + MIN))
+        said = self.last(1)
+        self.assertIn("not known to be offsite: the copy that went cannot be looked into here, and its run began before "
+                      "the close", said)
+        self.assertNotIn("went offsite", said)
+        self.say(t0 + 2, started=t0, copy=(name, t0 + 1), name=offsite.LAST_OK)
+        self.assertIn("by the times alone", self.last(0))
+
+    def test_a_run_begun_before_the_close_whose_copy_holds_the_last_write_went(self):
+        t0 = self.asked()
+        self.say(t0 + MIN, started=t0 - 1, copy=self.copy(), name=offsite.LAST_OK)
+        self.assertNotIn("by the times", self.last(0))
 
 
 if __name__ == "__main__":

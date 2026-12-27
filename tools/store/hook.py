@@ -1069,14 +1069,18 @@ def _never_line(c):
 NO_SITTING = " In a session that is no sitting nothing is owed: go on."
 
 
+#: a clear no note of which is left: what stands, and what a sitting does
+CLEAR_LOST = ("The role and the view of before the clear still stand in the store and this context holds neither: a "
+              "sitting stops here; end this session and start a new one." + NO_SITTING)
+
+
 def not_noted(why, lost=None):
     """What is said of a session's start or clear that the hook could not write down. It is no failed write of the
     session's, and it says when a sitting stops (the owner's rule: it cannot reach the store). `lost`: `startup` or
     `clear`, where the journal took no line of it either, so that nothing will try it again."""
     if lost == "clear":
         return ("STORE UNREACHABLE: this clear could not be noted and no note of it is left to try again (%s); no write "
-                "of this session's failed. The role and the view of before the clear still stand in the store and this "
-                "context holds neither: a sitting stops here; end this session and start a new one." % why) + NO_SITTING
+                "of this session's failed. " % why) + CLEAR_LOST
     again = ("no note of it is left, so the hook does not try again; once the store is reached `principal role` opens "
              "what this start could not" if lost else "the hook tries again by itself at its next call")
     return ("STORE UNREACHABLE: the hook could not note this session's start (%s). The note is the hook's own: no write "

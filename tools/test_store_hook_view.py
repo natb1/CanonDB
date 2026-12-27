@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -170,6 +171,31 @@ class T3Faults(Base):
         self.addCleanup(setattr, hook_view, "_open", real)
         self.assertEqual(self.on_role(), "STORE UNREACHABLE: made-up")
         self.assertEqual(self.start("compact"), "STORE UNREACHABLE: made-up")
+
+    CLEAR = ("This clear could not be noted. The role and the view of before the clear still stand in the store and this "
+             "context holds neither: a sitting stops here; end this session and start a new one. In a session that is no "
+             "sitting nothing is owed: go on.")
+
+    def test_a_clear_with_a_store_that_cannot_be_opened(self):
+        """N4: the epoch before it stands and no line of the clear is left; the fault's line says so, of a clear alone."""
+        self.start("startup")
+        self.role()
+        away = paths.db(self.h) + ".away"
+        os.rename(paths.db(self.h), away)
+        w = self.start("clear")
+        self.assertTrue(w.startswith("RECORD-FAULT store-gone"), w)
+        self.assertTrue(w.endswith(". " + self.CLEAR), w)
+        self.assertNotIn("This clear", self.start("resume"))
+        with mock.patch.object(hook_view, "store_here", return_value=False):       # nor is any store told of here
+            self.assertIn(self.CLEAR, self.start("clear"))
+            self.assertNotIn("This clear", self.start("startup"))
+        os.rename(away, paths.db(self.h))
+        with mock.patch.object(hook_view, "_open", side_effect=hook_view.StoreFail("made-up")):
+            self.assertEqual(self.start("clear"), "STORE UNREACHABLE: made-up. " + self.CLEAR)
+            self.assertEqual(self.start("compact"), "STORE UNREACHABLE: made-up")
+        self.assertEqual(self.epochs(), [(1, 0, "startup")])
+        self.assertIsNone(self.start("clear"))                      # noted: nothing to say
+        self.assertEqual(self.epochs(), [(1, 1, "startup"), (2, 0, "clear")])
 
     def test_no_store_silent(self):
         env = dict(self.env, PRINCIPAL_HOME=os.path.join(self.tmp, "none"))

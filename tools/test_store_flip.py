@@ -704,6 +704,71 @@ class Back(Base):
         self.assertIn("stores restored", self.bars("page-projected", self.back))
         self.assertTrue(self.back(page_restored=True)["ok"])
 
+    def set_aside(self, act=None):
+        """A store set aside, `act` done in it before, and a new one flipped; the kept store's database."""
+        if act:
+            act()
+        name = discard.discard(ME, self.h)["kept"]
+        self.import_()
+        self.flip()
+        self.assertEqual(self.conn().execute("SELECT (SELECT count(*) FROM projection), (SELECT count(*) FROM txn WHERE "
+                                             "kind='restore')").fetchone(), (0, 0))
+        return os.path.join(discard.kept_dir(self.h), name, "store.db")
+
+    def test_a_restore_inside_a_store_set_aside_stops_it(self):
+        """N2: what it projected after the backup is in no row of it, nor of the store after it."""
+        def act():
+            copy = os.path.join(self.tmp, "copy.db")
+            with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, \
+                    contextlib.closing(sqlite3.connect(copy)) as d:
+                c.backup(d)
+            core.restore(copy, self.h)
+        self.set_aside(act)
+        self.assertIn("(stores restored or not readable 1)", self.bars("page-projected", self.back))
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_store_set_aside_with_rows_not_folded_in_stops_it(self):
+        """N6: a projection that stands in the -wal alone, which an immutable read does not see."""
+        db = self.set_aside()
+        with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            old = self.read(db)
+            c.execute("INSERT INTO change (seq, n, tbl, key, op) VALUES (1, 999, 'projection', "
+                      "'{\"name\": \"ordo/current\"}', 'ins')")
+            wal = self.read(db + "-wal")
+        self.assertTrue(wal)
+        with open(db, "wb") as fh:
+            fh.write(old)
+        with contextlib.closing(core._ro_immutable(db)) as k:
+            self.assertEqual(flip._projected(k, 0), set())
+        for suffix, there, stops in (("-wal", wal, True), ("-wal", b"", False), ("-journal", b"x", True)):
+            with self.subTest(suffix, stops=stops):
+                with open(db + suffix, "wb") as fh:
+                    fh.write(there)
+                if stops:
+                    self.assertIn("(stores restored or not readable 1)", self.bars("page-projected", self.back))
+                    os.unlink(db + suffix)
+        self.assertTrue(self.back()["ok"])
+
+    def test_kept_stores_that_cannot_be_listed_stop_it(self):
+        self.set_aside()
+        with mock.patch.object(flip.ids, "kept_dirs", side_effect=PermissionError(13, "made up")):
+            self.assertIn("stores restored or not readable", self.bars("page-projected", self.back))
+        self.assertTrue(self.back()["ok"])
+
+    def test_the_refusal_for_the_page_names_its_way_through(self):
+        """N1: the flag, and whose word passing it is; not where the page is not what stops it."""
+        self.flip()
+        self.put("line", {"owner": core.DEFAULT_OWNER, "id": "L-made-up"}, {"state": "open"})
+        self.assertNotIn("--page-restored", self.bars("record-written", self.back))
+        self.projected()
+        said = self.bars("page-projected, record-written", self.back)
+        for words in ("--page-restored passes page-projected:", "the owner has looked at the page and it is as it was "
+                      "before the flip", "the owner's word", "wanted at every flip-back once anything was projected or a "
+                      "store restored"):
+            self.assertIn(words, said)
+
     def test_a_stranger_is_kept(self):
         was = self.tree()
         self.flip()
