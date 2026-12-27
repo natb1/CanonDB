@@ -122,7 +122,8 @@ draws, is claimed, or is a file; 12 a redraw signal that opens no one answer
 of the packet; 13 text the harness would read itself (an `@` token, a
 question opening with `/` or `!`; an answer holding an `@` token); 14 a
 question or an answer holding a packet's mark; 15 the record of the reading of
-whether the question leads.
+whether the question leads; 16 a run of the real program asked for in a test
+(`NO_REAL_CLEAN_TURN` set and no stub given).
 Where several draws are refused, the first refusal's code is the exit.
 
 Python's standard library only, and `packet.py` beside it for the marks.
@@ -172,7 +173,13 @@ RUNS = "/tmp"
 TIMEOUT = 900
 
 (DONE, USAGE, PACKET, LEAK, ORIGIN, UNCLEAN, EXPOSED, RUN, ACCOUNT, SPEC, OUT, SIGNAL,
- HARNESS, MARK, LEAD) = (0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+ HARNESS, MARK, LEAD, IN_TEST) = (0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+
+#: the test marker: where it is set and not empty, nothing here starts the
+#: real program. It is not in `PASS`, so no clean turn is given it
+NO_REAL = "NO_REAL_CLEAN_TURN"
+#: the runner that starts the real program, bound before a test can patch it
+REAL_RUN = subprocess.run
 
 #: what packet.py writes beside a packet, and the name it gives itself
 SIDECAR = packets.SIDECAR
@@ -513,6 +520,13 @@ def environment(base=None, cwd=None) -> dict:
     return env
 
 
+def no_real_run(runner) -> None:
+    """Refused where the test marker is set and the runner is the real one."""
+    if os.environ.get(NO_REAL) and runner is REAL_RUN:
+        raise Refusal(IN_TEST, "real-run-in-test: %s is set and no stub runner was given"
+                      % NO_REAL)
+
+
 def in_repository(path: str) -> bool:
     """Whether the path or a directory above it holds `.git`."""
     path = os.path.realpath(path)
@@ -586,9 +600,11 @@ def residue(inits: list, cwd: str) -> tuple:
     return seen, extra
 
 
-def run(system: str, prompt: str, tier: str, runner=subprocess.run) -> dict:
+def run(system: str, prompt: str, tier: str, runner=REAL_RUN) -> dict:
     """One run, in a fresh empty directory, its system prompt in a file of
-    another; both are removed after. Returns what the run showed."""
+    another; both are removed after. Returns what the run showed; raises only
+    `no_real_run`'s refusal."""
+    no_real_run(runner)
     where = RUNS if os.path.isdir(RUNS) else None
     work = tempfile.mkdtemp(prefix="t", dir=where)
     keep = tempfile.mkdtemp(prefix="s", dir=where)
@@ -632,9 +648,10 @@ def run(system: str, prompt: str, tier: str, runner=subprocess.run) -> dict:
         shutil.rmtree(keep, ignore_errors=True)
 
 
-def account(runner=subprocess.run) -> str:
+def account(runner=REAL_RUN) -> str:
     """The account's email address, read from the harness, to be kept out of
     every answer and never written anywhere."""
+    no_real_run(runner)
     try:
         done = runner([PROGRAM, "auth", "status", "--json"], capture_output=True, text=True,
                       timeout=60, env=environment(), cwd=RUNS)
@@ -859,7 +876,7 @@ def draw(args, runner) -> int:
     return DONE
 
 
-def main(argv=None, runner=subprocess.run) -> int:
+def main(argv=None, runner=REAL_RUN) -> int:
     from hypo import cli
     if cli.mount_absent(argv):
         return 1

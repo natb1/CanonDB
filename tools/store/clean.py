@@ -1,7 +1,8 @@
 """The store's door to a clean process: a thin layer over tools/clean_turn.py (its `spec`, `account`, `run`,
 `judged`, `expands`), which this file does not change. A refusal of any of them is a CleanFail (exit 5).
 
-One runner (default subprocess.run) serves the account's lookup and the run; tests pass a store_testkit.Stub."""
+One runner (default subprocess.run) serves the account's lookup and the run; tests pass a store_testkit.Stub,
+and where the test marker is set (clean_turn.NO_REAL) a call with no runner is a CleanFail `real-run-in-test`."""
 from __future__ import annotations
 
 import os
@@ -38,7 +39,7 @@ def run_clean(name: str, prompt: str, runner=None) -> dict:
     """One clean run of spec `name` over `prompt`: {answer, model, spec_sha, tier}. Every refusal is a CleanFail
     naming why: the spec, a prompt the harness would read itself, the account, a run that failed or was not clean, an
     answer that gives the account or the run away, a run that names no model."""
-    runner = runner or subprocess.run
+    runner = subprocess.run if runner is None else runner
     sp = spec(name)
     if not isinstance(prompt, str) or not prompt.strip():
         raise CleanFail("the prompt is empty")
@@ -47,9 +48,9 @@ def run_clean(name: str, prompt: str, runner=None) -> dict:
     try:
         clean_turn.expands(prompt, "the prompt")
         email = clean_turn.account(runner)
+        got = clean_turn.run(sp["body"], prompt, sp["tier"], runner)
     except clean_turn.Refusal as e:
         raise CleanFail(str(e))
-    got = clean_turn.run(sp["body"], prompt, sp["tier"], runner)
     code, why = clean_turn.judged(got, email)
     if code:
         raise CleanFail(why)

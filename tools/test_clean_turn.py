@@ -753,9 +753,19 @@ class SpecTest(unittest.TestCase):
             self.assertIn(words, body)
 
 
+def real_run_allowed(test):
+    """The test marker taken out for a live test, and put back after it."""
+    kept = os.environ.pop(clean_turn.NO_REAL, None)
+    if kept is not None:
+        test.addCleanup(os.environ.__setitem__, clean_turn.NO_REAL, kept)
+
+
 @unittest.skipUnless(os.environ.get("CLEAN_TURN_LIVE") == "1",
                      "a live run of the harness; set CLEAN_TURN_LIVE=1 to run it")
 class LiveTest(unittest.TestCase):
+    def setUp(self):
+        real_run_allowed(self)
+
     def test_the_probe_is_clean(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -827,6 +837,9 @@ class _Listener:
 class HarnessExpansionTest(unittest.TestCase):
     """B1 against the real harness, with no model run: every form of `@`
     the harness expands into a file is one `expands` refuses."""
+
+    def setUp(self):
+        real_run_allowed(self)
 
     def test_every_expanded_form_is_refused(self):
         listener = _Listener()

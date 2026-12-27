@@ -11,12 +11,15 @@ import sys
 import tempfile
 import unittest
 
+import clean_turn
 import test_cli
 import test_inplace
 import test_views
 from hypo import render
 from support import load
 
+#: no test of a kit starts the real clean program, nor any process it starts
+os.environ[clean_turn.NO_REAL] = "1"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -118,7 +121,7 @@ class Walk(unittest.TestCase):
         os.chmod(config, 0o600)
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR")}
-        self.env["HOME"] = self.home
+        self.env.update({"HOME": self.home, clean_turn.NO_REAL: "1"})
         self.graph = load()
 
     # -- a line as written -------------------------------------------------
