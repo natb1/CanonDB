@@ -1,5 +1,5 @@
 {
-  "description": "Not loaded: plugin.json does not name this file and the harness never reads it. The entries a later install (stage S3) adds to hooks/hooks.json: the principal store's hooks, `principal hook EVENT` (tools/store/hook.py), which record each shell call running `principal` (Bash, Monitor) and give it its call id, refuse a call holding more than one store write, a write that is not first or one in the background, refuse every session the store's directory and the call record, the speaker too (the main session by the path test), refuse any tool call that runs `principal hook` or gives PRINCIPAL_CALL, read the journal against the call record at each Post, failure, prompt, Stop and session start, and after an ArtifactData set ack the page's documents (DESIGN \u00a75); and the docs-write gate, which refuses a Docs connector's writes, whatever its server is called, once the notebook is frozen.",
+  "description": "The principal store's entries of hooks/hooks.json, kept here as one list. The harness never reads this file, and plugin.json does not name it: hooks/hooks.json holds each entry as it stands here, and tools/test_store_hooks_json.py fails where the two differ. They are the store's hooks, `principal hook EVENT` (tools/store/hook.py, DESIGN §5), and the docs-write gate (hooks/docs-write-gate.py); what each does is in hooks/hooks.json's description.",
   "hooks": {
     "PreToolUse": [
       {
@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*__(update|batch|create|delete)",
+        "matcher": "^mcp__.*__(update|batch|create|delete)$",
         "hooks": [
           {
             "type": "command",

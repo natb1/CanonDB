@@ -864,13 +864,17 @@ class T16Ack(Base):
         one = {"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}}
         self.assertEqual(self.set(event="failure", **one), 0)
         self.assertEqual(self.set(response={"error": "made up"}, **one), 0)
+        self.assertEqual(self.set(response={"db_write": {"op": "set", "committed": False}, "owned": True}, **one), 0)
         for action in ("get", "delete", "update"):
             self.assertEqual(self.set(**{**one, "action": action}), 0)
         self.assertEqual(self.set(**{**one, "collection": "inbox"}), 0)
         self.assertEqual(self.acked(), set())
 
     def test_one_each(self):
-        self.assertEqual(self.set(action="set", collection="ordo", doc_id="rule", data={}), 1)
+        # the reply's keys as recorded live of a good `set`
+        good = {"db_write": {"op": "set", "collection": "ordo", "doc_id": "rule", "committed": True, "version": 2,
+                             "usage": {"documents": 3, "max_documents": 9}}, "owned": True, "written": {"url": "u"}}
+        self.assertEqual(self.set(response=good, action="set", collection="ordo", doc_id="rule", data={}), 1)
         self.assertEqual(self.acked(), {"ordo/rule"})
         ws = [{"op": "set", "collection": "ordo", "doc_id": "agenda", "data": {}}, {"op": "set", "collection": "lines", "doc_id": "L1", "data": {}},
               {"op": "delete", "collection": "ordo", "doc_id": "rule"}, {"op": "set", "collection": "asks", "doc_id": "a", "data": {}}]

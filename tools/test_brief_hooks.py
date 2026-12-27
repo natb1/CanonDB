@@ -399,12 +399,14 @@ class WiringTest(unittest.TestCase):
         return [h["command"] for e in self.hooks[event] for h in e["hooks"]]
 
     def test_session_start_runs_every_part_and_the_work_in_hand(self):
-        [entry] = self.hooks["SessionStart"]
+        [entry, store] = self.hooks["SessionStart"]
+        self.assertEqual(store["matcher"], entry["matcher"])
         self.assertEqual(sorted(entry["matcher"].split("|")),
                          ["clear", "compact", "resume", "startup"])
         session = load_hook("brief-session.py")
         want = ["python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/brief-session.py\" %s" % n
                 for n in list(range(1, session.PARTS + 1)) + ["inhand"]]
+        want.append("\"${CLAUDE_PLUGIN_ROOT}/bin/principal\" hook start")          # the store's, in an entry of its own
         self.assertEqual(self.commands("SessionStart"), want)
 
     def test_pre_compact(self):

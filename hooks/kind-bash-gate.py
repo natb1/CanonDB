@@ -12,8 +12,8 @@ or the word `first-import`, the store's first import at the same yes
 (item 43, G5b). A main thread (no `agent_id`) whose command runs `principal
 first-import` is denied unless the turn is this plugin's interviewer and the
 command stands alone; for the interviewer the gate writes a one-use permit
-under the store's `s1/permits`, by which the command knows its speaker, the
-store's own hook not being loaded (build7 B1). That rule only denies or falls through to the kinds' rules; quotes and
+under the store's `s1/permits`, by which the command knows its speaker
+where its call carries no call id of the store's own hook (build7 B1). That rule only denies or falls through to the kinds' rules; quotes and
 backslashes inside the flag do not split it, but it does not stop a
 script file, the flag built from a variable, or the store's code called
 from Python. Every other turn gets no opinion, the main thread (which
@@ -674,9 +674,9 @@ def helper_init(call) -> dict:
     return None
 
 
-#: build7 B1 (b2): the store's own hook, which mints a call record, is not
-#: loaded, so this gate, which is, writes the speaker's record of a
-#: first-import: a one-use permit `principal first-import` takes within
+#: build7 B1 (b2): beside the store's own hook, which mints a call record
+#: that the command asks first, this gate writes the speaker's record of a
+#: first-import, for a call that comes with no call id: a one-use permit `principal first-import` takes within
 #: PERMIT_AGE seconds (tools/store/first_import.py `take_permit`). The
 #: command's state check reads this version to know the permit is had here.
 PERMIT_VERSION = 1

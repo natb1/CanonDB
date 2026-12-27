@@ -1003,6 +1003,9 @@ def _acked_names(call) -> list:
     if isinstance(res, dict) and (res.get("error") or res.get("is_error") or res.get("isError")
                                   or res.get("success") is False or res.get("ok") is False):
         return []
+    done = res.get("db_write") if isinstance(res, dict) else None
+    if isinstance(done, dict) and done.get("committed") is False:      # the page's service took the call and kept nothing
+        return []
     action, sets = tin.get("action"), []
     if action == "set":
         sets = [tin]
