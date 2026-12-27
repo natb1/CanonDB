@@ -44,7 +44,7 @@ class Actor:
     call: str | None = None
     agent_id: str | None = None
     terminal: bool = False
-    why: str | None = None      # with no kind and no call record: what kept it from being the terminal
+    why: str | None = None      # with no kind and no call record found: what kept it from being the terminal
 
 
 SIDES = frozenset({"user", "ai", "tradition"})
@@ -211,6 +211,7 @@ def require_any_write(actor: Actor, sides):
 
 
 NO_TERMINAL = "no call record and no terminal: run `principal ...` plainly, as the command itself"
+NO_RECORD = "the call id names no record"
 
 
 def _tty():
@@ -230,7 +231,7 @@ def resolve_actor(env=None, stdin_tty=None, home=None, read=None) -> Actor:
     try:
         rec = journal.find_call(call, home) if call else None
     except (OSError, ValueError):                   # a home with no record of calls, or none to be read: nobody's
-        return Actor(kind=None, session="unknown", call=call)
+        return Actor(kind=None, session="unknown", call=call, why=NO_RECORD)
     if rec:
         kind = rec.get("kind") or None
         if kind is not None and (kind not in KINDS or kind == "carry"):
@@ -238,7 +239,7 @@ def resolve_actor(env=None, stdin_tty=None, home=None, read=None) -> Actor:
         return Actor(kind=kind, session=rec.get("session") or "unknown", call=call,
                      agent_id=rec.get("agent_id"), terminal=False)
     if call:
-        return Actor(kind=None, session="unknown", call=call)
+        return Actor(kind=None, session="unknown", call=call, why=NO_RECORD)
     if not (_tty() if stdin_tty is None else stdin_tty):
         return Actor(kind=None, session="unknown", why=NO_TERMINAL)
     if sessions.guarded(paths.home(home, env), env):
@@ -261,4 +262,4 @@ def told_apart(env=None, stdin_tty=None, home=None, read=None) -> str:
         return "session (%s)%s" % ("; ".join(found), note)
     if a.terminal:
         return "terminal" + note
-    return "none (%s)" % ("the call id names no record" if a.call else "no terminal on stdin")
+    return "none (%s)" % (NO_RECORD if a.call else "no terminal on stdin")

@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import test_store_carry as made  # noqa: E402
 from hypo import atomic, board as hboard, record  # noqa: E402
 from store import board_rows, carry, cli, core, discard, first_import, flip, ids, inhand_rows, paths  # noqa: E402
 from store import project, roles, s1local, switch, turns  # noqa: E402
-from store.roles import Actor, Refused  # noqa: E402
+from store.roles import Actor, Refused, StoreFail  # noqa: E402
 
 NOW, LATER, ME, USER = made.NOW, made.LATER, made.ME, made.USER
 DOC = "doc-made-up-1"
@@ -145,6 +146,11 @@ class Base(made.Base):
         finally:
             c.close()
         board_rows.commit(ME, old, hboard.claim(old, sorted(old.jobs)[0], "c1", LATER), LATER, home=self.h, sitting="pB")
+
+    def projected(self, name="ordo/current"):
+        """A page document projected, no ack of it."""
+        core.attempt("project", ME, b"made up", lambda t: t.put("projection", {"name": name}, {"seq": 1, "at": NOW}),
+                     home=self.h)
 
     def put(self, tbl, key, vals):
         core.attempt("write", ME, os.urandom(6).hex().encode(), lambda t: t.put(tbl, key, {**vals, "seq": t.seq}),
@@ -620,6 +626,84 @@ class Back(Base):
                     self.bars("page-projected", self.back)
                 self.assertTrue(self.back(page_restored=stops)["ok"])
 
+    def test_a_page_document_with_no_ack_stops_it(self):
+        """Projected and set in the page while the store is locked, or cannot be opened: no ack is kept."""
+        db = paths.db(self.h)
+
+        def locked():
+            c = sqlite3.connect(db, isolation_level=None)
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                with self.assertRaises(StoreFail):
+                    project.ack("ordo/session", LATER, self.h)
+            finally:
+                c.execute("ROLLBACK")
+                c.close()
+
+        def not_there():
+            os.rename(db, db + ".away")
+            try:
+                with self.assertRaises(StoreFail):
+                    project.ack("ordo/session", LATER, self.h)
+            finally:
+                os.rename(db + ".away", db)
+        for n, fault in enumerate((locked, not_there)):
+            with self.subTest(fault.__name__):
+                self.flip()
+                d = os.path.join(self.tmp, "page%d" % n)
+                os.mkdir(d, 0o700)
+                with mock.patch.object(project, "_require_page_unmoved"):
+                    self.assertIn("ordo/session.json", project.project_ordo(ME, d, self.h)["files"])
+                fault()
+                self.assertEqual(self.conn().execute("SELECT acked_at FROM projection WHERE name='ordo/session'")
+                                 .fetchone(), (None,))
+                self.assertIn("page documents 1", self.bars("page-projected", self.back))
+                self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_projection_of_an_earlier_flip_stops_it(self):
+        """Its file may be set in the page after the later flip and the ack lost: no row tells, so it is not passed."""
+        self.flip()
+        self.projected()
+        self.back(page_restored=True)
+        self.flip()
+        self.assertIn("page documents of before this flip 1", self.bars("page-projected", self.back))
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_projection_of_a_store_set_aside_stops_it(self):
+        self.flip()
+        self.projected()
+        self.back(page_restored=True)
+        name = discard.discard(ME, self.h)["kept"]
+        self.import_()
+        self.flip()
+        self.assertEqual(self.conn().execute("SELECT count(*) FROM projection").fetchone(), (0,))
+        self.assertIn("page documents of before this flip 1", self.bars("page-projected", self.back))
+        kept = os.path.join(discard.kept_dir(self.h), name)
+        for what in (os.path.join(kept, "store.db"), kept):              # it cannot be read; it is not there
+            with self.subTest(os.path.basename(what) == name):
+                os.rename(what, self.tmp + "/away")
+                self.assertIn("not readable 1", self.bars("page-projected", self.back))
+                os.rename(self.tmp + "/away", what)
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_store_set_aside_that_projected_nothing_does_not_stop_it(self):
+        discard.discard(ME, self.h)
+        self.import_()
+        self.flip()
+        self.assertTrue(self.back()["ok"])
+
+    def test_a_restored_store_stops_it(self):
+        """The rows after its backup are gone, a projection's among them."""
+        self.flip()
+        copy = os.path.join(self.tmp, "copy.db")
+        with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, contextlib.closing(sqlite3.connect(copy)) as d:
+            c.backup(d)
+        self.projected()
+        core.restore(copy, self.h)
+        self.assertEqual(self.conn().execute("SELECT count(*) FROM projection").fetchone(), (0,))
+        self.assertIn("stores restored", self.bars("page-projected", self.back))
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
     def test_a_stranger_is_kept(self):
         was = self.tree()
         self.flip()
@@ -725,6 +809,18 @@ class KilledBack(Base):
         def between(*a, **kw):
             core.attempt("project", project.HOOK, b"made up", lambda t: t.put(
                 "projection", {"name": "ordo/current"}, {"seq": 1, "at": NOW, "acked_at": LATER}), home=self.h)
+            return real(*a, **kw)
+        with mock.patch.object(record, "set_flag", between), self.assertRaisesRegex(Refused, "written-meanwhile"):
+            self.back()
+        self.assertEqual(self.record(), "store")
+        self.bars("page-projected", self.back)
+
+    def test_a_projection_between_the_files_and_the_flag(self):
+        self.flip()
+        real = record.set_flag
+
+        def between(*a, **kw):
+            self.projected()
             return real(*a, **kw)
         with mock.patch.object(record, "set_flag", between), self.assertRaisesRegex(Refused, "written-meanwhile"):
             self.back()

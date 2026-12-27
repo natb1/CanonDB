@@ -12,7 +12,8 @@
 fault, `FAULT: …`; a check that could not be made prints `UNCHECKED: …`,
 and a standing state that is no fault `NOTE: …`. An input named and missing,
 empty or unreadable is a fault, never a pass; a named directory that is
-recorded and gone is a fault whose remedy is `persist.py restore`. Where no
+recorded and gone is a fault whose remedy is `persist.py restore`, or, of a
+`$STATE` whose files the store holds, `persist.py remade state`. Where no
 fault and nothing unchecked is printed it prints `ok`, with the checks made,
 after any notes and warnings. A `WARNING: …` line is a sign the check cannot
 settle, and no fault. Exit 0 on `ok`, 1 on a fault or anything unchecked, 2 on
@@ -131,11 +132,16 @@ def _load(path: str, what: str, empty: bool = False):
 
 def _dir(path: str, what: str, recorded_as: str = "") -> None:
     if not os.path.isdir(path):
+        way = persist.way_back(path) if recorded_as == "state" else None
         raise Missing("%s: %s is missing%s" % (
-            what, path, "; it is lost: restore it (persist.py restore %s)" % recorded_as
-            if recorded_as else ""))
+            what, path, "; it is lost: %s" % (way or "restore it (persist.py restore %s)"
+                                              % recorded_as) if recorded_as else ""))
     kind = {"state": state.STATE_KIND, "scratch": state.SITTING_KIND}.get(recorded_as)
     if kind and not state.marked(path, kind):
+        way = persist.begin_again(path) if recorded_as == "state" else None
+        if way:
+            raise Missing("%s: %s carries no marker of its tool: it was made again after a loss; "
+                          "%s" % (what, path, way))
         raise Missing("%s: %s carries no marker of its tool: it was made again after a loss; "
                       "move it aside and restore it (persist.py restore %s)"
                       % (what, path, recorded_as))
@@ -447,7 +453,8 @@ def _check(args, now) -> int:
             notes.extend(continuity.restored(_words(os.path.join(args.state, "RESTORED")),
                                              kept, "state", now, args.backup_age))
             if not state_served:
-                faults.extend(continuity.backup(stamp, now, args.backup_age))
+                faults.extend(continuity.backup(stamp, now, args.backup_age,
+                                                bool(persist.held(args.state))))
         state_served = bool(served) and state.under_served(
             os.path.abspath(args.state), served, state.SERVED_STATE)
         guarded("work in hand" if state_served else "work in hand and backup", check_state,

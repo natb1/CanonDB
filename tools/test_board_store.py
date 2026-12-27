@@ -296,8 +296,9 @@ hb.store_board = race
         for done in (h.run("status"), inhand("add", "sweep the made-up shed")):
             said = done.stdout + done.stderr
             self.assertEqual(done.returncode, 1, said)
-            self.assertIn("stand in the store: make the directory again, empty, mode 0700", said)
-            self.assertNotIn("persist.py", said)
+            self.assertIn("stand in the store: make the directory again, empty, mode 0700, then run "
+                          "tools/persist.py remade state", said)
+            self.assertNotIn("restore", said)
         self.assertFalse(os.path.lexists(state))
         os.mkdir(state, 0o700)
         self.assertIn("queued 2", h.run("status").stdout)

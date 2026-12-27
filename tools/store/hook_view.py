@@ -45,7 +45,7 @@ from collections import Counter
 
 from hypo import record
 
-from . import core, ledger, paths, rank, view
+from . import core, journal, ledger, paths, rank, view
 from .hook import not_noted, store_here
 from .roles import Actor, StoreFail
 
@@ -306,6 +306,16 @@ def _compact(session, epoch, home, taken) -> str | None:
     return out.text()
 
 
+def _note_left(session, home) -> bool:
+    """Whether the journal holds a line of this session's epoch for the hook to try again."""
+    J = journal.journal(home)
+    try:
+        return J.ok() and any(r and r.get("session") == session and str(r.get("own") or "").startswith("epoch ")
+                              and r.get("state") not in journal.REUSABLE for r in J.read())
+    except OSError:
+        return False
+
+
 def on_start(payload, env, taken=0) -> str | None:
     home = _home(env)
     at_store, fault = _flag(home)
@@ -330,7 +340,8 @@ def on_start(payload, env, taken=0) -> str | None:
             try:
                 core.open_epoch(_me(session), reason, home=home)
             except ERRORS as e:
-                return _say("\n".join(t for t in (fault, not_noted(e)) if t), taken)
+                said = not_noted(e, None if _note_left(session, home) else reason)
+                return _say("\n".join(t for t in (fault, said) if t), taken)
         if fault:
             return _say(fault, taken)
         if not at_store or not epoch:

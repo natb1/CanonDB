@@ -2,7 +2,8 @@
 
 Exit 0 ok; 2 STORE-FAIL; 3 STALE; 4 refused; 5 CLEAN-FAIL (a clean process refused); 64 usage. Stdout: one JSON object.
 Stderr's first word on a failure: STORE-FAIL, STALE or REFUSED. The state tools and `ops` print their own text and give
-their own exit. Where the record cannot be told (`hypo.record`), exit 2.
+their own exit; `check` prints its JSON object and gives check.py's exit, 1 where it found
+errors. Where the record cannot be told (`hypo.record`), exit 2.
 """
 import argparse
 import importlib
@@ -36,7 +37,7 @@ class Usage(Exception):
 
 
 class Exit(int):
-    """What `run` gives where a tool has printed its own text: the exit, and no JSON line."""
+    """What `run` gives where all there is to print is printed: the exit, and no JSON line more."""
 
 
 class Parser(argparse.ArgumentParser):
@@ -430,7 +431,9 @@ def run(args, runner=None):
         a = actor()
         roles.require_command(a, c)
         if c == 'check':
-            return fill('checkcmd', 'check', c)(a, args=args.args)
+            got = fill('checkcmd', 'check', c)(a, args=args.args)
+            out(got)
+            return Exit(got.get('exit', 0 if got.get('ok') else 1))
         if c == 'ops':
             return tool(args.tool, args.args, 'ops ' + args.tool)
         return tool(c, args.args, c)

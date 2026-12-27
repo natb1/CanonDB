@@ -524,6 +524,14 @@ class T12ProgramNotText(Base):
                   "principal write --from a; echo \"$(principal undo 3)\""):
             self.assertTrue(denied(self.pre(c)), c)
 
+    def test_the_denial_of_text_says_what_to_do_with_prose(self):
+        words = "If this is text and no command, put it in a file and run the file."
+        for c, said in (("sh -c 'principal write --from a'", True), ("bash <<EOF\nprincipal undo 3\nprincipal write\nEOF", True),
+                        ("sh -c 'principal $X'", True), ("true; principal undo 3", False), ("env principal undo 3", False)):
+            out = self.pre(c)
+            self.assertTrue(denied(out), c)
+            self.assertEqual(words in out["hookSpecificOutput"]["permissionDecisionReason"], said, c)
+
     def test_the_call_id_given_is_refused(self):
         for c in ("sh -c 'PRINCIPAL_CALL=c1 principal lines'", "PRINCIPAL\"_CALL\"=c1; export PRINCIPAL\"_CALL\"=c1; principal lines",
                   "read PRINCIPAL_CALL < f; principal lines", "for PRINCIPAL_CALL in c1; do principal lines; done",
@@ -898,6 +906,15 @@ class T16Ack(Base):
                           tool_input={"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}})
         self.assertIn("ack of one document was not kept", self.words(out))
 
+    def test_no_ack_is_wanted_at_the_files(self):
+        """Where the store cannot be opened: a fault at `store`, nothing at `files`."""
+        call = {"tool_name": "ArtifactData", "tool_response": {"db_write": {}},
+                "tool_input": {"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}}}
+        with mock.patch.object(hook, "_open_ro", return_value=(None, "made up")):
+            self.assertIn("the page's ack was not kept (made up)", self.words(self.ev("post", **call)))
+            record.set_made_up(self.h, "files")
+            self.assertEqual(self.ev("post", **call), {})
+
 
 class T17Own(Base):
     """The hook's own writes under a held lock: said as its own, tried again by it, barring nothing."""
@@ -923,7 +940,9 @@ class T17Own(Base):
     def said_as_its_own(self, w):
         self.assertIn("STORE UNREACHABLE: the hook could not note this session's start (lock wait: database is locked)", w)
         self.assertIn("no write of this session's failed", w)
+        self.assertIn("tries again by itself", w)
         self.assertIn("A sitting stops here and says that it cannot reach the store", w)
+        self.assertIn("In a session that is no sitting nothing is owed: go on.", w)
         for bad in ("STORE FAULT", "attempt", "--retry", "principal withdraw", "nothing written"):
             self.assertNotIn(bad, w)
 
@@ -943,6 +962,19 @@ class T17Own(Base):
         self.assertEqual(self.ev("prompt", session_id="new"), {})
         self.assertEqual([r for r in journal.journal(self.h).read() if r and r["state"] not in journal.REUSABLE], [])
         self.assertEqual([r for r in journal.journal(self.h).read() if r and r.get("own") and r["payload"]], [])
+
+    def test_a_start_that_left_no_line(self):
+        """The journal full: nothing tries it again, and the words do not say so; the role act opens the epoch."""
+        with mock.patch.object(journal.Slots, "claim", return_value=None):
+            w = self.words(self.ev("start", session_id="new", source="startup"))
+        self.assertIn("could not note this session's start (journal full", w)
+        self.assertIn("no note of it is left, so the hook does not try again", w)
+        self.assertIn("In a session that is no sitting nothing is owed: go on.", w)
+        self.assertNotIn("by itself", w)
+        self.assertEqual(self.ev("prompt", session_id="new"), {})
+        self.assertEqual(self.epochs("new"), [])
+        view.role_act(Actor(kind=None, session="new"), "sitting", home=self.h)
+        self.assertEqual(self.epochs("new"), [(1, 0, "startup")])
 
     def test_each_next_call_opens_it(self):
         for n, (event, kw) in enumerate([("prompt", {}), ("stop", {}), ("post", {"tool_name": "Bash", "tool_input": {"command": "ls"}}),

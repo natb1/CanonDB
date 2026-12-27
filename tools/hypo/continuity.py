@@ -172,10 +172,14 @@ def timed_jobs(record: dict, session: Optional[str], now: datetime.datetime
     return out, []
 
 
-def backup(stamp: Optional[str], now: datetime.datetime, hours: float) -> List[str]:
+def backup(stamp: Optional[str], now: datetime.datetime, hours: float,
+           in_store: bool = False) -> List[str]:
+    """The fault of `$STATE`'s last backup; ``in_store``, whether the store
+    holds its files as rows, no copy then being the way back."""
     if stamp is None:
         return ["backup: no LAST-BACKUP in $STATE: no backup was made of it (where it was "
-                "lost and a copy stands, persist.py restore state)"]
+                "lost and %s)" % ("made again, tools/persist.py remade state" if in_store
+                                  else "a copy stands, persist.py restore state")]
     at = when(stamp)
     if at is None:
         return ["backup: LAST-BACKUP holds no time"]

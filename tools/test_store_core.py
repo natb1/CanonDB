@@ -591,6 +591,50 @@ class T6Withdraw(Base):
         with self.assertRaises(Refused):
             core.withdraw(ack["client_id"], "late", PRINCIPAL, home=self.home)
 
+    def own_line(self):
+        """A line of the hook's own, its write failed under a held lock."""
+        def apply(t):
+            t.put("node", {"owner": core.DEFAULT_OWNER, "id": "beta"}, {"body": "the hook's"})
+        c = sqlite3.connect(paths.db(self.home), isolation_level=None)
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            with self.assertRaises(StoreFail):
+                core.attempt("project", PRINCIPAL, b"made up", apply, home=self.home, own="ack made-up")
+        finally:
+            c.execute("ROLLBACK")
+            c.close()
+        line, = [r for r in journal.journal(self.home).read() if r and r.get("own")]
+        self.assertEqual(line["state"], "failed")
+        return line, apply
+
+    def refused_as_own(self, fn, line):
+        def stands():
+            with open(paths.journal_bin(self.home), "rb") as fh:
+                return fh.read(), self.q("SELECT max(seq) FROM txn"), sorted(os.listdir(paths.payload_dir(self.home)))
+        was = stands()
+        with self.assertRaisesRegex(Refused, "that line is the hook's own"):
+            fn()
+        self.assertEqual(self.line(line["id"]), line)
+        self.assertEqual(stands(), was)
+
+    def test_a_retry_of_the_hook_s_own_line_is_refused(self):
+        self.seeded()
+        line, apply = self.own_line()
+        ops = [{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"body": "a session's"}}]
+        self.refused_as_own(lambda: core.write(ops, PRINCIPAL, retry=line["id"], home=self.home), line)
+        self.refused_as_own(lambda: core.write(None, PRINCIPAL, retry=line["id"], home=self.home), line)
+        core.attempt("project", PRINCIPAL, b"made up", apply, home=self.home, retry=line["id"], own=line["own"])
+        self.assertEqual(self.line(line["id"])["state"], "struck")           # the hook's own retry goes
+        self.assertEqual(self.q("SELECT body FROM node WHERE id='beta'"), [("the hook's",)])
+
+    def test_a_withdrawal_of_the_hook_s_own_line_is_refused(self):
+        self.seeded()
+        line, _ = self.own_line()
+        gone = {**line, "pid": None}                                         # its writer gone: no other bar stands
+        i, _ = journal.journal(self.home).find(line["id"])
+        journal.journal(self.home).set(i, pid=None)
+        self.refused_as_own(lambda: core.withdraw(line["id"], "given up", PRINCIPAL, home=self.home), gone)
+
 
 CONC = r"""
 import json, os, sqlite3, sys

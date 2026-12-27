@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""persist.py backup|restore|restored: mirror `$STATE`, the open sitting's `$SCRATCH` and the configured sources into the configured destination, and copy a lost one back, or mark one brought back by another road.
+"""persist.py backup|restore|restored|remade: mirror `$STATE`, the open sitting's `$SCRATCH` and the configured sources into the configured destination, and copy a lost one back, mark one brought back by another road, or begin the copy of a `$STATE` made again.
 
     persist.py backup [--config FILE] [--state DIR] [--now T]
     persist.py restore config --destination DIR
     persist.py restore state|scratch [--config FILE] [--now T]
     persist.py restored state|scratch [--copy-at T] [--again]
+    persist.py remade state [--config FILE] [--now T]
 
 The config, `<config home>/principal/persist.json` unless `--config` names
 another, is `{"destination": …, "sources": […], "require_mount": …}`
@@ -92,12 +93,27 @@ not mounted. Exit 1 on a refusal, one `REFUSED:` line.
 Where the record is the store (`hypo/record.py`), `backup` mirrors the files
 as they stand, those the switch set aside (`<name>.aside-<stamp>`) among
 them. `restore state` is refused where the store keeps the project's files,
-the rows standing there and the directory made again, empty, mode 0700, being
-the way back; where the copy holds a file of the
+the rows standing there and the directory made again, empty, mode 0700, and
+`remade state` being the way back; where the copy holds a file of the
 project that was left on files, it is restored as ever, and what the copy
 holds of the others comes back set aside, never in its place; so does the
 progress of a sitting under `restore scratch`. `restored state` marks only
 what is a file, and is refused where neither the board nor the list is.
+
+`remade state` is run once such a `$STATE`, gone while the store keeps its
+files, was made again by hand, empty, mode 0700 (`mkdir -m 700`): it marks
+the directory where it carries no marker, renames the old copy,
+`<destination>/<project>/state`, to `state.aside-<stamp>` beside it, its time
+with it, mirrors the directory and writes the time, `--now` or the clock,
+beside the copy and to `$STATE/LAST-BACKUP`. The old copy stands byte for
+byte, is never removed, and is put back by renaming it again; `backup` never
+sets one aside. A run cut off is completed by a run again. Refused, with
+nothing written, where the record is not the store or the store keeps none
+of the project's files; where the copy holds a file of the project that was
+left on files (`restore state` is the way back); where the directory is
+missing, not private, or holds anything but its marker, a second run among
+these; where no copy stands; where `$STATE` is served; and where the
+destination is refused as `backup` refuses it.
 Where it cannot be told where the record is, every mode prints
 `RECORD-FAULT`, does nothing and exits 2.
 """
@@ -131,6 +147,10 @@ def main(argv=None) -> int:
     p.add_argument("what", choices=("state", "scratch"))
     p.add_argument("--copy-at")
     p.add_argument("--again", action="store_true")
+    p = sub.add_parser("remade")
+    p.add_argument("what", choices=("state",))
+    p.add_argument("--config")
+    p.add_argument("--now")
     args = ap.parse_args(argv)
     try:
         if getattr(args, "now", None) is not None and not board.is_time(args.now):
@@ -142,6 +162,22 @@ def main(argv=None) -> int:
         at = getattr(args, "now", None) or inhand.now()
         served = state.guard(os.environ)
         record.which()                          # a fault stops every mode before it does anything
+        if args.mode == "remade":
+            home = state.where(root, os.environ)
+            path = args.config or persist.config_path(os.environ)
+            inside = served and state.under_served(os.path.abspath(home), served,
+                                                   state.SERVED_STATE)
+            if persist.held(home) and (inside or not os.path.exists(path)):
+                raise persist.Refused("%s, so no copy of $STATE is set aside: tools/state.py set "
+                                      "%s marks the directory made again" % (
+                                          "$STATE is served from %s and is not copied"
+                                          % served["root"] if inside else
+                                          "no backup is configured: %s is missing" % path, home))
+            aside, held, copy = persist.remade(persist.load(path), project, home, at)
+            print("set aside, whole and never removed: %s, %d file(s)" % (aside, held) if aside
+                  else "the old copy was set aside by a run cut off; completed")
+            print("the copy begun anew at %s: %s, of %s" % (at, copy, home))
+            return 0
         if args.mode == "restored" and args.what == "scratch":
             open_ = state.sitting(root, os.environ)
             if not open_:

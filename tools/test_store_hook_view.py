@@ -87,6 +87,20 @@ class T1Epochs(Base):
         self.start("startup")
         self.assertEqual(self.epochs(), [(1, 0, "startup")])
 
+    def test_a_clear_that_left_no_line(self):
+        """The journal the wrong size: the epoch before the clear stands and nothing will close it; the words say so."""
+        self.start("startup")
+        self.role()
+        with open(paths.journal_bin(self.h), "ab") as fh:
+            fh.write(b"x")
+        w = self.start("clear")
+        self.assertIn("this clear could not be noted and no note of it is left to try again (journal unreadable", w)
+        self.assertIn("The role and the view of before the clear still stand in the store and this context holds neither", w)
+        self.assertIn("end this session and start a new one", w)
+        self.assertIn("In a session that is no sitting nothing is owed: go on.", w)
+        self.assertNotIn("by itself", w)
+        self.assertEqual(self.epochs(), [(1, 0, "startup")])
+
 
 class T2OnRole(Base):
     def test_user_parts_no_ai(self):

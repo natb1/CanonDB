@@ -232,8 +232,9 @@ def _run(tool, words, view) -> dict:
 
 
 def check(actor, args=(), home=None) -> dict:
-    """`principal check [ARGS…]`: check.py's exit, counts and text over the store. `ok` is exit 0. `errors` and
-    `warnings` are of every finding, whoever asks, and None where nothing was checked."""
+    """`principal check [ARGS…]`: check.py's exit, counts and text over the store. `ok` is exit 0, and
+    the command's own exit is `exit` (cli.py): 1 where check.py found errors. `errors` and `warnings` are of every
+    finding, whoever asks, and None where nothing was checked."""
     roles.require_command(actor, "check")
     tool, args = _tool(), list(args)
     if "--list" in args:

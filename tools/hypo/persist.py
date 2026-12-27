@@ -78,6 +78,9 @@ the store keeps every file there is is refused: the rows stand in the store,
 and the directory made again, empty, is the way back; one of a project some
 of whose files were left on files copies those back as ever, and what the
 copy holds of the others comes back set aside. A mark of a restore is left only for what is a file.
+The directory so made again is not the one the copy is of, and no backup is
+made over that copy: `remade` marks the directory, sets the old copy aside
+beside the new one, whole, and begins the copy anew.
 """
 
 from __future__ import annotations
@@ -143,6 +146,37 @@ def kept_files(name: str, target: str) -> Dict[str, str]:
             cls="progress", project=os.path.basename(name)) == record.STORE:
         return {"progress": progress.FILE}
     return {}
+
+
+def held(directory: str) -> Dict[str, str]:
+    """`kept_files` of the `$STATE` ``directory``, for the words said of it:
+    nothing where it cannot be told."""
+    from . import record
+    try:
+        return kept_files(STATE_NAME, directory)
+    except record.RecordFault:
+        return {}
+
+
+def way_back(directory: str) -> Optional[str]:
+    """The way back of the `$STATE` ``directory``, which is gone, where the
+    store holds its files as rows; None where the copy is the way back."""
+    kept = held(directory)
+    if not kept:
+        return None
+    left = sorted(set(CLASS_FILES) - set(kept))
+    return make_again(kept) + (
+        "; first, for what was left on files (%s), tools/persist.py restore state, and this only "
+        "where it refuses, the copy holding none of it" % ", ".join(left) if left else "")
+
+
+def begin_again(directory: str) -> Optional[str]:
+    """What is run in the `$STATE` ``directory``, made again after a loss,
+    where the store holds its files as rows; None where the copy is the way
+    back."""
+    kept = held(directory)
+    return kept and ("its rows (%s) stand in the store: run tools/persist.py remade state, which "
+                     "marks it and sets the old copy aside, whole" % ", ".join(sorted(kept))) or None
 
 
 def _inside(path: str, root: str) -> bool:
@@ -228,13 +262,21 @@ def plan(config: dict, state_dir: str, project: str, sitting: Optional[dict] = N
 def unfit(path: str, kind: Optional[str]) -> Optional[str]:
     """Why the source ``path`` is not mirrored: missing, not a directory,
     without its marker, or empty; None where it is mirrored."""
+    ours = kind == state_mod.STATE_KIND
     if os.path.lexists(restoring(path)):
         return "a restore into %s is under way or was cut off (%s stands): restore it " \
-               "again before any backup" % (path, restoring(path))
+               "again before any backup%s" % (
+                   path, restoring(path), "; where the restore is refused, the store holding its "
+                   "files, move %s aside" % restoring(path) if ours and held(path) else "")
     if os.path.islink(path) or not os.path.isdir(path):
-        return "the source %s is missing or not a directory: it is lost; restore it " \
-               "(tools/persist.py restore)" % path
+        way = way_back(path) if ours else None
+        return "the source %s is missing or not a directory: it is lost; %s" % (
+            path, way or "restore it (tools/persist.py restore)")
+    again = begin_again(path) if ours else None
     if kind and not state_mod.marked(path, kind):
+        if again:
+            return "the source %s carries no marker of its tool: it was made again after a " \
+                   "loss; %s" % (path, again)
         return ("the source %s carries no marker of its tool: it was made again after a "
                 "loss; restore the copy (tools/persist.py restore) before anything else "
                 "writes there" % path)
@@ -244,7 +286,8 @@ def unfit(path: str, kind: Optional[str]) -> Optional[str]:
             full = os.path.join(here, name)
             if name != state_mod.MARKER and not os.path.islink(full) and os.path.isfile(full):
                 return None
-    return "the source %s is empty: an empty source is never mirrored" % path
+    return "the source %s is empty: an empty source is never mirrored%s" % (
+        path, "; where it was made again after a loss, %s" % again if again else "")
 
 
 def restoring(target: str) -> str:
@@ -397,8 +440,11 @@ def backup(config: dict, state_dir: str, at: str, project: str,
             theirs, mine = state_mod.identity(target), state_mod.identity(src)
             if theirs and theirs != mine:
                 why = ("the copy %s is of another directory than %s (their markers differ): "
-                       "the directory was made again after a loss; restore it from the copy "
-                       "(tools/persist.py restore) after moving it aside" % (target, src))
+                       "the directory was made again after a loss; %s" % (
+                           target, src,
+                           (begin_again(src) if kind == state_mod.STATE_KIND else None)
+                           or "restore it from the copy (tools/persist.py restore) after moving "
+                              "it aside"))
         if not why:
             why = too_many_removed(src, target)
         if why:
@@ -471,8 +517,8 @@ def read_record(dest: str, project: str) -> dict:
 def make_again(kept: Dict[str, str]) -> str:
     """The way back of a `$STATE` that is gone while the store holds
     ``kept`` of it."""
-    return ("its rows (%s) stand in the store: make the directory again, empty, mode 0700"
-            % ", ".join(sorted(kept)))
+    return ("its rows (%s) stand in the store: make the directory again, empty, mode 0700, then "
+            "run tools/persist.py remade state" % ", ".join(sorted(kept)))
 
 
 def restore(config: dict, project: str, name: str, target: str, now: str
@@ -540,6 +586,88 @@ def restore(config: dict, project: str, name: str, target: str, now: str
     return counts, at
 
 
+def _beside_marker(directory: str) -> List[str]:
+    return sorted(n for n in os.listdir(directory) if n != state_mod.MARKER)
+
+
+def remade(config: dict, project: str, directory: str, now: str
+           ) -> Tuple[Optional[str], int, str]:
+    """Begin the copy of ``directory`` anew, a `$STATE` that was lost and
+    made again, empty, while the store holds its files as rows: mark it where
+    it carries no marker, set the old copy aside as `state.aside-<stamp>`, its
+    time beside it, and mirror the directory as it stands, writing the copy's
+    time and `$STATE/LAST-BACKUP`. The old copy is renamed and never opened to
+    be written, so that it is put back by renaming it again. Returns where it
+    stands, None where a run cut off had set it aside, the files it holds and
+    the new copy's path.
+
+    Refused, with nothing written, in every other case. A run cut off is
+    completed by a run again: `LAST-BACKUP`, written last, says it finished."""
+    if not board.is_time(now):
+        raise Refused("the time %r is not an ISO 8601 UTC time ending in Z" % (now,))
+    kept = kept_files(STATE_NAME, directory)
+    if not kept:
+        raise Refused("the store holds no file of %s as rows: its copy is the way back, and is "
+                      "not set aside (tools/persist.py restore state, where the directory is "
+                      "missing)" % directory)
+    if os.path.islink(directory) or not os.path.isdir(directory):
+        raise Refused("%s is missing or not a directory: %s" % (directory, make_again(kept)))
+    if os.path.lexists(restoring(directory)):
+        raise Refused("a restore into %s is under way or was cut off: move %s aside, and run "
+                      "this again" % (directory, restoring(directory)))
+    found = private_check(directory)
+    if found:
+        raise Refused("%s is not private to this account: %s" % (directory, "; ".join(found)))
+    there = _beside_marker(directory)
+    if there:
+        raise Refused("%s holds more than its marker (%s%s): it is not a directory just made "
+                      "again. Where its backup is refused all the same, move these out, run this "
+                      "again, and move them back" % (directory, ", ".join(there[:5]),
+                                                     ", …" if len(there) > 5 else ""))
+    marker = os.path.join(directory, state_mod.MARKER)
+    if not state_mod.marked(directory, state_mod.STATE_KIND) and os.path.lexists(marker) \
+            and (os.path.islink(marker) or os.path.getsize(marker)):
+        raise Refused("%s is no marker of a state directory: move it out, and run this again"
+                      % marker)
+    base, _ = plan(config, directory, project)
+    copy = os.path.join(base, STATE_NAME)
+    if os.path.lexists(copy) and (os.path.islink(copy) or not os.path.isdir(copy)):
+        raise Refused("%s is not a directory" % copy)
+    asides = sorted(os.path.join(base, n) for n in (os.listdir(base) if os.path.isdir(base) else ())
+                    if n.startswith(STATE_NAME + ASIDE) and os.path.isdir(os.path.join(base, n)))
+    # a run cut off leaves a copy with this directory's own marker, or none, and nothing beside it
+    whole = os.path.isdir(copy) and bool(_beside_marker(copy) or state_mod.identity(copy) not in (
+        None, state_mod.identity(directory)))
+    if not whole and not asides:
+        raise Refused("no copy stands at %s, so there is none to set aside: tools/state.py set %s "
+                      "marks the directory, and tools/persist.py backup copies it once a file "
+                      "stands in it" % (copy, directory))
+    _private_dest(os.path.dirname(base))
+    old = copy if whole else asides[-1]
+    left = [path for cls, path in sorted(CLASS_FILES.items())
+            if cls not in kept and os.path.isfile(os.path.join(old, path))]
+    if left:
+        raise Refused("the copy %s holds what was left on files (%s), which the store does not: "
+                      "move %s aside and restore it (tools/persist.py restore state)"
+                      % (old, ", ".join(left), directory))
+    state_mod.mark(directory, state_mod.STATE_KIND)
+    aside = None
+    if whole:
+        name = "%s%s%s" % (copy, ASIDE, re.sub(r"[^0-9A-Za-z]", "", now))
+        aside, n = name, 1
+        while os.path.lexists(aside) or os.path.lexists(aside + AT):
+            n += 1
+            aside = "%s-%d" % (name, n)
+        if os.path.isfile(copy + AT):               # copied, so that a cut leaves the copy its time
+            shutil.copy2(copy + AT, aside + AT)
+        os.rename(copy, aside)
+        old = aside
+    mirror(directory, copy)
+    stamp(copy + AT, now)
+    stamp(os.path.join(directory, LAST_BACKUP), now)
+    return aside, len(_files(old)), copy
+
+
 def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,
                             again: bool = False) -> Tuple[List[str], str, Optional[str]]:
     """Leave in ``directory``, a `$STATE` brought back by another road than
@@ -563,8 +691,9 @@ def mark_restored_elsewhere(directory: str, copy_at: Optional[str], now: str,
     brought back; where it keeps one, that one's mark is not left."""
     kept = kept_files(STATE_NAME, directory)
     if "board" in kept and "inhand" in kept:
-        raise Refused("the record is the store; `principal restore`: the board and the list are "
-                      "not files of $STATE, and no copy of it brought them back")
+        raise Refused("the record is the store: the board and the list are not files of $STATE, "
+                      "and no copy of it brought them back; where the directory was lost and made "
+                      "again, empty, run tools/persist.py remade state")
     if not board.is_time(now):
         raise Refused("the restore's time %r is not an ISO 8601 UTC time ending in Z" % (now,))
     if copy_at is not None and not board.is_time(copy_at):

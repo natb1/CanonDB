@@ -20,7 +20,7 @@ from unittest import mock
 
 import store_testkit as kit
 from hypo import model, readings, record, state
-from store import checkcmd, core, doc_rows, roles, transfer
+from store import checkcmd, cli, core, doc_rows, roles, transfer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BEFORE = "82c7f19"                                       # the code before the switch
@@ -172,6 +172,20 @@ class SameTest(Base):
         got = json.loads(done.stdout)
         self.assertEqual((got["ok"], got["exit"], got["errors"]), (True, 0, 0))
         self.assertEqual(self.left(), [])
+
+    def test_the_command_s_exit_is_check_py_s(self):
+        """Exit 1 with an error, 0 without, for the terminal and for a kind; the JSON is printed once either way."""
+        for G, code in ((self.fixture(), 0), (self.fixture("invalid-reach"), 1)):
+            home = os.path.join(self.tmp, "exit%d" % code)
+            shutil.copytree(self.home, home, symlinks=True)
+            self.load(G, home)
+            for who in (TERMINAL, kit.actor("sitting")):
+                said = io.StringIO()
+                with mock.patch.dict(os.environ, PRINCIPAL_HOME=home), mock.patch.object(cli, "actor", lambda: who), \
+                        contextlib.redirect_stdout(said):
+                    got = cli.main(["check", "--no-readings"])
+                d = json.loads(said.getvalue())
+                self.assertEqual((got, d["exit"], d["ok"], bool(d["errors"])), (code, code, not code, bool(code)))
 
 
 SLOW = """

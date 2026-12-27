@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import signal
+import sqlite3
 
 from hypo import atomic, record
 
@@ -326,15 +327,33 @@ def _touched(c, rows, carried) -> tuple:
     return out, other
 
 
-def _acks(c, seq) -> int:
-    """How many of the page's documents were said to be written since `seq`."""
-    names = set()
-    for key, old, new in c.execute("SELECT key, old, new FROM change WHERE tbl='projection' AND seq>?", (seq,)):
-        name = json.loads(key)["name"]
-        was, now = ((json.loads(v) if v else {}).get("acked_at") for v in (old, new))
-        if name.startswith(PAGE) and now and now != was:
-            names.add(name)
-    return len(names)
+def _projected(c, seq, upto=None) -> set:
+    """The page's documents projected, acknowledged or taken out since `seq` (`upto`: and not after it). A projection
+    counts with no ack: the page may hold it all the same, for the hook may fail to keep the ack."""
+    names = {json.loads(key)["name"] for key, in c.execute(
+        "SELECT key FROM change WHERE tbl='projection' AND seq>? AND seq<=?", (seq, _last(c) if upto is None else upto))}
+    return {n for n in names if n.startswith(PAGE)}
+
+
+def _page(home, c, since) -> dict:
+    """{what: n} of all that may stand in the page and not in the files. A file projected before this flip may have
+    been set in the page after it and its ack lost: no row says so, so each projection there ever was counts, in this
+    store and in every one set aside. A store that cannot be asked, or one restored from a backup (it lacks the rows
+    after it), counts too."""
+    before, silent = _projected(c, 0, since), 0
+    silent += c.execute("SELECT count(*) FROM txn WHERE kind='restore'").fetchone()[0]
+    kept = ids.kept_dirs(home)
+    silent += len(set(discard._discarded(discard._meta(c))) - {os.path.basename(d) for d in kept})
+    for d in kept:
+        try:
+            with contextlib.closing(core._ro_immutable(os.path.join(d, "store.db"))) as k:
+                before |= _projected(k, 0)
+                silent += k.execute("SELECT count(*) FROM txn WHERE kind='restore'").fetchone()[0]
+        except (sqlite3.Error, ValueError, KeyError, TypeError):
+            silent += 1
+    out = {"page documents": len(_projected(c, since)), "page documents of before this flip": len(before),
+           "stores restored or not readable": silent}
+    return {k: n for k, n in out.items() if n}
 
 
 def _place(home, cls, key):
@@ -405,7 +424,8 @@ def _back(c, f, want, stamp) -> tuple:
 
 def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
     """{record, returned {class: n}, rewritten {class: n}} of this run, and `set_aside`: files found standing where one
-    was to go back, and kept. `page_restored`: the session's word that the page is as it was before the flip."""
+    was to go back, and kept. `page_restored`: the session's word that the page is as it was before the flip; wanted wherever the store cannot
+    show that nothing it projected, in this flip or before, was set in the page (`_page`)."""
     require_command(actor, "switch")
     carry.no_swap(home)
     try:
@@ -435,14 +455,14 @@ def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
         words = {}
         if other:
             words["record-written"] = sum(other.values())
-        acks = 0 if page_restored else _acks(c, since)
-        if acks:
-            words["page-projected"] = acks
+        pages = {} if page_restored else _page(home, c, since)
+        if pages:
+            words["page-projected"] = sum(pages.values())
         _words(words, "%s (%s)" % (what, ", ".join("%s %d" % kv for kv in sorted(
-            {**other, **({"page documents": acks} if acks else {})}.items()))))
+            {**other, **pages}.items()))))
         return touched
 
-    said = "the store holds, or the page shows, what the files and the notebook do not"
+    said = "the store holds, or the page may show, what the files and the notebook do not"
     with _disk(), _reading(home) as c:
         since = _open_flip(c)
         if since is None or since <= todo["after"]:
@@ -471,7 +491,7 @@ def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
             _stop("flipback-moved")
 
             def check(t):
-                if _content_since(t.c, last) or (not page_restored and _acks(t.c, last)):
+                if _content_since(t.c, last) or (not page_restored and _projected(t.c, last)):
                     raise Refused("written-meanwhile: a row came after the files were written; the record is still the "
                                   "store; run it again")
 

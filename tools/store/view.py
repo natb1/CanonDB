@@ -193,15 +193,46 @@ def _job_items(conn) -> list:
         f"SELECT id, kind, state, sitting FROM job WHERE state IN ({marks}) ORDER BY sitting, id", hboard.OPEN)]
 
 
+def _first_unacked(conn, waits) -> dict:
+    """{name: the time of its first projection after its last ack}, of `waits`, {name: (its time now, its ack in
+    seconds or None)}: from the `change` rows, newest first, back to the ack or to where the row was made. Only the
+    projection's own writes are looked at (txn kind `project`), so the whole log is not read at each prompt."""
+    first, left = {n: at for n, (at, _) in waits.items()}, set(waits)
+    if not left:
+        return first
+    for key, op, new in conn.execute(
+            "SELECT c.key, c.op, c.new FROM txn t CROSS JOIN change c ON c.seq=t.seq"
+            " WHERE t.kind='project' AND c.tbl='projection' ORDER BY t.seq DESC, c.n DESC"):
+        name = json.loads(key)["name"]
+        if name not in left:
+            continue
+        at = json.loads(new).get("at") if new else None
+        made, got = _epoch_s(at), waits[name][1]
+        if made is not None and (got is None or got < made):
+            first[name] = at
+        if op != "upd" or (made is not None and got is not None and made <= got):
+            left.discard(name)
+            if not left:
+                break
+    return first
+
+
 def _page_items(conn, now_s) -> list:
-    """One line where a projection has stood PAGE_LATE_S with no ack at or after it."""
-    late = []
-    for name, at, acked in conn.execute("SELECT name, at, acked_at FROM projection ORDER BY at, name"):
+    """One line where a projection has stood PAGE_LATE_S with no ack at or after it, counted from the first one made
+    after the last ack: a page projected again and again is behind since that one."""
+    late, waits = [], {}
+    for name, at, acked in conn.execute("SELECT name, at, acked_at FROM projection"):
         made, got = _epoch_s(at), _epoch_s(acked)
-        if made is None or (now_s - made > PAGE_LATE_S and (got is None or got < made)):
+        if made is None:
+            late.append((name, at))
+        elif got is None or got < made:
+            waits[name] = (at, got)
+    for name, at in _first_unacked(conn, waits).items():
+        if now_s - _epoch_s(at) > PAGE_LATE_S:
             late.append((name, at))
     if not late:
         return []
+    late.sort(key=lambda r: (str(r[1] or ""), r[0]))
     return [("page:behind", f"{len(late)} projected and not acked, the first {late[0][0]} at {late[0][1]}")]
 
 

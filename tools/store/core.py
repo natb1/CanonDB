@@ -615,6 +615,13 @@ def _fault(name):
     return paths.fault() == name
 
 
+def _not_own(line):
+    """Refused where the line is of the hook's own bookkeeping: no session retries it or gives it up."""
+    if line and line.get("own"):
+        raise Refused(f"line {line.get('id')}: that line is the hook's own, not a session's to retry or withdraw; "
+                      "nothing written")
+
+
 def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], retry=None, sealed=False,
             home=None, client_id=None, own=None) -> dict:
     """DESIGN §5 steps 1-9. Returns the ack {ok, seq, client_id[, earlier, same_payload]}; raises StoreFail,
@@ -622,7 +629,8 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     attempt's id given by the caller (`first-import` names it in its report before the attempt, item 43 B4.2).
     `own`: a write the hook makes for itself, in words; its line carries them and no payload file. Failed or
     unconfirmed, it stands for the hook to try again and bars nothing (journal.own_left); refused or stale, it could
-    never land and is struck."""
+    never land and is struck. Such a line is retried with `own` only: a session's retry of it is refused, the line as
+    it was."""
     _umask()
     if isinstance(payload, str):
         payload = payload.encode()
@@ -638,6 +646,8 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     # 1. the line first (rule 6: a retry looks up its id first, then the payload)
     if retry:
         aid = retry
+        if not own:
+            _not_own(j.find(aid)[1])
         slot = j.claim({**me, "id": aid}, reuse_id=aid)
         if slot is None:
             raise StoreFail(f"no journal line {aid} to retry")
@@ -1177,6 +1187,7 @@ def withdraw(attempt_id, reason, actor: Actor, home=None) -> dict:
     i, line = j.find(attempt_id)
     if line is None:
         raise Refused(f"no journal line {attempt_id}")
+    _not_own(line)
     if line.get("state") in journal.REUSABLE:
         raise Refused(f"line {attempt_id} is {line['state']}")
     if journal.alive(line):

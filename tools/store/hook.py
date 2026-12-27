@@ -7,7 +7,9 @@ main(event, stdin_text, env) -> (exit, stdout_json). Always exit 0: a hook that 
   `export PRINCIPAL_CALL=<id>; `), with no permission decision. The line is read as the shell reads it (`Line`): the
   program run counts, not the text; text that is itself run (`sh -c`, a shell's input) is read as shell in its turn, an
   interpreter's never counts. A miss is harmless: with no call id the program refuses (`session.py`). Where a word of the
-  line leaves the session's process tree (`LEAVERS`) the program could not tell, and every word counts. Refused (deny): a call holding more than one store write, or a store write that is not the first command
+  line leaves the session's process tree (`LEAVERS`, or a carrier's program that is a variable or `{}`) the program
+  could not tell, and every word counts; so too on a home the program does not hold to that test (`session.guarded`).
+  Refused (deny): a call holding more than one store write, or a store write that is not the first command
   (rule 1; which commands: `roles.write_act`), or one in the background; any call naming a path under H/store/ or the call
   record H/calls.bin, by every agent session, the speaker too (rule 5: an agent turn by the path test and, in a
   project that uses the plugin or for a kind of its own, the bare names `principal/store`, `principal.db`, `calls.bin`;
@@ -48,6 +50,7 @@ if __package__ in (None, ""):
     __package__ = "store"
 
 from . import journal, paths, roles  # noqa: E402
+from . import session as sessions  # noqa: E402
 
 HOOK_BUSY_MS = 200
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -74,13 +77,21 @@ CARRIERS = frozenset({"env", "command", "exec", "builtin", "nohup", "setsid", "n
 LEAVERS = frozenset({"ssh", "systemd-run", "su", "sudo", "doas", "chroot"})
 LEAVES = re.compile(r"(?<![\w-])(?:" + "|".join(sorted(LEAVERS)) + r")(?![\w-])")
 # the options of the others that take the next word: by letter, then the long ones
-VALUED = {"env": "uC", "exec": "a", "timeout": "ks", "gtimeout": "ks", "nice": "n", "ionice": "cnpPu", "time": "of",
+VALUED = {"env": "uCa", "exec": "a", "timeout": "ks", "gtimeout": "ks", "nice": "n", "ionice": "cnpPu", "time": "of",
           "stdbuf": "ioe", "flock": "wE", "strace": "abeoOpPsSuUEIX", "xargs": "adEILnPsJRS", "parallel": "aCdEIjJLnNPsS",
           "watch": "nq", "script": "EIOBTmo", "uv": "p"}
-VALUED_LONG = frozenset("""--unset --chdir --kill-after --signal --adjustment --class --classdata --format --output --input
-    --error --timeout --wait --conflict-exit-code --arg-file --delimiter --max-args --max-procs --max-lines --max-chars
-    --jobs --interval --with --with-editable --with-requirements --python --from --directory --project --package --env-file
-    --group --extra --index-url --echo --log-io --log-in --log-out --log-timing --logging-format""".split())
+VALUED_LONG = {b: frozenset(words.split()) for b, words in {
+    "env": "--unset --chdir --argv0", "timeout": "--kill-after --signal", "gtimeout": "--kill-after --signal",
+    "nice": "--adjustment", "ionice": "--class --classdata --pid --pgid --uid", "time": "--format --output",
+    "stdbuf": "--input --output --error", "flock": "--timeout --wait --conflict-exit-code",
+    "strace": "--output --user --attach --trace --signal --status --string-limit --columns --env --summary-sort-by",
+    "xargs": "--arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var",
+    "parallel": "--arg-file --delimiter --max-args --max-procs --max-chars --jobs --timeout --delay --retries --colsep "
+                "--joblog --results --halt --tmpdir --workdir --sshlogin --sshloginfile --env --tagstring --load --block",
+    "watch": "--interval --equexit", "script": "--echo --log-io --log-in --log-out --log-timing --logging-format --output-limit",
+    "uv": "--with --with-editable --with-requirements --python --from --directory --project --package --env-file --group "
+          "--extra --index --default-index --index-url --config-file --cache-dir"}.items()}
+KEPT_WORD = re.compile(r"(?:[^\s$`'\"\\]|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})+")   # of a `--from`, what the record keeps
 SKIPPED = re.compile(r"[\d.]+[smhd]?$|[A-Za-z_]\w*=")            # a number, an assignment: before the program
 FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 FD_RUNS = frozenset({"-x", "-X", "--exec", "--exec-batch"})
@@ -372,12 +383,12 @@ class Inv:
 def _program(b, rest, positional=0):
     """Where carrier `b`'s program stands in the words after it: past its options, numbers, assignments and
     `positional` words of its own. An option misread is a miss, which the program refuses."""
-    i, letters = 0, VALUED.get(b, "")
+    i, letters, long = 0, VALUED.get(b, ""), VALUED_LONG.get(b, ())
     while i < len(rest):
         w = rest[i]
         i += 1
         if w.startswith("--"):
-            i += w in VALUED_LONG
+            i += w in long
         elif w.startswith("-") and len(w) > 1:
             k = next((k for k, ch in enumerate(w) if k and ch in letters), None)
             i += k is not None and k == len(w) - 1
@@ -490,11 +501,20 @@ class _Runs:
                     self.shell(t, depth + 1)
         self.fed = before
 
+    def _untold(self, b, prog) -> bool:
+        """Whether carrier `b`'s program is a variable or what `{}` stands for, with `principal` in the words it is given
+        (of `xargs` and `parallel`, whose input is words too, anywhere in the line): it may be one of LEAVERS."""
+        name = _base(re.sub(r"\$\{[^}]*\}", "$", prog[0])) if prog else ""
+        return ("$" in name or "{}" in name) and "principal" in (
+            self.command if b in ("xargs", "parallel") else " ".join(prog[1:]))
+
     def words(self, words, depth):
         while words and words[0].startswith("-"):             # `time -p`
             words = words[1:]
         if not words:
             return
+        if depth and "{}" in words[0]:                        # `xargs -I{} sh -c '{} ...'`
+            self.leaves |= self._untold("sh", words)
         b, rest = _base(words[0]), words[1:]
         if b == "principal":
             self.hits.append((depth, rest))
@@ -503,6 +523,7 @@ class _Runs:
                 self.leaves = True
                 return
             for prog, text in _carried(b, rest):
+                self.leaves |= self._untold(b, prog if prog is not None else (text or "").split())
                 if prog is not None:
                     self.words(prog, depth)
                 elif text is None:
@@ -562,14 +583,16 @@ class Line:
     """A command line judged by the programs it runs (`_Runs`): with no run of `principal` there is none in it (`invs`
     empty). `text`: some of its text is itself run (`sh -c`, `eval`, a shell or an interpreter reading its input,
     `xargs`), or it cannot be read as shell; the paths and the call id are then looked for in its whole text, and once it
-    has a run so are the others, failing closed: the call id given it would reach a hidden second write."""
+    has a run so are the others, failing closed: the call id given it would reach a hidden second write.
+    `narrow` False: every word counts. So it is on a home where the program itself does not tell a session from the
+    terminal (`session.guarded`): what is passed over here nothing else would stop."""
 
-    def __init__(self, command):
+    def __init__(self, command, narrow=True):
         self.command = command or ""
         self.text, self.inner, self.runs_hook, self.hook_files = False, [], False, []
         in_text = self._every_word()
         runs = _Runs(self.command)
-        if not runs.hits and not runs.leaves:
+        if narrow and not runs.hits and not runs.leaves:
             self.invs = []
             return
         seen, none = [v.sub for v in in_text], not self.invs
@@ -712,7 +735,8 @@ def invocations(command: str) -> list:
 
 def short(command: str) -> str:
     """What the call record keeps of a command: `principal SUB` of each run, `; ` between them, SUB `?` where it is no
-    command of the program's; of a write the word after `--from` or `--retry` too, so that one that failed can be told.
+    command of the program's; of a write the word after `--from` or `--retry` too, so that one that failed can be told
+    (with a variable's name, `$NAME`, in it: that is no one's words; what a `$(` or a default holds may be).
     No other word, no payload: a here-document's may be the owner's own. Of its own output it makes the same again."""
     line = Line(command)
     invs = line.invs or [Inv(m.start(), [m.group(1)] if m.group(1) else [], False) for m in INVOKE.finditer(command or "")]
@@ -723,8 +747,9 @@ def short(command: str) -> str:
             for i, w in enumerate(v.words[1:], 1):
                 k, eq, val = w.partition("=")
                 val = val if eq else "".join(v.words[i + 1:i + 2])
-                if k in ("--from", "--retry") and re.fullmatch(r"[^\s$`'\"\\]+", val):
+                if k in ("--from", "--retry") and KEPT_WORD.fullmatch(val):
                     s += (" %s %s" % (k, val))[:journal.COMMAND_MAX - len(s)]
+                    s = re.sub(r"\$(?:\{\w*)?$", "", s)        # a name cut inside its `${`: no shell reads it again
                     break
         if s not in out and len("; ".join(out + [s])) <= journal.COMMAND_MAX:
             out.append(s)
@@ -753,17 +778,18 @@ def _program_at(command: str, i: int, start: int) -> bool:
 def write_shape(command, background=False):
     """None when the call may run; else why it is refused (rule 1)."""
     line = command if isinstance(command, Line) else Line(command)
+    prose = " If this is text and no command, put it in a file and run the file." if line.text else ""
     for v in line.invs:
         if re.search(r"[$`*?\[{]", v.sub):
-            return "the word after `principal` is not written out; name the command itself"
+            return "the word after `principal` is not written out; name the command itself." + prose
     writes = [v for v in line.invs if v.act]
     if len(writes) > 1:
-        return "more than one store write in one call (%s); one write a call: a batch is many ops in one write" % (
-            ", ".join(v.sub for v in writes))
+        return "more than one store write in one call (%s); one write a call: a batch is many ops in one write.%s" % (
+            ", ".join(v.sub for v in writes), prose)
     if writes:
         if not writes[0].first:
-            return ("`principal %s` is not the first command of the call (a loop, `;`, `&&` or a pipe into it); "
-                    "run it alone, first, with its payload from `--from FILE` or a here-document" % writes[0].sub)
+            return ("`principal %s` is not the first command of the call (a loop, `;`, `&&` or a pipe into it); run it "
+                    "alone, first, with its payload from `--from FILE` or a here-document.%s" % (writes[0].sub, prose))
         if background or line.in_background():
             return ("`principal %s` may not run in the background: what became of it would not be seen; run it in "
                     "the foreground" % writes[0].sub)
@@ -965,7 +991,7 @@ def pre(call, env):
     if not isinstance(tin, dict):
         return None
     command = tin.get("command") if tool in SHELL_TOOLS else None
-    line = Line(command) if isinstance(command, str) else None
+    line = Line(command, narrow=sessions.guarded(_home(env), env)) if isinstance(command, str) else None
     hit = names_store(tool, tin, env, cwd, bare=_bare_counts(call, env), line=line)
     if hit:
         return _deny("the store's directory and call record are no session's to read or write, the speaker's "
@@ -1040,13 +1066,23 @@ def _never_line(c):
         c.get("call"), c.get("command") or "", str(c.get("at") or "")[:19])
 
 
-def not_noted(why):
+NO_SITTING = " In a session that is no sitting nothing is owed: go on."
+
+
+def not_noted(why, lost=None):
     """What is said of a session's start or clear that the hook could not write down. It is no failed write of the
-    session's, and it says when a sitting stops (the owner's rule: it cannot reach the store)."""
+    session's, and it says when a sitting stops (the owner's rule: it cannot reach the store). `lost`: `startup` or
+    `clear`, where the journal took no line of it either, so that nothing will try it again."""
+    if lost == "clear":
+        return ("STORE UNREACHABLE: this clear could not be noted and no note of it is left to try again (%s); no write "
+                "of this session's failed. The role and the view of before the clear still stand in the store and this "
+                "context holds neither: a sitting stops here; end this session and start a new one." % why) + NO_SITTING
+    again = ("no note of it is left, so the hook does not try again; once the store is reached `principal role` opens "
+             "what this start could not" if lost else "the hook tries again by itself at its next call")
     return ("STORE UNREACHABLE: the hook could not note this session's start (%s). The note is the hook's own: no write "
-            "of this session's failed, nothing is lost, and there is nothing to retry or withdraw; the hook tries again "
-            "by itself at its next call. A sitting stops here and says that it cannot reach the store; it goes on once "
-            "`principal role` answers." % why)
+            "of this session's failed, nothing is lost, and there is nothing to retry or withdraw; %s. A sitting stops "
+            "here and says that it cannot reach the store; it goes on once `principal role` answers."
+            % (why, again)) + NO_SITTING
 
 
 NOTED = "STORE REACHED: this session's start is noted now; no role is taken in it yet."
@@ -1380,6 +1416,18 @@ def _acked_names(call) -> list:
     return list(dict.fromkeys(names))
 
 
+def _ack_fault(home, why) -> list:
+    """The words of an ack the store could not be asked for: none while the record is the files, where none is wanted;
+    said where the record cannot be told."""
+    from hypo import record
+    try:
+        if not record.at_store(home):
+            return []
+    except record.RecordFault:
+        pass
+    return ["STORE FAULT: the page's ack was not kept (%s)" % why]
+
+
 def _ack(call, home) -> list:
     """`project.ack` for each document set that the store projected; the words of a failure. A document that is no
     projection of the store's (a page of another kind) is none of its business and leaves no line."""
@@ -1388,11 +1436,11 @@ def _ack(call, home) -> list:
         return []
     conn, why = _open_ro(home)
     if conn is None:
-        return ["STORE FAULT: the page's ack was not kept (%s)" % why]
+        return _ack_fault(home, why)
     try:
         known = {r[0] for r in conn.execute("SELECT name FROM projection")}
     except sqlite3.Error as e:
-        return ["STORE FAULT: the page's ack was not kept (%s)" % e]
+        return _ack_fault(home, e)
     finally:
         conn.close()
     from . import project

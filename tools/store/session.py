@@ -3,12 +3,14 @@ environments where they can be read, and its ancestors' names. A stop for a slip
 the session's tree (`systemd-run`, ssh to this host, a new pid namespace) has no such ancestor.
 
 `why(env)` says what made it a session, with the pid and the process, or None. `guarded(home)` says whether the test
-is held on this home: on every home that shares a file with the owner's default one, and on any home where
-PRINCIPAL_SESSION_TEST is set (which can only make it stricter). Nothing else lifts it: no mark file, no HOME."""
+is held on this home: on every home that shares a file with the default one of an account that owns any of it or of the
+caller, and on any home where PRINCIPAL_SESSION_TEST is set (which can only make it stricter). Nothing else lifts it: no
+mark file, no HOME, no directory of another account."""
 from __future__ import annotations
 
 import os
 import pwd
+import re
 import subprocess
 import sys
 
@@ -79,6 +81,19 @@ class ProcFS:
         return p
 
 
+PS_LINE = re.compile(r"\s*(\d+)\s+(\d+)\s+(\S.*)")
+
+
+def _column(rows):
+    """Where the words begin in a listing of `ps`, which pads the program's column to one width: the first place, past
+    the program's start, where every line begins a word. None where the lines share no such place."""
+    common = None
+    for m in rows:
+        here = {b.end() for b in re.finditer(r" (?=[^ ])", m.string) if b.end() > m.start(3)}
+        common = here if common is None else common & here
+    return min(common) if common else None
+
+
 class PS:
     """Where there is no /proc (macOS): one `ps` of every process. No environment of another process is had there."""
 
@@ -93,11 +108,13 @@ class PS:
             raise Unreadable("ps: " + type(e).__name__)
         if r.returncode != 0:
             raise Unreadable("ps: exit %d" % r.returncode)
-        for line in r.stdout.decode("utf-8", "replace").splitlines():
-            w = line.split(None, 2)
-            if len(w) == 3 and w[0].isdigit() and w[1].isdigit():
-                rest = w[2].split()                      # the program's path, then its words
-                self.table[int(w[0])] = Proc(int(w[0]), int(w[1]), _last(rest[0]), rest[1:], rest[0])
+        rows = [m for m in map(PS_LINE.match, r.stdout.decode("utf-8", "replace").splitlines()) if m]
+        at = _column(rows)
+        for m in rows:
+            exe, args = (m.string[m.start(3):at].rstrip(), m.string[at:]) if at else (m[3].split(None, 1) + [""])[:2]
+            whole = args == exe or args.startswith(exe + " ")        # a path with a blank is one word of the line too
+            argv = [exe] + args[len(exe):].split() if whole else args.split()
+            self.table[int(m[1])] = Proc(int(m[1]), int(m[2]), _last(exe), argv, exe)
         pid = os.getpid()
         if pid not in self.table:
             raise Unreadable("ps: this process is not in its list")
@@ -167,28 +184,37 @@ def _same(a, b) -> bool:
         return False
 
 
-def default_home(home) -> str | None:
-    """`~OWNER/.claude/principal`, OWNER the owner of the home in use, not the caller; where the home is not there yet,
-    the caller. None where that account cannot be told."""
-    try:
-        uid = os.stat(home).st_uid
-    except OSError:
-        uid = os.getuid()
-    try:
-        return os.path.join(pwd.getpwuid(uid).pw_dir, ".claude", "principal")
-    except KeyError:
-        return None
+LEAVES = ("", "store", "store/principal.db")
+
+
+def default_homes(home) -> list:
+    """`~ACCOUNT/.claude/principal` of the caller and of each account that owns the home in use, its store or its
+    database, links followed: a home in another account's directory may hold a link to the real store. None in the list
+    for an account that cannot be told."""
+    uids = {os.getuid()}
+    for leaf in LEAVES:
+        try:
+            uids.add(os.stat(os.path.join(home, leaf)).st_uid)
+        except OSError:
+            pass                                         # not there yet, or not to be read: the others decide
+    out = []
+    for uid in sorted(uids):
+        try:
+            out.append(os.path.join(pwd.getpwuid(uid).pw_dir, ".claude", "principal"))
+        except KeyError:
+            out.append(None)
+    return out
 
 
 def guarded(home, env) -> bool:
     if env.get(FORCE):
         return True
-    default = default_home(home)
-    return default is None or any(_same(os.path.join(home, leaf), os.path.join(default, leaf))
-                                  for leaf in ("", "store", "store/principal.db"))
+    return any(default is None or any(_same(os.path.join(home, leaf), os.path.join(default, leaf)) for leaf in LEAVES)
+               for default in default_homes(home))
 
 
 def words(reason) -> str:
-    """The refusal's words: what made it a session, and what to do."""
-    return ("no call record, and this shell descends from a Claude session (%s): run `principal ...` plainly in a "
-            "session, or the owner's commands from a new terminal or a new login" % reason)
+    """The refusal's words: what made it a session, and whose act it is. They name no way round for a session."""
+    return ("no call record, and this shell descends from a Claude session (%s): a session runs `principal ...` plainly, "
+            "as the command itself; what is refused to it so is the owner's own act, from a terminal no session started"
+            % reason)

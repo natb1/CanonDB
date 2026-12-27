@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 
 import store_testkit as K  # noqa: E402
 from hypo import record  # noqa: E402
-from store import cli, core, journal, paths, rank, view  # noqa: E402
+from store import cli, core, journal, paths, project, rank, view  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
 
 SUBJECT = "garden letters"
@@ -644,6 +644,54 @@ class T9Standing(Base):
     def test_an_ack_older_than_the_projection_is_behind(self):
         self.page("ordo/again", 300, acked=900)
         self.assertIn("ordo/again", self.a()["page:behind"])
+
+    def project(self, name, ago):
+        """A projection as project.py writes it."""
+        K._attempt(self.h, "project", {"test": name}, lambda t: t.put(
+            "projection", {"name": name}, {"seq": t.seq, "at": self.iso(ago)}))
+
+    def ack(self, name, ago):
+        project.ack(name, self.iso(ago), home=self.h)
+
+    def test_a_page_projected_again_and_never_acked_is_behind(self):
+        for ago in (400, 300, 200, 100, 5):
+            self.project("ordo/busy", ago)
+        first = self.conn().execute("SELECT json_extract(new, '$.at') FROM change WHERE tbl='projection'"
+                                    " ORDER BY seq LIMIT 1").fetchone()[0]
+        said = self.a()["page:behind"]
+        self.assertIn("1 projected and not acked, the first ordo/busy at " + first, said)
+        self.project("ordo/busy", 1)
+        self.assertEqual(self.a()["page:behind"], said)                # the line stands as it was: said once
+
+    def test_behind_is_counted_from_the_first_after_the_last_ack(self):
+        self.project("ordo/busy", 900)
+        self.ack("ordo/busy", 890)
+        for ago in (100, 50, 5):
+            self.project("ordo/busy", ago)
+        self.assertNotIn("page:behind", self.a())                      # what stood before the ack is acked
+        self.ack("ordo/busy", 4)
+        self.assertNotIn("page:behind", self.a())
+        self.project("ordo/other", 900)
+        self.ack("ordo/other", 890)
+        for ago in (300, 5):
+            self.project("ordo/other", ago)
+        self.assertIn("1 projected and not acked, the first ordo/other", self.a()["page:behind"])
+
+    def test_a_projection_removed_and_made_again_is_counted_from_the_new_one(self):
+        self.project("lines/back", 900)
+        K._attempt(self.h, "project", {"test": "drop"}, lambda t: t.drop("projection", {"name": "lines/back"}))
+        self.project("lines/back", 30)
+        self.assertNotIn("page:behind", self.a())
+
+    def test_a_journal_that_cannot_be_read_is_said(self):
+        self.assertNotIn("journal:unreadable", self.a())
+        path = paths.journal_bin(self.h)
+        if os.path.exists(path):
+            os.rename(path, path + ".kept")
+        os.mkdir(path)                                                 # opening it fails, whoever runs the test
+        self.assertEqual(self.a()["journal:unreadable"],
+                         "[journal:unreadable] failed: the journal cannot be read")
+        self.assertIn("the journal cannot be read", self.text(self.parts()))
 
     def test_a_dead_open_line_is_failed_unless_it_landed(self):
         landed = self.conn().execute("SELECT client_id FROM txn ORDER BY seq LIMIT 1").fetchone()[0]
