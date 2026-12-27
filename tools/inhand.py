@@ -177,8 +177,7 @@ def _lost(directory: str) -> Optional[str]:
     home = state.recorded(root, os.environ) if root else None
     if home and os.path.realpath(directory) == os.path.realpath(home) \
             and not os.path.isdir(home):
-        return ("the state directory %s is recorded and is gone: it is lost, and is not made "
-                "again empty; restore it (tools/persist.py restore)" % home)
+        return state.lost(home)
     return None
 
 

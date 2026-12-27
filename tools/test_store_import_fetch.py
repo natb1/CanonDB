@@ -778,7 +778,7 @@ class TSpeaker(Fetch):
         st = first_import.state(self.ph, self.env, self.project, root=bare)
         self.assertEqual(st["state"], "not-covered")
         self.assertTrue(st["why"].startswith("no-speaker-record:"), st)
-        self.assertEqual(first_import.record_source(ROOT), "permit")
+        self.assertEqual(first_import.record_source(ROOT), "store-hook")            # wave B: the call record
         with mock.patch.object(first_import, "record_source", lambda root=None: None):
             with self.assertRaises(Refused):
                 self.plan()

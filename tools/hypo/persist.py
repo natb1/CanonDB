@@ -74,10 +74,10 @@ Where the record is the store (`hypo.record`), a file the store holds as rows
 (`kept_files`) is not the record, and none is brought back as if it were. The
 files the switch set aside, `<name>.aside-<stamp>`, are files like any other:
 mirrored, and brought back under that name. A restore of a `$STATE` of which
-the store keeps every file there is is refused, `principal restore` being the
-way back; one of a project some of whose files were left on files copies
-those back as ever, and what the copy holds of the others comes back set
-aside. A mark of a restore is left only for what is a file.
+the store keeps every file there is is refused: the rows stand in the store,
+and the directory made again, empty, is the way back; one of a project some
+of whose files were left on files copies those back as ever, and what the
+copy holds of the others comes back set aside. A mark of a restore is left only for what is a file.
 """
 
 from __future__ import annotations
@@ -468,6 +468,13 @@ def read_record(dest: str, project: str) -> dict:
     return got
 
 
+def make_again(kept: Dict[str, str]) -> str:
+    """The way back of a `$STATE` that is gone while the store holds
+    ``kept`` of it."""
+    return ("its rows (%s) stand in the store: make the directory again, empty, mode 0700"
+            % ", ".join(sorted(kept)))
+
+
 def restore(config: dict, project: str, name: str, target: str, now: str
             ) -> Tuple[Dict[str, int], Optional[str]]:
     """Copy `<destination>/<project>/<name>` back into ``target``, which
@@ -494,9 +501,9 @@ def restore(config: dict, project: str, name: str, target: str, now: str
     if name == STATE_NAME and kept and not any(
             os.path.isfile(os.path.join(source, path))
             for cls, path in CLASS_FILES.items() if cls not in kept):
-        raise Refused("the record is the store; `principal restore` (the copy holds no file of "
-                      "this project that was left on files: %s stand in the store; nothing was "
-                      "copied, and the copy stands as it is)" % ", ".join(sorted(kept)))
+        raise Refused("the record is the store: %s (the copy holds no file of this project that "
+                      "was left on files; nothing was copied, and the copy stands as it is)"
+                      % make_again(kept))
     parent = os.path.dirname(os.path.abspath(target))
     if not os.path.isdir(parent):
         os.makedirs(parent, mode=0o700)

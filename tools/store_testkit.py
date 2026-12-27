@@ -287,6 +287,21 @@ def seed_view(h) -> dict:
             "session": VIEW_SESSION}
 
 
+def start_under_lock(h, session="another") -> str:
+    """What the store's hook says to a session that starts while another process holds the store's lock."""
+    import sqlite3
+    from store import hook, paths
+    c = sqlite3.connect(paths.db(h), isolation_level=None)
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        out = hook.main("start", json.dumps({"session_id": session, "source": "startup"}),
+                        {**os.environ, "PRINCIPAL_HOME": h})[1]
+    finally:
+        c.execute("ROLLBACK")
+        c.close()
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
 def txn_count(h) -> int:
     c = core.open_store(h, "ro")
     try:

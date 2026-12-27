@@ -256,6 +256,26 @@ def find(root: Optional[str], env) -> Optional[str]:
     return got if got and os.path.isdir(got) else None
 
 
+def lost(found: str) -> str:
+    """What to do about the recorded state directory ``found``, which is
+    gone: where the store holds its files as rows, only the directory is
+    lost, and `persist.py restore state` would refuse; else, or where that
+    cannot be told, the copy is the way back."""
+    from . import persist, record as flag
+    try:
+        kept = persist.kept_files(persist.STATE_NAME, found)
+    except flag.RecordFault:
+        kept = {}
+    head = "the state directory %s is recorded and is gone: " % found
+    if not kept:
+        return head + ("it is lost, and is not made again empty; restore it (tools/persist.py "
+                       "restore)")
+    left = sorted(set(persist.CLASS_FILES) - set(kept))
+    return head + persist.make_again(kept) + (
+        "; first, for what was left on files (%s), tools/persist.py restore state, which refuses "
+        "where the copy holds none of it" % ", ".join(left) if left else "")
+
+
 def where(root: Optional[str], env) -> str:
     """The project's `$STATE`, as `tools/state.py where` prints it: Refused
     where no project is found, where a served root is set and is down
@@ -267,8 +287,7 @@ def where(root: Optional[str], env) -> str:
     guard(env)
     found = recorded(root, env)
     if found and not os.path.isdir(found):
-        raise Refused("the state directory %s is recorded and is gone: it is lost, and is not "
-                      "made again empty; restore it (tools/persist.py restore)" % found)
+        raise Refused(lost(found))
     if not found:
         raise Refused("no state directory is recorded for %s in %s; set one with "
                       "tools/state.py set" % (root, config_path(env)))

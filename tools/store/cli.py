@@ -17,7 +17,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from hypo import record  # noqa: E402
-from store import core, paths, roles  # noqa: E402
+from store import core, paths, roles, session  # noqa: E402
 
 USAGE = 64
 WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 5: 'CLEAN-FAIL', 64: 'USAGE'}
@@ -107,7 +107,7 @@ def actor():
 
 def terminal_only(a):
     if not (a.terminal and a.kind == 'principal'):
-        raise core.Refused('the principal\'s own shell only')
+        raise core.Refused('the principal\'s own shell only' + ('; ' + a.why if a.why else ''))
 
 
 def behind(args, a):
@@ -116,6 +116,8 @@ def behind(args, a):
     if name in AT_FILES:
         return
     if not record.at_store() and a.kind != 'principal':
+        if a.why and a.why != roles.NO_TERMINAL:      # nobody's call: that is what is wrong with it, not the record
+            raise core.Refused('%s: %s' % (args.cmd, a.why))
         raise core.Refused('record-files: the store is behind; read the notebook')
 
 
@@ -189,16 +191,16 @@ def switch(a, args):
 
 
 def by_hand():
-    """`init` without `--confirmed-in-chat` is run by hand, once (DESIGN §2): refused with no terminal on stdin, unless PRINCIPAL_HOME names a home
-    of its own other than the default one (the tests' temporary homes). A gate, not a wall (DESIGN §9)."""
-    try:
-        tty = os.isatty(0)
-    except OSError:
-        tty = False
+    """`init` without `--confirmed-in-chat` is run by hand, once (DESIGN §2): refused but at the principal's own terminal (no call id, a tty, no
+    Claude session around it), unless PRINCIPAL_HOME names a home of its own other than the default one, by HOME or by the account's own
+    (the tests' temporary homes). A gate, not a wall (DESIGN §9)."""
+    home = paths.home()
     default = os.path.realpath(os.path.join(os.path.expanduser('~'), '.claude', 'principal'))
-    own = os.environ.get('PRINCIPAL_HOME') and os.path.realpath(paths.home()) != default
-    if not tty and not own:
-        raise core.Refused('init is run by hand, from a terminal')
+    if os.environ.get('PRINCIPAL_HOME') and os.path.realpath(home) != default and not session.guarded(home, os.environ):
+        return
+    a = actor()
+    if not a.terminal:
+        raise core.Refused('init is run by hand, from a terminal' + ('; ' + a.why if a.why else ''))
 
 
 def config_refused(env=None):
@@ -325,6 +327,7 @@ def parser():
     s.add_argument('--by-draw', action='store_true')
     s = sub.add_parser('open-seal', allow_abbrev=False); s.add_argument('seal')
     s.add_argument('--answer', metavar='FILE', required=True)
+    sub.add_parser('opened-seal', allow_abbrev=False).add_argument('seal')
     acts = sub.add_parser('switch', allow_abbrev=False).add_subparsers(dest='act')
     acts.required = True
 
@@ -434,6 +437,7 @@ def run(args, runner=None):
     need_store()
     if c == 'health':
         h = core.health()
+        h['actor'] = roles.told_apart(os.environ)
         if not h.get('ok'):
             raise core.StoreFail('health: %s' % json.dumps(h, sort_keys=True, default=str))
         return h
@@ -536,6 +540,9 @@ def run(args, runner=None):
     if c == 'open-seal':
         from store import seal_open
         return seal_open.open_seal(a, args.seal, args.answer)
+    if c == 'opened-seal':
+        from store import seal_open
+        return seal_open.opened_seal(a, args.seal)
     terminal_only(a)
     if c == 'export':
         return lazy('transfer').export_graph(args.out)

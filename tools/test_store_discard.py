@@ -21,6 +21,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from hypo import record  # noqa: E402
+import store_testkit as kit  # noqa: E402
 from store import cli, core, discard as D, first_import as FI, ids, journal, paths  # noqa: E402
 from store.roles import Actor, Refused, StoreFail  # noqa: E402
 
@@ -392,6 +393,16 @@ class Refusals(Base):
         core.withdraw(line["id"], "made up", TERMINAL, home=self.h)
         self.assertEqual(D.would_refuse(self.h), {})
 
+    def test_a_start_under_the_lock_is_no_open_line(self):
+        self.assertIn("STORE UNREACHABLE", kit.start_under_lock(self.h))
+        self.assertEqual(D.would_refuse(self.h), {})
+        with self.assertRaises(StoreFail), mock.patch.object(core, "_free", return_value=0):      # the session's own bars
+            attempt(self.h, "write", who("another"), lambda t: node(t, "gamma"))
+        self.refused("line-open", D.discard, who())
+        j = journal.journal(self.h)
+        j.set(j.find(journal.lines(home=self.h)[0]["id"])[0], state="struck")
+        D.discard(who())
+
     def test_line_open_after_the_first_look(self):
         lines = [[], [{"id": "x", "state": "failed", "pid": 0}]]
         with mock.patch.object(D, "_lines", side_effect=lambda home: lines.pop(0)):
@@ -608,6 +619,49 @@ class Kills(Base):
         code, out, err = cli_("A")
         self.assertEqual(code, 0, err)
         self.empty(json.loads(out)["kept"])
+
+    def test_finished_where_the_config_directory_is_moved(self):
+        """D5: with PRINCIPAL_CONFIG_DIR set, a swap stopped while no live store stands is finished by the same command."""
+        base = os.path.join(self.tmp, "base")
+        os.chmod(self.h, 0o700)
+        shutil.copytree(self.h, base)
+        account = os.path.join(self.tmp, "account")
+        os.makedirs(account)
+        for n in ("5a", "5", "6"):
+            with self.subTest(n):
+                shutil.rmtree(self.h)
+                shutil.copytree(base, self.h)
+                self.run_("discard", "discard-" + n)
+                self.assertFalse(os.path.lexists(paths.db(self.h)))
+                call = journal.record_call({"session": "A", "kind": None}, home=self.h)
+                env = dict(os.environ, HOME=account, PRINCIPAL_HOME=os.path.realpath(self.h), PRINCIPAL_CALL=call,
+                           PRINCIPAL_CONFIG_DIR=os.path.realpath(self.h))
+                env.pop("CLAUDE_CONFIG_DIR", None)
+                got = subprocess.run([sys.executable, "-B", os.path.join(HERE, "store", "cli.py"), "switch", "discard"],
+                                     env=env, cwd=account, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.empty(json.loads(got.stdout)["kept"])
+
+    def test_no_restore_while_a_swap_is_begun(self):
+        """D2: the swap would then call the restored store its own empty one."""
+        base = os.path.join(self.tmp, "base")
+        shutil.copytree(self.h, base)
+        for n in ("5", "7"):
+            with self.subTest(n):
+                shutil.rmtree(self.h)
+                shutil.copytree(base, self.h)
+                backup, was = core.backup(self.h), self.facts()["store/principal.db"]
+                self.run_("discard", "discard-" + n)
+                self.refused("swap-pending", core.restore, backup, home=self.h, generation=True)
+                name = self.run_("discard")["kept"]
+                self.empty(name)
+                self.whole(name, {"store/principal.db": was})
+                c = core.open_store(self.h, "ro")
+                self.addCleanup(c.close)
+                self.assertEqual(c.execute("SELECT count(*) FROM node").fetchone()[0], 0)
+                key = D._load(os.path.join(self.kept(name), "state-key.json"))
+                self.assertEqual(key["graph_sha256"], "one")
+                self.assertEqual(core.restore(backup, home=self.h, generation=True)["generation"], "other-generation")
 
     def test_an_unreadable_pending_stops_all(self):
         self.run_("discard", "discard-5")

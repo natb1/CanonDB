@@ -356,6 +356,8 @@ def _source(home, name, meta) -> tuple:
         if not got:
             raise Refused("no-kept: no store was set aside here; nothing changed")
         name = got[-1]
+        if name.endswith("-" + OP_WORD["put-back"]):   # what the last put-back replaced: never brought back unasked
+            raise Refused("no-name: the last swap was a put-back; name the store to put back; nothing changed")
     d = os.path.join(kept_dir(home), str(name))
     if not NAME.match(str(name)) or not os.path.isdir(d):
         raise Refused("no-kept: no kept store of that name; nothing changed")

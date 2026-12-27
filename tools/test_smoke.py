@@ -258,8 +258,11 @@ class VerdictTest(unittest.TestCase):
             open(os.path.join(root, smoke.FILES[0]), "w").close()
             self.assertEqual(smoke.plugin_root({"CLAUDE_PLUGIN_ROOT": root}, "/beside"),
                              (root, "CLAUDE_PLUGIN_ROOT"))
-        for name in ("hooks/hookwords.py", "hooks/hooks.json", "tools/hypo/atomic.py"):
+        for name in ("hooks/hookwords.py", "hooks/hooks.json", "tools/hypo/atomic.py", "tools/hypo/record.py",
+                     "tools/store/inhand_rows.py"):
             self.assertIn(name, smoke.FILES)
+        for name in smoke.FILES:                            # a file moved away would be hashed as `missing`, for ever
+            self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(HERE), name)), name)
 
     def test_the_harness_s_version_or_unknown(self):
         def ran(out, code=0):

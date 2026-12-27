@@ -127,6 +127,15 @@ class T5DocsGate(Base):
         self.assertTrue(self.denied(ti="no object"))
         self.assertFalse(self.denied("mcp__made_up_tracker__create", ti={"title": "t"}))
 
+    def test_a_project_container_alone_tells_a_docs_call(self):
+        """An unknown server's name, no `ref.object` and no `batch`: the container's kind is all there is to tell it by."""
+        self.freeze()
+        unnamed = {"container": {"kind": "project"}, "payload": {}}
+        for ti in (unnamed, dict(unnamed, container=json.dumps(unnamed["container"]))):
+            for verb in VERBS:
+                self.assertTrue(self.denied(SERVERS[2] + verb, ti=ti), (verb, ti))
+        self.assertFalse(self.denied(SERVERS[2] + "update", ti={"container": {"kind": "folder"}, "payload": {}}))
+
     def test_the_key_file_alone(self):
         self.key(DOC, frozen=True)
         self.assertTrue(self.denied())

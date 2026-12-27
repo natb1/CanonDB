@@ -12,8 +12,8 @@ or the word `first-import`, the store's first import at the same yes
 (item 43, G5b). A main thread (no `agent_id`) whose command runs `principal
 first-import` is denied unless the turn is this plugin's interviewer and the
 command stands alone; for the interviewer the gate writes a one-use permit
-under the store's `s1/permits`, by which the command knows its speaker, the
-store's own hook not being loaded (build7 B1). That rule only denies or falls through to the kinds' rules; quotes and
+under the store's `s1/permits`, by which the command knows its speaker
+where its call carries no call id of the store's own hook (build7 B1). That rule only denies or falls through to the kinds' rules; quotes and
 backslashes inside the flag do not split it, but it does not stop a
 script file, the flag built from a variable, or the store's code called
 from Python. Every other turn gets no opinion, the main thread (which
@@ -647,13 +647,27 @@ HELPER_INIT = ("a helper may not make the store: init from the chat is the speak
 
 #: the first import, at the same yes (item 43, G5b); a helper never runs it. G5b is broad on purpose: it denies
 #: every helper command that holds the word, a path under `$SCRATCH/first-import/` among them, so no helper reads
-#: the import's own copy of the notebook (a wall worth keeping, judge N4)
+#: the import's own copy of the notebook (a wall worth keeping, judge N4); in a project that does not use the plugin
+#: only beside the program's name (`import_here`)
 FIRST_IMPORT = "first-import"
 HELPER_IMPORT = ("a helper may not import into the store: the first import is the speaking session's, at the "
                  "principal's own yes")
 
 
-def helper_init(call) -> dict:
+def import_here(call, env, plugin, own, text) -> bool:
+    """Whether the import's name counts in a helper's command: always in a project that uses the plugin, for a
+    kind of the plugin's, and where the call says no directory; in another project's only beside the program that
+    has the command."""
+    cwd = call.get("cwd")
+    if "principal" in text or "cli.py" in text or not isinstance(cwd, str):
+        return True
+    agent = call.get("agent_type")
+    if isinstance(agent, str) and ":" in agent and (not plugin or agent.startswith(plugin + ":")):
+        return True
+    return KINDS.consumer(cwd, env) or bool(kind_of(agent, plugin, cwd, env, own))
+
+
+def helper_init(call, env, plugin, own: str = AGENTS) -> dict:
     """G5 (item 42): a deny where a turn with an `agent_id` (a helper) runs a
     command holding the init flag, wherever it stands in the command; else
     None, and the kind dispatch runs after it. It never returns no-opinion
@@ -667,16 +681,16 @@ def helper_init(call) -> dict:
     except (TypeError, ValueError):
         text = str(tool_input)
     text = re.sub(r"[\\'\"]", "", text)           # quotes and backslashes split no flag
-    if FIRST_IMPORT in text:                      # G5b (item 43); first: the command holds the init flag too
-        return _answer("deny", HELPER_IMPORT)
+    if FIRST_IMPORT in text and import_here(call, env, plugin, own, text):
+        return _answer("deny", HELPER_IMPORT)     # G5b (item 43); first: the command holds the init flag too
     if CHAT_INIT in text:
         return _answer("deny", HELPER_INIT)
     return None
 
 
-#: build7 B1 (b2): the store's own hook, which mints a call record, is not
-#: loaded, so this gate, which is, writes the speaker's record of a
-#: first-import: a one-use permit `principal first-import` takes within
+#: build7 B1 (b2): beside the store's own hook, which mints a call record
+#: that the command asks first, this gate writes the speaker's record of a
+#: first-import, for a call that comes with no call id: a one-use permit `principal first-import` takes within
 #: PERMIT_AGE seconds (tools/store/first_import.py `take_permit`). The
 #: command's state check reads this version to know the permit is had here.
 PERMIT_VERSION = 1
@@ -755,10 +769,10 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
     if not isinstance(call, dict):
         return {}
     env = os.environ if env is None else env
-    held = helper_init(call)
+    plugin = KINDS.plugin_name() if plugin is None else plugin
+    held = helper_init(call, env, plugin, own)
     if held:
         return held
-    plugin = KINDS.plugin_name() if plugin is None else plugin
     permit = speaker_permit(call, env, plugin, own)
     if permit is not None:
         return permit

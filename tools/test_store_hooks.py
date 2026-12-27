@@ -23,7 +23,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin", "principal")
 
 from hypo import record  # noqa: E402  (loaded before any test names a home)
-from store import clean, cli, core, hook, journal, paths, view  # noqa: E402
+from store import clean, cli, core, hook, journal, paths, project, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
 S = "sess-1"
@@ -223,8 +223,15 @@ class T2StorePaths(Base):
                               ("Bash", {"command": "strings $PRINCIPAL_HOME/calls.bin"})):
                 out = self.ev("pre", tool_name=tool, tool_input=tin, agent_id=agent, agent_type="recorder", cwd=self.h)
                 self.assertTrue(self.deny(out), (agent, tool, tin))
-        self.assertTrue(self.deny(self.ev("pre", tool_name="Bash", tool_input={"command": "od -c calls.bin"},
-                                          agent_id="ag1", agent_type="recorder", cwd=self.work)))
+        # the bare name: in a project that uses the plugin, or for a kind of the plugin's by its full name (F7)
+        used = os.path.join(self.tmp, "used")
+        os.makedirs(os.path.join(used, ".principal"))
+        with open(os.path.join(used, ".principal", "notebook.json"), "w") as fh:
+            fh.write("{}")
+        for cwd, kind, want in ((used, "general-purpose", True), (used, "recorder", True), (None, "general-purpose", True),
+                                (self.work, "principal:recorder", True), (self.work, "general-purpose", False)):
+            out = self.ev("pre", tool_name="Bash", tool_input={"command": "od -c calls.bin"}, agent_id="ag1", agent_type=kind, cwd=cwd)
+            self.assertEqual(self.deny(out), want, (cwd, kind))
 
 
 class T2bNoCallerHook(Base):
@@ -578,6 +585,22 @@ class T13Paths(Base):
                           ("Monitor", {"ws": {"url": "wss://made.up"}})):
             self.assertEqual(self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work), {}, (tool, tin))
 
+    def test_the_page_s_word_is_the_store_s(self):
+        """The owner's word for the exploring page is given at the terminal alone: no session's tool reaches its file."""
+        w = project._word_file(self.h)
+        self.assertEqual(os.path.dirname(w), paths.store_dir(self.h))
+        for tool, tin in (("Bash", {"command": "cat " + w}), ("Bash", {"command": "echo '{}' > " + w}),
+                          ("Bash", {"command": "cd %s && cp x store/page-word.json" % self.h}),
+                          ("Bash", {"command": "tee $PRINCIPAL_HOME/store/page-word.json"}),
+                          ("Bash", {"command": "cat %s/**/page-word.json" % self.h}),
+                          ("Bash", {"command": "cd $(echo x) && cat store/page-word.json"}),
+                          ("Read", {"file_path": w}), ("Write", {"file_path": w}), ("Edit", {"file_path": w}),
+                          ("Glob", {"pattern": "**/page-word.json", "path": self.h}),
+                          ("Glob", {"pattern": self.h + "/st*/page-*.json"})):
+            for agent in (None, "ag1"):
+                out = self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work, agent_id=agent)
+                self.assertTrue(denied(out), (tool, tin, agent))
+
     def test_cd_forms(self):
         h = self.h
         for c in ("cd %s && cat store/principal.db", "cd %s && cat calls.bin", "cd %s; cat ./calls.bin", "(cd %s; cat calls.bin)",
@@ -848,13 +871,17 @@ class T16Ack(Base):
         one = {"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}}
         self.assertEqual(self.set(event="failure", **one), 0)
         self.assertEqual(self.set(response={"error": "made up"}, **one), 0)
+        self.assertEqual(self.set(response={"db_write": {"op": "set", "committed": False}, "owned": True}, **one), 0)
         for action in ("get", "delete", "update"):
             self.assertEqual(self.set(**{**one, "action": action}), 0)
         self.assertEqual(self.set(**{**one, "collection": "inbox"}), 0)
         self.assertEqual(self.acked(), set())
 
     def test_one_each(self):
-        self.assertEqual(self.set(action="set", collection="ordo", doc_id="rule", data={}), 1)
+        # the reply's keys as recorded live of a good `set`
+        good = {"db_write": {"op": "set", "collection": "ordo", "doc_id": "rule", "committed": True, "version": 2,
+                             "usage": {"documents": 3, "max_documents": 9}}, "owned": True, "written": {"url": "u"}}
+        self.assertEqual(self.set(response=good, action="set", collection="ordo", doc_id="rule", data={}), 1)
         self.assertEqual(self.acked(), {"ordo/rule"})
         ws = [{"op": "set", "collection": "ordo", "doc_id": "agenda", "data": {}}, {"op": "set", "collection": "lines", "doc_id": "L1", "data": {}},
               {"op": "delete", "collection": "ordo", "doc_id": "rule"}, {"op": "set", "collection": "asks", "doc_id": "a", "data": {}}]
@@ -870,6 +897,187 @@ class T16Ack(Base):
             out = self.ev("post", tool_name="ArtifactData", tool_response={"db_write": {}},
                           tool_input={"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}})
         self.assertIn("ack of one document was not kept", self.words(out))
+
+
+class T17Own(Base):
+    """The hook's own writes under a held lock: said as its own, tried again by it, barring nothing."""
+
+    @contextlib.contextmanager
+    def locked(self):
+        c = sqlite3.connect(paths.db(self.h), isolation_level=None)
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        finally:
+            c.execute("ROLLBACK")
+            c.close()
+
+    def epochs(self, session):
+        c = sqlite3.connect(paths.db(self.h))
+        try:
+            return [tuple(r) for r in c.execute("SELECT n, closed IS NOT NULL, reason FROM epoch WHERE session=? ORDER BY n",
+                                                (session,))]
+        finally:
+            c.close()
+
+    def said_as_its_own(self, w):
+        self.assertIn("STORE UNREACHABLE: the hook could not note this session's start (lock wait: database is locked)", w)
+        self.assertIn("no write of this session's failed", w)
+        self.assertIn("A sitting stops here and says that it cannot reach the store", w)
+        for bad in ("STORE FAULT", "attempt", "--retry", "principal withdraw", "nothing written"):
+            self.assertNotIn(bad, w)
+
+    def test_a_start_under_the_lock(self):
+        with self.locked():
+            self.said_as_its_own(self.words(self.ev("start", session_id="new", source="startup")))
+            self.assertEqual(journal.lines(home=self.h), [])                 # what discard, flip and put-back count
+            self.assertEqual(self.ev("stop", session_id="new"), {})
+            self.assertEqual(self.ev("prompt", session_id="new", agent_id="a1"), {})   # no helper's to hear
+            self.said_as_its_own(self.words(self.ev("prompt", session_id="new")))      # still: said at each prompt
+            other = self.words(self.ev("start", session_id=S, source="resume"))
+            self.assertNotIn("STORE", other)                                 # and never as another session's line
+        self.assertEqual(self.epochs("new"), [])
+        out = self.words(self.ev("prompt", session_id="new"))
+        self.assertEqual(out, hook.NOTED)
+        self.assertEqual(self.epochs("new"), [(1, 0, "startup")])
+        self.assertEqual(self.ev("prompt", session_id="new"), {})
+        self.assertEqual([r for r in journal.journal(self.h).read() if r and r["state"] not in journal.REUSABLE], [])
+        self.assertEqual([r for r in journal.journal(self.h).read() if r and r.get("own") and r["payload"]], [])
+
+    def test_each_next_call_opens_it(self):
+        for n, (event, kw) in enumerate([("prompt", {}), ("stop", {}), ("post", {"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+                                         ("failure", {"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+                                         ("start", {"source": "resume"}), ("start", {"source": "startup"}),
+                                         ("pre", {"tool_name": "Bash", "tool_input": {"command": "principal lines"}})]):
+            s = "new%d" % n
+            with self.locked():
+                self.ev("start", session_id=s, source="startup")
+            self.ev(event, session_id=s, **kw)
+            self.assertEqual(self.epochs(s), [(1, 0, "startup")], event)
+
+    def test_a_clear_under_the_lock(self):
+        """The epoch before the clear is over at once: its role gives no kind and no view; the next call opens the new."""
+        write = {"tool_name": "Bash", "tool_input": {"command": "principal write --from x"}}
+        with self.locked():
+            self.said_as_its_own(self.words(self.ev("start", source="clear")))
+            out = self.ev("pre", tool_use_id="t-c", **write)
+            self.said_as_its_own(self.words(out))
+            self.assertIn("PRINCIPAL_CALL=", out["hookSpecificOutput"]["updatedInput"]["command"])
+            self.assertIsNone([r for r in journal.calls(self.h).read() if r and r["tool_use_id"] == "t-c"][0]["kind"])
+            self.assertNotIn("[view", self.words(self.ev("prompt", prompt="made up")))
+        self.assertEqual(self.epochs(S), [(1, 0, "startup")])
+        self.ev("pre", tool_use_id="t-d", **write)
+        self.assertEqual(self.epochs(S), [(1, 1, "startup"), (2, 0, "clear")])
+        self.assertIsNone([r for r in journal.calls(self.h).read() if r and r["tool_use_id"] == "t-d"][0]["kind"])
+
+    def test_the_role_act_opens_what_is_owed(self):
+        """A role taken before the hook came round again stands: its epoch settles the note, and none follows it."""
+        with self.locked():
+            self.ev("start", source="clear")
+        self.assertEqual(view.role_act(Actor(kind=None, session=S), "sitting", home=self.h)["epoch"], 2)
+        self.assertNotIn("STORE", self.words(self.ev("prompt", prompt="made up")))
+        self.assertEqual(self.epochs(S), [(1, 1, "startup"), (2, 0, "clear")])
+
+    def test_a_role_act_between_the_hook_s_look_and_its_write(self):
+        with self.locked():
+            self.ev("start", source="clear")
+        J = journal.journal(self.h)
+        i, line = next((i, r) for i, r in enumerate(J.read()) if journal.own_left(r))
+        J.set(i, state="open", pid=os.getpid(), pstart=journal.pstart(os.getpid()))       # a hook is writing it now
+        self.assertEqual(hook.call_kind({"session_id": S}, self.env, self.h), "")
+        self.assertEqual(view.role_act(Actor(kind=None, session=S), "sitting", home=self.h)["epoch"], 2)
+        with self.assertRaises(core.Refused):
+            core.open_epoch(Actor(kind=None, session=S), "clear", home=self.h, owed=line)
+        self.assertEqual(self.epochs(S), [(1, 1, "startup"), (2, 0, "clear")])
+        self.assertEqual(J.read()[i]["state"], "struck")
+        self.assertEqual(hook.call_kind({"session_id": S}, self.env, self.h), "sitting")
+
+    def test_a_hook_killed_in_its_own_write(self):
+        """Its line is left `open`: it bars nothing once the writer is gone, and is settled like a failed one."""
+        env = dict(self.env, PRINCIPAL_FAULT="kill_before_commit")
+        p = subprocess.run([BIN, "hook", "start"], input=json.dumps({"session_id": "new", "source": "startup"}),
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(p.returncode, -9)
+        self.assertEqual([r["state"] for r in journal.journal(self.h).read() if r and r.get("own") and r["session"] == "new"], ["open"])
+        self.assertEqual(journal.lines(home=self.h), [])
+        self.ev("prompt", session_id="new")
+        self.assertEqual(self.epochs("new"), [(1, 0, "startup")])
+        self.assertEqual([r["state"] for r in journal.journal(self.h).read() if r and r.get("own") and r["session"] == "new"], ["struck"])
+
+    def test_landed_not_confirmed(self):
+        with mock.patch.dict(os.environ, PRINCIPAL_FAULT="readback"):
+            self.ev("start", session_id="new", source="startup")
+        self.assertEqual(journal.lines(home=self.h), [])
+        self.assertEqual(self.ev("prompt", session_id="new"), {})
+        self.assertEqual(self.epochs("new"), [(1, 0, "startup")])
+
+    def test_one_that_can_never_land_is_struck(self):
+        with self.assertRaises(core.Refused) as e:
+            project.ack("ordo/none", journal.now(), home=self.h)
+        self.assertNotIn("attempt", str(e.exception))
+        self.assertEqual([r["state"] for r in journal.journal(self.h).read() if r and str(r.get("own")).startswith("ack ")], ["struck"])
+
+    def test_a_view_s_ledger(self):
+        self.run_call("principal write --from %s" % self.node_payload())
+        with self.locked():
+            w = self.words(self.ev("post", tool_name="Bash", tool_use_id="r", tool_input={"command": self.role_call()}))
+            self.assertIn("ledger not written: lock wait: database is locked; the hook's own note, no write of this session's", w)
+            self.assertNotIn("attempt", w)
+        self.assertEqual(journal.lines(home=self.h), [])
+        self.assertNotIn("STORE", self.words(self.ev("prompt", prompt="made up")))
+
+    def role_call(self):
+        out = self.ev("pre", tool_name="Bash", tool_use_id="r", tool_input={"command": "principal role sitting"})
+        return out["hookSpecificOutput"]["updatedInput"]["command"]
+
+    def test_an_ack(self):
+        def apply(t):
+            for name in ("ordo/rule", "ordo/agenda"):
+                t.put("projection", {"name": name}, {"seq": 1, "at": "2026-01-01T00:00:00Z"})
+        me = Actor(kind="principal", session="terminal", terminal=True)
+        core.attempt("project", me, b"{}", apply, home=self.h)
+        call = {"tool_name": "ArtifactData", "tool_response": {"db_write": {}}}
+        with self.locked():
+            for name in ("rule", "agenda"):
+                w = self.words(self.ev("post", tool_input={"action": "set", "collection": "ordo", "doc_id": name}, **call))
+                self.assertIn("ack of one document was not kept (lock wait: database is locked)", w)
+                self.assertIn("no write of this session's failed", w)
+                self.assertNotIn("STORE FAULT", w)
+        self.assertEqual(journal.lines(home=self.h), [])
+        later = lambda t: t.put("projection", {"name": "ordo/agenda"}, {"at": "2999-01-01T00:00:00Z"})  # noqa: E731
+        core.attempt("project", me, b"{1}", later, home=self.h)
+        self.assertNotIn("STORE", self.words(self.ev("prompt", session_id="other")))      # any session's next call
+        with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c:
+            got = dict(c.execute("SELECT name, acked_at FROM projection"))
+        self.assertTrue(got["ordo/rule"])
+        self.assertIsNone(got["ordo/agenda"])                                 # projected anew since: that is not this ack
+        self.assertEqual([r for r in journal.journal(self.h).read() if journal.own_left(r)], [])
+
+    def test_the_session_s_own_failed_write_stands(self):
+        """Told as a fault, counted, and a later line of the hook's own answers for no call that never started."""
+        with self.locked():
+            p, out = self.run_call("principal write --from %s" % self.node_payload(), busy=200)
+            self.ev("start", session_id="new", source="startup")
+        self.assertIn("STORE FAULT: attempt", self.words(out))
+        self.assertEqual([r["state"] for r in journal.lines(home=self.h)], ["failed"])
+        self.ev("pre", tool_name="Bash", tool_input={"command": "principal write --from x"}, tool_use_id="tn")
+        J = journal.journal(self.h)
+        J.claim({"id": "aown00000001", "session": S, "pid": 1, "pstart": "0", "at": journal.now(), "call": None,
+                 "state": "struck", "own": "view"})
+        self.assertIn("never started", self.words(self.ev("prompt")))
+
+    def test_a_full_journal_takes_an_own_line_s_place(self):
+        J = journal.journal(self.h)
+        with mock.patch.object(journal, "NSLOT", 3):
+            os.truncate(J.path, 0)
+            J.make()
+            for n, own in enumerate((None, "epoch startup x", None)):
+                J.claim({"id": "a%d" % n, "at": str(n), "state": "failed", "pid": 1, "pstart": "0", **({"own": own} if own else {})})
+            self.assertEqual(J.claim({"id": "new", "state": "open"}), 1)
+            self.assertIsNone(J.claim({"id": "new2", "state": "failed"}) if J.set(1, state="failed") else None)
+            self.assertIsNone(J.claim({"id": "new3", "state": "open"}))
+            J.set(1, only="other", state="struck")
+            self.assertEqual(J.read()[1]["state"], "failed")
 
 
 class T8Gates(unittest.TestCase):

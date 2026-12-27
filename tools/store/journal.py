@@ -37,6 +37,14 @@ def alive(rec: dict) -> bool:
     return bool(rec and rec.get("pid") and rec.get("pstart") and pstart(rec["pid"]) == rec.get("pstart"))
 
 
+def own_left(rec: dict) -> bool:
+    """Whether this is a line of the hook's own bookkeeping (`own` names the write: an epoch, a page's ack, a view's
+    ledger) that did not land or whose writer is gone. It is no session's write: it bars nothing, is owed by nobody and
+    is no failed write in any list. It stands only for the hook to try again (hook.py `own_writes`)."""
+    return bool(rec and rec.get("own") and rec.get("state") not in REUSABLE
+                and (rec.get("state") != "open" or not alive(rec)))
+
+
 def encode(rec: dict) -> bytes:
     """The slot's bytes: JSON, ASCII-escaped, its longest string fields cut until it fits."""
     rec = dict(rec)
@@ -116,7 +124,8 @@ class Slots:
 
     def claim(self, rec: dict, reuse_id=None):
         """Write `rec` into a slot; return its index. With reuse_id, the line of that id is taken over (None if none).
-        When full: the oldest reusable slot (journal: struck|withdrawn; calls: any); None if there is none."""
+        When full: the oldest reusable slot (journal: struck|withdrawn, then the hook's own left lines; calls: any);
+        None if there is none."""
         fd = self._open(fcntl.LOCK_EX)
         try:
             S = self._read(fd)
@@ -134,6 +143,7 @@ class Slots:
                 i = next((k for k, r in enumerate(S) if r is None), None)
                 if i is None:
                     cand = [k for k, r in enumerate(S) if self.reuse is None or r.get("state") in self.reuse]
+                    cand = cand or [k for k, r in enumerate(S) if own_left(r)]
                     if not cand:
                         return None
                     i = min(cand, key=lambda k: str(S[k].get("at", "")))
@@ -142,13 +152,34 @@ class Slots:
         finally:
             os.close(fd)
 
-    def set(self, i: int, **kw):
+    def set(self, i: int, only=None, **kw):
+        """`only`: the line's key as it was read; another line in that slot by now is left as it is."""
         fd = self._open(fcntl.LOCK_EX)
         try:
             raw = os.pread(fd, SLOT, i * SLOT)
             r = decode(raw) or {}
+            if only is not None and r.get(self.key) != only:
+                return
             r.update(kw)
             self._put(fd, i, r)
+        finally:
+            os.close(fd)
+
+    def each(self, field, change):
+        """`field` of each line that holds a text there, put through `change`; every other field, and a line it leaves as
+        it was, untouched. Under the one lock, so no line another process sets meanwhile is lost."""
+        fd = self._open(fcntl.LOCK_EX)
+        try:
+            n = 0
+            for i, r in enumerate(self._read(fd)):
+                if r and r.get(self.key) and isinstance(r.get(field), str):
+                    new = change(r[field])
+                    if new != r[field]:
+                        os.pwrite(fd, encode({**r, field: new}), i * SLOT)
+                        n += 1
+            if n:
+                os.fsync(fd)
+            return n
         finally:
             os.close(fd)
 
@@ -189,13 +220,14 @@ def find_call(call_id, home=None):
 
 
 def lines(session=None, open_only=True, home=None) -> list:
+    """The journal's lines; `open_only`: those that stand, the hook's own left ones (`own_left`) not among them."""
     out = []
     for r in journal(home).read():
         if not r:
             continue
         if session is not None and r.get("session") != session:
             continue
-        if open_only and r.get("state") in REUSABLE:
+        if open_only and (r.get("state") in REUSABLE or own_left(r)):
             continue
         out.append(r)
     return out

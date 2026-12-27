@@ -73,6 +73,9 @@ SHOWN = 8000
 STORE_TRIES = 3
 #: the seconds a hook's record of a launch waits for its session's lock
 LOCK_WAIT = 10.0
+#: said where no list's file stands and one the switch set aside does
+ASIDE = ("no list stands in its place, and a list set aside stands beside it: do not begin a new "
+         "one; see the runbook")
 
 
 class Refused(ValueError):
@@ -118,17 +121,20 @@ def _stored(read):
 def raw(directory: str) -> Optional[dict]:
     """What the list's file holds, or would hold where the store keeps the
     list, not looked at; None where no list stands. OSError or ValueError
-    where it cannot be read."""
+    where it cannot be read, or stands set aside (`ASIDE`)."""
     if kept(directory):
         from store import inhand_rows
         return _stored(inhand_rows.export) or None
     text = regular.read_text(path_of(directory))
+    if text is None and atomic.set_aside(path_of(directory)):
+        raise Refused(ASIDE)
     return None if text is None else json.loads(text)
 
 
 def load(directory: str) -> Dict[str, object]:
     """The list of ``directory``, from its file or from the store (`kept`),
-    empty where none stands."""
+    empty where none stands; Refused where it was set aside (`ASIDE`), so
+    that no write begins a new one beside it."""
     if kept(directory):
         from store import inhand_rows
         return _stored(inhand_rows.load)
@@ -141,6 +147,8 @@ def _load_file(directory: str) -> Dict[str, object]:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
+        if atomic.set_aside(path):
+            raise Refused(ASIDE)
         return empty()
     except (OSError, ValueError) as exc:
         raise Refused("%s cannot be read: %s" % (path, exc))

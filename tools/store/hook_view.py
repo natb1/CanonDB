@@ -7,7 +7,8 @@
 The stored view's parts go out in order, each whole with its stamp line `[view <part> seq <N> sha <8>] items n`, while
 they fit; the ledger gets the keys of those only (one store write, `delivery`), and each later prompt sends the next.
 A part too long for an empty output is cut into pieces, each with the stamp (and `piece i/n`). No room for one part:
-the line `VIEW WAITS`.
+the line `VIEW WAITS`. Every write made here is the hook's own (core.attempt `own`): one that fails is no write of the
+session's and bars nothing; an epoch that could not be opened is tried again at the hook's next call (hook.py).
 
 At `files` (hypo/record.py) no view goes out and no view, subject or ledger row is written; the epochs open. On a
 RecordFault: no view, the fault's words.
@@ -45,7 +46,7 @@ from collections import Counter
 from hypo import record
 
 from . import core, ledger, paths, rank, view
-from .hook import store_here
+from .hook import not_noted, store_here
 from .roles import Actor, StoreFail
 
 OUT_MAX = 9900                 # an output's characters, the caller's own among them; past 10,000 the harness cuts
@@ -214,7 +215,12 @@ def _me(session, kind=None) -> Actor:
 
 
 def _attempt(session, kind, home, apply, **words):
-    core.attempt("delivery", _me(session, kind), json.dumps({"session": session, **words}).encode(), apply, home=home)
+    core.attempt("delivery", _me(session, kind), json.dumps({"session": session, **words}).encode(), apply, home=home,
+                 own="view")
+
+
+def _unwritten(why) -> str:
+    return "ledger not written: %s; the hook's own note, no write of this session's: what went out may come again" % why
 
 
 def _seed(t, session, epoch, rows):
@@ -254,7 +260,7 @@ def deliver(session, home, taken=0) -> str | None:
         try:
             _attempt(session, kind, home, lambda t: _seed(t, session, epoch, rows), delivery="base", epoch=epoch)
         except ERRORS as e:
-            out.line("ledger not written: %s" % e)
+            out.line(_unwritten(e))
     return out.text()
 
 
@@ -296,7 +302,7 @@ def _compact(session, epoch, home, taken) -> str | None:
         return _say(_not_loaded(kind, epoch), taken)
     out = _Out(taken)
     _send_base(out, _units(base))
-    out.line("ledger not written: " + why)
+    out.line(_unwritten(why))
     return out.text()
 
 
@@ -313,13 +319,18 @@ def on_start(payload, env, taken=0) -> str | None:
         c = _open(home)
         try:
             epoch = core.current_epoch(c, session)
+            owed = core.epoch_owed(c, session, home)
         finally:
             c.close()
+        if owed:                                           # tried again just now and said by hook.py: no view of an
+            return fault and _say(fault, taken)            # epoch that is over, and one note of the start is enough
         # the epochs open whatever the record is
-        if source == "startup" and not epoch:
-            core.open_epoch(_me(session), "startup", home=home)
-        elif source == "clear":
-            core.open_epoch(_me(session), "clear", home=home)
+        reason = "startup" if source == "startup" and not epoch else "clear" if source == "clear" else None
+        if reason:
+            try:
+                core.open_epoch(_me(session), reason, home=home)
+            except ERRORS as e:
+                return _say("\n".join(t for t in (fault, not_noted(e)) if t), taken)
         if fault:
             return _say(fault, taken)
         if not at_store or not epoch:
@@ -565,6 +576,8 @@ def on_prompt(payload, env, taken=0) -> str | None:
         return _say("%s: %s" % (STORE_UNREACHABLE, e), taken)
     try:
         epoch = core.current_epoch(c, session)
+        if core.epoch_owed(c, session, home):
+            return None                                    # said by hook.py; the epoch that stands is over
         role_kind = _role(c, session, epoch) if epoch else None
         vkind = view.ROLE_VIEW.get(role_kind) if role_kind else None
         if vkind is None:
@@ -611,5 +624,5 @@ def on_prompt(payload, env, taken=0) -> str | None:
         why = _prompt_write(session, epoch, vkind, role_kind, subject, whole, rows, part if took else None, ptext,
                             pkeys, shown, seq, home)
         if why is not None:
-            out.line("ledger not written: " + why)
+            out.line(_unwritten(why))
     return out.text()

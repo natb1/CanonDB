@@ -4,10 +4,12 @@ As the round does it over files: the sealed prediction is not read until the ans
 and graded against the answer's file. Here one write sets `seal.opened_at` and `seal.answer` (FILE's words as they
 are, the columns the first import fills for old seals), and `principal grade` then takes the seal. The answer is
 written with the opening or not at all: a seal is never opened without one, nor given one twice. An opened seal
-stays as it is: neither this command nor `undo` changes it again.
+stays as it is: neither this command nor `undo` changes it again. So a seal is opened only once the answer stands:
+an answer revised after the opening reaches no grade.
 
-The prediction's words are returned once, by the call that opened it, and never a prior's: the prior is the AI's
-own, drawn without the user's record, and the kinds that open a seal do not read the AI's side."""
+The prediction's words are returned by the call that opened it, and again by `principal opened-seal SEAL`, a read, for
+a call whose output was lost; never those of a seal still closed, and never a prior's: the prior is the AI's own, drawn
+without the user's record, and the kinds that open a seal do not read the AI's side."""
 from __future__ import annotations
 
 import hashlib
@@ -70,3 +72,19 @@ def open_seal(actor, seal, answer_file, home=None) -> dict:
     payload = json.dumps({"open-seal": seal, "answer_sha": bound.sha_text(text)}, sort_keys=True).encode()
     ack = core.attempt("seal", actor, payload, apply, home=home)
     return {"ok": True, "seal": seal, **res, "seq": ack["seq"]}
+
+
+def opened_seal(actor, seal, home=None) -> dict:
+    """-> {ok, seal, opened_at, body}, writing nothing; Refused while the seal is closed. `body` None for a prior."""
+    require_command(actor, "opened-seal")
+    conn = core.open_store(home, "ro")
+    try:
+        r = conn.execute("SELECT body, answer, opened_at FROM seal WHERE id=?", (seal,)).fetchone()
+        if r is None:
+            raise Refused(f"no seal {seal!r} (the whole id)")
+        body, answer, opened_at = r
+        if not opened_at and answer is None:
+            raise Refused(f"seal {seal} is not open: its words are read once the answer is in (principal open-seal)")
+        return {"ok": True, "seal": seal, "opened_at": opened_at, "body": None if _is_prior(conn, seal) else body}
+    finally:
+        conn.close()

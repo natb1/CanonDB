@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import store_testkit as kit
-from hypo import board, record
+from hypo import board, combined, record
 from store import board_rows, core, journal, roles
 from test_board import META, TOK, content, given, job
 
@@ -265,6 +265,51 @@ hb.store_board = race
             self.assertEqual((done.returncode, done.stdout), (2, ""))
             self.assertTrue(done.stderr.startswith("RECORD-FAULT "), done.stderr)
         self.assertEqual(h.left(), [])
+
+    def test_a_board_set_aside_is_not_begun_anew(self):
+        """D3: the record back at files by a restore, the board's file still where the flip set it aside."""
+        h = self.begun("files")
+        os.rename(h.path["p"], h.path["p"] + ".aside-20300102T031000000000Z")
+        was = h.left()
+        for args in (("status",), ("init", "--notebook", META["notebook"]), ("add", "--jobs", h.jobs), ("verify",)):
+            done = h.run(*args)
+            self.assertEqual(done.returncode, 1, args)
+            self.assertIn("a board set aside stands beside it: do not init; see the runbook", done.stdout)
+            self.assertNotIn("run board.py init", done.stdout)
+            self.assertNotIn(h.tmp, done.stdout)
+        with h.inside():
+            self.assertIn("a board set aside", str(combined.board_lines(os.path.dirname(h.path["p"]), None)))
+        self.assertEqual(h.left(), was)
+        os.rename(h.path["p"] + ".aside-20300102T031000000000Z", h.path["p"])
+        self.assertEqual(h.run("status").returncode, 0)
+
+    def test_a_state_directory_lost_at_store_is_made_again(self):
+        """D4: the rows stand; each tool says the one step that works, and after it they work."""
+        h = self.begun()
+        state = os.path.dirname(h.path["p"])
+        os.rename(state, state + "-lost")
+
+        def inhand(*args):
+            return subprocess.run([sys.executable, "-B", os.path.join(HERE, "inhand.py"), args[0], state, *args[1:]],
+                                  cwd=h.cwd["p"], env=h.called(), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=60)
+        for done in (h.run("status"), inhand("add", "sweep the made-up shed")):
+            said = done.stdout + done.stderr
+            self.assertEqual(done.returncode, 1, said)
+            self.assertIn("stand in the store: make the directory again, empty, mode 0700", said)
+            self.assertNotIn("persist.py", said)
+        self.assertFalse(os.path.lexists(state))
+        os.mkdir(state, 0o700)
+        self.assertIn("queued 2", h.run("status").stdout)
+        self.assertEqual(inhand("add", "sweep the made-up shed").returncode, 0)
+        self.assertIn("sweep the made-up shed", inhand("list").stdout)
+
+    def test_a_state_directory_lost_at_files_is_restored(self):
+        h = self.begun("files")
+        state = os.path.dirname(h.path["p"])
+        os.rename(state, state + "-lost")
+        self.assertIn("it is lost, and is not made again empty; restore it (tools/persist.py restore)",
+                      h.run("status").stdout)
 
     def test_the_files_restore_mark_is_not_read_nor_written(self):
         h = self.begun()

@@ -15,7 +15,9 @@ stands there: an absolute path with no `..` or NUL, not a link, a directory
 of this account that the group and others cannot reach; resolved, the same
 directory as the store's home (`PRINCIPAL_HOME`, else `~/.claude/principal`);
 holding a `state.json` that names a `store_id` and a regular file
-`store/principal.db`; with no directory at or above it holding `.git` or
+`store/principal.db`, or, that file away while a swap is begun and not
+finished, a regular file `store/kept/PENDING.json`, so that the command that
+finishes it runs; with no directory at or above it holding `.git` or
 `.principal`; and neither at, in nor above the plugin's root. Where it is
 not the default config directory itself, its state.json may name nothing
 (served root, `$STATE`, scratch) in, above or at a place of the default
@@ -219,7 +221,9 @@ def check(value: str, env=None) -> str:
     if not isinstance(sid, str) or not sid:
         raise ConfigDirRefused("%s %s holds no store's state.json (no store_id)" % (VAR, real))
     db = os.path.join(real, "store", "principal.db")
-    if os.path.islink(db) or not os.path.isfile(db):
+    swap = os.path.join(real, "store", "kept", "PENDING.json")
+    away = not os.path.lexists(db) and os.path.isfile(swap) and not os.path.islink(swap)
+    if not away and (os.path.islink(db) or not os.path.isfile(db)):
         raise ConfigDirRefused("%s %s holds no store (store/principal.db)" % (VAR, real))
     if not is_default(real, env):
         places = default_places(env)

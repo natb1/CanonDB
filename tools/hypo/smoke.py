@@ -78,7 +78,8 @@ from .combined import clean
 FILE = "smoke.json"
 #: the files whose code makes or loads the hooks' record, under the plugin root
 FILES = ("hooks/inhand-log.py", "hooks/hookwords.py", "hooks/hooks.json",
-         "tools/hypo/inhand.py", "tools/hypo/atomic.py", "tools/hypo/views.py")
+         "tools/hypo/inhand.py", "tools/hypo/atomic.py", "tools/hypo/views.py",
+         "tools/hypo/record.py", "tools/store/inhand_rows.py")      # which record the launches go to, and its rows
 UNKNOWN = "unknown"
 #: what a refusal calls the record in the store
 STORED = "the store's record of smoke checks"

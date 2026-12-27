@@ -496,8 +496,9 @@ def inbox_add(actor: Actor, path, home=None) -> dict:
 
 # ---------------------------------------------------------------- the page's ack (switch wave's hook)
 
-def ack(name, at, home=None) -> dict:
-    """Sets projection.acked_at of `name` (the ArtifactData result hook, switch wave). An unknown name refused."""
+def ack(name, at, home=None, owed=None) -> dict:
+    """Sets projection.acked_at of `name` (the ArtifactData result hook, switch wave). An unknown name refused. The
+    hook's own write: one that fails leaves its line for the hook's next call. `owed`: that line's id, tried again."""
     if not isinstance(name, str) or not name or not isinstance(at, str) or not at or len(at) > MAX_STR:
         raise Refused("ack names a projection and a time")
 
@@ -505,5 +506,6 @@ def ack(name, at, home=None) -> dict:
         if t.row("projection", {"name": name}) is None:
             raise Refused(f"no projection {name!r}")
         t.put("projection", {"name": name}, {"acked_at": at})
-    core.attempt("project", HOOK, json.dumps({"ack": name, "at": at}, sort_keys=True).encode(), apply, home=home)
+    core.attempt("project", HOOK, json.dumps({"ack": name, "at": at}, sort_keys=True).encode(), apply, home=home,
+                 retry=owed, own=f"ack {at} {name}")
     return {"ok": True}

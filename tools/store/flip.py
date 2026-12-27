@@ -413,8 +413,15 @@ def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
     except record.RecordFault as e:
         if e.why != "differs":
             raise
-        record.set_flag(actor, record=record.FILES, home=home)       # stopped inside the flag, every file back; or refused
-        return {"ok": True, "record": record.FILES, "returned": {}, "rewritten": {}}
+        try:                                         # a flip-back stopped inside the flag, every file back: finished
+            record.set_flag(actor, record=record.FILES, home=home)
+            return {"ok": True, "record": record.FILES, "returned": {}, "rewritten": {}}
+        except record.RecordFault as again:
+            if again.why != "differs":
+                raise
+        # or a flip stopped there: its flag is finished, or refused, and then the ordinary way back
+        record.set_flag(actor, record=record.STORE, home=home)
+        flag = record.read(home)
     if flag.record != record.STORE:
         raise Refused("not-store: the record is the files; nothing changed")
     got = _newest(home)

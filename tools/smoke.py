@@ -35,9 +35,10 @@
 
 The key is the harness's version (`claude --version`) and the SHA-256 of
 `hooks/inhand-log.py`, `hooks/hookwords.py`, `hooks/hooks.json`,
-`tools/hypo/inhand.py`, `tools/hypo/atomic.py` and `tools/hypo/views.py`,
-read under the plugin root the hooks run from: `$CLAUDE_PLUGIN_ROOT`
-where it is set and holds them, else the root beside this tool; the tool says which. A change of any
+`tools/hypo/inhand.py`, `tools/hypo/atomic.py`, `tools/hypo/views.py`,
+`tools/hypo/record.py` and `tools/store/inhand_rows.py`, read under the
+plugin root the hooks run from: `$CLAUDE_PLUGIN_ROOT` where it is set and
+holds them, else the root beside this tool; the tool says which. A change of any
 of them, or of the harness, wants the check again. A pass does not stand
 where the harness's version could not be read (no `claude`, a failure or a
 time out): the check still runs and prints its verdict, and `status` says

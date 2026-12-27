@@ -92,7 +92,8 @@ not mounted. Exit 1 on a refusal, one `REFUSED:` line.
 Where the record is the store (`hypo/record.py`), `backup` mirrors the files
 as they stand, those the switch set aside (`<name>.aside-<stamp>`) among
 them. `restore state` is refused where the store keeps the project's files,
-`principal restore` being the way back; where the copy holds a file of the
+the rows standing there and the directory made again, empty, mode 0700, being
+the way back; where the copy holds a file of the
 project that was left on files, it is restored as ever, and what the copy
 holds of the others comes back set aside, never in its place; so does the
 progress of a sitting under `restore scratch`. `restored state` marks only

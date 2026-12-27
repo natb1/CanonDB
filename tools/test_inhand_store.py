@@ -214,6 +214,20 @@ class AtFiles(RunMixin, Base):
         said = self.tool("list").stdout
         self.assertIn("- w13 (since %s" % T0, said)
 
+    def test_a_list_set_aside_is_not_begun_anew(self):
+        """D3: the record back at files by a restore, the list's file still where the flip set it aside."""
+        self.tool("add", "of the first", "--at", T0)
+        there = self.file("one") + ".aside-20300102T031000000000Z"
+        os.rename(self.file("one"), there)
+        was = sorted(os.listdir(self.dirs["one"]))
+        for args, code in ((("add", "x"), 1), (("export",), 1), (("list",), 2)):
+            done = self.tool(*args, code=code)
+            self.assertIn("a list set aside stands beside it: do not begin a new one; see the runbook", done.stderr)
+            self.assertNotIn(self.tmp, done.stderr)
+        self.assertEqual(sorted(os.listdir(self.dirs["one"])), was)
+        os.rename(there, self.file("one"))
+        self.assertEqual(self.texts("one"), ["of the first"])
+
     def test_the_launches_are_written_as_before(self):
         for call in (LAUNCH, {"hook_event_name": "SubagentStart", "agent_type": "principal:grader", "agent_id": "g1a1"},
                      dict(LAUNCH, hook_event_name="PostToolUse", tool_response={"agentId": "g1a1"}),
