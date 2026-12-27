@@ -9,6 +9,7 @@ import sqlite3
 import unittest
 from unittest import mock
 
+import store_testkit as kit
 import test_store_discard as T
 from test_store_discard import D, FI, core, record, who
 from store.roles import Refused, StoreFail
@@ -139,6 +140,10 @@ class Refusals(Back):
             self.refused("in-use", D.put_back, who())
         core.merge_state({"freeze_id": "0" * 16}, self.h)
         self.refused("record-fault", D.put_back, who())
+
+    def test_a_start_under_the_lock_is_no_open_line(self):
+        self.assertIn("STORE UNREACHABLE", kit.start_under_lock(self.h))
+        D.put_back(who())
 
     def test_not_frozen_is_no_bar(self):
         record.set_flag(T.TERMINAL, frozen="", home=self.h)

@@ -307,6 +307,10 @@ class Refuses(Base):
             core.attempt("write", ME, b"made up", lambda t: (_ for _ in ()).throw(Refused("made up")), home=self.h)
         self.bars("line-open")
 
+    def test_a_start_under_the_lock_is_no_open_line(self):
+        self.assertIn("STORE UNREACHABLE", kit.start_under_lock(self.h))
+        self.assertEqual(self.flip()["record"], "store")
+
     def test_a_pending_swap(self):
         self.write((paths.store_dir(self.h), "kept", "PENDING.json"),
                    {"op": "discard", "name": "20261201T100000000Z-seq1-discard", "session": "sess-now"})

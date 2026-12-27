@@ -616,10 +616,13 @@ def _fault(name):
 
 
 def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], retry=None, sealed=False,
-            home=None, client_id=None) -> dict:
+            home=None, client_id=None, own=None) -> dict:
     """DESIGN §5 steps 1-9. Returns the ack {ok, seq, client_id[, earlier, same_payload]}; raises StoreFail,
     Stale or Refused with the journal line left open (failed, stale, refused, unconfirmed). `client_id`: a first
-    attempt's id given by the caller (`first-import` names it in its report before the attempt, item 43 B4.2)."""
+    attempt's id given by the caller (`first-import` names it in its report before the attempt, item 43 B4.2).
+    `own`: a write the hook makes for itself, in words; its line carries them and no payload file. Failed or
+    unconfirmed, it stands for the hook to try again and bars nothing (journal.own_left); refused or stale, it could
+    never land and is struck."""
     _umask()
     if isinstance(payload, str):
         payload = payload.encode()
@@ -630,6 +633,8 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     pid = os.getpid()
     me = {"session": actor.session, "pid": pid, "pstart": journal.pstart(pid), "at": now(), "call": actor.call,
           "actor": actor.agent_id or "main", "kind": actor.kind, "state": "open", "payload": None, "seq": None}
+    if own:
+        me["own"] = own
     # 1. the line first (rule 6: a retry looks up its id first, then the payload)
     if retry:
         aid = retry
@@ -643,6 +648,9 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             raise StoreFail("journal full: no struck or withdrawn line to reuse")
 
     def fail(exc, state, **kw):
+        if own:                                          # no attempt id in the words: it is none of the session's
+            exc = type(exc)(str(exc).replace(f" (attempt {aid})", ""))
+            state = "struck" if state in ("refused", "stale") else state
         j.set(slot, state=state, cause=str(exc)[:200], **kw)
         raise exc
 
@@ -651,6 +659,8 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     def take_payload():
         if sealed:
             j.set(slot, payload="withheld: sealed")      # a seal's body never goes into a file
+            return payload
+        if own:
             return payload
         if payload.strip():
             j.set(slot, payload=_payload_save(aid, payload, home))
@@ -1260,23 +1270,48 @@ def current_epoch(conn, session) -> int:
     return int(r[0] or 0)
 
 
-def open_epoch(actor: Actor, reason, home=None) -> int:
-    """An epoch opens at a session's start and at each /clear, closing the one before (DESIGN §3 Epoch)."""
+def next_epoch(t, session, reason) -> int:
+    """The session's epoch closed, the next one open."""
+    n = current_epoch(t.c, session)
+    if n:
+        r = t.row("epoch", {"session": session, "n": n})
+        if r and not r["closed"]:
+            t.put("epoch", {"session": session, "n": n}, {"closed": now()})
+    t.put("epoch", {"session": session, "n": n + 1}, {"opened": now(), "reason": reason})
+    return n + 1
+
+
+def epoch_owed(conn, session, home=None):
+    """The hook's own epoch line of this session (`epoch REASON AT`) that no epoch opened since AT has settled: the
+    epoch that stands, if any, is over, its role with it, also while a hook is still writing. None when there is none."""
+    r = conn.execute("SELECT opened FROM epoch WHERE session=? ORDER BY n DESC LIMIT 1", (session,)).fetchone()
+    try:
+        left = journal.journal(home).read()
+    except OSError:                                      # no attempt is taken either: the hook says that fault
+        return None
+    for line in left:
+        w = str((line or {}).get("own") or "").split(" ")
+        if w[0] == "epoch" and len(w) == 3 and line.get("session") == session \
+                and line.get("state") not in journal.REUSABLE and not (r and str(r[0]) >= w[2]):
+            return line
+    return None
+
+
+def open_epoch(actor: Actor, reason, home=None, owed=None) -> int:
+    """An epoch opens at a session's start and at each /clear, closing the one before (DESIGN §3 Epoch). The hook's own
+    write: one that fails leaves its line for the hook's next call. `owed`: that line, tried again."""
     if reason not in ("startup", "clear"):
         raise Refused("an epoch opens at startup or clear")
     box = {}
 
     def run(t):
-        n = current_epoch(t.c, actor.session)
-        if n:
-            r = t.row("epoch", {"session": actor.session, "n": n})
-            if r and not r["closed"]:
-                t.put("epoch", {"session": actor.session, "n": n}, {"closed": now()})
-        t.put("epoch", {"session": actor.session, "n": n + 1}, {"opened": now(), "reason": reason})
-        box["n"] = n + 1
+        if owed and epoch_owed(t.c, actor.session, home) is None:
+            raise Refused("an epoch was opened since")   # a role act came first: its epoch stands
+        box["n"] = next_epoch(t, actor.session, reason)
 
-    attempt("epoch", actor, _jdump({"epoch": reason, "session": actor.session}).encode(), run, home=home)
-    return box["n"]
+    attempt("epoch", actor, _jdump({"epoch": reason, "session": actor.session}).encode(), run, home=home,
+            retry=owed["id"] if owed else None, own=owed["own"] if owed else f"epoch {reason} {now()}")
+    return box.get("n", 0)                               # 0: another call of the hook's landed it first
 
 
 # ---------------------------------------------------------------- health, backup, restore

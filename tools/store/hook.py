@@ -22,6 +22,8 @@ main(event, stdin_text, env) -> (exit, stdout_json). Always exit 0: a hook that 
   before a journal line) is no "never started".
 - post of ArtifactData: each `ordo/*`, `lines/*` document of a set that succeeded is acked (`project.ack`).
 
+The writes the hook makes for itself (an epoch, a page's ack, a view's ledger) are told apart by their line's `own`: one
+that failed is no fault of the session's, bars no command, and is tried again here at each call (`own_writes`).
 A fault is told once: its journal line (or call record) is marked `told`. Owed lines are named at every Stop that may
 block until retried or withdrawn. Another session's lines are named at a start but never marked told there: the
 writer's own hooks still tell it, and a dead session's line is named at each start until retried or withdrawn.
@@ -652,11 +654,13 @@ def call_kind(call, env, home):
         return ""
     try:
         from . import core
+        if core.epoch_owed(c, call.get("session_id"), home):
+            return ""                                      # the epoch that stands is over, its role with it
         n = core.current_epoch(c, call.get("session_id"))
         r = c.execute("SELECT kind FROM session_role WHERE session=? AND epoch=?",
                       (call.get("session_id"), n)).fetchone()
         return r[0] if r and r[0] and r[0] not in NEVER_GIVEN else ""
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         return ""
     finally:
         c.close()
@@ -689,6 +693,7 @@ def pre(call, env):
     if not _store_here(home):
         return None
     write = next((v for v in line.invs if v.act == "journaled"), None)
+    _, still = own_writes(call.get("session_id"), home)    # the epoch stands before the session's first act in it
     rec = {"tool_use_id": call.get("tool_use_id"), "session": call.get("session_id"),
            "agent_id": call.get("agent_id"), "agent_type": call.get("agent_type"),
            "kind": call_kind(call, env, home) or None, "at": journal.now(), "writes": write is not None,
@@ -702,7 +707,8 @@ def pre(call, env):
     else:                                                       # at the command itself: a comment may stand before it
         i = write.start if line.cmds else 0
         command = "%sPRINCIPAL_CALL=%s %s" % (command[:i], cid, command[i:])
-    return _out("pre", updatedInput={**tin, "command": command})
+    return _out("pre", not_noted(still) if still and not call.get("agent_id") else None,
+                updatedInput={**tin, "command": command})
 
 
 # ---------------------------------------------------------------- the check
@@ -740,6 +746,18 @@ def _owed_line(r):
 def _never_line(c):
     return "STORE FAULT: call %s (`%s`) never started: nothing written, no journal line of its call id" % (
         c.get("call"), (c.get("command") or "")[:100])
+
+
+def not_noted(why):
+    """What is said of a session's start or clear that the hook could not write down. It is no failed write of the
+    session's, and it says when a sitting stops (the owner's rule: it cannot reach the store)."""
+    return ("STORE UNREACHABLE: the hook could not note this session's start (%s). The note is the hook's own: no write "
+            "of this session's failed, nothing is lost, and there is nothing to retry or withdraw; the hook tries again "
+            "by itself at its next call. A sitting stops here and says that it cannot reach the store; it goes on once "
+            "`principal role` answers." % why)
+
+
+NOTED = "STORE REACHED: this session's start is noted now; no role is taken in it yet."
 
 
 class Check:
@@ -802,8 +820,8 @@ class Check:
             if not r or not sessions(r.get("session")):
                 continue
             st = r.get("state")
-            if st in journal.REUSABLE:
-                continue
+            if st in journal.REUSABLE or journal.own_left(r):
+                continue                                   # the hook's own left lines: `own_writes`
             if st == "unreadable":
                 self.faults.append(_fault_line(r, "unreadable"))
                 continue
@@ -839,7 +857,7 @@ class Check:
         id, by the session and the call's time."""
         if self.lines is None:
             return True                                    # already a fault: the journal is unreadable
-        mine = [r for r in self.lines if r and r.get("session") == c.get("session")]
+        mine = [r for r in self.lines if r and r.get("session") == c.get("session") and not r.get("own")]
         if any(r.get("call") == c.get("call") for r in mine):
             return True
         at = c.get("at") or ""
@@ -883,6 +901,51 @@ class Check:
         if out and self.unreadable:
             out.append("STORE FAULT: store unreadable (%s); the journal alone was read" % self.unreadable)
         return "\n".join(out)
+
+
+def own_writes(session, home) -> tuple:
+    """The hook's own writes that did not land, tried again: this session's epoch, and any page's ack. Each line is
+    struck once it lands or is no longer wanted. (whether an epoch was opened now, why one still is not or None)."""
+    from . import core
+    J = journal.journal(home)
+    try:
+        left = [(i, r) for i, r in enumerate(J.read()) if journal.own_left(r)
+                and (r.get("session") == session or str(r["own"]).startswith(("ack ", "view")))]
+    except OSError:
+        return False, None                                 # said by the check as a fault
+    if not left:
+        return False, None
+    left.sort(key=lambda x: not str(x[1]["own"]).startswith("epoch "))      # the epoch first
+    conn, why = _open_ro(home)
+    opened, still = False, why if any(str(r["own"]).startswith("epoch ") for _, r in left) else None
+    if conn is None:
+        return False, still
+    try:
+        for i, r in left:
+            word, _, rest = str(r["own"]).partition(" ")
+            try:
+                if word == "epoch" and core.epoch_owed(conn, session, home):
+                    core.open_epoch(roles.Actor(kind=None, session=session), rest.split(" ")[0], home=home, owed=r)
+                    opened = True
+                elif word == "ack" and _ack_wanted(conn, *rest.split(" ", 1)):
+                    from . import project
+                    project.ack(rest.split(" ", 1)[1], rest.split(" ", 1)[0], home=home, owed=r["id"])
+                else:
+                    J.set(i, only=r["id"], state="struck", by="the hook's own, settled")
+            except roles.Refused:
+                continue                                   # no longer wanted; its line is struck
+            except (roles.StoreFail, sqlite3.Error, OSError) as e:
+                still = str(e) if word == "epoch" else still
+                break                                      # one wait for the lock a call
+    finally:
+        conn.close()
+    return opened, still
+
+
+def _ack_wanted(conn, at, name="") -> bool:
+    """Whether the document set at `at` is still the one projected, and not acknowledged since."""
+    r = conn.execute("SELECT at, acked_at FROM projection WHERE name=?", (name,)).fetchone()
+    return bool(r) and str(r[0] or "")[:23] <= at[:23] and str(r[1] or "")[:23] < at[:23]
 
 
 def _find_call(chk, call):
@@ -943,6 +1006,10 @@ def check(event, call, env):
         return None
     session = call.get("session_id")
     me = lambda s: s == session                           # noqa: E731
+    opened, still = own_writes(session, home)
+    notes = []                                             # of the session's start: to the main thread, and never at Stop
+    if not call.get("agent_id"):
+        notes = [NOTED] if opened else [not_noted(still)] if still and event in ("start", "prompt") else []
     chk = Check(home)
     chk.read()
     rec, extra = None, []
@@ -979,7 +1046,7 @@ def check(event, call, env):
     if event == "post" and call.get("tool_name") == "ArtifactData":
         extra += _ack(call, home)
     # what goes out with the view is whole before the view is asked for: it is given the room that is left
-    words = "\n".join(t for t in [faults] + extra if t)
+    words = "\n".join(t for t in notes + [faults] + extra if t)
     taken = len(words) + 1 if words else 0                 # the line end between them
     view = None
     if event == "start":
@@ -1038,7 +1105,9 @@ def _ack(call, home) -> list:
             try:
                 project.ack(name, at, home=home)
             except (roles.StoreFail, sqlite3.Error, OSError) as e:
-                bad.append("STORE FAULT: the page's ack of one document was not kept (%s)" % e)
+                bad.append("STORE UNREACHABLE: the page's ack of one document was not kept (%s). It is the hook's own "
+                           "note: the page has the document, no write of this session's failed, and the hook tries "
+                           "again by itself at its next call" % e)
     return bad
 
 

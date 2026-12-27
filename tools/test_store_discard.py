@@ -21,6 +21,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from hypo import record  # noqa: E402
+import store_testkit as kit  # noqa: E402
 from store import cli, core, discard as D, first_import as FI, ids, journal, paths  # noqa: E402
 from store.roles import Actor, Refused, StoreFail  # noqa: E402
 
@@ -391,6 +392,16 @@ class Refusals(Base):
         journal.journal(self.h).set(i, pid=0)                    # its writer has gone
         core.withdraw(line["id"], "made up", TERMINAL, home=self.h)
         self.assertEqual(D.would_refuse(self.h), {})
+
+    def test_a_start_under_the_lock_is_no_open_line(self):
+        self.assertIn("STORE UNREACHABLE", kit.start_under_lock(self.h))
+        self.assertEqual(D.would_refuse(self.h), {})
+        with self.assertRaises(StoreFail), mock.patch.object(core, "_free", return_value=0):      # the session's own bars
+            attempt(self.h, "write", who("another"), lambda t: node(t, "gamma"))
+        self.refused("line-open", D.discard, who())
+        j = journal.journal(self.h)
+        j.set(j.find(journal.lines(home=self.h)[0]["id"])[0], state="struck")
+        D.discard(who())
 
     def test_line_open_after_the_first_look(self):
         lines = [[], [{"id": "x", "state": "failed", "pid": 0}]]

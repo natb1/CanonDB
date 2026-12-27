@@ -497,9 +497,9 @@ def role_act(actor: Actor, kind, home=None) -> dict:
 
     def apply(t):
         epoch = core.current_epoch(t.c, actor.session)
-        if not epoch:
-            epoch = 1
-            t.put("epoch", {"session": actor.session, "n": epoch}, {"opened": core.now(), "reason": "startup"})
+        owed = core.epoch_owed(t.c, actor.session, home)      # a start or a clear the hook could not write down
+        if not epoch or owed:
+            epoch = core.next_epoch(t, actor.session, owed["own"].split(" ")[1] if owed else "startup")
         got["epoch"] = epoch
         key = {"session": actor.session, "epoch": epoch}
         had = t.row("session_role", key)
