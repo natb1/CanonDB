@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -17,6 +18,8 @@ import sqlite3
 import time
 import uuid
 from typing import Callable
+
+from hypo import record                      # tools/ is on the path wherever store is; it imports store in functions only
 
 from . import journal, paths
 from .roles import (Actor, Refused, ROW_TABLES, SIDES, Stale, StoreFail, may_write, require_any_write,
@@ -702,6 +705,7 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             t.payload = payload
             # 5, 6. guards and rows
             apply(t)
+            record.guard_content(t, kind, actor)         # guard 2: at `files` no content goes into the store
             if t.n == 0:
                 raise Refused("the attempt changes no row")
             want = _sha(_jdump(t.rows).encode())
@@ -714,6 +718,9 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         except Refused as e:
             _rollback(c)
             fail(Refused(f"{e} (attempt {aid})"), "refused")
+        except StoreFail as e:                           # a fault of the flag: the line is closed, never left `open`
+            _rollback(c)
+            fail(StoreFail(f"{e} (attempt {aid})"), "failed")
         except (sqlite3.IntegrityError, LookupError, ValueError, TypeError) as e:
             _rollback(c)
             fail(Refused(f"{type(e).__name__}: {e} (attempt {aid})"), "refused")
@@ -1283,9 +1290,30 @@ def _backups(home=None, dest_dir=None):
     return [os.path.join(d, f) for f in names]
 
 
+def _left_on_files(home):
+    """{class: n} of the state files that the flip left in their place; None while nothing here can list them."""
+    if importlib.util.find_spec(__package__ + ".carry") is None:
+        return None
+    from . import carry
+    out: dict = {}
+    for _path, cls, _key, carried in carry.state_files(home):
+        if not carried:
+            out[cls] = out.get(cls, 0) + 1
+    return out
+
+
 def health(home=None) -> dict:
-    """DESIGN §4: space, quick_check, a write and read-back on its own unlogged row, backup age."""
-    out = {"ok": False, "free": None, "warn": None, "quick_check": None, "readback": False, "backup_age_h": None}
+    """DESIGN §4: space, quick_check, a write and read-back on its own unlogged row, backup age; and the flag: where
+    the record is, whether the notebook is frozen (never which), the state files left at `store`. A fault: not ok."""
+    out = {"ok": False, "free": None, "warn": None, "quick_check": None, "readback": False, "backup_age_h": None,
+           "record": None, "docs_frozen": None, "left_on_files": {}, "flag_fault": None}
+    try:
+        flag = record.read(home)
+        out["record"], out["docs_frozen"] = flag.record, flag.frozen is not None
+        if flag.record == record.STORE:
+            out["left_on_files"] = _left_on_files(home)
+    except record.RecordFault as e:
+        out["flag_fault"] = str(e)
     try:
         out["free"] = _free(home)
         out["warn"] = out["free"] < paths.warn_free()
@@ -1310,16 +1338,28 @@ def health(home=None) -> dict:
         out["quick_check"] = out["quick_check"] or f"error: {e}"
     finally:
         c.close()
-    out["ok"] = out["quick_check"] == "ok" and out["readback"] and out["free"] >= paths.min_free()
+    out["ok"] = (out["quick_check"] == "ok" and out["readback"] and out["free"] >= paths.min_free()
+                 and out["flag_fault"] is None)
     return out
 
 
 def backup(home=None, dest_dir=None) -> str:
-    """SQLite's online backup API into store/backup/principal-YYYY-MM-DD.db, the newest 7 kept."""
+    """SQLite's online backup API into store/backup/principal-YYYY-MM-DD.db, the newest 7 kept. One at a time (flock on
+    the directory): a session may run it too, and two at once would write one temporary file."""
     _umask()
-    src = open_store(home, "ro")
     d = dest_dir or paths.backup_dir(home)
+    open_store(home, "ro").close()                       # no store here: said before a directory is made
     os.makedirs(d, mode=0o700, exist_ok=True)
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return _backup(home, d)
+    finally:
+        os.close(fd)                                     # and the lock with it
+
+
+def _backup(home, d) -> str:
+    src = open_store(home, "ro")
     dest = os.path.join(d, time.strftime("principal-%Y-%m-%d.db"))
     tmp = dest + ".tmp"
     _rm(tmp)
@@ -1364,12 +1404,60 @@ def _store_in_use(home) -> bool:
     return False
 
 
-def restore(file, home=None) -> dict:
+def _discards(meta) -> list:
+    """`discarded` as a list; what is no JSON list is compared as it stands."""
+    raw = meta.get("discarded") or "[]"
+    try:
+        got = json.loads(raw)
+    except ValueError:
+        got = None
+    return got if isinstance(got, list) else [raw]
+
+
+def _other_generation(st, old, meta) -> bool:
+    """Whether the backup is of another generation than what stands here: another list of discarded stores, or an
+    import of another freeze. `old`: meta of the store replaced, None where it is gone (then state.json alone says)."""
+    freeze = meta.get("import_freeze") or None
+    if old is not None and (_discards(old) != _discards(meta) or (old.get("import_freeze") or None) != freeze):
+        return True
+    if not st.get("store_id"):                           # no store was recorded here: nothing to compare with
+        return False
+    first = st.get("first_import")
+    return ((first.get("freeze_id") if isinstance(first, dict) else None) or None) != freeze
+
+
+def _kept_flag(st, old, meta) -> tuple:
+    """(the flag's three keys, the switch's other rows, the keys taken from the backup): what the restored store must
+    say. state.json says the flag; where it says nothing, the store it replaces; where that is gone, the backup. A
+    home that names no store knows of a freeze and never of a flip, so its `record` is not asked. A RecordFault of a
+    value that cannot be read stops the restore."""
+    s = record._side(st, "state.json")
+    taken = []
+    side = s if st.get("store_id") and s != record.UNSET else None
+    if side is None and old is not None:
+        side = record._side(old, "the store it replaces")
+    if side is None:
+        side = record._side(meta, "the backup")
+        taken += record.FLAG
+        if s.frozen:
+            side = side._replace(frozen=s.frozen, freeze_id=s.freeze_id)
+            taken = ["record"]
+    others = [k for k in record.SWITCH_META if k not in record.FLAG]
+    if old is None:
+        taken += [k for k in others if k in meta]
+    return side, {k: (meta if old is None else old).get(k) for k in others}, taken
+
+
+def restore(file, home=None, generation=False) -> dict:
     """DESIGN §10: refused while the store is in use; moves principal.db, -wal, -shm aside; copies; integrity check;
     says which seqs were lost; writes state.json with this host (works with none, on an empty home); remakes
-    journal.bin and calls.bin when missing or unreadable; records the move as a write."""
+    journal.bin and calls.bin when missing or unreadable; records the move as a write. The switch's flag is written
+    into the copy before it goes live (`_kept_flag`), so no store stands without it. A backup of another generation
+    (from before a discard, or of another freeze's import) is refused unless `generation`."""
     _umask()
     file = os.path.abspath(file)
+    if os.path.realpath(file) == os.path.realpath(paths.db(home) + ".restore"):
+        raise Refused("that file is a stopped restore's own copy, which is made anew; name the backup")
     try:
         s = sqlite3.connect(f"file:{file}?mode=ro", uri=True)
         try:
@@ -1386,10 +1474,10 @@ def restore(file, home=None) -> dict:
         raise StoreFail(f"{file} names no store id")
     os.makedirs(paths.home(home), mode=0o700, exist_ok=True)
     with state_lock(home):
-        return _restore(file, store_id, kept, home)
+        return _restore(file, store_id, kept, home, meta, generation)
 
 
-def _restore(file, store_id, kept, home):
+def _restore(file, store_id, kept, home, meta, generation):
     st = _state_for_merge(home)
     if st.get("store_id") and st["store_id"] != store_id:
         raise Refused(f"state.json names store {st['store_id']}, the backup {store_id}")
@@ -1400,17 +1488,33 @@ def _restore(file, store_id, kept, home):
         os.makedirs(d, mode=0o700, exist_ok=True)
     dbp = paths.db(home)
     lost = set()
+    old = None                                           # meta of the store replaced, where it is this one and is read
     stamp = time.strftime("%Y%m%dT%H%M%S")
     aside = []
     if os.path.exists(dbp):
         try:
             o = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)
             try:
+                rows = dict(o.execute("SELECT k, v FROM meta").fetchall())
+                old = rows if rows.get("store_id") == store_id else None
                 lost |= {r[0] for r in o.execute("SELECT seq FROM txn WHERE seq>?", (kept,))}
             finally:
                 o.close()
         except sqlite3.Error:
             pass
+    other = _other_generation(st, old, meta)
+    if other and not generation:
+        raise Refused("other-generation: the backup is from before a discard, or of another freeze's import; nothing "
+                      "restored; `--generation` goes on with it")
+    side, others, taken = _kept_flag(st, old, meta)
+    tmp = dbp + ".restore"
+    _stamped_copy(file, tmp, side, others)
+    if _fault("restore-stamped"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    n = 1                                                # two in one second: the first one's files are never replaced
+    while any(os.path.lexists(f"{dbp}.aside-{stamp}{suf}") for suf in ("", "-wal", "-shm")):
+        n += 1
+        stamp = f"{stamp.split('-')[0]}-{n}"
     for suf in ("", "-wal", "-shm"):
         if os.path.exists(dbp + suf):
             dst = f"{dbp}.aside-{stamp}{suf}"
@@ -1426,19 +1530,12 @@ def _restore(file, store_id, kept, home):
         j.make()
     if not k.ok():
         k.make()
-    tmp = dbp + ".restore"
-    _rm(tmp)
-    src = sqlite3.connect(f"file:{file}?mode=ro", uri=True)
-    try:
-        out = sqlite3.connect(tmp)
-        try:
-            src.backup(out)
-        finally:
-            out.close()
-    finally:
-        src.close()
-    os.chmod(tmp, 0o600)
+    if _fault("restore-aside"):
+        os.kill(os.getpid(), signal.SIGKILL)
     os.replace(tmp, dbp)
+    _fsync_dir(paths.store_dir(home))
+    if _fault("restore-live"):
+        os.kill(os.getpid(), signal.SIGKILL)
     c = _connect(dbp, "rw", 10000)
     try:
         ok = c.execute("PRAGMA integrity_check").fetchone()[0]
@@ -1446,7 +1543,9 @@ def _restore(file, store_id, kept, home):
         c.close()
     if ok != "ok":
         raise StoreFail(f"restored store fails its integrity check: {ok}")
-    merge_state({"store_id": store_id, "host": socket.gethostname()}, home, defaults={"docs_frozen": False})
+    flag = {} if side == record.UNSET else {"record": side.record or record.FILES, "docs_frozen": side.frozen or False,
+                                            "freeze_id": side.freeze_id}
+    merge_state({"store_id": store_id, "host": socket.gethostname(), **flag}, home, defaults={"docs_frozen": False})
     lost_seqs = sorted(lost)
     actor = Actor(kind="principal", session="restore", terminal=True)
 
@@ -1456,4 +1555,36 @@ def _restore(file, store_id, kept, home):
 
     ack = attempt("restore", actor, _jdump({"restore": os.path.basename(file)}).encode(), run, home=home)
     return {"ok": True, "store_id": store_id, "lost_seqs": lost_seqs, "kept_seq": kept, "integrity": ok,
-            "aside": aside, "seq": ack["seq"]}
+            "aside": aside, "seq": ack["seq"], "record": side.record or record.FILES,
+            "docs_frozen": side.frozen is not None, "flag": "from-backup" if taken else "kept", "from_backup": taken,
+            "generation": "other-generation" if other else "same"}
+
+
+def _stamped_copy(file, tmp, side, others):
+    """The backup copied to `tmp`, the switch's rows written into it, closed and on the disk: it is not live yet."""
+    for suf in ("", "-wal", "-shm", "-journal"):
+        _rm(tmp + suf)
+    src = sqlite3.connect(f"file:{file}?mode=ro", uri=True)
+    try:
+        out = sqlite3.connect(tmp, isolation_level=None)
+        try:
+            src.backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")    # one file, nothing beside it; opened live it is WAL again
+            out.execute("BEGIN IMMEDIATE")
+            rows = dict(others)
+            rows.update({k: None for k in record.FLAG} if side == record.UNSET else
+                        {"record": side.record or record.FILES, "docs_frozen": side.frozen or "",
+                         "freeze_id": side.freeze_id or ""})
+            for k, v in rows.items():
+                if v is None:
+                    out.execute("DELETE FROM meta WHERE k=?", (k,))
+                else:
+                    out.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (k, v))
+            out.execute("COMMIT")
+        finally:
+            out.close()
+    finally:
+        src.close()
+    os.chmod(tmp, 0o600)
+    with open(tmp, "rb") as fh:
+        os.fsync(fh.fileno())

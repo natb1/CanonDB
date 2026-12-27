@@ -10,13 +10,17 @@ import hashlib
 import json
 import os
 import re
+import time
+
+from hypo import record                      # tools/ is on the path wherever store is
 
 from . import core, journal
 from .roles import Actor, Refused, require_command, require_read
 
 __all__ = ["project_ordo", "project_explore", "inbox_add", "ack", "ORDO_DOCS"]
 
-ORDO_DOCS = ("current", "rule", "agenda")          # plus every `ticks-<day>`
+ORDO_DOCS = ("current", "rule", "agenda", "session")          # plus every `ticks-<day>`
+PAGE_NOW_S = 900                                   # the page's documents "read just now": 15 minutes, as the import's
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$")
 TICKS = re.compile(r"^ticks-[A-Za-z0-9][A-Za-z0-9_\-]{0,63}$")
 OPEN_LINE = "state IS NULL OR state <> 'closed'"
@@ -91,7 +95,7 @@ def _top_seq(conn) -> int:
     return conn.execute("SELECT coalesce(max(seq), 0) FROM txn").fetchone()[0]
 
 
-def _land(files: dict, d: str, record, payload: dict, home, prune=None) -> dict:
+def _land(files: dict, d: str, rows, payload: dict, home, prune=None) -> dict:
     """Temp files first, then the one store write of `projection` rows, then the renames. Any failure before the
     renames leaves no file of this call behind. With `prune` (a name prefix), the `projection` rows and the files
     under it not in this projection are removed (JUDGE S0-3 R7: a closed line leaves nothing standing)."""
@@ -101,12 +105,12 @@ def _land(files: dict, d: str, record, payload: dict, home, prune=None) -> dict:
             tmps.append((_write_tmp(os.path.join(d, rel), data), os.path.join(d, rel)))
 
         def apply(t):
-            for name, (seq, at) in record.items():
+            for name, (seq, at) in rows.items():
                 t.put("projection", {"name": name}, {"seq": seq, "at": at})
             if prune:
                 for (name,) in t.c.execute("SELECT name FROM projection WHERE name LIKE ? ORDER BY name",
                                            (prune + "%",)).fetchall():
-                    if name not in record:
+                    if name not in rows:
                         t.drop("projection", {"name": name})
         ack = core.attempt("project", payload.pop("_actor"), json.dumps(payload, sort_keys=True).encode(), apply,
                            home=home)
@@ -146,9 +150,18 @@ def _fault(home) -> int | None:
     return n if n > 0 else None
 
 
+def _backup_at(home) -> str | None:
+    """When the newest backup was made, a time and not an age: the page counts the age by its own clock."""
+    try:
+        t = os.path.getmtime(core._backups(home)[-1])
+    except (IndexError, OSError):
+        return None
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="seconds")
+
+
 def _stamp(source_seq, projected_at, due_by, home) -> dict:
     return {"source_seq": source_seq, "projected_at": projected_at, "sitting_open": _sitting_open(home),
-            "due_by": due_by, "fault": _fault(home)}
+            "due_by": due_by, "fault": _fault(home), "backup_at": _backup_at(home)}
 
 
 def _body(what, text):
@@ -163,43 +176,135 @@ def _body(what, text):
     return v
 
 
+# ---------------------------------------------------------------- the page compared before the first projection
+
+def _imported_page(conn, home) -> dict:
+    """{(collection, name): body text}: the page's documents as the first import wrote them, read from `change`, so
+    a row written since does not count. No first import recorded in state.json: what any import wrote, the last."""
+    first = (core.read_state(home) or {}).get("first_import")
+    seq = first.get("seq") if isinstance(first, dict) else None
+    where, args = ("c.seq = ?", (seq,)) if isinstance(seq, int) else ("t.kind = 'import' AND t.actor = 'import'", ())
+    out = {}
+    for tbl, key, new in conn.execute(
+            f"SELECT c.tbl, c.key, c.new FROM change c JOIN txn t ON t.seq = c.seq WHERE {where} "
+            "AND c.tbl IN ('page_doc', 'line') AND c.new IS NOT NULL ORDER BY c.seq, c.n", args):
+        k = json.loads(key)
+        out[("ordo", k["name"]) if tbl == "page_doc" else ("lines", k["id"])] = json.loads(new).get("body")
+    return out
+
+
+def _page_now(dir2) -> dict:
+    """{(collection, name): body text, or None where it is no JSON object} from DIR2/ordo/*.json and
+    DIR2/lines/*.json, as the page's database tool saves them. A file older than PAGE_NOW_S is refused."""
+    from . import s1page
+    base = os.path.realpath(dir2)
+    if not os.path.isdir(base):
+        raise Refused("--page-now names no directory; nothing written")
+    out, old = {}, 0
+    for coll in ("ordo", "lines"):
+        sub = os.path.join(base, coll)
+        for fn in sorted(os.listdir(sub)) if os.path.isdir(sub) else []:
+            p = os.path.join(sub, fn)
+            raw = s1page._read(p)
+            try:
+                body = s1page._strict(raw) if raw is not None and fn.endswith(".json") else None
+            except (ValueError, RecursionError):
+                body = None
+            out[(coll, fn[:-5] if fn.endswith(".json") else fn)] = s1page._jd(body) if isinstance(body, dict) else None
+            old += time.time() - os.lstat(p).st_mtime > PAGE_NOW_S
+    if old:
+        raise Refused(f"page-now-old: {old} of the page's documents were read over 15 minutes ago; read them again; "
+                      "nothing written")
+    return out
+
+
+def _require_page_unmoved(conn, page_now, home) -> None:
+    """CONTRACT §6: until a projection of the page is recorded, the page as it stands now must be the page imported."""
+    if conn.execute("SELECT 1 FROM projection WHERE name LIKE 'ordo/%' LIMIT 1").fetchone():
+        return
+    if not page_now:
+        raise Refused("page-now-needed: the first projection needs --page-now DIR2, the page's documents read just "
+                      "now; nothing written")
+    from . import s1page
+    was, now = _imported_page(conn, home), _page_now(page_now)
+    moved = 0
+    for k in set(was) | set(now):
+        try:
+            same = k in was and now.get(k) is not None and s1page._jd(json.loads(was[k])) == now[k]
+        except (TypeError, ValueError):
+            same = False
+        moved += not same
+    if moved:
+        raise Refused(f"page-moved: {moved}; the page is not as it was imported; nothing written")
+
+
 # ---------------------------------------------------------------- project ordo
 
-def project_ordo(actor: Actor, dirpath, home=None) -> dict:
-    """`principal project ordo DIR`: ordo/current, rule, agenda, ticks-<day> and lines/<id>, each the stored body
-    plus `_projection`. Returns {ok, seq, files, projected_at}."""
+def _queue(conn) -> list:
+    """The page's queue, from the lines' ranks (hypo.lines.queue), never the stored copy. Counts only in a refusal."""
+    from hypo import lines as hlines
+    rows = [dict(zip(("id", "state", "body", "seq"), r)) for r in conn.execute(
+        "SELECT id, state, body, seq FROM line WHERE owner=? ORDER BY id", (core.DEFAULT_OWNER,))]
+    try:
+        return hlines.queue(hlines.from_rows(rows))
+    except hlines.Refused as e:
+        raise Refused(f"lines-unsound: {len(e.reasons)}; the queue cannot be read from the lines' ranks (`principal "
+                      "ops lines` names them); nothing written")
+
+
+def _session_doc(conn, at) -> dict | None:
+    """`ordo/session` from the work in hand on its rows, where it stands on rows; else None (the stored copy goes)."""
+    from hypo import inhand as hinhand
+    from . import inhand_rows
+    if not inhand_rows.export(conn):
+        return None
+    return hinhand.export(inhand_rows.load(conn), at)["data"]
+
+
+def project_ordo(actor: Actor, dirpath, home=None, page_now=None) -> dict:
+    """`principal project ordo DIR [--page-now DIR2]`: ordo/current (its queue from the lines' ranks), rule, agenda,
+    session (from the work in hand), ticks-<day> and lines/<id>, each with `_projection`. Refused while the record is
+    the files. Returns {ok, seq, files, projected_at}."""
     require_command(actor, "project")
+    if not record.at_store(home):
+        raise Refused("record-files: the page is not projected while the record is the notebook and the local files; "
+                      "nothing written")
     d = check_dir(dirpath)
+    at = _iso()
     c = core.open_store(home, "ro")
     try:
+        c.execute("BEGIN")                               # one reading: rows, ranks and top seq of the same moment
+        _require_page_unmoved(c, page_now, home)
         pages = c.execute("SELECT name, body, seq FROM page_doc WHERE owner=? ORDER BY name",
                           (core.DEFAULT_OWNER,)).fetchall()
         lines = c.execute(f"SELECT id, body, seq FROM line WHERE owner=? AND ({OPEN_LINE}) ORDER BY id",
                           (core.DEFAULT_OWNER,)).fetchall()
+        queue, session = _queue(c), _session_doc(c, at)
         top = _top_seq(c)
     finally:
         c.close()
-    docs, seqs = {}, []
-    for name, body, seq in pages:
+    docs = {}
+    for name, body, _ in pages:
         if name in ORDO_DOCS or name.startswith("ticks-"):
             if name not in ORDO_DOCS and not TICKS.match(name):
                 raise Refused(f"page_doc {name!r}: not a name a file may take; nothing written")
             docs[f"ordo/{name}.json"] = (f"ordo/{name}", _body(f"page_doc {name}", body))
-            seqs.append(seq)
-    for lid, body, seq in lines:
+    for lid, body, _ in lines:
         if not SAFE.match(lid):
             raise Refused(f"line {lid!r}: not a name a file may take; nothing written")
         docs[f"lines/{lid}.json"] = (f"lines/{lid}", _body(f"line {lid}", body))
-        seqs.append(seq)
+    if session is not None:
+        docs["ordo/session.json"] = ("ordo/session", session)
     if not docs:
         raise Refused("no page_doc or open line to project; nothing written")
     cur = docs.get("ordo/current.json")
+    if cur:
+        cur[1]["queue"] = queue
     due = cur[1].get("due_by") if cur else None
-    at = _iso()
     stamp = _stamp(top, at, due if due else None, home)          # the store's seq read (JUDGE S0-3 R7)
     files = {rel: _dump({**b, "_projection": stamp}) for rel, (_, b) in docs.items()}
-    record = {name: (stamp["source_seq"], at) for name, _ in docs.values()}
-    ack = _land(files, d, record, {"_actor": actor, "project": "ordo", "names": sorted(record), "at": at}, home,
+    rows = {name: (stamp["source_seq"], at) for name, _ in docs.values()}
+    ack = _land(files, d, rows, {"_actor": actor, "project": "ordo", "names": sorted(rows), "at": at}, home,
                 prune="lines/")
     return {"ok": True, "seq": ack["seq"], "files": sorted(files), "projected_at": at}
 
@@ -229,12 +334,27 @@ def explore_data(conn) -> tuple[list, int]:
     return out, top
 
 
-def project_explore(actor: Actor, dirpath, home=None) -> dict:
-    """`principal project explore DIR`: DIR/explore.json for web/explore.html. Returns {ok, seq, path, sha256,
-    nodes}."""
+def require_owner_alone(access) -> None:
+    """The exploring page's data is given out only against a reading, of this publish, that the user alone can open
+    the page (item 50). THERE IS NO SUCH READING: no tool description known here names one. A read says whether the
+    caller may edit ("writer"), a listing whether a page is the caller's own or shared WITH them; neither says who
+    else can open it. Private when first published is a default, not a reading. So this refuses whatever FILE holds,
+    a statement of the session's in it included, and opens no FILE. A mend lifts the reading from the call's own
+    transcript, by the page's address, at most 15 minutes old, once its shape has been seen."""
+    if not access:
+        raise Refused("access-unread: the exploring page's data needs --access FILE, the page's address; no data "
+                      "given out")
+    raise Refused("access-unreadable: the page service gives no known reading of who can open a page, so it cannot be "
+                  "read as the user alone; no data given out")
+
+
+def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
+    """`principal project explore DIR --access FILE`: DIR/explore.json for web/explore.html, behind
+    `require_owner_alone`, which today refuses always. Returns {ok, seq, path, sha256, nodes}."""
     require_command(actor, "project")
     require_read(actor, ("user", "tradition"))
     d = check_dir(dirpath)
+    require_owner_alone(access)
     c = core.open_store(home, "ro")
     try:
         nodes, _ = explore_data(c)

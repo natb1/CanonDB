@@ -17,6 +17,10 @@ and never in silence.
 
 The file is one JSON object, ``{"readings": [...]}``, kept under ``$STATE``
 and written whole under its lock (``atomic``), by ``tools/reach.py`` alone.
+Where the record is the store (``hypo.record``) and it holds this project's
+readings, the same object is one row of it (``store.doc_rows``), known still by
+the file's path, and no file is read or written (``kept``). The store holds one
+project's; every other project's stay their file.
 """
 
 from __future__ import annotations
@@ -44,14 +48,82 @@ def uses(graph: Graph) -> List[spec.Finding]:
     return [f for f in spec.run(graph, only=["reach"]) if f.detail and f.detail.get("key")]
 
 
+def kept(path: str) -> bool:
+    """Whether the store keeps the readings of the project in whose `$STATE`
+    ``path`` is; False where the file is the readings: the record is the
+    files, or the store holds another project's and this one's were left in
+    their place. RecordFault where that cannot be told, a path in no
+    project's `$STATE` among them; Refused for another file beside the
+    project's own, which the row is not."""
+    from . import record
+    if record.which() == record.FILES:
+        return False
+    if record.which(cls="reach", project=record.project_of(os.path.dirname(path))) != record.STORE:
+        return False
+    if os.path.basename(path) != FILE:
+        raise Refused("the readings of this project are in the store; %s is not its file"
+                      % os.path.basename(path))
+    return True
+
+
+def _change(path: str, make) -> None:
+    """``make`` the readings read into those to write, or None for none:
+    whole under the file's lock, or as the store's row, where another write
+    that came between makes it run again (``store.roles.Stale`` at last).
+    Which it is, is asked again with the lock held, so that no file is
+    written that a flip has just set aside."""
+    if not kept(path):
+        with atomic.locked(path):
+            if not kept(path):
+                rows = make(load_file(path))
+                if rows is not None:
+                    atomic.write_json(path, {"readings": rows})
+                return
+    from store import doc_rows, roles
+
+    def body(got):
+        rows = make([] if got is None else checked(got, path))
+        return None if rows is None else {"readings": rows}
+    try:
+        doc_rows.change("reach", doc_rows.FIXED_ID["reach"], body, "reach")
+    except roles.Stale:
+        raise
+    except roles.StoreFail as exc:
+        raise Refused(str(exc))
+
+
 def load(path: str) -> List[dict]:
-    """The readings a file holds; none where it does not stand."""
+    """The readings of ``path``, from its file or from the store (`kept`);
+    none where none stand."""
+    if not kept(path):
+        return load_file(path)
+    from store import doc_rows, roles
+    try:
+        got = doc_rows.read("reach", doc_rows.FIXED_ID["reach"])
+    except roles.StoreFail as exc:
+        raise Refused(str(exc))
+    return checked(got[0], path) if got else []
+
+
+def load_file(path: str) -> List[dict]:
+    """The readings a file holds, wherever the record is; none where it does
+    not stand."""
     if not os.path.exists(path):
         return []
     try:
         with open(path, encoding="utf-8") as fh:
-            rows = json.load(fh)["readings"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Refused("%s cannot be read as readings (%s)" % (path, exc))
+    return checked(data, path)
+
+
+def checked(data, path: str) -> List[dict]:
+    """The readings of the object read from ``path``; Refused where it is not
+    one of readings."""
+    try:
+        rows = data["readings"]
+    except (KeyError, TypeError) as exc:
         raise Refused("%s cannot be read as readings (%s)" % (path, exc))
     if not isinstance(rows, list) or not all(
             isinstance(row, dict) and isinstance(row.get("key"), str) for row in rows):
@@ -138,25 +210,26 @@ def handed(findings: Sequence[spec.Finding]) -> List[dict]:
 
 def add(path: str, rows: Sequence[dict]) -> List[str]:
     """Record readings, each replacing any earlier one of the same use;
-    what was replaced is said. Written whole under the file's lock."""
+    what was replaced is said."""
     said: List[str] = []
 
-    with atomic.locked(path):
-        kept = load(path)
-        index = {r.get("key"): i for i, r in enumerate(kept)}
+    def make(held):
+        said.clear()
+        index = {r.get("key"): i for i, r in enumerate(held)}
         for row in rows:
             if row["key"] in index:
-                old = kept[index[row["key"]]]
+                old = held[index[row["key"]]]
                 said.append("replaced: %s %r in %s, read %s by %s" % (
                     old.get("question"), old.get("word"), old.get("part"),
                     old.get("verdict"), old.get("by")))
-                kept[index[row["key"]]] = row
+                held[index[row["key"]]] = row
             else:
-                index[row["key"]] = len(kept)
-                kept.append(row)
+                index[row["key"]] = len(held)
+                held.append(row)
             said.append("read: %s %r in %s as %s" % (row["question"], row["word"],
                                                      row["part"], row["verdict"]))
-        atomic.write_json(path, {"readings": kept})
+        return held
+    _change(path, make)
     return said
 
 
@@ -181,13 +254,13 @@ def prune(path: str, graph: Graph) -> List[dict]:
     """Take off every reading whose use no longer stands on a tab the
     graph holds; a reading of a tab it does not hold is kept. Returns what
     was taken off."""
-    with atomic.locked(path):
-        kept = load(path)
-        state = standing(graph, kept)
-        gone = [r for r in kept if state.get(r.get("key")) == "gone"]
-        if gone:
-            atomic.write_json(path, {"readings": [r for r in kept
-                                                  if state.get(r.get("key")) != "gone"]})
+    gone: List[dict] = []
+
+    def make(held):
+        state = standing(graph, held)
+        gone[:] = [r for r in held if state.get(r.get("key")) == "gone"]
+        return [r for r in held if state.get(r.get("key")) != "gone"] if gone else None
+    _change(path, make)
     return gone
 
 

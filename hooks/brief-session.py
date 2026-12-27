@@ -50,6 +50,11 @@ move made by another session is seen at the next fetch and not before.
 Fail open, in one line: where the project names no notebook nothing is
 printed; where the brief's directory holds no brief, that is said, and
 nothing else. The hook decides nothing and never blocks.
+
+Once the record is the store (`tools/hypo/record.py`) the hook prints
+nothing at all, the store's own hooks giving the view; the start is still
+recorded. Where it cannot be told which the record is, the first part and
+the work in hand each print that fault in one line, and nothing else.
 """
 
 from __future__ import annotations
@@ -274,29 +279,45 @@ def main(argv) -> int:
         # allow-list gives less than all, never a call that cannot tell
         if not speaking(b, call):
             return 0
-        if not directory:
-            if which == "1":
-                print("No brief can be kept for this project: its directory would stand in a checkout.")
+        from hypo import record
+        try:
+            return given(b, record, which, call, root, directory)
+        except record.RecordFault as exc:
+            # from the flag, or from a state tool that asked it: said plainly
+            if which in ("1", "inhand"):
+                print(" ".join(str(exc).split()))
             return 0
-        if which == "inhand":
-            record_start(b, directory, call)
-            sys.stdout.write(inhand_words(b, directory, call.get("session_id"), root))
-            return 0
-        _, directory = b.reading(call.get("cwd") or os.getcwd(), os.environ)
-        if not directory:
-            return 0
-        n = int(which)
-        parts = split(whole(b, directory), PART - 120)
-        if n > len(parts):
-            return 0
-        head = "(The brief, part %d of %d, from %s.)\n" % (n, len(parts), directory)
-        if n == PARTS and len(parts) > PARTS:
-            rest = "\n(The brief runs past what is loaded here; the rest is in %s.)\n" % directory
-            sys.stdout.write(head + parts[n - 1][:PART - len(head) - len(rest)] + rest)
-            return 0
-        sys.stdout.write(head + parts[n - 1])
     except Exception as exc:  # pragma: no cover - fail open, in one line
         print("The brief could not be loaded: %s" % type(exc).__name__)
+    return 0
+
+
+def given(b, record, which: str, call, root, directory) -> int:
+    """What the speaking session is given; a RecordFault goes to `main`."""
+    if which == "inhand" and directory:
+        record_start(b, directory, call)
+    if record.at_store():
+        return 0
+    if not directory:
+        if which == "1":
+            print("No brief can be kept for this project: its directory would stand in a checkout.")
+        return 0
+    if which == "inhand":
+        sys.stdout.write(inhand_words(b, directory, call.get("session_id"), root))
+        return 0
+    _, directory = b.reading(call.get("cwd") or os.getcwd(), os.environ)
+    if not directory:
+        return 0
+    n = int(which)
+    parts = split(whole(b, directory), PART - 120)
+    if n > len(parts):
+        return 0
+    head = "(The brief, part %d of %d, from %s.)\n" % (n, len(parts), directory)
+    if n == PARTS and len(parts) > PARTS:
+        rest = "\n(The brief runs past what is loaded here; the rest is in %s.)\n" % directory
+        sys.stdout.write(head + parts[n - 1][:PART - len(head) - len(rest)] + rest)
+        return 0
+    sys.stdout.write(head + parts[n - 1])
     return 0
 
 

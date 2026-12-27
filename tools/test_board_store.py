@@ -1,0 +1,352 @@
+"""The board by the flag (`hypo.board.kept`): the file as it was, or rows of the store under the project's key.
+Made-up jobs, temporary homes; the tool runs as a process of its own, its clock fixed."""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+import store_testkit as kit
+from hypo import board, record
+from store import board_rows, core, journal, roles
+from test_board import META, TOK, content, given, job
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BEFORE = "82c7f19"                       # the last commit before the board chose by the flag
+PRE = "import sys; sys.path.insert(0, %r); import board; board.clock = lambda: %r; "
+MAIN = "sys.exit(board.main(sys.argv[1:]))"
+#: many steps in one process, given as JSON on its command line: each step's stdout, stderr and exit
+STEPS = """
+import contextlib, io, json
+said = []
+for n, args in enumerate(json.loads(sys.argv[1])):
+    board.clock = lambda: "2030-01-02T03:%02d:00Z" % (10 + n)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = board.main(args)
+    said.append([args[0], out.getvalue(), err.getvalue(), code])
+print(json.dumps(said))
+"""
+A, B = job(row="r1", kind="check"), job(row="r2", kind="check", waits_on=["s1-b1-r1-check"])
+WORDS = ("PRINCIPAL_HOME", "PRINCIPAL_CALL", "PRINCIPAL_CONFIG_DIR", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT",
+         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID")
+
+
+class Place:
+    """A home with two projects, p and q, each with a `$STATE`; its record `files` or `store`."""
+
+    def __init__(self, test, at, carried=None):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="board-store-"))
+        test.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "home", ".claude", "principal")
+        self.keys, self.cwd, self.path = {}, {}, {}
+        for name in "pq":
+            self.keys[name] = "notebook:made-up-%s#" % name
+            self.cwd[name] = os.path.join(self.tmp, name)
+            os.makedirs(os.path.join(self.cwd[name], ".principal"))
+            with open(os.path.join(self.cwd[name], ".principal", "notebook.json"), "w") as fh:
+                json.dump({"artifact": "made-up-" + name}, fh)
+            state = os.path.join(self.tmp, "state-" + name)
+            os.makedirs(state, mode=0o700)
+            self.path[name] = os.path.join(state, board.FILE)
+        self.env = {k: v for k, v in os.environ.items() if k not in WORDS}
+        self.env.update(HOME=os.path.join(self.tmp, "home"), PRINCIPAL_HOME=self.home)
+        core.init(self.home)
+        core.merge_state({"projects": {self.keys[n]: os.path.dirname(self.path[n]) for n in "pq"},
+                          "sittings": {}}, self.home)
+        os.chmod(os.path.join(self.home, "state.json"), 0o600)
+        record.set_made_up(self.home, at, carried)
+        self.jobs = self.file("jobs.json", [given(A), given(B)])
+        self.result = self.file("result.json", {"helper": "h1"})
+
+    def file(self, name, data):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        return path
+
+    def called(self, kind="sitting"):
+        """The env of a call of `kind`, as `principal board` has it."""
+        cid = journal.record_call({"session": "s1", "kind": kind, "agent_id": None, "tool_use_id": "t",
+                                   "agent_type": None, "command": "principal"}, home=self.home)
+        return dict(self.env, PRINCIPAL_CALL=cid)
+
+    def run(self, *args, project="p", at="2030-01-02T03:10:00Z", tools=HERE, env=None, pre="", main=MAIN):
+        return subprocess.run([sys.executable, "-B", "-c", PRE % (tools, at) + pre + main] + list(args),
+                              cwd=self.cwd[project], env=self.called() if env is None else env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+
+    def left(self, name="p"):
+        return sorted(os.listdir(os.path.dirname(self.path[name])))
+
+    def steps(self, tools=HERE):
+        """One made-up run; each step's (stdout, stderr, exit), its temporary directory left out."""
+        a, b = A["id"], B["id"]
+        steps = [
+                ("status",), ("init", "--notebook", META["notebook"]), ("add", "--jobs", self.jobs),
+                ("add", "--jobs", self.jobs), ("next",), ("claim", a, "--by", "s1"), ("claim", a, "--by", "s1"),
+                ("done", a, "--by", "s1", "--result", self.result), ("next", "--json"), ("claim", b, "--by", "s1"),
+                ("fail", b, "--by", "s1", "--reason", "error"), ("status",), ("retry", b), ("retry", b),
+                ("reconcile", "--by", "s1"), ("claim", b, "--by", "s1", "--if-rev", "3"), ("repair",),
+                ("status",), ("status", "--json"), ("show", b), ("verify",)]
+        done = self.run(json.dumps(steps), tools=tools, main="\n" + STEPS)
+        if done.returncode:
+            raise AssertionError(done.stderr)
+        return json.loads(done.stdout.replace(self.tmp, "TMP"))
+
+    def rows(self, name="p"):
+        c = core.open_store(self.home, "ro")
+        try:
+            return board_rows.export(c, self.keys[name])
+        finally:
+            c.close()
+
+    def open_lines(self):
+        return [r for r in journal.journal(self.home).read()
+                if r and r.get("state") not in journal.REUSABLE]
+
+    def inside(self, call=None):
+        """This process as the place's: its env, its cwd the project's."""
+        return mock.patch.dict(os.environ, self.env if call is None else call, clear=True)
+
+
+class RunTest(unittest.TestCase):
+    maxDiff = None
+
+    def test_at_files_as_before_the_change(self):
+        got = subprocess.run(["git", "-C", os.path.dirname(HERE), "archive", BEFORE + ":tools"], capture_output=True)
+        if got.returncode:
+            self.skipTest("the code before the change is not in this checkout's history")
+        old = tempfile.mkdtemp(prefix="board-before-")
+        self.addCleanup(shutil.rmtree, old, True)
+        with tarfile.open(fileobj=io.BytesIO(got.stdout)) as tar:
+            tar.extractall(old, filter="data")
+        was, now = Place(self, "files"), Place(self, "files")
+        self.assertEqual(now.steps(), was.steps(tools=old))
+        with open(was.path["p"], "rb") as f, open(now.path["p"], "rb") as g:
+            self.assertEqual(g.read(), f.read())
+        self.assertEqual(now.left(), was.left())
+        self.assertEqual(now.rows(), {})
+
+    def test_at_store_the_same_words_and_no_file(self):
+        files, stored = Place(self, "files"), Place(self, "store")
+        want = files.steps()
+        self.assertEqual({s[0]: s[3] for s in want if s[3] == 0}.keys(),
+                         {"status", "init", "add", "next", "claim", "done", "fail", "retry", "repair", "show",
+                          "verify"})
+        self.assertEqual(stored.steps(), want)
+        self.assertEqual(stored.left(), [])
+        with open(files.path["p"]) as fh:
+            self.assertEqual(stored.rows(), json.load(fh))
+        self.assertEqual(stored.open_lines(), [])
+
+    def test_two_projects_do_not_mix(self):
+        h = Place(self, "store")
+        for name in "pq":
+            self.assertEqual(h.run("init", "--notebook", META["notebook"], project=name).returncode, 0)
+        self.assertEqual(h.run("add", "--jobs", h.jobs).returncode, 0)
+        before = h.rows()
+        done = h.run("next", project="q")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        # a job's id is a row's key: the same id on a second board is refused, never read or taken over
+        done = h.run("add", "--jobs", h.jobs, project="q")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("another project's board", done.stdout)
+        self.assertNotIn("made-up", done.stdout + done.stderr)
+        self.assertEqual((h.rows("p"), h.rows("q")["jobs"]), (before, {}))
+        other = job(sitting="s2", row="r1", kind="check")
+        self.assertEqual(h.run("add", "--jobs", h.file("q.json", [given(other)]), project="q").returncode, 0)
+        self.assertEqual(h.run("next", project="q").stdout, other["id"] + "\n")
+        self.assertEqual(h.rows("p"), before)
+
+
+class StoreTest(unittest.TestCase):
+    def begun(self, at="store", **kw):
+        h = Place(self, at, **kw)
+        self.assertEqual(h.run("init", "--notebook", META["notebook"]).returncode, 0)
+        self.assertEqual(h.run("add", "--jobs", h.jobs).returncode, 0)
+        return h
+
+    def racing(self, times, change="found"):
+        """Another writer between the read and the write, `times` times: the board's rev raised in the store."""
+        return ("""
+from hypo import board as hb
+from store import board_rows, roles
+left, real = [%d], hb.store_board
+def race(path, old, new, now, again=None):
+    if left[0]:
+        left[0] -= 1
+        found = hb.load(path)
+        board_rows.commit(roles.resolve_actor(), found, %s, now, sitting=hb.kept(path))
+    return real(path, old, new, now, again)
+hb.store_board = race
+""" % (times, change))
+
+    def test_stale_reads_again(self):
+        h = self.begun()
+        rev = h.rows()["rev"]
+        done = h.run("claim", A["id"], "--by", "s1", pre=self.racing(2))
+        self.assertEqual((done.returncode, done.stdout), (0, "claimed %s\n" % A["id"]), done.stderr)
+        self.assertEqual(h.rows()["rev"], rev + 3)
+        self.assertEqual(h.rows()["jobs"][A["id"]]["state"], "claimed")
+        self.assertEqual(h.open_lines(), [])
+
+    def test_stale_three_times_exits_3(self):
+        h = self.begun()
+        rev = h.rows()["rev"]
+        done = h.run("claim", A["id"], "--by", "s1", pre=self.racing(3))
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertIn("another write came between", done.stdout)
+        self.assertEqual(h.rows()["rev"], rev + 3)
+        self.assertEqual(h.rows()["jobs"][A["id"]]["state"], "queued")
+        self.assertEqual([x["state"] for x in h.open_lines()], ["stale"])
+
+    def test_stale_then_refused_names_its_attempt(self):
+        h = self.begun()
+        took = "hb.claim(found, %r, 's9', now)" % A["id"]
+        done = h.run("claim", A["id"], "--by", "s1", pre=self.racing(1, took))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("REFUSED: ", done.stdout)
+        self.assertEqual(h.rows()["jobs"][A["id"]]["claimed_by"], "s9")
+        left = h.open_lines()
+        self.assertEqual([x["state"] for x in left], ["stale"])
+        self.assertIn(left[0]["id"], done.stderr)
+
+    def test_no_call_record_is_refused(self):
+        h = self.begun()
+        before = h.rows()
+        done = h.run("claim", A["id"], "--by", "s1", env=h.env)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("run it as `principal board", done.stdout)
+        self.assertEqual(h.run("next", env=h.env).stdout, A["id"] + "\n")
+        done = h.run("claim", A["id"], "--by", "s1", env=h.called("grader"))
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("REFUSED: ", done.stdout)
+        self.assertEqual((h.rows(), h.left()), (before, []))
+
+    def test_a_project_not_carried_keeps_its_file(self):
+        h = Place(self, "store", carried={"board": ["notebook:made-up-q#"]})
+        with open(h.path["p"], "w") as fh:
+            json.dump(content([A]), fh)
+        done = h.run("claim", A["id"], "--by", "s1", env=h.env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        with open(h.path["p"]) as fh:
+            self.assertEqual(json.load(fh)["jobs"][A["id"]]["state"], "claimed")
+        self.assertEqual(h.rows(), {})
+        with h.inside():
+            self.assertEqual(board.raw(h.path["p"])["rev"], 2)
+            board.mark_restored(os.path.dirname(h.path["p"]), None, "2030-01-02T03:04:05Z")
+            self.assertIsNotNone(board.restored(os.path.dirname(h.path["p"])))
+
+    def test_a_directory_of_no_project(self):
+        h = self.begun()
+        nowhere = os.path.join(h.tmp, "nowhere")
+        os.makedirs(nowhere)
+        path = os.path.join(nowhere, board.FILE)
+        with open(path, "w") as fh:
+            json.dump(content([A]), fh)
+        with h.inside(h.called()):
+            for act in (board.load, board.raw, lambda p: board.store_board(p, board.Board(dict(META), {}, 0, []),
+                                                                            board.Board(dict(META), {}, 0, []), "x")):
+                with self.assertRaises(record.RecordFault) as cm:
+                    act(path)
+                self.assertEqual(cm.exception.why, "no-project")
+
+    def test_a_fault_is_said(self):
+        h = self.begun()
+        core.merge_state({"record": "files"}, h.home)
+        for args in (("status",), ("claim", A["id"], "--by", "s1")):
+            done = h.run(*args)
+            self.assertEqual((done.returncode, done.stdout), (2, ""))
+            self.assertTrue(done.stderr.startswith("RECORD-FAULT "), done.stderr)
+        self.assertEqual(h.left(), [])
+
+    def test_the_files_restore_mark_is_not_read_nor_written(self):
+        h = self.begun()
+        state = os.path.dirname(h.path["p"])
+        with h.inside():
+            board.mark_restored(state, None, "2030-01-02T03:04:05Z")
+            self.assertEqual(h.left(), [])
+            with open(os.path.join(state, board.RESTORED), "w") as fh:
+                json.dump({"copy_at": None, "restored_at": "2030-01-02T03:04:05Z"}, fh)
+            self.assertIsNone(board.restored(state))
+            # a copy's own directory is no project's: its mark is of files still
+            copy = os.path.join(h.tmp, "copy")
+            os.makedirs(copy)
+            board.mark_restored(copy, None, "2030-01-02T03:04:05Z")
+            self.assertIsNotNone(board.restored(copy))
+        self.assertEqual(h.run("claim", A["id"], "--by", "s1").returncode, 0)
+        self.assertEqual(h.left(), [board.RESTORED])
+
+    def test_a_cut_off_files_temporary_is_left_alone(self):
+        h = self.begun()
+        with mock.patch.object(os, "replace", side_effect=OSError("cut off")), \
+                mock.patch.object(os, "unlink", lambda *a, **k: None), \
+                mock.patch.object(os, "remove", lambda *a, **k: None):
+            try:
+                board.atomic.write_json(h.path["p"], {})
+            except OSError:
+                pass
+        before = h.left()
+        self.assertTrue(board.atomic.temporaries(h.path["p"]))
+        self.assertEqual(h.run("verify").returncode, 0)
+        self.assertEqual(h.run("repair").returncode, 0)
+        self.assertEqual(h.left(), before)
+
+    def test_raw_and_a_store_not_read(self):
+        h = Place(self, "store")
+        with h.inside():
+            self.assertIsNone(board.raw(h.path["p"]))
+            self.assertEqual(board.load(h.path["p"]), board.Board(None, {}, 0, []))
+        h = self.begun()
+        with h.inside():
+            self.assertEqual(board.raw(h.path["p"]), h.rows())
+            with mock.patch.object(core, "open_store", side_effect=roles.StoreFail("made-up")):
+                self.assertIn("cannot be read", board.load(h.path["p"]).problems[0])
+                with self.assertRaises(OSError):
+                    board.raw(h.path["p"])
+
+    def test_the_carry_keeps_the_files_rev(self):
+        h = self.begun()
+        with h.inside():
+            old = board.load(h.path["p"])
+        new = old._replace(jobs={A["id"]: old.jobs[A["id"]]})
+        args = dict(home=h.home, sitting=h.keys["p"], rev=old.rev + 7)
+        with self.assertRaises(roles.Refused):
+            board_rows.commit(kit.actor("sitting"), old, new, old.meta["stamp"], **args)
+        with self.assertRaises(roles.Stale):
+            board_rows.commit(kit.actor("carry"), old._replace(rev=old.rev + 1), new, old.meta["stamp"], **args)
+        got = board_rows.commit(kit.actor("carry"), old, new, old.meta["stamp"], **args)
+        self.assertEqual((got["rev"], h.rows()["rev"], list(h.rows()["jobs"])), (old.rev + 7, old.rev + 7, [A["id"]]))
+        with self.assertRaises(roles.Refused):
+            board_rows.commit(kit.actor("carry"), old._replace(rev=old.rev + 7), new, old.meta["stamp"],
+                              **dict(args, rev=0))
+
+    def test_lead_reads_the_board_through_load(self):
+        """N11: tools/lead.py `_board`, and hypo.lead on what it gives."""
+        import lead as tool
+        from hypo import lead
+        h = self.begun()
+        with open(h.path["p"], "w") as fh:
+            json.dump(content(), fh)                    # a stale file beside the store: never read
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(h.cwd["p"])
+        with h.inside():
+            found, restored = tool._board(with_mark=True)
+        self.assertEqual((sorted(found.jobs), found.problems, restored), ([A["id"], B["id"]], [], None))
+        question = job(row="q1", kind="lead", inputs={"question": "a" * 64})
+        self.assertEqual(h.run("add", "--jobs", h.file("lead.json", [given(question)])).returncode, 0)
+        with h.inside():
+            found = tool._board()[0]
+        self.assertEqual(found.jobs[question["id"]]["kind"], "lead")
+        self.assertTrue(callable(lead.record))
+
+
+if __name__ == "__main__":
+    unittest.main()

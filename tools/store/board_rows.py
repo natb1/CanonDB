@@ -1,4 +1,5 @@
-"""The job board on tables (wave S0-3, package J; inert until the switch wave points tools/board.py here).
+"""The job board on tables (wave S0-3, package J), read and written by hypo.board's `load`, `raw` and `store_board`
+where the record is the store. The sitting that keys a board is its project's key.
 
 One `job` row per job (id, sitting, batch, kind, state; body the job dict whole) and one `doc` row, kind `board`,
 id = the board's sitting, body {schema, rev, meta}. Every check of shape is hypo.board's own: `load` reassembles
@@ -21,6 +22,10 @@ from . import core  # noqa: E402
 from .roles import Actor, Refused, Stale, require_write  # noqa: E402
 
 DOC_KIND = "board"
+
+
+class OtherBoard(Refused):
+    """A job of that id stands on another board: a row's key is the job's id alone."""
 
 
 def _doc_key(kind, id):
@@ -77,7 +82,7 @@ def load(conn, sitting) -> hboard.Board:
 def _put_job(t, sitting, jid, job):
     other = t.row("job", {"id": jid})
     if other is not None and other["sitting"] != sitting:
-        raise Refused(f"job {jid} stands on the board of sitting {other['sitting']}, not {sitting}")
+        raise OtherBoard(f"job {jid} stands on the board of sitting {other['sitting']}, not {sitting}")
     body = core._jdump(job)
     if other is not None and other["body"] == body:
         return
@@ -102,11 +107,16 @@ def _write_content(t, sitting, content):
     _put_doc(t, sitting, content)
 
 
-def commit(actor: Actor, old: hboard.Board, new: hboard.Board, now: str, home=None, *, sitting=None) -> dict:
+def commit(actor: Actor, old: hboard.Board, new: hboard.Board, now: str, home=None, *, sitting=None,
+           client_id=None, retry=None, rev=None) -> dict:
     """`new` written over `old` as hypo.board.commit gives it, in one attempt of kind `job`. Stale (exit 3) where the
     stored rev is not old.rev; Refused where the new board has problems of shape (the first three named).
-    `sitting` defaults to the sitting of the new board's jobs when they all name one."""
+    `sitting` defaults to the sitting of the new board's jobs when they all name one. `client_id`, `retry`: as
+    core.attempt has them; a change made again after a Stale retries its own line, so that none is left open.
+    `rev`: the carry's alone, the rev of the file it brings, kept as it is."""
     require_write(actor, "job")
+    if rev is not None and actor.kind != "carry":
+        raise Refused("only the carry sets a board's rev")
     if not isinstance(new, hboard.Board) or not isinstance(new.meta, dict):
         raise Refused("the new board has no meta")
     if sitting is None:
@@ -117,6 +127,8 @@ def commit(actor: Actor, old: hboard.Board, new: hboard.Board, now: str, home=No
         sitting = named.pop()
     sitting = _sitting(sitting)
     content = hboard.commit(old, new, now)
+    if rev is not None:
+        content["rev"] = rev
     problems = hboard.problems_of(json.loads(core._jdump(content)))[3]
     if problems:
         _first(problems, "the new board does not verify")
@@ -126,10 +138,21 @@ def commit(actor: Actor, old: hboard.Board, new: hboard.Board, now: str, home=No
         stored = d["rev"] if d else 0
         if stored != old.rev:
             raise Stale(f"board {sitting} at rev {stored}, read at rev {old.rev}")
-        _write_content(t, sitting, content)
+        try:
+            _write_content(t, sitting, content)
+        except OtherBoard as e:
+            others.append(e)
+            raise
 
-    ack = core.attempt("job", actor, payload("board.commit", sitting=sitting, rev=content["rev"],
-                                             jobs=sorted(content["jobs"])), apply, home=home)
+    others: list = []
+    try:
+        ack = core.attempt("job", actor, payload("board.commit", sitting=sitting, rev=content["rev"],
+                                                 jobs=sorted(content["jobs"])), apply, home=home,
+                           client_id=client_id, retry=retry)
+    except Refused as e:                                 # core.attempt raises its own Refused, the class lost
+        if others:
+            raise OtherBoard(str(e))
+        raise
     return {"ok": True, "seq": ack["seq"], "rev": content["rev"], "jobs": len(content["jobs"])}
 
 

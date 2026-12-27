@@ -2,14 +2,20 @@
 
 Temporary PRINCIPAL_HOME; made-up nodes. Each fault case runs bare and behind a pipe (`| tail -1`), since the shell's
 exit hides it there (DESIGN §5). Run: cd tools && python3 -m unittest test_store_hooks"""
+import contextlib
+import io
 import json
 import os
+import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -17,7 +23,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin", "principal")
 
 from hypo import record  # noqa: E402  (loaded before any test names a home)
-from store import core, hook, journal, paths, view  # noqa: E402
+from store import clean, cli, core, hook, journal, paths, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
 S = "sess-1"
@@ -442,6 +448,428 @@ class T10View(Base):
         out = self.ev("post", session_id=S2, tool_name="Bash", tool_input={"command": cmd}, tool_use_id="tr")
         self.assertRegex(self.words(out), r"\[view A-001 seq \d+ sha [0-9a-f]{8}\]")
         self.assertNotIn("STORE FAULT", self.words(out))
+
+
+def denied(out):
+    return (out.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+
+
+class T11Kind(Base):
+    """CONTRACT section 2, the kind of a call: by `agent_id`; the main thread's by its role act, whatever its type."""
+
+    def kind(self, session=S, **kw):
+        out = self.ev("pre", session_id=session, tool_name="Bash", tool_input={"command": "principal lines"},
+                      cwd=self.work, **kw)
+        cid = out["hookSpecificOutput"]["updatedInput"]["command"].split("=", 1)[1].split(";")[0]
+        return journal.find_call(cid, home=self.h)["kind"]
+
+    def test_the_interviewer_is_sitting_after_its_role_act(self):
+        me = Actor(kind=None, session="sess-i")
+        core.open_epoch(me, "startup", home=self.h)
+        for agent_type in ("principal:interviewer", None):
+            self.assertIsNone(self.kind("sess-i", agent_type=agent_type))
+        view.role_act(me, "sitting", home=self.h)
+        for agent_type in ("principal:interviewer", None, "principal:recorder"):
+            self.assertEqual(self.kind("sess-i", agent_type=agent_type), "sitting", agent_type)
+
+    def test_a_helper_by_its_agent_file(self):
+        self.assertEqual(self.kind(agent_id="ag1", agent_type="principal:recorder"), "recorder")
+        for name in ("carry", "import", "principal", "interviewer"):
+            for agent_type in ("principal:" + name, name):
+                self.assertIsNone(self.kind(agent_id="ag1", agent_type=agent_type), agent_type)
+        self.assertIsNone(self.kind(agent_id="ag1"))             # a helper of no type never takes the main thread's
+
+    def test_a_role_row_never_gives_the_reserved_kinds(self):
+        for name in hook.NEVER_GIVEN:
+            c = sqlite3.connect(paths.db(self.h))
+            c.execute("UPDATE session_role SET kind=? WHERE session=?", (name, S))
+            c.commit()
+            c.close()
+            self.assertIsNone(self.kind(), name)
+
+
+class T12ProgramNotText(Base):
+    """G2: the program run is judged, not the text."""
+
+    def pre(self, command, tool="Bash", agent_id=None, **tin):
+        return self.ev("pre", tool_name=tool, tool_input={"command": command, **tin}, cwd=self.work,
+                       agent_id=agent_id)
+
+    def test_text_passes(self):
+        for c in ('git commit -m "make principal write safe"', 'rg "principal undo" docs; ls',
+                  "grep -rn PRINCIPAL_CALL tools", "echo 'principal write; principal undo 3'",
+                  "cat > n.md <<'EOF'\nthen run principal write\nand PRINCIPAL_CALL=x principal hook start\nEOF\nls",
+                  "ls # principal undo 3", "git add bin/principal", "env -u PRINCIPAL_CALL python3 -m unittest x"):
+            self.assertEqual(self.pre(c), {}, c)
+
+    def test_a_payload_may_name_commands(self):
+        c = "principal write <<'EOF' | tail -1\n{\"ops\": [\"`principal undo 3` it's PRINCIPAL_CALL=\"]}\nEOF"
+        out = self.pre(c)
+        self.assertFalse(denied(out), out)
+        self.assertRegex(out["hookSpecificOutput"]["updatedInput"]["command"], r"^PRINCIPAL_CALL=c\w+ principal write <<")
+
+    def test_text_that_is_run_is_judged(self):
+        for c in ("sh -c 'principal write --from a'", "echo 'principal write --from a' | sh", "bash <<EOF\nprincipal undo 3\nEOF",
+                  "eval \"principal undo 3\"", "echo 3 | xargs principal undo", "x=$(principal undo 3)", "`principal undo 3`",
+                  "(principal undo 3)", "if true; then principal undo 3; fi", "cat <<EOF\n$(principal undo 3)\nEOF",
+                  "timeout 9 principal undo 3", "env principal undo 3", "echo \"$(principal undo 3)\"",
+                  "ls 'open; principal undo 3", "pri\"ncipal\" lines; prin\\cipal undo 3", "echo `ls a` `principal undo 3`",
+                  "principal write --from a; echo \"$(principal undo 3)\""):
+            self.assertTrue(denied(self.pre(c)), c)
+
+    def test_the_call_id_given_is_refused(self):
+        for c in ("sh -c 'PRINCIPAL_CALL=c1 principal lines'", "PRINCIPAL\"_CALL\"=c1; export PRINCIPAL\"_CALL\"=c1; principal lines",
+                  "read PRINCIPAL_CALL < f; principal lines", "for PRINCIPAL_CALL in c1; do principal lines; done",
+                  "echo ${PRINCIPAL_CALL:=c1}; principal lines", "python3 -c 'import os; os.environ[\"PRINCIPAL_CALL\"]=\"c1\"'"):
+            self.assertTrue(denied(self.pre(c)), c)
+
+    def test_the_hook_run_is_refused(self):
+        for c in ("timeout 9 principal hook start < f", "python3 -m store.hook start < f", "sh -c 'principal hook start'"):
+            self.assertTrue(denied(self.pre(c)), c)
+        self.assertEqual(self.pre("grep -n 'hook.py start' docs"), {})
+
+    def test_a_command_not_written_out(self):
+        for c in ("W=undo; principal $W 3", "principal $(echo undo) 3", "principal \"$@\""):
+            self.assertTrue(denied(self.pre(c)), c)
+
+    def test_every_writing_command_first_and_alone(self):
+        """INV-checks gap 2: `roles.write_act` says which."""
+        from store import roles
+        for w in sorted(roles.JOURNALED | roles.ALONE) + ["switch flip", "switch discard"]:
+            for c in ("ls; principal %s x" % w, "principal %s x; principal done 1" % w):
+                self.assertTrue(denied(self.pre(c)), c)
+        self.assertFalse(denied(self.pre("ls; principal switch check")))
+
+    def test_background_write_refused(self):
+        for c in ("principal write --from a", "principal done 3 | tail -1", "principal backup"):
+            self.assertTrue(denied(self.pre(c, run_in_background=True)), c)
+            self.assertTrue(denied(self.pre(c, tool="Monitor")), c)
+            self.assertTrue(denied(self.pre(c + " &")), c)
+            self.assertTrue(denied(self.pre(c + " && ls &")), c)
+            self.assertFalse(denied(self.pre(c)), c)
+        self.assertFalse(denied(self.pre("principal write --from a; sleep 9 &")))
+        for tool in ("Bash", "Monitor"):                         # a read may, and has its call id
+            out = self.pre("principal lines", tool=tool, run_in_background=True)
+            self.assertIn("export PRINCIPAL_CALL=", out["hookSpecificOutput"]["updatedInput"]["command"])
+
+    def test_the_id_stands_at_the_command(self):
+        out = self.pre("# a note\nprincipal done 3")
+        self.assertRegex(out["hookSpecificOutput"]["updatedInput"]["command"],
+                         r"^# a note\nPRINCIPAL_CALL=c[0-9a-f]{12} principal done 3$")
+
+
+class T13Paths(Base):
+    """INV-hooks 7 and 8: every tool that names a path, and each way a `cd` makes one relative."""
+
+    def test_each_tool_of_the_matcher(self):
+        sd, db = paths.store_dir(self.h), paths.db(self.h)
+        for tool, tin in (("Read", {"file_path": db}), ("Edit", {"file_path": db}), ("Write", {"file_path": db}),
+                          ("MultiEdit", {"file_path": db}), ("NotebookEdit", {"notebook_path": sd + "/n.ipynb"}),
+                          ("Grep", {"pattern": "x", "path": sd}), ("Grep", {"pattern": "x", "path": self.h, "glob": "store/*"}),
+                          ("Glob", {"pattern": "*", "path": sd}), ("Glob", {"pattern": sd + "/*"}),
+                          ("Glob", {"pattern": "store/**/*", "path": self.h}), ("Glob", {"pattern": self.h + "/st*/*.db"}),
+                          ("Glob", {"pattern": "**/principal.db", "path": self.tmp}),
+                          ("Monitor", {"command": "tail -f " + db}), ("Bash", {"command": "cat " + db})):
+            for agent in (None, "ag1"):
+                out = self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work, agent_id=agent)
+                self.assertTrue(denied(out), (tool, tin, agent))
+        for tool, tin in (("Glob", {"pattern": "**/*.py", "path": self.tmp}), ("Glob", {"pattern": "*", "path": self.h}),
+                          ("Grep", {"pattern": "principal.db", "path": self.work, "glob": "*.py"}),
+                          ("Monitor", {"ws": {"url": "wss://made.up"}})):
+            self.assertEqual(self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work), {}, (tool, tin))
+
+    def test_cd_forms(self):
+        h = self.h
+        for c in ("cd %s && cat store/principal.db", "cd %s && cat calls.bin", "cd %s; cat ./calls.bin", "(cd %s; cat calls.bin)",
+                  "cd %s/store && cat principal.db", "cd -- %s && cat calls.bin", "cd -P \"%s\"\ncat calls.bin", "pushd %s; cat calls.bin",
+                  "D=%s; cd $D && cat calls.bin", "D=%s; cat ${D}/calls.bin", "cd %s && cat s*/principal.db",
+                  "tar -C %s -cf - store", "sh -c 'cd %s && cat calls.bin'", "false || cd %s && cat {calls.bin,x}"):
+            for agent in (None, "ag1"):
+                out = self.ev("pre", tool_name="Bash", tool_input={"command": c % h}, cwd=self.work, agent_id=agent)
+                self.assertTrue(denied(out), (c, agent))
+        for c in ("cd .. && cd home && cat calls.bin", "cd $PRINCIPAL_HOME && cat calls.bin", "cd $(echo x) && cat calls.bin",
+                  "cd ../h* && cat calls.bin"):
+            self.assertTrue(denied(self.ev("pre", tool_name="Bash", tool_input={"command": c}, cwd=self.work)), c)
+        for c in ("cd %s && cat state.json" % h, "cd %s && grep -n principal.db tools/store/paths.py" % ROOT, "cd - && ls"):
+            self.assertFalse(denied(self.ev("pre", tool_name="Bash", tool_input={"command": c}, cwd=self.work)), c)
+
+
+class T14Answered(unittest.TestCase):
+    """N8: one good and one refused call of each journaled command, each with no "never started". The commands run
+    in this process through cli.main, a clean process being a stub; the hooks see what the harness would hand them."""
+
+    def setUp(self):
+        import store_testkit
+        self.K = store_testkit
+        self.h = self.K.home(self)
+        self.r = self.K.seed(self.h)
+        self.K.settle(self.h, clean.spec("triager")["sha256"], "stub-model")
+        self.tmp = tempfile.mkdtemp(prefix="principal-answered-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        me = Actor(kind=None, session=S)
+        core.open_epoch(me, "startup", home=self.h)
+        view.role_act(me, "sitting", home=self.h)
+        self.env, self.n = dict(os.environ, PRINCIPAL_HOME=self.h), 0
+
+    def ev(self, event, **payload):
+        code, text = hook.main(event, json.dumps({"session_id": S, "cwd": self.tmp, **payload}), self.env)
+        self.assertEqual(code, 0)
+        return json.loads(text) if text else {}
+
+    def run_one(self, *argv, answers=("made up",), stderr=True):
+        """-> (exit, the command's JSON, the Post hook's words)."""
+        self.n += 1
+        out = self.ev("pre", tool_name="Bash", tool_use_id="t%d" % self.n, tool_input={"command": shlex.join(["principal", *argv])})
+        self.assertFalse(denied(out), (argv, out))
+        cmd = out["hookSpecificOutput"]["updatedInput"]["command"]
+        o, e = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"PRINCIPAL_CALL": re.search(r"PRINCIPAL_CALL=(\w+)", cmd).group(1)}), \
+                contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+            code = cli.main(list(argv), runner=self.K.Stub(answers=answers))
+        res = {"tool_response": {"stdout": o.getvalue(), "stderr": "", "interrupted": False}} if code == 0 else {
+            "error": "Exit code %d\n%s" % (code, e.getvalue() if stderr else o.getvalue())}
+        post = self.ev("failure" if code else "post", tool_name="Bash", tool_use_id="t%d" % self.n,
+                       tool_input={"command": cmd}, **res)
+        words = ((post.get("hookSpecificOutput") or {}).get("additionalContext") or "")
+        later = json.dumps([self.ev("prompt", prompt="x"), self.ev("stop", stop_hook_active=False)])
+        return code, json.loads(o.getvalue()), words + later
+
+    def file(self, name, data):
+        p = os.path.join(self.tmp, name)
+        with open(p, "w") as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+        return p
+
+    def good(self, *argv, **kw):
+        code, res, words = self.run_one(*argv, **kw)
+        self.assertEqual(code, 0, (argv, res))
+        self.assertNotIn("never started", words, argv)
+        self.seen.add(argv[0])
+        return res
+
+    def bad(self, *argv, codes=(4,), **kw):
+        for stderr in (True, False):                             # bare, and what is left of it behind a pipe
+            code, res, words = self.run_one(*argv, stderr=stderr, **kw)
+            self.assertIn(code, codes, (argv, res))
+            self.assertNotIn("never started", words, argv)
+        self.seen.add(argv[0])
+        return res
+
+    def test_good_and_refused(self):
+        from store import roles
+        self.seen = set()
+        node = self.file("n.json", {"ops": [{"op": "node", "id": "delta", "root": True, "side": "user",
+                                             "fields": {"question": "is delta so"}}]})
+        wrote = self.good("write", "--from", node)
+        self.bad("write", "--from", node)                       # the id is taken: a refused line
+        wrote = self.good("write", "--from", self.file("s.json", {"ops": [
+            {"op": "set", "node": "delta", "if_seq": wrote["seq"], "fields": {"question": "is delta so now"}}]}))
+        self.good("undo", str(wrote["seq"]))
+        self.bad("undo", "999999")
+        J = journal.journal(self.h)
+        i, line = next((i, r) for i, r in enumerate(J.read()) if r and r["state"] == "refused")
+        J.set(i, pid=1, pstart="0")                             # its writer, this process, is taken for gone
+        aid = line["id"]
+        self.good("withdraw", aid, "a made-up reason")
+        self.bad("withdraw", "a000000000000", "none")
+        core.open_epoch(Actor(kind=None, session=S), "clear", home=self.h)
+        self.good("role", "sitting")
+        self.bad("role", "nobody")
+        did = self.good("intend", "a made-up deed")["id"]
+        self.bad("intend", " ")
+        self.good("done", str(did))
+        self.bad("done", "nothing")
+        os.makedirs(os.path.join(self.tmp, "g", ".git"))
+        core.attempt("import", self.K.IMPORTER, b"{}", lambda t: t.put(
+            "page_doc", {"owner": core.DEFAULT_OWNER, "name": "agenda"}, {"body": "{}"}), home=self.h)
+        now = os.path.join(self.tmp, "now")                     # the page read just now, as it was imported
+        for coll, name in (("ordo", "agenda.json"), ("lines", "L1.json")):
+            os.makedirs(os.path.join(now, coll))
+            self.file(os.path.join("now", coll, name), "{}")
+        self.good("project", "ordo", self.tmp, "--page-now", now)
+        self.bad("project", "ordo", os.path.join(self.tmp, "g"))
+        tick = self.file("t.json", {"artifact_id": "art-9", "kind": "tick", "body": {"day": "2026-01-01", "key": "k", "v": True}})
+        self.good("inbox", "add", tick)
+        self.bad("inbox", "add", tick)
+        q = self.file("q.txt", "Should the made-up garden be watered on a dry day?")
+        sid = self.good("seal-turn", "reader", "--question", q, "--packet", "view",
+                        answers=("Verdict: water\nReason: dry",))["seal"]
+        said = self.file("said.md", "Water it, since it is dry.")
+        self.good("open-seal", sid, "--answer", said)
+        self.bad("open-seal", sid, "--answer", said)
+        self.bad("seal-turn", "reader", "--question", os.path.join(self.tmp, "none"), "--packet", "view")
+        aim = "node:%s,%s:divergent" % (self.r["alpha"], self.r["ai-one"])
+
+        def model(verdict):
+            def reply(system, stdin):
+                if system.startswith("You judge one question"):
+                    return verdict
+                if system.startswith("You are given a packet and an aim"):
+                    return "What should one weigh before keeping a promise whose reason is gone?"
+                return "Weigh the promise against the harm. Rests on: nothing earlier"
+            return (reply,)
+        clear, held = model("commonplace shape\nclear none"), model("a name may be read\nheld names")
+        d = self.good("draft-question", "L1", aim, answers=held)
+        self.bad("draft-question", "no-line", aim)
+        self.bad("answer", str(d["turn"]))                      # held
+        self.bad("draw", str(d["turn"]))
+        self.bad("verdict", d["question_sha"], "approved")      # no row of the user's word
+        core.attempt("import", self.K.IMPORTER, b"{}", lambda t: t.put(
+            "thesis", {"node": self.r["alpha"], "ord": 9}, {"title": "w", "text": "a made-up word", "voice": "user"}), home=self.h)
+        self.good("verdict", d["question_sha"], "approved", "--by", "thesis:%s:9" % self.r["alpha"])
+        self.good("answer", str(d["turn"]), "--draws", "1", answers=clear)
+        self.good("draw", str(d["turn"]), answers=clear)
+        for argv in (("restore", "none"), ("import", "none"), ("import-turns", "none")):
+            self.bad(*argv)                                     # the terminal's alone: from a session refused, never good
+        self.good("write", "--from", self.file("case.json", {"ops": [
+            {"op": "row", "table": "case", "key": {"id": "c2"},
+             "fields": {"situation": "a made-up errand", "voice": "user", "state": "open", "seal": sid}}]}))
+        self.good("grade", "c2", answers=("agrees",))
+        self.bad("grade", "no-case")
+        self.assertEqual(self.seen, set(roles.JOURNALED))
+
+    def test_only_the_command_s_own_words_answer(self):
+        """A write that never started is still said, whatever stands beside it in the output."""
+        for cmd, res in (("principal write --from x; principal show y", {"stderr": "sh: principal: not found\nREFUSED no kind"}),
+                         ("principal write --from x", {"stderr": "sh: principal: not found"}),
+                         ("principal write --from x; cat old", {"stdout": '{"ok": true}'}), ("principal write --from x", {})):
+            self.n += 1
+            tid = "t%d" % self.n
+            out = self.ev("pre", tool_name="Bash", tool_use_id=tid, tool_input={"command": cmd})
+            post = self.ev("post", tool_name="Bash", tool_use_id=tid, tool_response=res,
+                           tool_input={"command": out["hookSpecificOutput"]["updatedInput"]["command"]})
+            self.assertIn("never started", json.dumps(post), (cmd, res))
+
+    def test_alone_commands_are_no_writes_to_judge(self):
+        for argv in ("backup", "board --help", "inhand", "smoke", "reach", "progress", "switch flip", "switch carry", "init"):
+            self.n += 1
+            tid = "t%d" % self.n
+            out = self.ev("pre", tool_name="Bash", tool_use_id=tid, tool_input={"command": "principal " + argv})
+            post = self.ev("post", tool_name="Bash", tool_use_id=tid,
+                           tool_input={"command": out["hookSpecificOutput"]["updatedInput"]["command"]})
+            self.assertNotIn("never started", json.dumps(post), argv)
+
+    def test_a_call_put_in_the_background_is_not_judged_at_its_post(self):
+        out = self.ev("pre", tool_name="Bash", tool_use_id="tb", tool_input={"command": "principal write --from x"})
+        tin = {"command": out["hookSpecificOutput"]["updatedInput"]["command"]}
+        post = self.ev("post", tool_name="Bash", tool_use_id="tb", tool_input=tin, tool_response={"backgroundTaskId": "b1"})
+        self.assertNotIn("never started", json.dumps(post))
+        self.assertIn("never started", json.dumps(self.ev("prompt", prompt="x")))      # by then it has begun, or never will
+
+    def test_a_helper_s_call_about_to_start(self):
+        self.ev("pre", tool_name="Bash", tool_use_id="th", tool_input={"command": "principal write --from x"}, agent_id="ag1")
+        self.assertNotIn("never started", json.dumps(self.ev("prompt", prompt="x")))
+
+
+class T15Taken(Base):
+    """CONTRACT section 5: the faults are whole before the view is asked for, and it is told the room they took."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+
+    def with_view(self, size):
+        def give(*args, taken):
+            self.asked.append(taken)
+            return "V" * max(0, size - taken) or None
+        return mock.patch.object(hook, "_hook_view", lambda: types.SimpleNamespace(on_start=give, on_prompt=give, on_role=give))
+
+    def fault(self, n=1, session=S):
+        for i in range(n):
+            self.n += 1
+            journal.journal(self.h).claim({"id": "afail%08d" % self.n, "session": session, "pid": 1, "pstart": "0", "at": journal.now(),
+                                           "call": "cA", "actor": "main", "kind": "sitting", "state": "failed", "payload": None,
+                                           "seq": None, "cause": "a made-up failure " + "x" * 100})
+
+    def test_taken_is_what_is_added(self):
+        for event, extra in (("prompt", {"prompt": "x"}), ("start", {"source": "resume"})):
+            for faults in (0, 3):
+                self.fault(faults)
+                if event == "start" and faults:
+                    self.fault(2, session="sess-gone")
+                with self.with_view(9900):
+                    text = self.words(self.ev(event, **extra))
+                self.assertEqual(self.asked[-1], len(text) - text.count("V"), (event, faults))
+                self.assertEqual(len(text), 9900)
+                self.assertEqual(text.count("STORE FAULT") > 0, faults > 0)
+                journal_left = [r for r in journal.lines(home=self.h) if r["session"] == "sess-gone"]
+                self.assertEqual("Another session" in text, bool(journal_left))
+
+    def test_taken_at_a_role_act(self):
+        out = self.ev("pre", tool_name="Bash", tool_input={"command": "principal role sitting"}, tool_use_id="tr")
+        self.fault()
+        with self.with_view(9900):
+            text = self.words(self.ev("post", tool_name="Bash", tool_use_id="tr", tool_response={"stdout": '{"ok": true}'},
+                                      tool_input=out["hookSpecificOutput"]["updatedInput"]))
+        self.assertEqual((len(text), self.asked[-1]), (9900, len(text) - text.count("V")))
+        self.assertIn("STORE FAULT", text)
+
+    def test_faults_whole_when_the_view_does_not_fit(self):
+        self.fault(60)
+        with self.with_view(9900):
+            text = self.words(self.ev("prompt", prompt="x"))
+        self.assertGreater(len(text), 9900)
+        self.assertEqual(text.count("STORE FAULT: attempt"), 60)
+        self.assertNotIn("V" * 5, text)
+
+
+class T16Ack(Base):
+    """One ack for each `ordo/*`, `lines/*` document of a set that succeeded."""
+
+    def setUp(self):
+        super().setUp()
+
+        def apply(t):
+            for name in ("ordo/rule", "ordo/agenda", "lines/L1"):
+                t.put("projection", {"name": name}, {"seq": 1, "at": "2026-01-01T00:00:00Z"})
+        core.attempt("project", Actor(kind="principal", session="terminal", terminal=True), b"{}", apply, home=self.h)
+
+    def acked(self):
+        c = sqlite3.connect(paths.db(self.h))
+        try:
+            return {n for n, a in c.execute("SELECT name, acked_at FROM projection") if a}
+        finally:
+            c.close()
+
+    def set(self, event="post", response=None, **tin):
+        before = self.txns()
+        out = self.ev(event, tool_name="ArtifactData", tool_input={"url": "u", **tin}, tool_response=response or {"db_write": {}})
+        self.assertNotIn("STORE FAULT", self.words(out))
+        return self.txns() - before
+
+    def txns(self):
+        c = sqlite3.connect(paths.db(self.h))
+        try:
+            return c.execute("SELECT count(*) FROM txn WHERE session='hook'").fetchone()[0]
+        finally:
+            c.close()
+
+    def test_none_but_a_set_that_succeeded(self):
+        one = {"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}}
+        self.assertEqual(self.set(event="failure", **one), 0)
+        self.assertEqual(self.set(response={"error": "made up"}, **one), 0)
+        for action in ("get", "delete", "update"):
+            self.assertEqual(self.set(**{**one, "action": action}), 0)
+        self.assertEqual(self.set(**{**one, "collection": "inbox"}), 0)
+        self.assertEqual(self.acked(), set())
+
+    def test_one_each(self):
+        self.assertEqual(self.set(action="set", collection="ordo", doc_id="rule", data={}), 1)
+        self.assertEqual(self.acked(), {"ordo/rule"})
+        ws = [{"op": "set", "collection": "ordo", "doc_id": "agenda", "data": {}}, {"op": "set", "collection": "lines", "doc_id": "L1", "data": {}},
+              {"op": "delete", "collection": "ordo", "doc_id": "rule"}, {"op": "set", "collection": "asks", "doc_id": "a", "data": {}}]
+        self.assertEqual(self.set(action="batch", writes=ws), 2)
+        self.assertEqual(self.acked(), {"ordo/rule", "ordo/agenda", "lines/L1"})
+
+    def test_a_document_never_projected_leaves_no_line(self):
+        self.assertEqual(self.set(action="set", collection="ordo", doc_id="other", data={}), 0)
+        self.assertEqual([r for r in journal.lines(home=self.h) if r["session"] == "hook"], [])
+
+    def test_a_failed_ack_is_said(self):
+        with mock.patch("store.project.ack", side_effect=core.StoreFail("made up")):
+            out = self.ev("post", tool_name="ArtifactData", tool_response={"db_write": {}},
+                          tool_input={"action": "set", "collection": "ordo", "doc_id": "rule", "data": {}})
+        self.assertIn("ack of one document was not kept", self.words(out))
 
 
 class T8Gates(unittest.TestCase):

@@ -213,9 +213,18 @@ class T3Kinds(Base):
         r = self.cli("role", "dictate", call=self.call(None))
         self.assertEqual(r.returncode, 0, r.stderr)
 
-    def test_role_needs_epoch(self):
-        r = self.cli("role", "sitting", call=self.call(None, session="s9"))
-        self.assertEqual(r.returncode, 4, r.stderr)
+    def test_role_opens_a_missing_epoch(self):
+        def epochs():
+            c = core.open_store(self.h, "ro")
+            try:
+                return c.execute("SELECT count(*) FROM epoch WHERE session='s9'").fetchone()[0]
+            finally:
+                c.close()
+        self.assertEqual(epochs(), 0)
+        for code in (0, 4):                               # the second finds the one the first opened, its role taken
+            r = self.cli("role", "sitting", call=self.call(None, session="s9"))
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertEqual(epochs(), 1)
 
     def test_answerer_view_ai(self):
         out = os.path.join(self.tmp, "ai.txt")

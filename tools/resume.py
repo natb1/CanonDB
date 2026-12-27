@@ -29,7 +29,8 @@ mark stands, `smoke`, and `predictions` where the stamp says it marked
 it); and what the
 speaker owes, each step to mark once done. Every sub-tool's whole output
 is kept in `$SCRATCH/speaker/resume/<step>.txt`. Exit 0, or 1 where a
-sub-tool failed or a step stopped the run. What it writes is in
+sub-tool failed or a step stopped the run, or 2, with one `RECORD-FAULT` line,
+nothing marked and no report, where it cannot be told where the record is. What it writes is in
 `hypo/resume.py`; nothing reaches the page's store, the scheduler or the
 notebook.
 """
@@ -43,7 +44,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import card, cli, resume  # noqa: E402
+from hypo import card, cli, record, resume  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -64,8 +65,11 @@ def main(argv=None) -> int:
     else:
         now = datetime.datetime.now().astimezone()
     tools = os.path.dirname(os.path.realpath(__file__))
-    rep = resume.resume(tools, os.getcwd(), dict(os.environ), now,
-                        test_clock=bool(args.now))
+    try:
+        rep = resume.resume(tools, os.getcwd(), dict(os.environ), now,
+                            test_clock=bool(args.now))
+    except record.RecordFault as exc:
+        return record.say(exc)
     for line in rep.lines():
         print(line)
     return 1 if rep.failed or any(h.startswith("resume stopped") for h in rep.head) else 0

@@ -35,6 +35,11 @@ under its lock. `check.py` reads it by default. `--at` defaults to the
 clock, as an ISO 8601 UTC time. Whether a use is the defined sense or the
 plain word is the reader's reading, and nothing here reads it. Exit 1 on a
 refusal, one `REFUSED:` line each.
+Where the record is the store and it holds this project's readings, the same
+is read and written as a row of the store and no file is; run it there as
+`principal reach …`. A write another write came before is made again on what
+is read anew, three times in all, then exits 3; a record that cannot be told
+is one `RECORD-FAULT` line and exit 2.
 """
 
 from __future__ import annotations
@@ -46,7 +51,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli, readings, spec  # noqa: E402
+from hypo import brief, cli, readings, record, spec  # noqa: E402
+from store import roles  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -155,6 +161,11 @@ def main(argv=None) -> int:
                 r.get("by"), r.get("at")))
         print("%d reading(s) pruned from %s" % (len(gone), path))
         return 0
+    except record.RecordFault as exc:
+        return record.say(exc)
+    except roles.Stale as exc:
+        print("REFUSED: %s" % exc, file=sys.stderr)
+        return exc.code
     except (readings.Refused, OSError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

@@ -3,6 +3,9 @@ project with a sitting open, the marks `brief.py install` and
 `predictions.py stamp` make themselves, and the hooks that print it with
 the work in hand."""
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -10,8 +13,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from hypo import progress
+import store_testkit as kit
+from hypo import progress, record
+from store import core, doc_rows, journal
 from support import fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -218,6 +224,171 @@ class CliTest(Base):
         self.assertEqual(kept["rev"], len(names))
         self.assertEqual([n for n in os.listdir(os.path.join(self.scratch, "speaker"))
                           if n.endswith(".tmp")], [])
+
+
+#: a run of the opening's marks: each command, and what the code before the store printed
+RUN = (
+    (("done", "tab-list", "--detail", "nine made-up tabs", "--at", T, "--session", "sess-a"),
+     "tab-list: done at 2030-01-02T03:04:05Z\n"),
+    (("blocked", "tabs", "--reason", "one made-up tab is not fetched", "--at", T),
+     "tabs: blocked at 2030-01-02T03:04:05Z\n"),
+    (("done", "card", "--at", T, "--session", "sess-a"), "card: done at 2030-01-02T03:04:05Z\n"),
+    (("adopt", "--at", T), "marked from evidence: none\n"),
+    (("status", "--session", "sess-b"),
+     "The opening of sitting s203001020304, kept at TMP/home/.claude/jobs/j1/tmp/s/speaker/progress.json (a record of "
+     "what is done, not an instruction):\n"
+     "Done: tab-list.\n"
+     "- agents (each session): not done\n"
+     "- card (each session): done 2030-01-02T03:04:05Z (0m ago) by session sess-a; not yet done by this session\n"
+     "- open-lines (each session): not done\n- board (each session): not done\n"
+     "- line-doc-read (each session): not done\n- line-doc (once): not done\n- session (each session): not done\n"
+     "- smoke (each session): not done\n- timed (each session): not done\n- comments (each session): not done\n"
+     "- tabs (once): blocked 2030-01-02T03:04:05Z (0m ago) by no session: one made-up tab is not fetched\n"
+     "- paged (once): not done\n- graph (once): not done\n- shares (once): not done\n- residue (once): not done\n"
+     "- divergence (once): not done\n- check (once): not done\n- reach-read (once): not done\n"
+     "- lines (once): not done\n- brief (once): not done\n- predictions (each session): not done\n"
+     "- report (once): not done\nNext: agents.\n"))
+RECORD = """{
+ "changed": "2030-01-02T03:04:05Z",
+ "rev": 3,
+ "sitting": "s203001020304",
+ "steps": {
+  "card": {
+   "at": "2030-01-02T03:04:05Z",
+   "session": "sess-a",
+   "state": "done"
+  },
+  "tab-list": {
+   "at": "2030-01-02T03:04:05Z",
+   "detail": [
+    "nine made-up tabs"
+   ],
+   "session": "sess-a",
+   "state": "done"
+  },
+  "tabs": {
+   "at": "2030-01-02T03:04:05Z",
+   "reason": "one made-up tab is not fetched",
+   "state": "blocked"
+  }
+ }
+}
+"""
+
+
+class RecordTest(Base):
+    """The same marks by the record's flag: the file, or the store's row."""
+
+    def setUp(self):
+        super().setUp()
+        self.h = kit.home(self)
+        self.open_sitting()
+        self.kind("sitting")
+
+    def kind(self, kind):
+        self.env["PRINCIPAL_HOME"] = self.h
+        self.env.pop("PRINCIPAL_CALL", None)
+        if kind:
+            self.env["PRINCIPAL_CALL"] = kit.call(self.h, kind)["PRINCIPAL_CALL"]
+
+    def row(self):
+        return doc_rows.read("progress", SID, self.h)
+
+    def said(self):
+        return [self.tool("progress.py", *args).stdout.replace(self.tmp, "TMP") for args, _ in RUN]
+
+    def speaker(self):
+        return sorted(os.listdir(os.path.join(self.scratch, "speaker"))) \
+            if os.path.isdir(os.path.join(self.scratch, "speaker")) else []
+
+    def main(self, *args):
+        spec = importlib.util.spec_from_file_location("progress_tool", os.path.join(HERE, "progress.py"))
+        mod = importlib.util.module_from_spec(spec)
+        out, err, here = io.StringIO(), io.StringIO(), os.getcwd()
+        os.chdir(self.project)
+        try:
+            with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                spec.loader.exec_module(mod)
+                code = mod.main(list(args))
+        finally:
+            os.chdir(here)
+        return code, out.getvalue(), err.getvalue()
+
+    def between(self, times):
+        """Another write of the row after each of the first `times` reads of it."""
+        real, seen = doc_rows.read, []
+
+        def read(kind, id, home=None):
+            got = real(kind, id, home)
+            seen.append(1)
+            if len(seen) <= times:
+                data = got[0] if got else progress.empty(SID)
+                progress.mark(data, progress.NAMES[-1 - len(seen)], "done", T, "sess-other")
+                doc_rows.put(kit.actor("sitting", "sess-other"), kind, id, data, got[1] if got else None, home=self.h)
+            return got
+        patch = mock.patch.object(doc_rows, "read", read)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return seen
+
+    def test_at_files_the_old_output_and_file(self):
+        record.set_made_up(self.h, "files")
+        self.assertEqual(self.said(), [said for _, said in RUN])
+        with open(os.path.join(self.scratch, "speaker", "progress.json")) as fh:
+            self.assertEqual(fh.read(), RECORD)
+        self.assertIsNone(self.row())
+
+    def test_at_store_the_same_output_and_no_file(self):
+        self.assertEqual(self.said(), [said for _, said in RUN])
+        self.assertEqual(self.row()[0], json.loads(RECORD))
+        self.assertEqual(self.speaker(), [])
+
+    def test_a_flip_while_the_lock_was_waited_for_writes_no_file(self):
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(progress, "kept", side_effect=[False, True]):
+            progress.change(self.scratch, SID, "graph", "done", T, "sess-1")
+        self.assertFalse(os.path.exists(progress.path_of(self.scratch)))
+        self.assertEqual(list(self.row()[0]["steps"]), ["graph"])
+
+    def test_a_write_between_is_read_again_on_the_one_line(self):
+        self.between(2)
+        code, out, err = self.main("done", "graph", "--at", T)
+        self.assertEqual((code, out, err), (0, "graph: done at %s\n" % T, ""))
+        self.assertEqual(sorted(self.row()[0]["steps"]), sorted(["graph", "predictions", "brief"]))
+        self.assertEqual(self.row()[0]["rev"], 3)
+        self.assertEqual(journal.lines(home=self.h), [])
+
+    def test_the_third_time_it_exits_3(self):
+        seen = self.between(9)
+        code, out, err = self.main("done", "graph", "--at", T)
+        self.assertEqual((code, out, len(seen)), (3, "", 3))
+        self.assertIn("(attempt %s)" % journal.lines(home=self.h)[0]["id"], err)
+        self.assertNotIn("graph", self.row()[0]["steps"])
+
+    def test_a_call_with_no_kind_and_another_kind_write_nothing(self):
+        for kind, words in ((None, "run it as `principal progress"), ("recorder", "may not write doc kind progress")):
+            self.kind(kind)
+            self.assertIn(words, self.tool("progress.py", "done", "graph", "--at", T, code=1).stderr)
+        self.assertIsNone(self.row())
+        self.assertEqual(self.speaker(), [])
+
+    def test_aside_moves_no_file_left_behind(self):
+        path = os.path.join(self.scratch, "speaker", "progress.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("{ not a record")
+        self.assertIn("in the store", self.tool("progress.py", "aside", "--at", T, code=1).stderr)
+        self.assertEqual(self.speaker(), ["progress.json"])
+        self.assertIn("nothing is marked yet", self.tool("progress.py", "status").stdout)
+
+    def test_a_record_that_cannot_be_told_stops_every_mode(self):
+        core.merge_state({"record": "files"}, self.h)            # the store says `store`
+        for args in (("status",), ("done", "graph", "--at", T), ("aside", "--at", T)):
+            done = self.tool("progress.py", *args, code=2)
+            self.assertTrue(done.stderr.startswith("RECORD-FAULT differs"), done.stderr)
+            self.assertEqual(done.stdout, "")
+        self.assertEqual(self.speaker(), [])
 
 
 class SequenceTest(Base):

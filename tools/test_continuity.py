@@ -1241,6 +1241,97 @@ class ContinuityTest(Base):
         self.assertTrue(found[0].startswith("UNCHECKED: repository"))
 
 
+class RecordTest(Base):
+    """The check and the prune by the record's flag."""
+    board, kept, record = ContinuityTest.board, ContinuityTest.kept, ContinuityTest.record
+
+    def begun(self):
+        """A state directory and a scratch that give a fault of each kind the board and the
+        list give; the arguments of the check."""
+        from test_board import content, job
+        scratch, home = self.board()
+        entry = {"id": "w1", "text": "a fetch", "at": T, "session": "s1"}
+        os.makedirs(self.state, exist_ok=True)
+        self.assertEqual(home, self.state)
+        self.kept(in_hand=[entry], rev=4)
+        reply = os.path.join(scratch, "coordinator", "replies", "s1-b1-r1-seal")
+        self.write(os.path.join(home, "board.json"), content([
+            job(row="r1", kind="seal", state="done", created="2030-01-01T00:00:00Z",
+                inputs={"question": os.path.join(scratch, "questions", "1.md")},
+                result={"reply": reply})]))
+        self.write(reply, "status: ok\n")
+        self.write(os.path.join(scratch, "coordinator", "replies", "s1-b2-r3-fetch"), "x\n")
+        self.config([self.state])
+        return ("--state", home, "--scratch", scratch, "--session-record",
+                self.record(at=LATER, rev=4, in_hand=[], schedule=[], jobs={}), "--session", "s1")
+
+    def config(self, states):
+        path = self.write(os.path.join(self.env["HOME"], ".claude", "principal", "state.json"),
+                          {"projects": {KEY + str(n or ""): s for n, s in enumerate(states)},
+                           "sittings": {}})
+        os.chmod(path, 0o600)
+
+    def said(self, args, tools=HERE):
+        done = subprocess.run([sys.executable, "-B", os.path.join(tools, "continuity.py"), "check",
+                               "--now", LATER, *args], cwd=self.project, capture_output=True,
+                              text=True, env=self.env, timeout=120)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_at_files_as_before_and_at_store_the_same(self):
+        from test_combined import before, to_store
+        args = self.begun()
+        want = self.said(args)
+        self.assertEqual((want[0], want[2]), (1, ""))
+        for words in ("FAULT: work in hand: the session record", "FAULT: sealed: ",
+                      "s1-b2-r3-fetch"):
+            self.assertIn(words, want[1])
+        self.assertEqual(self.said(args, before(self)), want)
+        to_store(self.env, {KEY: self.state})
+        for name in ("board.json", "inhand.json"):
+            self.assertFalse(os.path.exists(os.path.join(self.state, name)))
+        self.assertEqual(self.said(args), want)
+
+    def test_none_stands_in_the_store_said_as_no_file(self):
+        from test_combined import to_store
+        args = self.begun()
+        for name in ("board.json", "inhand.json"):
+            os.remove(os.path.join(self.state, name))
+        want = self.said(args)
+        self.assertIn("inhand.json is missing", want[1])
+        self.assertIn("board.json is missing", want[1])
+        to_store(self.env, {KEY: self.state})
+        self.assertEqual(self.said(args), want)
+
+    def test_a_state_directory_with_its_marker_alone_is_not_empty_at_store(self):
+        from test_combined import to_store
+        self.begun()
+        for name in os.listdir(self.state):
+            if name not in (state.MARKER, "board.json", "inhand.json"):
+                os.remove(os.path.join(self.state, name))
+        to_store(self.env, {KEY: self.state})
+        self.assertEqual(os.listdir(self.state), [state.MARKER])
+        code, out, _ = self.said(("--state", self.state))
+        self.assertNotIn("is empty", out)
+        self.assertIn("backup", out)
+
+    def test_a_fault_is_said_with_exit_2_and_prunes_nothing(self):
+        from test_combined import fault, to_store
+        args = self.begun()
+        to_store(self.env, {KEY: self.state})
+        scratch = args[3]
+        sealed = self.write(os.path.join(scratch, "sealed", "review-1.md"), "x\n")
+        fault(self.env)
+        code, out, err = self.said(args)
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertTrue(err.startswith("RECORD-FAULT store-gone"), err)
+        self.assertEqual(len(err.splitlines()), 1)
+        done = self.tool("continuity.py", "prune", "--scratch", scratch, "--state", self.state,
+                         "--graph", fixture("brief.json"), "--sitting", "s203001020304", code=2)
+        self.assertTrue(done.stderr.startswith("RECORD-FAULT store-gone"), done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertTrue(os.path.exists(sealed))
+
+
 class PersistTest(Base):
     def setUp(self):
         super().setUp()

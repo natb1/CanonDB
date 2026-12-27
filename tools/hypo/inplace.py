@@ -1378,3 +1378,424 @@ def work_join(source, heading: str) -> Tuple[List[dict], str]:
     ops += appline.guarded_delete(source, [bid for bid, _ in under[1:]])
     return ops, new
 
+
+
+# -- the record as a store ---------------------------------------------------
+#
+# The same acts where the record is the store: each gives the ops of one
+# ``principal write``, over the parts of a node ``appline`` names. ``STORE_ACTS``
+# is the one table from an act of ``tools/inplace.py`` to what it is there: a
+# function of the parsed arguments, or, for an act no row can hold, the reason
+# it is refused.
+
+from .appline import ONE_OP, Stored  # noqa: E402
+
+#: what a paragraph of stored words may not carry, since no row holds it
+NO_LINK = ("a link within the notebook has no meaning at the store: a part is named by its node, and no row holds "
+           "the link")
+
+
+def _store_md(old: str, new: str, markdown: bool) -> str:
+    """A stored paragraph re-worded, as ``reworded`` would on the page: its links and marks kept, or refused;
+    with ``markdown``, given whole."""
+    if markdown:
+        out = new.strip()
+    else:
+        runs = runs_of_markdown(old)
+        if spelled(runs)[0] != old:
+            raise Refused("the stored words cannot be spelled again as they stand; give them whole (--markdown)")
+        out = spelled(reworded(runs, new, "give the words whole as markdown (--markdown)"))[0]
+    if read.IN_PAGE_LINK.search(out) and not read.IN_PAGE_LINK.search(old):
+        raise Refused(NO_LINK)
+    if out == old:
+        raise Refused("the new words are the block as it stands")
+    return out
+
+
+def _same(got, wanted: str, what: str) -> str:
+    if got != text.canonical(wanted).strip():
+        raise Refused("%s does not read back as written: %r" % (what, got))
+    return got
+
+
+def _store_thesis(node: Stored, words: List[str], new: str, markdown: bool,
+                  anchors: Sequence[str]) -> Tuple[List[dict], str, str]:
+    if node.extra.get("fenced"):
+        raise Refused("the answers of %s are held word for word, and are not re-worded in place" % node.id)
+    ord_ = int(words[1])
+    parts = (node.theses[ord_].get("text") or "").split(render.SEPARATOR)
+    if len(words) == 2 and len(parts) > 1:
+        raise Refused("the answer has %d paragraphs: name one, thesis:%d:0 to thesis:%d:%d"
+                      % (len(parts), ord_, ord_, len(parts) - 1))
+    at = int(words[2]) if len(words) > 2 else 0
+    if at >= len(parts):
+        raise Refused("the answer holds no paragraph %d" % at)
+    old = parts[at]
+    out = _store_md(old, new, markdown)
+    _plain_block(out, "the answer's paragraph")
+    got = _read_back(_thesis_tab("%s answer" % THESIS, out))
+    parts[at] = _same("\n".join(t["text"] for t in got["theses"]), out, "the paragraph")
+    before, now = node.theses[ord_].get("text") or "", render.SEPARATOR.join(parts)
+    held = [a for e in node.edges if e["thesis"] == ord_ and e["kind"] in ("term", "mention")
+            for a in e.get("anchor") or []]
+    for anchor in list(anchors) + held:
+        if anchor in before and anchor not in now or markdown and anchor in anchors and anchor not in now:
+            raise Refused("the anchor no longer stands in the paragraph: %r" % anchor[:60])
+    return [node.op("thesis", ord=ord_, fields=node.fields(text=now))], old, parts[at]
+
+
+def _set_extra(node: Stored, **values) -> dict:
+    """A ``set`` of the node's ``extra`` with these keys put, an empty one taken off."""
+    extra = {k: v for k, v in dict(node.extra, **values).items() if k not in values or v}
+    return node.op("set", fields={"extra": extra})
+
+
+def _set_item(node: Stored, words: List[str], **values) -> dict:
+    return node.op("item", kind=words[0], ord=int(words[1]), fields={"body": dict(node.item(words)["body"], **values)})
+
+
+#: the section of the page each kind of part stands in, by ``model.SECTIONS``
+SECTION_OF = {"question": None, "thesis": "thesis", "definition": "glossary", "term": "terms", "mention": "terms",
+              "tradition": "thesis", "case": "cases", "application": "applications", "work": "works", "hinge": "hinge"}
+
+
+def _node_at(address: str) -> Stored:
+    """The node an ``--after`` with no READ begins with, as the store holds it now."""
+    m = appline._ADDRESS.fullmatch(address)
+    if m is not None and m.group("node") is None:
+        raise Refused("%s names no node: with no read, --after is <node> or <node>/%s" % (address, address))
+    return Stored.of_store(m.group("node") if m is not None else address)
+
+
+def _after(node: Stored, address: str, kind: str) -> Optional[List[str]]:
+    """``Stored.after``, the node's own id read as the node (an alias is followed by the store)."""
+    m = appline._ADDRESS.fullmatch(address)
+    return node.after(m.group("part") if m is not None else node.id, kind)
+
+
+def _no_section(args, say) -> None:
+    if args.open_section:
+        say("--open-section: a section is no row at the store, so nothing is opened")
+
+
+def _s_glossary_insert(args, say) -> List[dict]:
+    glossary_insert(args.after, args.word, args.body)        # the page's own refusals
+    node = _node_at(args.after)
+    _after(node, args.after, "definition")
+    body = {"word": args.word.strip(), "body": args.body.strip()}
+    if any(i["kind"] == "definition" and i["body"].get("word") == body["word"] for i in node.items):
+        raise Refused("%s defines %r already" % (node.id, body["word"]))
+    _no_section(args, say)
+    say("new: %s: %s" % (body["word"], body["body"]))
+    return [node.op("item", kind="definition", fields={"body": body})]
+
+
+def _definition(node: Stored, words: List[str], new: str, markdown: bool) -> Tuple[List[dict], str, str]:
+    body = node.item(words)["body"]
+    if body.get("tradition") or body.get("question"):
+        raise Refused("definition:%s is a borrowing or a shadow and not a definition's words" % words[1])
+    old = body.get("body") or ""
+    out = _store_md(old, new, markdown)
+    _plain_block(out, "the definition")
+    got = _read_back(_tab(("Glossary", ["### %s" % render.glossary_heading(body["word"]), out])))["definitions"]
+    out = _same(got[0].get("body") if len(got) == 1 and set(got[0]) == {"word", "body"} else None, out, "the entry")
+    return [_set_item(node, words, body=out)], old, out
+
+
+def _s_glossary_replace(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    ops, old, new = _definition(node, node.of_kind(args.heading, "definition", args.block), args.body, False)
+    say("old: %s\nnew: %s" % (old, new))
+    return ops
+
+
+def _drop_item(node: Stored, words: List[str]) -> List[dict]:
+    return [node.op("item", kind=words[0], ord=int(words[1]), drop=True)]
+
+
+def _s_glossary_delete(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    return _drop_item(node, node.of_kind(args.heading, "definition", *args.block))
+
+
+def _s_term_insert(args, say) -> List[dict]:
+    if args.thesis and not args.thesis_read:
+        raise Refused("--thesis names a block of --thesis-read")
+    if args.thesis_read:
+        node = Stored.of_text(args.source)
+        m = appline._ADDRESS.fullmatch(args.after)
+        if args.after != node.id and (m is None or m.group("node") not in (None, node.id)):
+            raise Refused("--after names no part of %s, the node --thesis-read is of" % node.id)
+    else:
+        node = _node_at(args.after)
+    place = _after(node, args.after, "term")
+    named = {int(w[1]) for w in ([node.of_kind(args.thesis, "thesis")] if args.thesis else [])
+             + ([place] if place and place[0] in ("thesis", "term", "mention", "tradition") else [])}
+    ords = named or set(node.theses)
+    if len(ords) != 1:
+        raise Refused("which answer of %s the term is of is not told: name one (thesis:N) in --after or --thesis"
+                      % node.id)
+    ord_ = ords.pop()
+    to = Stored.of_store(args.to)
+    title, anchors = args.title.strip(), list(args.anchor)
+    term_insert(args.after, title, to.id, args.to_tab, anchors, node.theses[ord_].get("text") or "")
+    if node.edge(["term", str(ord_), to.id]):
+        raise Refused("the answer has a term to %s already, and the store holds one: add the anchor by hand" % to.id)
+    _no_section(args, say)
+    say("new: %s, to %s, of answer %d" % (title, to.id, ord_))
+    say("--to-tab: a question is named by its id at the store, so the tab is not used")
+    return [node.op("edge", dst=to.id, kind="term", thesis=ord_, fields=node.fields(title=title, anchor=anchors))]
+
+
+def _s_term_delete(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    words = node.of_kind(args.heading, "term", *args.block)
+    node.last_of_its_place(words)
+    return [node.op("unedge", dst=words[2], kind="term", thesis=int(words[1]))]
+
+
+def _s_case_insert(args, say) -> List[dict]:
+    """The case as the page's (in the node's ``extra``, where the import put them: its name and clause have no
+    column, and the check reads it there) and as the row predictions stand on, tied by the row's id."""
+    import uuid
+    case_insert(args.after, args.name, args.situation, args.verdict, args.reason, args.clause)
+    node = _node_at(args.after)
+    _after(node, args.after, "case")
+    case = {k: v.strip() for k, v in (("name", args.name), ("situation", args.situation), ("verdict", args.verdict),
+                                      ("reason", args.reason), ("clause", args.clause)) if v.strip()}
+    if any(c.get("name") == case["name"] for c in node.cases()):
+        raise Refused("%s holds a case named %r already" % (node.id, case["name"]))
+    of = [e["thesis"] for e in node.edges if e["kind"] == "term" and e.get("title") == case.get("clause")]
+    if case.get("clause") and not of:
+        say("unchecked: no term of %s is headed %r, which check will say" % (node.id, case["clause"]))
+    _no_section(args, say)
+    say("new: %s" % case["name"])
+    cid = "c" + uuid.uuid4().hex[:12]
+    return [_set_extra(node, cases=node.cases() + [dict(case, id=cid)]),
+            {"op": "row", "table": "case", "key": {"id": cid},
+             "fields": {"source": "case insert", "voice": "unmarked", "state": "open",
+                        **{k: case[k] for k in ("situation", "verdict", "reason")}}},
+            {"op": "row", "table": "case_node", "key": {"case": cid, "node": node.id},
+             "fields": {"thesis": of[0] if len(of) == 1 else None}}]
+
+
+def _case_row(cid: Optional[str], fields: dict) -> List[dict]:
+    """The edit of a case's own row, at the seq it stands at; none for a case the import left in ``extra`` alone."""
+    if not cid:
+        return []
+    from store import core, roles
+    try:
+        roles.require_read(roles.resolve_actor(), "user")
+        conn = core.open_store(None, "ro")
+        try:
+            row = conn.execute('SELECT seq FROM "case" WHERE owner=? AND id=?', (core.DEFAULT_OWNER, cid)).fetchone()
+        finally:
+            conn.close()
+    except roles.StoreFail as exc:
+        raise Refused(str(exc)) from None
+    if row is None:
+        raise Refused("the case's own row is not in the store")
+    return [{"op": "row", "table": "case", "key": {"id": cid}, "if_seq": row[0], "fields": fields}]
+
+
+def _s_case_delete(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    words = node.of_kind(args.heading, "case")
+    for other in args.block:
+        if node.part(other)[:2] != words[:2]:
+            raise Refused("%s is not a line of %s" % (other, args.heading))
+    cases = node.cases()
+    gone = cases.pop(int(words[1]))
+    if gone.get("id"):
+        say("the case's own row is kept, superseded: predictions stand on it")
+    return [_set_extra(node, cases=cases)] + _case_row(gone.get("id"), {"state": "superseded"})
+
+
+def _s_thesis_replace(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    ops, old, new = _store_thesis(node, node.of_kind(args.block, "thesis"), args.text, args.markdown, args.anchor)
+    say("old: %s\nnew: %s" % (old, new))
+    return ops
+
+
+def _s_thesis_headline(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    ord_ = int(node.of_kind(args.heading, "thesis")[1])
+    title = args.title.strip()
+    if not title or "\n" in title or MARKUP.search(title) or "·" in title:
+        raise Refused("an answer's headline is one line of plain letters, with no ·: %r" % title)
+    old = node.theses[ord_].get("title")
+    if title in [t.get("title") for t in node.theses.values()]:
+        raise Refused("an answer of %s is headed %r already" % (node.id, title))
+    say("old: %s\nnew: %s" % (old, title))
+    say("applications: none is rewritten, each is held under its answer")
+    return [node.op("thesis", ord=ord_, fields=node.fields(title=title))]
+
+
+def _hinge(node: Stored, part: str, new: str) -> dict:
+    return _set_extra(node, hinge=dict(node.extra["hinge"], **{part: new}))
+
+
+def _s_hinge_amend(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    if node.of_kind(args.block, "hinge") != ["hinge", "thesis"]:
+        raise Refused("%s is not a hinge's provenance (hinge:thesis)" % args.block)
+    if not DAY.match(args.date):
+        raise Refused("an amendment is dated YYYY-MM-DD: %r" % args.date)
+    for what, value in (("who", args.by), ("from what", args.origin)):
+        if not value.strip() or "\n" in value or MARKUP.search(value) or "·" in value:
+            raise Refused("%s is one run of plain words: %r" % (what, value))
+    old = node.extra["hinge"]["thesis"]
+    missing = [mark for mark in spec.PROVENANCE if mark not in old.lower()]
+    if missing:
+        raise Refused("the provenance names no %s" % ", no ".join(m[:-1] for m in missing))
+    new = render.amended(old, args.date, args.by.strip(), args.origin.strip())
+    got = _read_back(_tab(("Hinge", ["### %s" % render.HINGE_THESIS, new])))
+    _same(got.get("hinge", {}).get("thesis"), new, "the provenance")
+    say("old: %s\nnew: %s" % (old, new))
+    return [_hinge(node, "thesis", new)]
+
+
+def _field(node: Stored, words: List[str]) -> Tuple[str, str, object]:
+    """(field, its words, the ops of new words) of a part that is one block of words on the page."""
+    kind = words[0]
+    if kind == "question":
+        return "question", node.node["question"], lambda new: [node.op("set", fields={"question": new})]
+    if kind == "hinge":
+        return "hinge." + words[1], node.extra["hinge"][words[1]], lambda new: [_hinge(node, words[1], new)]
+    if kind in ("note", "work"):
+        key = "body" if kind == "note" else "note"
+        return (kind + "." + key, node.item(words)["body"].get(key) or "",
+                lambda new: [_set_item(node, words, **{key: new})])
+    if kind == "case":
+        cases = node.cases()
+        case = cases[int(words[1])]
+        name = words[2] if len(words) > 2 else ""
+        if name not in ("situation", "verdict", "reason", "clause") or not case.get(name):
+            raise Refused("a case is re-worded by its line: case:%s:situation, verdict, reason or clause" % words[1])
+
+        def of_case(new: str) -> List[dict]:
+            cases[int(words[1])] = dict(case, **{name: new})
+            return ([_set_extra(node, cases=cases)]
+                    + (_case_row(case.get("id"), {name: new}) if name != "clause" else []))
+        return "case." + name, case[name], of_case
+    if kind in ("term", "tradition"):
+        edge = node.edge(words)
+        names = [c for c in (("cue",) if kind == "term" else ("note", "counter")) if edge.get(c)]
+        if len(names) != 1:
+            raise Refused("%s holds %d fields of words, and one is re-worded in place" % (":".join(words), len(names)))
+        more = {"relation": edge["relation"]} if edge["relation"] else {}
+        return (kind + "." + names[0], edge[names[0]],
+                lambda new: [node.op("edge", dst=edge["dst"], kind=kind, thesis=edge["thesis"], **more,
+                                     fields=node.fields(**{names[0]: new}))])
+    raise Refused("%s is no block of words: %s" % (":".join(words), {
+        "application": "application.py replace writes an application"}.get(kind, "nothing of it is re-worded")))
+
+
+def _words(node: Stored, address: str, new: str, markdown: bool) -> Tuple[List[dict], str, str, str]:
+    words = node.part(address)
+    if words[0] == "thesis":
+        return _store_thesis(node, words, new, markdown, ()) + ("thesis.text",)
+    if words[0] == "definition":
+        return _definition(node, words, new, markdown) + ("definition.body",)
+    field, old, ops = _field(node, words)
+    if not isinstance(old, str) or not old:
+        raise Refused("%s holds no words" % address)
+    if render.SEPARATOR in old:
+        raise Refused("%s is %d paragraphs, and one is re-worded in place"
+                      % (address, len(old.split(render.SEPARATOR))))
+    if words[0] in ("question", "hinge") and node.extra.get("fenced"):
+        raise Refused("%s is held word for word, and is not re-worded in place" % address)
+    out = _store_md(old, new, markdown)
+    _plain_block(out, "the block")
+    return ops(out), old, out, field
+
+
+def _s_words_replace(args, say) -> List[dict]:
+    ops, old, new, field = _words(Stored.of_text(args.source), args.block, args.text, args.markdown)
+    say("old: %s\nnew: %s\nfield: %s" % (old, new, field))
+    return ops
+
+
+def _s_link_repoint(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    for href in (args.old, args.new):
+        if read.IN_PAGE_LINK.fullmatch("[x](%s)" % href):
+            raise Refused(NO_LINK)
+    words = node.part(args.block)
+    if words[0] == "thesis":
+        parts = (node.theses[int(words[1])].get("text") or "").split(render.SEPARATOR)
+        at = int(words[2]) if len(words) > 2 else 0
+        old = parts[at] if at < len(parts) else ""
+    elif words[0] == "definition":
+        old = node.item(words)["body"].get("body") or ""
+    else:
+        old = str(_field(node, words)[1])
+    said = [m.group(1) for m in text.LINK.finditer(old) if m.group(2) == args.old]
+    if not said:
+        raise Refused("%s holds no link to %s" % (args.block, args.old))
+    new = text.LINK.sub(lambda m: "[%s](%s)" % (m.group(1), args.new) if m.group(2) == args.old else m.group(0), old)
+    ops = _words(node, args.block, new, True)[0]
+    for each in said:
+        say("repointed: the link on %r, %s to %s" % (each, args.old, args.new))
+    return ops
+
+
+def _s_note_insert(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    words = node.part(args.after)
+    section = node.item(words)["body"].get("section") if words[0] == "note" else SECTION_OF[words[0]]
+    if not section:
+        raise Refused("%s stands in no section, and a note is a section's" % args.after)
+    _plain_block(args.text, "the note")
+    body = {"section": section, "body": args.text.strip()}
+    got = _read_back(_tab((section.capitalize(), ["> " + body["body"]])))
+    if got.get("notes") != [body]:
+        raise Refused("the note does not read back as written: %r" % got.get("notes"))
+    say("new: > %s\non: %s" % (body["body"], section))
+    return [node.op("item", kind="note", fields={"body": body})]
+
+
+def _s_note_delete(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    words = node.of_kind(args.block, "note")
+    say("old: %s" % node.item(words)["body"].get("body"))
+    return _drop_item(node, words)
+
+
+def _s_work_join(args, say) -> List[dict]:
+    node = Stored.of_text(args.source)
+    words = node.of_kind(args.heading, "work")
+    parts = [p.strip() for p in re.split(r"\n\s*\n", node.item(words)["body"].get("note") or "")]
+    if len(parts) < 2:
+        raise Refused("the note of the work is one paragraph already")
+    if any(not p or "\n" in p for p in parts):
+        raise Refused("a part of the note is no paragraph to join")
+    new = " ".join(parts)
+    say("new: %s" % new)
+    return [_set_item(node, words, note=new)]
+
+
+_HEADER = ("the header list of a tab is read off the terms that raise it, and no row holds it: "
+           "term insert and term delete write the edge")
+STORE_ACTS = {
+    ("glossary", "insert"): _s_glossary_insert, ("glossary", "replace"): _s_glossary_replace,
+    ("glossary", "delete"): _s_glossary_delete,
+    ("term", "insert"): _s_term_insert, ("term", "delete"): _s_term_delete,
+    ("case", "insert"): _s_case_insert, ("case", "delete"): _s_case_delete,
+    ("lineage", "replace"): "the lineage is read off the edges, and no row holds it",
+    ("incoming", "first"): _HEADER, ("incoming", "insert"): _HEADER, ("incoming", "delete"): _HEADER,
+    ("thesis", "replace"): _s_thesis_replace, ("thesis", "headline"): _s_thesis_headline,
+    ("hinge", "amend"): _s_hinge_amend, ("words", "replace"): _s_words_replace,
+    ("link", "repoint"): _s_link_repoint,
+    ("note", "insert"): _s_note_insert, ("note", "delete"): _s_note_delete, ("work", "join"): _s_work_join,
+}
+
+
+def store_ops(args, source: Optional[str], say) -> List[dict]:
+    """The ops of one ``principal write`` for an act; ``source``, the text of its READ where it takes one."""
+    act = STORE_ACTS.get((args.part, args.mode), "no row is known for it")
+    if isinstance(act, str):
+        raise Refused("%s %s has no meaning at the store: %s" % (args.part, args.mode, act))
+    args.source = source
+    return act(args, say)

@@ -1,0 +1,715 @@
+"""The flip and its way back (store/flip.py): made-up data, temporary homes.
+
+The first rule is what every test here asks: the bytes of every state file are somewhere under the same directory after
+each act, each refusal and each kill (`kept`). The kills are real ones, of a process of its own (PRINCIPAL_FAULT)."""
+import collections
+import contextlib
+import hashlib
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import store_testkit as kit  # noqa: E402
+import test_store_carry as made  # noqa: E402
+from hypo import atomic, board as hboard, record  # noqa: E402
+from store import board_rows, carry, cli, core, discard, first_import, flip, ids, inhand_rows, paths  # noqa: E402
+from store import project, roles, s1local, switch, turns  # noqa: E402
+from store.roles import Actor, Refused  # noqa: E402
+
+NOW, LATER, ME, USER = made.NOW, made.LATER, made.ME, made.USER
+DOC = "doc-made-up-1"
+CLASSES = {c: 1 for c in record.CLASSES}
+
+
+def no_sync():
+    """A kill keeps what was written: the disk is not tested."""
+    return mock.patch.object(os, "fsync", lambda fd: None)
+
+
+class Base(made.Base):
+    """Two projects, pA with nothing of its own, pB with a file of each class; frozen, imported, the second machine off."""
+
+    def setUp(self):
+        p = no_sync()
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("PRINCIPAL_FAULT", None)
+        self.graph = [("alpha", "T1", 5)]
+        super().setUp()
+
+    # -- the made-up night
+    def freeze(self):
+        record.set_flag(USER, frozen=DOC, home=self.h)
+
+    def unfreeze(self):
+        record.set_flag(USER, frozen="", home=self.h)
+
+    def machine(self):
+        switch.machine(USER, "off", home=self.h)
+
+    def imported(self):
+        self.freeze()
+        self.import_()
+        self.machine()
+
+    def import_(self, ok=True):
+        """What a first import leaves: its local rows and nodes, its report, its key, `carried`, `import_freeze`."""
+        sw = s1local.sweep(self.h, b"{}")
+        fid = record.read(self.h).freeze_id
+
+        def apply(t):
+            for nid, tab, rev in self.graph:
+                t.put("node", {"owner": core.DEFAULT_OWNER, "id": nid},
+                      {"side": "user", "question": "what of " + nid, "extra": json.dumps({"tab": tab}),
+                       "rev": json.dumps(rev), "seq": t.seq})
+            s1local.apply_into(t, sw, turns.FirstImportOnly)
+            t.put("meta", {"k": "carried"}, {"v": json.dumps(first_import.carried_by(sw))})
+            if fid:
+                t.put("meta", {"k": "import_freeze"}, {"v": fid})
+        ack = core.attempt("import", kit.IMPORTER, b"made up", apply, home=self.h)
+        core.merge_state({first_import.STATE_KEY: {"seq": ack["seq"], "freeze_id": fid}}, self.h)
+        os.makedirs(first_import.s1_dir(self.h), exist_ok=True)
+        self.text((first_import.imported_path(self.h),), "{}")
+        self.write((first_import.report_path(self.h),), {
+            "seq": ack["seq"], "client_id": ack["client_id"], "compare": {"ok": ok, "differing": int(not ok)},
+            "freeze_id": fid, "local": {"files": sw.files},
+            "sources": {"tabs": {tab: rev for _, tab, rev in self.graph}, "page": {}}})
+
+    # -- readings
+    def tree(self):
+        """{path: bytes} of every state file and of everything set aside, wherever it stands."""
+        out = {}
+        for top in (self.a, self.b, self.scr, os.path.join(self.h, "brief")):
+            for d, _, names in os.walk(top):
+                for n in names:
+                    if not n.endswith((".lock", ".tmp")):
+                        out[os.path.join(d, n)] = self.read(os.path.join(d, n))
+        return out
+
+    def kept(self, was):
+        """Every file of `was` has its bytes still, as many times."""
+        count = (lambda t: collections.Counter(hashlib.sha256(b).hexdigest() for b in t.values()))
+        self.assertEqual(count(was) - count(self.tree()), collections.Counter())
+
+    def carried(self):
+        return {p: (c, k) for p, c, k, took in carry.state_files(self.h) if took}
+
+    def lists(self):
+        d = os.path.join(self.h, "switch")
+        return [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.startswith("flip-")] if os.path.isdir(d) else []
+
+    def newest(self):
+        return json.loads(self.read(self.lists()[-1]))
+
+    def record(self):
+        return record.read(self.h).record
+
+    # -- acts
+    def flip(self):
+        return flip.flip(ME, self.h)
+
+    def back(self, **kw):
+        return flip.flip_back(ME, home=self.h, **kw)
+
+    def bars(self, word, fn=None, **kw):
+        """Refused with this one word; no file, no row and not the flag moved; no path or id in what it says."""
+        was, rec, at = self.tree(), self.record(), self.seq()
+        with self.assertRaises(Refused) as e:
+            (fn or self.flip)(**kw)
+        said = str(e.exception)
+        self.assertEqual(said.split(": ")[0], word)
+        for private in (self.tmp, DOC, "sess1"):
+            self.assertNotIn(private, said)
+        self.assertEqual((self.tree(), self.record(), self.seq()), (was, rec, at))
+        return said
+
+    def killed(self, op, point):
+        env = dict(os.environ, PRINCIPAL_HOME=self.h, PRINCIPAL_FAULT=point)
+        got = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), "run", op], env=env,
+                             capture_output=True, text=True)
+        self.assertEqual(got.returncode, -9, "%s: %s" % (point, got.stderr[-2000:]))
+
+    def claim(self):
+        """A write of the board as its tool makes it at the store."""
+        c = core.open_store(self.h, "ro")
+        try:
+            old = board_rows.load(c, "pB")
+        finally:
+            c.close()
+        board_rows.commit(ME, old, hboard.claim(old, sorted(old.jobs)[0], "c1", LATER), LATER, home=self.h, sitting="pB")
+
+    def put(self, tbl, key, vals):
+        core.attempt("write", ME, os.urandom(6).hex().encode(), lambda t: t.put(tbl, key, {**vals, "seq": t.seq}),
+                     home=self.h)
+
+    def board_path(self):
+        return os.path.join(self.b, "board.json")
+
+
+class Flip(Base):
+    def test_each_file_goes_aside_in_its_place(self):
+        was, files = self.tree(), self.carried()
+        got = self.flip()
+        self.assertEqual({k: got[k] for k in ("ok", "record", "moved", "left_on_files", "by_word")},
+                         {"ok": True, "record": "store", "moved": CLASSES, "left_on_files": {}, "by_word": {}})
+        self.assertNotIn("by_word_note", got)
+        c = self.conn()
+        self.assertEqual(json.loads(flip._meta(c, "flip_windows")), [{"flip": got["seq"]}])
+        todo = self.newest()
+        self.assertTrue(todo["done"])
+        self.assertEqual({f["path"]: (f["class"], f["key"]) for f in todo["files"]}, files)
+        for f in todo["files"]:
+            self.assertFalse(os.path.lexists(f["path"]))
+            self.assertEqual(self.read(f["aside"]), was[f["path"]])
+            self.assertTrue(f["aside"].startswith(f["path"] + ".aside-"))
+        self.kept(was)
+        self.assertEqual(stat.S_IMODE(os.stat(self.lists()[0]).st_mode), 0o600)
+        self.assertNotIn(self.tmp, json.dumps(got))
+        self.bars("not-files")
+
+    def test_a_second_project_s_file_is_left(self):
+        path = self.inhand(self.a, "the other project's work", NOW)
+        was = self.read(path)
+        got = self.flip()
+        self.assertEqual((got["moved"], got["left_on_files"]), (CLASSES, {"inhand": 1}))
+        self.assertEqual(self.read(path), was)
+        self.assertEqual(self.back()["returned"], CLASSES)
+        self.assertEqual(self.read(path), was)
+
+    def test_every_file_is_locked_through_all_of_it(self):
+        real, seen = record.set_flag, []
+
+        def look(*a, **kw):
+            for p in self.carried():
+                with self.assertRaises(atomic.Busy):
+                    with atomic.locked(p, timeout=0):
+                        pass
+                seen.append(p)
+            return real(*a, **kw)
+        with mock.patch.object(record, "set_flag", look):
+            self.flip()
+            self.assertEqual(len(seen), 6)
+
+    def test_a_held_file_bars_it(self):
+        with mock.patch.object(flip, "LOCK_WAIT", 0.1), atomic.locked(self.board_path()):
+            self.bars("file-locked")
+
+    def test_the_newest_list_is_newest_with_the_clock_behind(self):
+        self.flip()
+        self.back()
+        first = self.lists()[0]
+        ahead = os.path.join(os.path.dirname(first), "flip-29990101T000000000000Z.json")
+        os.rename(first, ahead)
+        self.flip()
+        self.assertEqual(self.lists()[0], ahead)
+        self.assertEqual(len(self.lists()), 2)
+        self.assertNotIn("flip-pending", discard.would_refuse(self.h))
+        self.assertEqual(self.back()["returned"], CLASSES)
+
+    def test_a_late_file_is_said(self):
+        real = record.set_flag
+
+        def late(*a, **kw):
+            out = real(*a, **kw)
+            self.launch("sess-late", ["z1"])
+            return out
+        with mock.patch.object(record, "set_flag", late):
+            got = self.flip()
+        self.assertEqual((got["ok"], got["late"], got["record"]), (False, 1, "store"))
+        was = self.tree()
+        self.back()
+        self.kept(was)
+        self.assertIn(("launches", "sess-late"), self.files())
+
+
+    def test_a_file_that_comes_before_the_locks(self):
+        real = flip._held
+
+        def later(home, files):
+            self.launch("sess-late", ["z1"])
+            return real(home, files)
+        with mock.patch.object(flip, "_held", later):
+            with self.assertRaisesRegex(Refused, "files-moved"):
+                self.flip()
+        self.assertEqual((self.record(), self.lists()), ("files", []))
+
+    def test_no_swap_and_no_import_beside_it(self):
+        with first_import._lock(self.h):
+            self.bars_locked(self.flip)
+        self.flip()
+        with first_import._lock(self.h):
+            self.bars_locked(self.back)
+
+    def bars_locked(self, fn):
+        was, rec = self.tree(), self.record()
+        with self.assertRaisesRegex(Refused, "in-use"):
+            fn()
+        self.assertEqual((self.tree(), self.record()), (was, rec))
+
+    def test_by_the_command(self):
+        env = kit.call(self.h, "sitting", session="sess-now")
+        with mock.patch.dict(os.environ, env):
+            for words, want in ((["flip"], {"record": "store", "moved": CLASSES}),
+                                (["flip-back"], {"record": "files", "returned": CLASSES})):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(cli.main(["switch"] + words), 0)
+                self.assertLessEqual(want.items(), json.loads(out.getvalue()).items())
+
+    def test_a_rename_never_overwrites(self):
+        a, b = self.text((self.tmp, "a"), "one"), self.text((self.tmp, "b"), "two")
+        with self.assertRaisesRegex(roles.StoreFail, "nothing overwritten"):
+            flip._rename(a, b)
+        self.assertEqual((self.read(a), self.read(b)), (b"one", b"two"))
+
+    def test_a_fault_of_the_disk_names_no_path(self):
+        with mock.patch.object(os, "rename", side_effect=PermissionError(13, "no", self.board_path())):
+            with self.assertRaises(roles.StoreFail) as e:
+                self.flip()
+        self.assertIn("PermissionError", str(e.exception))
+        self.assertNotIn(self.tmp, str(e.exception))
+        self.assertEqual(self.flip()["moved"], CLASSES)
+
+
+class Refuses(Base):
+    def test_not_frozen(self):
+        self.unfreeze()
+        self.assertIn("not-frozen", self.said())
+
+    def said(self):
+        with self.assertRaises(Refused) as e:
+            self.flip()
+        self.assertEqual(self.record(), "files")
+        self.assertEqual(self.lists(), [])
+        return str(e.exception).split(": ")[0].split(", ")
+
+    def test_second_machine_not_recorded(self):
+        core.attempt("write", USER, b"made up", lambda t: t.drop("meta", {"k": "second_machine"}), home=self.h)
+        self.bars("second-machine")
+
+    def test_not_compared_or_differing(self):
+        path = first_import.report_path(self.h)
+        rep = json.loads(self.read(path))
+        for cmp_ in (None, {"ok": False, "differing": 1}):
+            self.write((path,), {**rep, "compare": cmp_})
+            self.bars("import-not-checked")
+
+    def test_an_open_line(self):
+        with self.assertRaises(Refused):
+            core.attempt("write", ME, b"made up", lambda t: (_ for _ in ()).throw(Refused("made up")), home=self.h)
+        self.bars("line-open")
+
+    def test_a_pending_swap(self):
+        self.write((paths.store_dir(self.h), "kept", "PENDING.json"),
+                   {"op": "discard", "name": "20261201T100000000Z-seq1-discard", "session": "sess-now"})
+        with mock.patch.object(record, "read", side_effect=AssertionError("the store was asked")):
+            for act in (self.flip, self.back):
+                with self.assertRaisesRegex(Refused, "swap-pending"):
+                    act()
+        self.bars("swap-pending")
+
+    def test_a_swap_that_begins_before_the_locks(self):
+        real = flip._held
+
+        def later(home, files):
+            self.write((paths.store_dir(self.h), "kept", "PENDING.json"), {})
+            return real(home, files)
+        with mock.patch.object(flip, "_held", later), self.assertRaisesRegex(Refused, "swap-pending"):
+            self.flip()
+        self.assertEqual((self.record(), self.lists()), ("files", []))
+
+    def test_a_file_that_differs(self):
+        self.launch("sess1", ["x1", "x2"])
+        self.assertIn("1 differing, 0 not carried", self.bars("differing"))
+        self.assertEqual(self.lists(), [])
+
+    def test_a_row_only_an_import_brings(self):
+        self.text((self.scr, "sealed", "aporia-c.md"), "another made-up seal")
+        self.bars("not-carried")
+
+    def test_the_kind(self):
+        for act in (flip.flip, flip.flip_back):
+            with self.assertRaisesRegex(Refused, "may not run switch"):
+                act(kit.actor("recorder"), home=self.h)
+
+    def test_the_store_changed_between_the_comparison_and_the_flag(self):
+        real = record.set_flag
+
+        def between(*a, **kw):
+            core.attempt("job", Actor(kind="carry", session="x"), b"made up", lambda t: t.put(
+                "job", {"id": "late"}, {"kind": "fetch", "state": "done", "body": "{}", "seq": t.seq}), home=self.h)
+            return real(*a, **kw)
+        was = self.tree()
+        with mock.patch.object(record, "set_flag", between), self.assertRaisesRegex(Refused, "written-meanwhile"):
+            self.flip()
+        self.assertEqual((self.record(), self.tree()), ("files", was))
+
+    def test_the_freeze_changed_between(self):
+        real = record.set_flag
+
+        def between(*a, **kw):
+            real(USER, frozen="", home=self.h)
+            real(USER, frozen=DOC, home=self.h)
+            return real(*a, **kw)
+        with mock.patch.object(record, "set_flag", between), self.assertRaisesRegex(Refused, "import-not-of-this-freeze"):
+            self.flip()
+        self.assertEqual(self.record(), "files")
+
+
+class Stale(Base):
+    """The three stale flips: the import that stands is not of this freeze."""
+
+    def test_imported_before_the_freeze(self):
+        self.unfreeze()
+        core.attempt("write", USER, b"made up", lambda t: t.drop("meta", {"k": "import_freeze"}), home=self.h)
+        self.freeze()
+        self.machine()
+        self.bars("import-not-of-this-freeze")
+
+    def test_frozen_anew_after_it(self):
+        self.unfreeze()
+        self.freeze()
+        self.bars("import-not-of-this-freeze, second-machine")
+        self.machine()
+        self.bars("import-not-of-this-freeze")
+
+    def test_a_kept_store_put_back(self):
+        name = discard.discard(ME, self.h)["kept"]
+        self.unfreeze()
+        self.freeze()
+        self.import_()
+        self.machine()
+        discard.put_back(ME, name, self.h)
+        self.bars("import-not-of-this-freeze")
+
+
+class Lacking(Base):
+    """An import, a discard and a second import, by the real `discard` and `lacks`."""
+
+    def test_an_id_no_source_accounts_for(self):
+        self.graph = [("alpha", "T1", 6)]                                # the same node, its tab at another revision
+        discard.discard(ME, self.h)
+        self.graph = [("beta", "T1", 6)]
+        os.unlink(os.path.join(self.scr, "sealed", "aporia-b.md"))
+        self.import_()
+        got = ids.lacks(self.h)
+        self.assertEqual(got["by_source"], {"node": [["alpha"]]})
+        self.assertEqual({t: len(v) for t, v in got["unaccounted"].items()}, {"seal": 1})
+        self.assertIn("1 ids", self.bars("unaccounted"))
+        ids.account(USER, file=self.write((self.tmp, "account.json"), [
+            {"table": "seal", "key": got["unaccounted"]["seal"][0], "why": "the seal was taken away"}]), home=self.h)
+        done = self.flip()
+        self.assertEqual((done["ok"], done["by_word"]), (True, {"seal": 1}))
+        self.assertIn("the user's own word", done["by_word_note"])
+
+    def test_the_same_import_again_lacks_nothing(self):
+        discard.discard(ME, self.h)
+        self.import_()
+        got = ids.lacks(self.h)
+        self.assertEqual(got["lacks"], {})
+        self.assertGreater(got["kept"]["job"], 0)
+        self.assertTrue(self.flip()["ok"])
+
+
+class KilledFlip(Base):
+    def test_before_the_flag_nothing_has_moved(self):
+        was = self.tree()
+        self.killed("flip", "flip-list")
+        self.assertEqual((self.record(), self.tree()), ("files", was))
+        self.assertFalse(self.newest()["done"])
+        self.assertNotIn("flip-pending", discard.would_refuse(self.h))
+        self.assertEqual(self.flip()["moved"], CLASSES)
+        self.assertEqual(len(self.lists()), 2)
+        self.kept(was)
+
+    def test_inside_the_flag(self):
+        was = self.tree()
+        self.killed("flip", "flag-between")
+        self.assertEqual(self.tree(), was)
+        for act in (lambda: record.read(self.h), self.back):
+            with self.assertRaisesRegex(record.RecordFault, "differs"):
+                act()
+        got = self.flip()
+        self.assertEqual((got["ok"], got["moved"], self.record()), (True, CLASSES, "store"))
+        self.assertIsInstance(got["seq"], int)
+        self.kept(was)
+
+    def test_after_each_move(self):
+        was = self.tree()
+        for n, point in enumerate(["flip-flag", "flip-move"] + ["flip-move-%d" % i for i in range(2, 7)] + ["flip-moved"]):
+            n = min(n, 6)
+            with self.subTest(point):
+                self.killed("flip", point)
+                self.assertEqual(self.record(), "store")
+                self.assertEqual(sum(os.path.lexists(f["path"]) for f in self.newest()["files"]), 6 - n)
+                self.assertIn("flip-pending", discard.would_refuse(self.h))
+                self.bars_("flip-pending", discard.discard, ME, self.h)
+                self.bars_("flip-pending", switch.unfreeze, ME, self.h)
+                self.kept(was)
+                got = self.flip()
+                self.assertEqual((got["ok"], sum(got["moved"].values())), (True, 6 - n))
+                self.assertNotIn("flip-pending", discard.would_refuse(self.h))
+                self.kept(was)
+                self.back()
+                self.assertEqual({p: b for p, b in self.tree().items() if ".aside-" not in p}, was)
+
+    def bars_(self, word, fn, *args):
+        with self.assertRaises(Refused) as e:
+            fn(*args)
+        self.assertIn(word, str(e.exception))
+
+    def test_nothing_else_is_moved(self):
+        self.killed("flip", "flip-move")
+        f = next(f for f in self.newest()["files"] if not os.path.lexists(f["path"]))
+        self.text((f["path"],), "a file that came since")
+        was = self.tree()
+        got = self.flip()
+        self.assertEqual((got["ok"], got["late"], sum(got["moved"].values())), (False, 1, 5))
+        self.assertEqual(self.read(f["path"]), b"a file that came since")
+        self.kept(was)
+        self.assertEqual(self.back()["set_aside"], 1)
+        self.kept(was)
+
+    def test_a_file_changed_since_stops_it(self):
+        self.killed("flip", "flip-move")
+        f = [f for f in self.newest()["files"] if os.path.lexists(f["path"])][-1]
+        self.text((f["path"],), "written by hand since")
+        self.bars("file-changed")
+        was = self.tree()
+        self.assertEqual(self.back()["set_aside"], 1)
+        self.kept(was)
+        self.assertEqual(self.record(), "files")
+
+    def test_the_way_back_from_it(self):
+        was = self.tree()
+        self.killed("flip", "flip-move-3")
+        self.assertEqual(sum(self.back()["returned"].values()), 3)
+        self.assertEqual((self.tree(), self.record()), (was, "files"))
+
+
+class Back(Base):
+    def test_every_file_as_it_was(self):
+        was = self.tree()
+        self.flip()
+        got = self.back()
+        self.assertEqual(got, {"ok": True, "record": "files", "returned": CLASSES, "rewritten": {}})
+        self.assertEqual((self.tree(), self.record()), (was, "files"))
+        win = json.loads(flip._meta(self.conn(), "flip_windows"))
+        self.assertEqual(len(win), 1)
+        self.assertGreater(win[0]["back"], win[0]["flip"])
+        self.bars("not-store", self.back)
+        self.assertTrue(self.flip()["ok"])                               # and again, the same import
+
+    def test_a_board_write_is_in_the_file(self):
+        was = self.tree()
+        self.flip()
+        self.claim()
+        want = carry.export_state(self.conn(), "board", "pB")
+        got = self.back()
+        self.assertEqual((got["rewritten"], sum(got["returned"].values())), ({"board": 1}, 5))
+        self.assertEqual(self.read(self.board_path()), want)
+        jobs = json.loads(want)["jobs"]
+        self.assertEqual([j["state"] for j in jobs.values()], ["claimed"])
+        self.kept(was)
+        self.assertEqual(carry.compare(self.h), {"differing": {}, "not_carried": {}})
+        self.assertNotIn("written", discard.would_refuse(self.h))        # it is in the files
+
+    def test_each_other_class(self):
+        self.flip()
+        data = inhand_rows.export(self.conn())
+        new = json.loads(json.dumps(data))
+        made.hinhand.add(new, "work of the night", LATER)
+        inhand_rows.save(ME, data, new, home=self.h)
+        body, seq = inhand_rows.session_get(self.conn(), "sess1")
+        body["launches"].append({"id": "x9", "kind": "k", "at": LATER})
+        inhand_rows.session_put(ME, "sess1", body, seq, home=self.h)
+        for kind, id_, body in (("smoke", "main", {"records": {}, "more": 1}), ("reach", "readings", {"readings": [
+                {"key": "k1"}, {"key": "k2"}]}), ("progress", "s1", {**made.PROGRESS, "rev": 2})):
+            self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": kind, "id": id_}, {"body": json.dumps(body)})
+        want = {(c, k): carry.export_state(self.conn(), c, k) for c, k in (
+            ("inhand", "pB"), ("launches", "sess1"), ("smoke", "pB"), ("reach", "pB"), ("progress", "s1"))}
+        got = self.back()
+        self.assertEqual(got["rewritten"], {c: 1 for c, _ in want})
+        self.assertEqual({k: self.read(self.files()[k][0]) for k in want}, want)
+
+    def test_a_session_and_a_sitting_that_came_after(self):
+        self.flip()
+        self.dir("home", "brief", "a", "sessions", "sess9")              # another project's, that never launched
+        d = self.dir("home", "brief", "p", "sessions", "sess9")
+        self.text((d, "launches.json.lock"), "")
+        rows = [{"id": "n1", "kind": "k", "at": LATER}]
+        inhand_rows.session_put(ME, "sess9", {"launches": rows}, None, home=self.h)
+        inhand_rows.session_put(ME, "sess8", {"launches": []}, None, home=self.h)
+        self.dir("served", "sittings", "s2")
+        self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": "progress", "id": "s2"},
+                 {"body": json.dumps({**made.PROGRESS, "sitting": "s2"})})
+        got = self.back()
+        self.assertEqual(got["rewritten"], {"launches": 1, "progress": 1})
+        self.assertEqual(json.loads(self.read(os.path.join(d, "launches.json"))), rows)
+        self.assertEqual(json.loads(self.read(os.path.join(self.tmp, "served", "sittings", "s2", "speaker",
+                                                           "progress.json")))["sitting"], "s2")
+
+    def test_rows_with_no_file_to_go_to_stop_it(self):
+        self.flip()
+        inhand_rows.session_put(ME, "sess9", {"launches": [{"id": "n1"}]}, None, home=self.h)
+        self.bars("no-place", self.back)
+        self.dir("home", "brief", "p", "sessions", "sess9")
+        self.assertEqual(self.back()["rewritten"], {"launches": 1})
+
+    def test_a_job_of_a_board_not_carried_stops_it(self):
+        self.flip()
+        self.put("job", {"id": "j-made-up"}, {"sitting": "pA", "kind": "fetch", "state": "done", "body": "{}"})
+        self.bars("no-place", self.back)
+
+    def test_a_content_row_stops_it(self):
+        self.flip()
+        self.put("line", {"owner": core.DEFAULT_OWNER, "id": "L-made-up"}, {"state": "open"})
+        self.assertIn("line 1", self.bars("record-written", self.back))
+        self.bars("record-written", self.back, page_restored=True)
+
+    def test_another_doc_stops_it(self):
+        self.flip()
+        self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": "answer", "id": "made-up"}, {"body": "{}"})
+        self.bars("record-written", self.back)
+
+    def test_an_ack_of_the_page_stops_it(self):
+        for name, stops in (("explore/x", False), ("ordo/current", True), ("lines/L1", True)):
+            with self.subTest(name):
+                self.flip()
+                core.attempt("project", project.HOOK, name.encode(), lambda t: t.put(
+                    "projection", {"name": name}, {"seq": 1, "at": NOW}), home=self.h)
+                project.ack(name, LATER, self.h)
+                if stops:
+                    self.bars("page-projected", self.back)
+                self.assertTrue(self.back(page_restored=stops)["ok"])
+
+    def test_a_stranger_is_kept(self):
+        was = self.tree()
+        self.flip()
+        self.text((self.board_path(),), "a board an older session began")
+        got = self.back()
+        self.assertEqual((got["returned"], got["set_aside"]), (CLASSES, 1))
+        now = self.tree()
+        self.assertIn(b"a board an older session began", now.values())
+        self.assertEqual({p: b for p, b in now.items() if ".aside-" not in p}, was)
+
+    def test_a_file_set_aside_and_lost_or_damaged_comes_from_the_rows(self):
+        was = self.tree()
+        self.flip()
+        by = {f["class"]: f for f in self.newest()["files"]}
+        os.unlink(by["smoke"]["aside"])
+        self.text((by["inhand"]["aside"],), "damaged")
+        got = self.back()
+        self.assertEqual(got["rewritten"], {"smoke": 1, "inhand": 1})
+        self.assertEqual({p: b for p, b in self.tree().items() if ".aside-" not in p}, was)
+
+    def test_a_flip_that_is_not_the_list_s(self):
+        self.flip()
+        todo = self.newest()
+        self.write((self.lists()[-1],), {**todo, "after": 10 ** 6})
+        self.bars("no-flip", self.back)
+        self.write((self.lists()[-1],), todo)
+        os.rename(self.lists()[-1], os.path.join(self.tmp, "away.json"))
+        self.bars("no-flip", self.back)
+
+
+class KilledBack(Base):
+    def test_after_each_move(self):
+        was = self.tree()
+        self.flip()
+        self.claim()
+        want = carry.export_state(self.conn(), "board", "pB")
+        for point in ["flipback-move"] + ["flipback-move-%d" % i for i in range(2, 7)] + ["flipback-moved", "flag-between"]:
+            with self.subTest(point):
+                self.killed("back", point)
+                self.kept(was)
+                if point == "flag-between":
+                    with self.assertRaisesRegex(record.RecordFault, "differs"):
+                        self.flip()
+                else:
+                    self.assertEqual(self.record(), "store")
+                self.assertTrue(self.back()["ok"])
+                self.assertEqual(self.record(), "files")
+                live = {p: b for p, b in self.tree().items() if ".aside-" not in p}
+                self.assertEqual(live, {**was, self.board_path(): want})
+                self.kept(was)
+                was = live
+                self.flip()
+                self.claim_again()
+                want = carry.export_state(self.conn(), "board", "pB")
+
+    def claim_again(self):
+        """Another write of the board in the next window: the claimed job done, or claimed anew."""
+        c = core.open_store(self.h, "ro")
+        try:
+            old = board_rows.load(c, "pB")
+        finally:
+            c.close()
+        jid = sorted(old.jobs)[0]
+        new = hboard.Board(old.meta, {jid: {**old.jobs[jid], "inputs": {"tabs": "t%d" % old.rev}}}, old.rev, [])
+        board_rows.commit(ME, old, new, LATER, home=self.h, sitting="pB")
+
+    def test_between_the_setting_aside_and_the_writing(self):
+        self.killed("flip", "flip-flag")                                 # the board stands in its place
+        was = self.tree()
+        self.claim()
+        want = carry.export_state(self.conn(), "board", "pB")
+        self.killed("back", "flipback-aside")
+        self.assertFalse(os.path.lexists(self.board_path()))
+        self.kept(was)
+        self.bars("not-files")                                           # the flip is not to be gone on with
+        self.assertEqual(self.back()["rewritten"], {"board": 1})
+        self.assertEqual(self.read(self.board_path()), want)
+        self.kept(was)
+
+    def test_a_row_between_the_files_and_the_flag(self):
+        was = self.tree()
+        self.flip()
+        real = record.set_flag
+
+        def between(*a, **kw):
+            self.claim()
+            return real(*a, **kw)
+        with mock.patch.object(record, "set_flag", between), self.assertRaisesRegex(Refused, "written-meanwhile"):
+            self.back()
+        self.assertEqual(self.record(), "store")
+        self.kept(was)
+        want = carry.export_state(self.conn(), "board", "pB")
+        self.assertNotEqual(self.read(self.board_path()), want)
+        got = self.back()
+        self.assertEqual((got["rewritten"], got["returned"]), ({"board": 1}, {}))
+        self.assertEqual(self.read(self.board_path()), want)
+        self.kept(was)
+
+    def test_an_ack_between_the_files_and_the_flag(self):
+        self.flip()
+        real = record.set_flag
+
+        def between(*a, **kw):
+            core.attempt("project", project.HOOK, b"made up", lambda t: t.put(
+                "projection", {"name": "ordo/current"}, {"seq": 1, "at": NOW, "acked_at": LATER}), home=self.h)
+            return real(*a, **kw)
+        with mock.patch.object(record, "set_flag", between), self.assertRaisesRegex(Refused, "written-meanwhile"):
+            self.back()
+        self.assertEqual(self.record(), "store")
+        self.bars("page-projected", self.back)
+
+
+def _run(op):
+    with no_sync():
+        {"flip": flip.flip, "back": flip.flip_back}[op](ME, home=os.environ["PRINCIPAL_HOME"])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["run"]:
+        _run(sys.argv[2])
+    else:
+        unittest.main()

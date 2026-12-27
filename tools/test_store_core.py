@@ -871,7 +871,7 @@ class TMends(Base):
         self.assertTrue(st["store_id"])
         self.assertIs(st["docs_frozen"], False)
         b = core.backup(self.home)
-        st["docs_frozen"] = True
+        st.update(docs_frozen="MadeUpDocument0001", freeze_id="aa11")
         with open(paths.state_json(self.home), "w") as fh:
             json.dump(st, fh)
         core.restore(b, self.home)
@@ -879,7 +879,7 @@ class TMends(Base):
         for k, v in REGISTRY.items():
             self.assertEqual(st2[k], v)
         self.assertEqual(st2["store_id"], st["store_id"])
-        self.assertIs(st2["docs_frozen"], True)
+        self.assertEqual((st2["docs_frozen"], st2["freeze_id"]), ("MadeUpDocument0001", "aa11"))
 
     def test_init_refuses_unreadable_state(self):
         with open(paths.state_json(self.home), "w") as fh:

@@ -15,6 +15,11 @@ an object into the one stored and replaces anything else, so a write to
 stored null, which every reader here takes for absent. Every write stamps
 ``touched_at`` with the time handed in; nothing here reads a clock.
 
+Where the record is the store, the lines are its rows (``from_rows``), the
+seq of each standing for its version, and ``ops`` turns the same writes into
+the ops ``principal write`` takes. Every reading, check and order is the same
+over both.
+
 **What closes a line.** The user's word, or evidence: there is no close
 without a sentence of the user's quoted or the fact that settles the line
 stated in words (a reload confirmed, a build merged, a fault mended), no
@@ -136,6 +141,12 @@ COUNTED = ("share", "provisional", "unblocks", "cost", "none")
 METHOD = "share*unblocks/cost; unanchored: half the least anchored share of its project"
 #: the override log's name, beside the records' directory
 OVERRIDES = "lines-overrides.jsonl"
+#: the kind of the store's ``doc`` row that keeps one override, at the store
+OVERRIDE_KIND = "line-override"
+#: the states of a round the session writes, and those of a verdict's that
+#: bar it from being asked
+ROUND_STATES = ("open", "drafted", "asked", "answered", "closed")
+ROUND_BARRED = ("held", "refused", "leak")
 DROP_AFTER = 3
 CHUNK = 5
 MIN_DAYS = 6
@@ -215,6 +226,45 @@ def read(directory: str, versions: Optional[dict] = None) -> Lines:
     found = check(records)
     return Lines(records, dict(versions or {}),
                  Found(faults + found.faults, found.mendable, found.warnings))
+
+
+def from_rows(rows: Iterable[dict]) -> Lines:
+    """The lines as the store holds them: rows ``{id, state, body, seq}`` of
+    the table ``line``, read as the same documents ``read`` takes from an
+    export, each row's ``seq`` standing for its version. A row whose body
+    names no ``id``, ``title`` or ``kind`` is a dictation's line and no
+    line of the page: it is left out, and warned of by its count."""
+    records: Dict[str, dict] = {}
+    seqs: Dict[str, int] = {}
+    faults: List[str] = []
+    bare = 0
+    for row in rows:
+        lid = row["id"]
+        seqs["%s/%s" % (COLLECTION, lid)] = row["seq"]
+        try:
+            doc = json.loads(row["body"])
+        except (TypeError, ValueError) as exc:
+            faults.append("%s cannot be read: %s" % (lid, exc))
+            continue
+        if not isinstance(doc, dict):
+            faults.append("%s is not an object" % lid)
+            continue
+        if not any(k in doc for k in ("id", "title", "kind")):
+            bare += 1
+            continue
+        if doc.get("id") != lid:
+            faults.append("%s: its id %r is not its row's" % (lid, doc.get("id")))
+            continue
+        if row["state"] != (doc.get("state") if isinstance(doc.get("state"), str) else None):
+            faults.append("%s: its row's state %r is not its body's %r"
+                          % (lid, row["state"], doc.get("state")))
+        records[lid] = doc
+    found = check(records)
+    warnings = list(found.warnings)
+    if bare:
+        warnings.append("%d row(s) of the store's lines carry no page's line and are left "
+                        "out" % bare)
+    return Lines(records, seqs, Found(faults + found.faults, found.mendable, warnings))
 
 
 def _str(v) -> bool:
@@ -495,6 +545,105 @@ def write(lines: Lines, lid: str, at: str, **changes) -> dict:
     data["touched_at"] = at
     return {"op": "update", "collection": COLLECTION, "doc_id": lid, "data": data,
             "if_version": lines.versions[key]}
+
+
+def merged(old: dict, new: dict) -> dict:
+    """``new`` laid over ``old`` as the page's ``update`` lays it: an object
+    into the object stored, anything else, a null too, in its place."""
+    out = dict(old)
+    for key, value in new.items():
+        was = out.get(key)
+        out[key] = (merged(was, value) if isinstance(was, dict) and isinstance(value, dict)
+                    else value)
+    return out
+
+
+def _row(table: str, key: dict, fields: dict, seq: Optional[int] = None) -> dict:
+    """One ``row`` op of ``principal write``; an edit names the seq read."""
+    op = {"op": "row", "table": table, "key": key, "fields": fields}
+    if seq is not None:
+        op["if_seq"] = seq
+    return op
+
+
+def ops(lines: Lines, writes: Iterable[dict]) -> List[dict]:
+    """The writes as the store's ops, for ``principal write``: one a line,
+    its whole body with the changes laid over it, since the store replaces
+    a body and merges none, its state in the row too, and ``if_seq`` the
+    seq the line was read at."""
+    bodies: Dict[str, dict] = {}
+    for w in writes:
+        lid = w["doc_id"]
+        bodies[lid] = merged(bodies.get(lid, lines.records[lid]), w["data"])
+    return [_row("line", {"id": lid}, {"state": body.get("state"), "body": body},
+                 lines.versions["%s/%s" % (COLLECTION, lid)])
+            for lid, body in bodies.items()]
+
+
+def open_op(lines: Lines, doc, at: str) -> dict:
+    """The op that opens a line at the store: a new row, never over one that
+    stands. The document is held to every check, alone and against the
+    lines there are; it is opened under a parent by ``link``, after."""
+    _time(at)
+    if not isinstance(doc, dict):
+        raise Refused(["the line is not an object"])
+    doc = dict(doc, touched_at=at)
+    if doc.get("opened_at") is None:
+        doc["opened_at"] = at
+    lid = doc.get("id")
+    if not isinstance(lid, str) or not ID.fullmatch(lid):
+        raise Refused(["the line's id %r is not an id" % (lid,)])
+    if "%s/%s" % (COLLECTION, lid) in lines.versions:
+        raise Refused(["there is a line %s already" % lid])
+    reasons = []
+    if doc.get("state") != OPEN:
+        reasons.append("%s is %s: a line is opened open" % (lid, doc.get("state")))
+    now = check(dict(lines.records, **{lid: doc}))
+    was = set(lines.problems)
+    reasons.extend(p for p in now.faults + now.mendable if p not in was)
+    if reasons:
+        raise Refused(reasons)
+    return _row("line", {"id": lid}, {"state": OPEN, "body": doc})
+
+
+def round_op(lines: Lines, rounds: Dict[str, dict], lid: str, state: str,
+             rid: Optional[str] = None, body: Optional[dict] = None) -> dict:
+    """The op of one round of a line: a new round, named ``r<n>`` where no
+    id is given, or the state, and the body laid over, of one that stands.
+    ``rounds`` is the line's rounds by id, ``{state, body, seq}``. The words
+    of a verdict are never written here, the store's verdict alone moves
+    them, and a round under one that forbids asking can only be closed."""
+    if "%s/%s" % (COLLECTION, lid) not in lines.versions:
+        raise Refused(["no line %s" % lid])
+    if state not in ROUND_STATES:
+        raise Refused(["a round's state is one of %s" % ", ".join(ROUND_STATES)])
+    if body is not None and not isinstance(body, dict):
+        raise Refused(["the round's body is not an object"])
+    if rid is not None and not ID.fullmatch(rid):
+        raise Refused(["the round's id %r is not an id" % rid])
+    if rid is None:
+        n = len(rounds) + 1
+        while "r%d" % n in rounds:
+            n += 1
+        rid = "r%d" % n
+    was = rounds.get(rid)
+    if was is None:
+        rec = lines.records.get(lid)
+        if rec is not None and not live(rec) and rec.get("state") != ANSWERED:
+            raise Refused(["%s is %s and takes no new round" % (lid, rec.get("state"))])
+        return _row("line_round", {"line": lid, "id": rid}, {"state": state, "body": body or {}})
+    if was["state"] in ROUND_BARRED and state != CLOSED:
+        raise Refused(["%s of %s is %s: it can only be closed" % (rid, lid, was["state"])])
+    fields: dict = {"state": state}
+    if body is not None:
+        try:
+            old = json.loads(was["body"])
+        except (TypeError, ValueError):
+            old = None
+        if not isinstance(old, dict):
+            raise Refused(["%s of %s: its body is not an object" % (rid, lid)])
+        fields["body"] = merged(old, body)
+    return _row("line_round", {"line": lid, "id": rid}, fields, was["seq"])
 
 
 def live(rec: dict) -> bool:
@@ -1226,6 +1375,31 @@ def append_override(path: str, entry: dict) -> bool:
     except OSError as exc:
         raise Refused(["the override log cannot be written: %s" % exc])
     return True
+
+
+def override_id(entry: dict) -> str:
+    """The id of an override's row: what makes two overrides the same."""
+    return "%s %s %s" % (entry["at"], entry["taken"]["id"], entry["over"]["id"])
+
+
+def override_op(entry: dict) -> dict:
+    """The op keeping one override in a row of its own, never rewritten."""
+    return _row("doc", {"kind": OVERRIDE_KIND, "id": override_id(entry)},
+                {"rev": 1, "body": entry})
+
+
+def overrides_of(bodies: Iterable[str]) -> List[dict]:
+    """The overrides the store keeps, in the order they were written."""
+    out = []
+    for n, text in enumerate(bodies, 1):
+        try:
+            entry = json.loads(text)
+        except (TypeError, ValueError):
+            entry = None
+        if not _entry(entry):
+            raise Refused(["the store's override %d is not an override" % n])
+        out.append(entry)
+    return out
 
 
 def _entry(entry) -> bool:

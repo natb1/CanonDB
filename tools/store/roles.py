@@ -121,6 +121,7 @@ COMMANDS: dict[str, frozenset] = {
     "switch": _SPEAKER,
     "backup": _SPEAKER,
     "grade": _SPEAKER,
+    "open-seal": _SPEAKER,
     "check": frozenset({"sitting", "checker", "principal"}),
     "board": _HELD,
     "inhand": _HELD,
@@ -134,7 +135,8 @@ COMMANDS: dict[str, frozenset] = {
 # that `write_act` tells by their further words (test_store_dispatch).
 STATE_TOOLS = frozenset({"board", "inhand", "progress", "reach", "smoke"})
 JOURNALED = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns", "draft-question",
-                       "answer", "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade"})
+                       "answer", "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade",
+                       "open-seal"})
 ALONE = STATE_TOOLS | {"init", "backup"}
 PLAIN = frozenset({"init-check", "health", "failed", "show", "find", "near", "names", "lines", "owed", "view", "export",
                    "compare", "measure", "check", "ops", "hook"})

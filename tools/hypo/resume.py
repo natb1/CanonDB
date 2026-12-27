@@ -53,6 +53,10 @@ that exits other than as expected, and every line of its output that opens
 `FAULT`, `REFUSED` or `ERROR`, is a failure, said word for word under what
 needs judgment; the run then exits 1.
 
+Where the record is the store (`hypo.record`), it stops once the sitting and
+`$STATE` are known, before any mark, and names the commands to use instead:
+the tools it runs are plain ones, whose writes the store refuses.
+
 What it writes: `$SCRATCH/speaker/resume/`, the progress marks named, the
 hold of the timed jobs in `$STATE`, the files `reload.py check --write`
 makes, the export where the list is the newer, and the stamp. Nothing
@@ -75,6 +79,13 @@ TIMEOUT = 180
 FAILED = re.compile(r"^(FAULT|REFUSED|ERROR)\b")
 #: the store's documents the speaker saves before the run, under $SCRATCH/speaker
 SAVED = ("ordo/current.json", "ordo/session.json", "ordo/rule.json")
+
+#: said where the record of this sitting is the store: the sub-tools here are plain tools, with
+#: no call record, and the store takes no write from them
+AT_STORE = ("resume stopped: the record is the store, which takes no write from the tools "
+            "resume.py runs; nothing was marked. Take opening.md's steps for a resume one by "
+            "one, each of these by its command: `principal progress …`, `principal board …`, "
+            "`principal inhand …`, `principal smoke …`")
 
 Runner = Callable[[str, List[str]], Tuple[int, str, str]]
 
@@ -187,7 +198,9 @@ def agents_differ(project: str, plugin: str) -> List[str]:
 def resume(tools: str, cwd: str, env: Dict[str, str], now: datetime.datetime,
            run: Optional[Runner] = None, test_clock: bool = False) -> Report:
     """Run the steps; ``now`` is the clock, aware."""
-    from . import brief, card, continuity, inhand, rule as rules
+    from . import board, brief, card, continuity, inhand, progress, record as flag, rule as rules
+    # a record that cannot be told stops the run before any step is marked
+    flag.which()
     run = run or runner(tools, cwd, env)
     rep = Report()
     at = card.clock_text(now)
@@ -233,6 +246,12 @@ def resume(tools: str, cwd: str, env: Dict[str, str], now: datetime.datetime,
                         "**Resuming** says what each refusal asks")
         return rep
     state_dir = out.strip().splitlines()[-1]
+    # each asked, so that a record that cannot be told stops here
+    rows = [inhand.kept(state_dir), board.kept(os.path.join(state_dir, board.FILE)),
+            progress.kept(sitting)]
+    if any(rows):
+        rep.head.append(AT_STORE)
+        return rep
     speaker = os.path.join(scratch, "speaker")
     rep.head.append("resume of the sitting %s (%s), at %s" % (sitting, age, at))
     rep.head.append("$SCRATCH %s" % scratch)
@@ -337,7 +356,13 @@ def resume(tools: str, cwd: str, env: Dict[str, str], now: datetime.datetime,
                     "line-doc-read" % doc)
 
     # session
-    kept = inhand.load(state_dir) if os.path.isdir(state_dir) else None
+    try:
+        kept = inhand.load(state_dir) if os.path.isdir(state_dir) else None
+    except inhand.Refused as exc:
+        kept = None
+        rep.failed = True
+        rep.judgment.append("session: the list in $STATE cannot be read (%s): no export and no "
+                            "hand-over told before it is mended" % exc)
     record = inhand.stored(saved["ordo/session.json"]) \
         if saved["ordo/session.json"] is not None else None
     if kept is not None and record is not None:

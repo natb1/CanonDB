@@ -23,7 +23,9 @@ brief is cut at line ends into parts and `hooks.json` runs this hook once
 for each, `brief-subagent.py 1` to `brief-subagent.py 4`; a part past the
 last gives nothing. Fail open: where the project names no notebook, or no
 brief is installed, nothing is given and nothing is decided; the hook never
-blocks a start.
+blocks a start. Once the record is the store (`tools/hypo/record.py`)
+nothing is given; where it cannot be told which the record is, a kind that
+receives a brief is given that fault in one line, once.
 """
 
 from __future__ import annotations
@@ -74,6 +76,14 @@ def decide(call, which: int, env=None, b=None, session=None) -> dict:
     side = b.side_for(call.get("agent_type"), cwd, env, main=False)
     if side is None:
         return {}
+    from hypo import record
+    try:
+        if record.at_store():
+            return {}
+    except record.RecordFault as exc:
+        return {"hookSpecificOutput": {"hookEventName": "SubagentStart",
+                                       "additionalContext": " ".join(str(exc).split())}} \
+            if which == 1 else {}
     words = brief_for(b, directory, side)
     if not words:
         return {}

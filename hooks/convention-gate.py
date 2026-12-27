@@ -11,8 +11,11 @@ only: every other command passes, `gh api`, `git log`, `git merge-base`, `git
 tag -l` and `git cat-file` among them.
 It fires for every turn in a project that names a notebook, the main thread
 and every helper alike, and runs the checks of `tools/hypo/outgoing.py`
-over the words the call would send, against the graph `tools/brief.py
-install` copied into the brief's directory (`briefing.py` says where):
+over the words the call would send. While the record is the notebook and
+the local files (`tools/hypo/record.py`), that is against the graph
+`tools/brief.py install` copied into the brief's directory (`hookwords.py`
+says where); once it is the store, against the graph the store gives, built
+at the call, read-only, in memory:
 
 - every call: `user-named` (the user is never "the human") and
   `definition-in-glossary` (a fixed term is not defined in running text);
@@ -40,7 +43,9 @@ Fail closed only on a confirmed finding. Where the project names no
 notebook, or the call is not one of these, there is no opinion. Where the
 brief's directory holds no graph, or the call cannot be read, the call goes
 unchecked, and where it had words to check the caller is told so in one
-line, as context. A finding is a match of the checks' forms, never a
+line, as context. Once the record is the store, or where it cannot be told
+which it is, nothing goes unchecked: a text whose graph is not to be had is
+refused, with why. The payload of `principal write` is not read. A finding is a match of the checks' forms, never a
 reading; what they do not catch is read, as the notebook's checks leave it.
 """
 
@@ -157,9 +162,13 @@ IDLIKE = re.compile(r"^\S*$")
 LARGEST = 1 << 20
 
 
+#: how long the store is waited for, well under the hook's own limit
+WAIT_MS = 2000
+
+
 def _briefing():
-    spec = importlib.util.spec_from_file_location("principal_briefing",
-                                                  os.path.join(HERE, "briefing.py"))
+    spec = importlib.util.spec_from_file_location("principal_hookwords",
+                                                  os.path.join(HERE, "hookwords.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -262,6 +271,59 @@ def _deny(reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+def _unheld(why: str) -> dict:
+    return _deny("The convention check could not be made, and once the store is the record no "
+                 "text leaves unchecked; nothing was sent. %s" % why)
+
+
+def store_graph():
+    """The store's graph, read-only and in one reading; raises where it is
+    not to be had, an empty one too, which would pass every text."""
+    from hypo import model
+    from store import core, transfer
+    conn = core.open_store(None, "ro", WAIT_MS)
+    try:
+        conn.execute("BEGIN")
+        data, _ = transfer._graph(conn)
+    finally:
+        conn.close()
+    reader = model._Reader()
+    graph = model.Graph.read(reader, data)
+    if reader.problems:
+        raise ValueError("the store's graph does not read")
+    if not graph.questions:
+        raise ValueError("the store's graph is empty")
+    return graph
+
+
+def _at_store(call, given, tool, cwd, env, b, root) -> dict:
+    """The decision once the store is the record: no brief is read, and
+    whatever fails refuses the text."""
+    try:
+        from hypo import brief, outgoing
+        if tool == SHELL:
+            words = _shell_words(given["command"], cwd)
+        elif tool == STORE:
+            words = _store_words(given, cwd)
+        else:
+            words = "\n\n".join(strings(given))
+        if not words.strip():
+            return {}
+        graph = store_graph()
+        target, party = _target(graph, given) if tool in CONNECTOR else (None, False)
+        found = outgoing.findings(graph, words, target, tool == SHELL, party)
+        if not found:
+            return {}
+        side = b.side_for(call.get("agent_type"), cwd, env)
+        try:
+            conventions = brief.conventions_of(graph, brief.notebook_conventions(root))
+        except brief.Refused:
+            conventions = []
+        return _deny(outgoing.refusal(graph, found, side or "none", conventions))
+    except Exception as exc:  # noqa: BLE001 - fail closed, naming the class alone
+        return _unheld("The store's graph is not to be had (%s)." % type(exc).__name__)
+
+
 def decide(call, env=None, b=None) -> dict:
     env = os.environ if env is None else env
     if not isinstance(call, dict):
@@ -281,6 +343,12 @@ def decide(call, env=None, b=None) -> dict:
     root, directory = b.reading(cwd, env)
     if not root:
         return {}
+    from hypo import record
+    try:
+        if record.at_store():
+            return _at_store(call, given, tool, cwd, env, b, root)
+    except record.RecordFault as exc:
+        return _unheld("%s." % exc)
     graph = b.graph(directory) if directory else None
     if tool == SHELL:
         words, target, party, public = _shell_words(given["command"], cwd), None, False, True
@@ -332,11 +400,23 @@ def main() -> int:
     try:
         b = _briefing()
         decision = decide(b.call(raw), b=b)
-    except Exception as exc:  # pragma: no cover - fail open, in one line
-        decision = _said("The convention check could not run (%s), so this text went "
-                         "unchecked." % type(exc).__name__)
+    except Exception as exc:  # fail open, in one line, only where the record is told to be the files
+        decision = _broken(exc)
     print(json.dumps(decision))
     return 0
+
+
+def _broken(exc) -> dict:
+    """What is decided where the check itself failed."""
+    try:
+        from hypo import record
+        files = not record.at_store()
+    except Exception:  # noqa: BLE001 - it cannot be told
+        files = False
+    if not files:
+        return _unheld("The check could not run (%s)." % type(exc).__name__)
+    return _said("The convention check could not run (%s), so this text went "
+                         "unchecked." % type(exc).__name__)
 
 
 if __name__ == "__main__":

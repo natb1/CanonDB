@@ -7,11 +7,13 @@ never run."""
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from hypo import resume
 
@@ -273,6 +275,89 @@ class ResumeTest(unittest.TestCase):
                               timeout=60)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("resume stopped: tools/state.py scratch refused", done.stdout)
+
+
+    def resumed(self, tools=HERE):
+        """A resume by the tools in ``tools``: exit, both streams, and what stands after it in
+        the scratch, the whole put back as it was before."""
+        was = os.path.join(os.path.dirname(self.tmp), os.path.basename(self.tmp) + "-was")
+        self.addCleanup(shutil.rmtree, was, ignore_errors=True)
+        shutil.copytree(self.tmp, was, symlinks=True)
+        done = subprocess.run([sys.executable, "-B", os.path.join(tools, "resume.py"), "--now",
+                               NOW.isoformat()], cwd=self.project, capture_output=True, text=True,
+                              env=self.env, timeout=120)
+        kept = sorted(os.listdir(os.path.join(self.speaker, "resume"))) \
+            if os.path.isdir(os.path.join(self.speaker, "resume")) else []
+        shutil.rmtree(self.tmp)
+        os.rename(was, self.tmp)
+        # the smoke check names the plugin's root and the digests of its hooks, which are
+        # not this tool's: others for the tools as they were
+        out = re.sub(r"(?m)of \S+ (\(the root beside smoke\.py\):).*$", r"\1", done.stdout)
+        return done.returncode, out, done.stderr, kept
+
+    def stored(self):
+        """The record made the store, and the environment that of a call of the speaker's."""
+        import store_testkit as kit
+        from hypo import brief
+        from test_combined import to_store
+        home = os.path.join(self.env["HOME"], ".claude", "principal")
+        with open(os.path.join(home, "state.json")) as fh:
+            states = json.load(fh)["projects"]
+        to_store(self.env, states, brief.brief_dir(os.path.realpath(self.project), self.env))
+        self.env = dict(kit.call(home, "sitting", "sess-1"), HOME=self.env["HOME"],
+                        CLAUDE_CODE_SESSION_ID="sess-1")
+        self.assertFalse(os.path.exists(os.path.join(self.state, "board.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "inhand.json")))
+
+    def test_at_files_as_before(self):
+        from test_combined import before
+        want = self.resumed()
+        self.assertEqual((want[0], want[2]), (0, ""), want)
+        self.assertEqual(self.resumed(before(self)), want)
+
+    def test_at_store_it_stops_and_says_what_to_run(self):
+        self.stored()
+        for call in (True, False):                              # with a call's record or, as it is run, none
+            if not call:
+                self.env.pop("PRINCIPAL_CALL")
+            code, out, err, kept = self.resumed()
+            self.assertEqual((code, err, kept), (1, "", ["scratch.txt", "where.txt"]), out)
+            self.assertIn("resume stopped: the record is the store", out)
+            for words in ("principal progress", "principal board", "principal inhand"):
+                self.assertIn(words, out)
+            self.assertNotIn("NEEDS JUDGMENT:\n  - ", out)
+            self.assertIn("MARKED DONE BY resume.py:\n  none", out)
+
+    def test_a_list_that_cannot_be_read_is_said_and_the_rest_run(self):
+        with open(os.path.join(self.state, "inhand.json"), "w") as fh:
+            fh.write("[1]")
+        code, out, err, kept = self.resumed()
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("session: the list in $STATE cannot be read", out)
+        self.assertIn("list.txt", kept)
+
+    def test_a_fault_stops_it_with_nothing_marked_and_no_report(self):
+        from test_combined import fault
+        self.stored()
+        fault(self.env)
+        code, out, err, kept = self.resumed()
+        self.assertEqual((code, out, kept), (2, "", []), err)
+        self.assertTrue(err.startswith("RECORD-FAULT store-gone"), err)
+        self.assertEqual(len(err.splitlines()), 1)
+
+    def test_a_state_directory_of_no_project_stops_it_before_a_step_is_marked(self):
+        self.stored()
+        ran = []
+
+        def fake(tool, args):
+            ran.append(tool)
+            return (0, "%s\n%s\n1 hour\n" % (SID, self.scratch), "") if args == ["scratch"] \
+                else (0, self.tmp + "\n", "")
+        from hypo import record
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                self.assertRaises(record.RecordFault):
+            resume.resume(HERE, self.project, self.env, NOW, run=fake)
+        self.assertEqual(ran, ["state.py", "state.py"])
 
 
 if __name__ == "__main__":

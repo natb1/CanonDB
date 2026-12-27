@@ -111,7 +111,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import board, brief, cli, inhand, lead, persist, state  # noqa: E402
+from hypo import board, brief, cli, inhand, lead, persist, record, state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -225,7 +225,9 @@ def main(argv=None) -> int:
             made = lead.record(args.question, found, args.job, _launches(args.session),
                                _plugin(), lead.now(), restored_at)
         lead.write(args.out, made)
-    except (lead.Refused, OSError) as exc:
+    except record.RecordFault as exc:
+        return record.say(exc)
+    except (lead.Refused, inhand.Refused, OSError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1
     print("%s: %s -> %s" % (made["verdict"], args.question, args.out))

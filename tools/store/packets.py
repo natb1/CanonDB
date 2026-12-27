@@ -7,13 +7,14 @@
 - triager_text: the user-side rows of that same list, rendered byte for byte as in (c); an AI row is refused.
 
 Reads only: every function takes a connection (a Txn's `t.c` will do) and writes nothing.
-`rank` and `attenuations` are stubs (B4, B10)."""
+`attenuations` is a stub (B10)."""
 from __future__ import annotations
 
 import hashlib
 from collections import namedtuple
 
 from . import bound, core
+from .rank import rank_b
 from .roles import Refused
 
 MAX_B = 40000
@@ -119,11 +120,6 @@ def attenuations(conn, rids) -> list:
     return []
 
 
-def rank(conn, items, question):
-    """Identity until B4 (ranking by the question's words)."""
-    return items
-
-
 # ---------------------------------------------------------------- (b) the answerer's packet
 
 def _ai_nodes(conn) -> list:
@@ -193,15 +189,17 @@ def _render_b(blocks) -> str:
 
 def answerer_packet(conn, aim: Aim, question) -> Packet:
     """The (b) packet (PRIMING §3). Over MAX_B characters: the aim's ancestry whole, every other node rid and question
-    only, in rank order. Empty AI side: empty text and ids."""
+    only, the entries in `rank_b`'s order by the question's words. At or under it: every node whole, by rid. Empty AI
+    side: empty text and ids."""
     entries = {}
     for rid, parent, q in _ai_nodes(conn):
         entries[rid] = _entry(conn, rid, parent, q)
-    order = rank(conn, list(entries.values()), question)
+    order = list(entries.values())
     text = _render_b([_block(e) for e in order])
     shown = [e for e in order if e["turn"]]
     if len(text) > MAX_B:
         keep = _ancestry(entries, aim)
+        order = rank_b(order, question)
         text = _render_b([_block(e, e["rid"] in keep) for e in order])
         shown = [e for e in order if e["turn"] and e["rid"] in keep]
     if attenuations(conn, _aim_rids(aim)):              # none until B10; their id and principle go here then

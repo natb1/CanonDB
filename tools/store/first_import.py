@@ -18,6 +18,10 @@ once), and on every exit removes that directory, the plan's files, the run's own
 nothing committed, and every import fetcher's transcript; `--clean` does that removal alone. I1 holds where the
 store's hook mints no call record by a one-use permit the loaded bash gate writes for the interviewer's main thread
 (`take_permit`); `state()` reads `offered` only where one of the two can be had (`record_source`).
+
+Guard 1 (the switch): the import runs only while the notebook is frozen and still the record (`frozen_here`), on a plan
+and a capture window made in that same freeze (`other-freeze`), and says in the store and the report which freeze it
+was of, which state files it took (`carried`) and at which revisions it read its sources.
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ import collections
 import contextlib
 import fcntl
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -75,6 +80,13 @@ ATTEMPT = re.compile(r"f[0-9a-f]{12}\Z")
 REPLY_FIRST = re.compile(r"^(?:tab list:?[ \t]+)?(?:complete|saved|incomplete\b.*)$")
 REPLY_LINE = re.compile(r"^\S+[ \t]+(?:\d+|-|none)[ \t]+(?:complete|saved|incomplete\b.*)$")
 HANDBACK = "SubagentHandback"    # the harness's tool a helper delivers its report by
+
+
+#: guard 1 (the switch): the import's refusals by the record's flag, each a class word
+FREEZE_WORDS = ("not-frozen", "record-fault", "other-freeze", "swap-pending")
+WINDOW_FREEZE = "page-freeze.json"      # store/s1/page-freeze.json: which freeze the capture window was opened in
+ONE_TAKEN = ("inhand", "reach", "smoke")                          # state files of which one project's alone is taken
+KEYED_BY_RUN = ("launches", "progress")                           # those keyed by session or sitting: every one taken
 
 
 class Differing(Refused):
@@ -322,8 +334,10 @@ def state(home=None, env=None, cwd=None, root=None) -> dict:
     """`init-check`'s `first_import` (B4.1, F6): offered | not-covered | committed-unchecked | checked-ok |
     checked-differing. `offered` only where the notebook file can be read (any count of the AI's tabs: build7) and
     I1 can pass here (`record_source`, B1 (a)): else `not-covered`, why `ai-side: ...` or `no-speaker-record: ...`,
-    so nothing is fetched. Read-only. build10 B2: where PRINCIPAL_CONFIG_DIR is set and not honoured, `not-covered`,
-    why `config: ...`, so the launch gate denies."""
+    so nothing is fetched. Guard 1: only while the record is the files and frozen on this notebook, and no swap of
+    the store is pending: else `not-covered`, why `not-frozen: ...`, `record-fault: ...` or `swap-pending: ...`; an
+    import that committed is told as it stands, whatever the flag. Read-only. build10 B2: where PRINCIPAL_CONFIG_DIR
+    is set and not honoured, `not-covered`, why `config: ...`, so the launch gate denies."""
     cenv = os.environ if env is None else env
     try:
         cfg = paths.confdir().config_dir(cenv)
@@ -367,6 +381,11 @@ def state(home=None, env=None, cwd=None, root=None) -> dict:
     if n is None:
         return {"state": "not-covered", "seq": None, "ai_side": None,
                 "why": "ai-side: the notebook file cannot be read; nothing is fetched"}
+    try:                                                          # guard 1
+        _no_swap(home)
+        frozen_here(home, _document(env, cwd))
+    except Fault as e:
+        return {"state": "not-covered", "seq": None, "ai_side": n, "why": "%s: %s" % (e.cls_word, e.detail)}
     if not (record_source() if root is None else record_source(root)):       # B1 (a)
         return {"state": "not-covered", "seq": None, "ai_side": n,
                 "why": "no-speaker-record: this installation loads neither the store's hook nor the bash gate's "
@@ -516,7 +535,8 @@ def store_counts(home=None, ai_ok=True) -> dict:
 
 # ---------------------------------------------------------------- faults
 
-CLASSES = ("not-whole", "ai-side", "duplicate-ids", "edge-to-unknown-node", "id-in-use", "not-first", "store-fault")
+CLASSES = ("not-whole", "ai-side", "duplicate-ids", "edge-to-unknown-node", "id-in-use", "not-first", "store-fault"
+           ) + FREEZE_WORDS
 
 
 def classify(msg: str) -> str:
@@ -525,7 +545,8 @@ def classify(msg: str) -> str:
     if head in CLASSES:                                           # F3: a Classed refusal's message is its word
         return head
     w = re.match(r"(?:first-import )?([a-z-]+)(?:: (\d+)| \(([a-z-]+)\))?(?:;|$)", head)
-    if w and (w.group(1) in _s1local().WORDS or w.group(1) in _s1page().WORDS):   # build8/9: word and count only
+    if w and (w.group(1) in FREEZE_WORDS or w.group(1) in _s1local().WORDS
+              or w.group(1) in _s1page().WORDS):                  # build8/9: word and count only
         return w.group(1) + (": " + w.group(2) if w.group(2) else " (%s)" % w.group(3) if w.group(3) else "")
     if "not-whole" in m:
         return "not-whole"
@@ -721,7 +742,10 @@ def _need_session(session):
 def _page_remove(home, env, also=()) -> dict:
     """§4: every window (its `out_dir` first), `also`, then `page/` where empty; never raises."""
     try:
-        return _s1page().remove_all(home, env, also)
+        out = _s1page().remove_all(home, env, also)
+        if not out.get("page_left"):
+            core._rm(os.path.join(s1_dir(home), WINDOW_FREEZE))    # guard 1: of no window that stands
+        return out
     except Exception:  # noqa: BLE001 - a removal is counted, never a fault over the command's own outcome
         try:
             n = _s1page().left(home, env)
@@ -763,6 +787,96 @@ class Fault(Refused):
                          % (word, "" if n is None else ": %d" % n))
         self.cls_word = word
         self.detail = detail or word
+
+
+# ---------------------------------------------------------------- guard 1: frozen, on this notebook, in this freeze
+
+def frozen_here(home, document) -> str:
+    """The flag's `freeze_id` where the record is the files and frozen on `document` (the id of the notebook this run
+    reads); else Fault `not-frozen`, or `record-fault` where the flag cannot be told. The details name no id."""
+    from hypo import record
+    try:
+        f = record.read(home)
+    except record.RecordFault as e:
+        raise Fault("record-fault", detail=str(e))
+    if f.record != record.FILES:
+        raise Fault("not-frozen", detail="the record is the store already")
+    if not f.frozen or not f.freeze_id:
+        raise Fault("not-frozen", detail="the notebook is not frozen")
+    if not document or f.frozen != document:
+        raise Fault("not-frozen", detail="the freeze is of another document than this project's notebook")
+    return f.freeze_id
+
+
+def _document(env, cwd) -> str:
+    """The id of this project's notebook, for the state alone: a run reads the key once, by `read_notebook` (F1)."""
+    return next((_hviews().trailing_id(art) for art in places_notebook(env, cwd)), "")
+
+
+def _no_swap(home=None):
+    """A discard or a put-back begun and not finished refuses every form of the command, before anything is removed:
+    the swap still moves the report and the exports this command writes and removes."""
+    name = "%s.discard" % __package__
+    try:
+        discard = importlib.import_module(name)
+    except ModuleNotFoundError as e:                              # no such module: no swap was ever begun
+        if e.name != name:
+            raise
+        return
+    try:
+        begun = discard.pending(paths.home(home)) is not None
+    except StoreFail:                                             # its record cannot be read: begun all the same
+        begun = True
+    if begun:
+        raise Fault("swap-pending", detail="a discard or a put-back of the store is not finished")
+
+
+def _window_nonce(home, session) -> str | None:
+    """The nonce of the capture window standing for this session; "" where one stands that cannot be read."""
+    pg = _s1page()
+    d = os.path.join(pg.root(home), session or "")
+    if not session or not os.path.lexists(d):
+        return None
+    try:
+        with open(os.path.join(d, "window.json"), encoding="utf-8") as fh:
+            nonce = json.load(fh).get("nonce")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return nonce if isinstance(nonce, str) else ""
+
+
+def _window_of(home, session, freeze_id):
+    """Fault `other-freeze` where this session's capture window was not opened in this freeze. No window, or one that
+    cannot be read, is for the page part's own guards."""
+    nonce = _window_nonce(home, session)
+    if not nonce:
+        return
+    try:
+        with open(os.path.join(s1_dir(home), WINDOW_FREEZE), encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        got = None
+    if got != {"session": session, "nonce": nonce, "freeze_id": freeze_id}:
+        raise Fault("other-freeze", detail="the capture window was not opened in this freeze")
+
+
+def carried_by(sw) -> dict:
+    """meta `carried`: which projects' state files this import took, by class, so that the flip moves those alone."""
+    out = {"board": sorted(sw.boards)}
+    out.update({c: [sw.taken[c]] if c in sw.taken else [] for c in ONE_TAKEN})
+    out.update({c: ["*"] for c in KEYED_BY_RUN})
+    return out
+
+
+def page_sources(ps) -> dict:
+    """{document name: revision} of the page's documents read."""
+    out = {}
+    for tbl, key, full in ps.rows:
+        if tbl == "page_doc":
+            out[key["name"]] = full.get("rev")
+        elif tbl == "doc":                                        # an open line's revision stands in its own row
+            out.setdefault(key["id"], full.get("rev"))
+    return out
 
 
 # ---------------------------------------------------------------- the notebook's key, read once (F1)
@@ -884,6 +998,7 @@ def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> d
     session = _page_session(rec, env)
     also = []
     with _stoppable(), _lock(home):
+        _no_swap(home)
         _page_p4(home, session)                                   # P4: refused, nothing removed
         res = None
         try:
@@ -894,6 +1009,7 @@ def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> d
             if not PAGE_PART_BUILT:
                 raise Fault("page-not-captured")                  # build8 judge B1
             nb = read_notebook(env, cwd)
+            freeze_id = frozen_here(home, nb["document"])         # guard 1: the plan is of this freeze
             m = re.fullmatch(r"doc-(.+)\.json", os.path.basename(doclist or ""))
             if not m or m.group(1) != nb["document"]:
                 raise Fault("other-document")
@@ -955,7 +1071,7 @@ def plan(doclist, out, sitting, env=None, home=None, cwd=None, batch="imp") -> d
                 json.dump(jobs, fh, indent=1)
             files["jobs.json"] = _sha(jpath)
             pl = {"at": journal.now(), "document": nb["document"], "sitting": sitting,
-                  "jobs": [j["id"] for j in jobs], "files": files, "tabs": len(order)}
+                  "jobs": [j["id"] for j in jobs], "files": files, "tabs": len(order), "freeze_id": freeze_id}
             with open(os.path.join(d, "plan.json"), "w", encoding="utf-8") as fh:
                 json.dump(pl, fh, indent=1)
             res = {"ok": True, "jobs": len(jobs), "tabs": len(order), "jobs_file": jpath,
@@ -1121,6 +1237,8 @@ def gather(jobs, nb, env, home, adir, rep, cwd=None, now=None) -> tuple:
     pdir = _plan_dir(dirs.pop(), env)                             # F6: before anything is read or removed
     pl = _read_plan(pdir)
     rep["plan_dir"] = pdir
+    if not pl.get("freeze_id") or pl.get("freeze_id") != rep.get("freeze_id"):       # guard 1
+        raise Fault("other-freeze", detail="the plan was not made in this freeze")
     if sorted(pl.get("jobs") or []) != sorted(jobs):
         raise Fault("jobs", detail="the jobs are not the plan's")
     helpers = [(j.get("result") or {}).get("helper") for j in J]
@@ -1227,6 +1345,10 @@ def gather(jobs, nb, env, home, adir, rep, cwd=None, now=None) -> tuple:
         raise Fault("tab-unparsed", len(listed) - len(Q))
     mset = set(mapped)
     expect = sum(1 for q in Q if q.get("tab") in mset)
+    # each tab read and its revision, in the form the store's node.rev has it
+    tabs_read = rep.setdefault("sources", {}).setdefault("tabs", {})
+    tabs_read.update({t: None for t in listed})
+    tabs_read.update({q["tab"]: q.get("rev") for q in Q if q.get("tab") in tabs_read})
     return payload, G, mset, expect
 
 
@@ -1386,6 +1508,7 @@ def clean(env=None, home=None, scratch=None) -> dict:
     env = os.environ if env is None else env
     rec = speaker_only(env, home)                                 # I1
     with _stoppable(), _lock(home):
+        _no_swap(home)
         try:
             _page_p4(home, _page_session(rec, env))                   # P4: refused, nothing removed
             also = []
@@ -1432,6 +1555,7 @@ def capture_open(scratch, env=None, home=None, cwd=None) -> dict:
     session = _page_session(rec, env)
     pg = _s1page()
     with _stoppable(), _lock(home):
+        _no_swap(home)
         try:
             _page_p4(home, session)                                   # P4: refused, nothing removed
             _page_remove(home, env)                               # §4: earlier windows; one of this session's
@@ -1442,7 +1566,10 @@ def capture_open(scratch, env=None, home=None, cwd=None) -> dict:
                               % (st.get("state"), str(st.get("why") or "").split(":", 1)[0][:40]))
             if session is None:
                 raise Fault("plan-path", detail="no session id names the window")
-            pg.open_window(home, session, out_dir)
+            freeze_id = frozen_here(home, _document(env, cwd))    # guard 1
+            nonce = pg.open_window(home, session, out_dir)
+            _write0600(os.path.join(s1_dir(home), WINDOW_FREEZE), (json.dumps(
+                {"session": session, "nonce": nonce, "freeze_id": freeze_id}) + "\n").encode("utf-8"))
         except Refused:
             raise
         except Exception as e:  # noqa: BLE001 - build9 judge R2: a class word and a type name, never a traceback
@@ -1459,10 +1586,16 @@ def capture_check(scratch=None, env=None, home=None, cwd=None) -> dict:
     session = _page_session(rec, env)
     pg = _s1page()
     with _stoppable(), _lock(home):
+        _no_swap(home)
         try:
             _page_p4(home, session)                               # P4
+            st = state(home, env, cwd)                            # guard 1, as the other forms ask it
+            if st.get("state") != "offered":
+                raise Refused("first-import --capture-check: the first import is not offered (%s, %s); nothing read"
+                              % (st.get("state"), str(st.get("why") or "").split(":", 1)[0][:40]))
             out_dir = pg.check_scratch(scratch, env) if scratch is not None else None
             nb = read_notebook(env, cwd)
+            _window_of(home, session, frozen_here(home, nb["document"]))
             counts = pg.check(home, _need_session(session), nb.get("page"), out_dir)
         except Refused:
             raise
@@ -1490,6 +1623,7 @@ def first_import(jobs=None, env=None, home=None, cwd=None) -> dict:
     session = _page_session(rec, env)
     with _stoppable(), _lock(home):                               # R1: a refused second run removes nothing
         lock_at = time.time()                                     # build9 P2: the capture's age at the lock
+        _no_swap(home)
         _page_p4(home, session)                                   # P4: refused, nothing removed
         res = differing = None
         try:
@@ -1554,6 +1688,9 @@ def _first_import(rec, jobs, env, home, cwd, session=None, lock_at=None) -> dict
         try:
             nb = read_notebook(env, cwd)                          # F1: read once
             rep["notebook_sha256"] = nb["sha256"]
+            rep["freeze_id"] = frozen_here(home, nb["document"])  # guard 1: the plan and the window are held to it
+            _window_of(home, session, rep["freeze_id"])
+            rep["sources"] = {"tabs": {}, "page": {}}
             payload, G, ai_tabs, expect = gather(jobs, nb, env, home, adir, rep, cwd)
             shape = check_graph(G)                                # I7
             loc = _s1local()
@@ -1565,6 +1702,7 @@ def _first_import(rec, jobs, env, home, cwd, session=None, lock_at=None) -> dict
                              lock_at)
             pg = _s1page()
             page_expected = pg.expected(ps)                       # build9 judge B1 (c): guarded, never a traceback
+            rep["sources"]["page"] = page_sources(ps)
         except Fault as e:
             rep["fault"] = {"class": e.cls_word, "words": e.detail}
             write_report(rep, home)
@@ -1590,6 +1728,8 @@ def _first_import(rec, jobs, env, home, cwd, session=None, lock_at=None) -> dict
             w = why_not_first(t.c, t.seq, core.read_state(home) or {})
             if w:
                 raise Refused("not the first: %s" % w)
+            if frozen_here(home, nb["document"]) != rep["freeze_id"]:      # guard 1 again, inside the transaction
+                raise Fault("other-freeze", detail="the freeze changed under the import")
 
         confirmed_late = False
         details = []
@@ -1601,6 +1741,8 @@ def _first_import(rec, jobs, env, home, cwd, session=None, lock_at=None) -> dict
         def then(t):                                              # one transaction: local, page, then P3 again
             loc.apply_into(t, sw, _turns().FirstImportOnly)
             pg.apply_into(t, ps)
+            t.put("meta", {"k": "import_freeze"}, {"v": rep["freeze_id"]})
+            t.put("meta", {"k": "carried"}, {"v": json.dumps(carried_by(sw), sort_keys=True)})
             pg.recheck(home, session, ps)                         # build9 P3 after the last put, before the commit
 
         try:
@@ -1643,7 +1785,8 @@ def _ensure_state(rep, seq, home=None):
     commit and again on a resume: a run killed between its commit and this write must not leave the key unset."""
     st = core.read_state(home) or {}
     if not st.get(STATE_KEY):
-        core.merge_state({STATE_KEY: {"seq": seq, "at": journal.now(), "graph_sha256": rep.get("graph_sha256")}}, home)
+        core.merge_state({STATE_KEY: {"seq": seq, "at": journal.now(), "graph_sha256": rep.get("graph_sha256"),
+                                       "freeze_id": rep.get("freeze_id")}}, home)
 
 
 def _finish(rep, cmp_, removal, home, **kw):

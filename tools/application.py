@@ -26,6 +26,12 @@ which ``replace`` and ``delete`` refuse as no application line. READ is the
 tab's view; the first paragraph is replaced by the whole line the renderer
 builds from the parts found, the lists stay under it, and the ending is
 deleted, each guarded. Refused where the parts do not make exactly one line.
+
+Where the record is the store, the same arguments print ``{"ops": [...]}`` for
+``principal write``: READ is the saved output of ``principal show --whole
+NODE``, an application is ``application:<answer>:<ord>``, its heading and its
+line alike, and ``--after`` is the node or a part of it. ``mend`` and
+``--clause`` are refused there: a row holds no broken line and no clause.
 """
 
 from __future__ import annotations
@@ -37,11 +43,36 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import appline, cli  # noqa: E402
+from hypo import appline, cli, record  # noqa: E402
 
 cli.quiet_pipe()
 
 FIELDS = ("what", "link", "note", "standing", "clause", "thesis")
+
+
+def _store_ops(args) -> list:
+    """The ops of one ``principal write``, where the record is the store."""
+    if args.mode == "mend":
+        raise appline.Refused("mend has no meaning at the store: a row holds an application's fields apart, "
+                              "so no line of it is broken")
+    node = appline.Stored.of_text(cli.source(args.read))
+    if args.mode == "delete":
+        return appline.store_delete(node, args.heading, args.line)
+    if args.mode == "replace":
+        ops, old, new = appline.store_replace(node, args.block, {f: getattr(args, f) for f in FIELDS})
+        print("old: %s\nnew: %s" % (old, new), file=sys.stderr)
+        return ops
+    ops, new = appline.store_insert(node, args.after, args.name, _given(args))
+    print("new: %s" % new, file=sys.stderr)
+    return ops
+
+
+def _given(args) -> dict:
+    """An insert's fields, each it needs given."""
+    missing = [f for f in ("what", "thesis", "link", "standing") if getattr(args, f) is None]
+    if missing:
+        raise appline.Refused("insert needs --" + ", --".join(missing))
+    return {f: getattr(args, f, None) or "" for f in FIELDS}
 
 
 def main(argv=None) -> int:
@@ -71,7 +102,13 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     try:
-        if args.mode == "replace":
+        stored = record.at_store()
+    except record.RecordFault as exc:
+        return record.say(exc)
+    try:
+        if stored:
+            ops = _store_ops(args)
+        elif args.mode == "replace":
             fields = appline.read_line(cli.source(args.read), args.block)
             old = appline.line(fields)
             for f in FIELDS:
@@ -80,11 +117,7 @@ def main(argv=None) -> int:
             ops = [appline.replace_op(fields)]
             print("old: %s\nnew: %s" % (old, appline.line(fields)), file=sys.stderr)
         elif args.mode == "insert":
-            missing = [f for f in ("what", "thesis", "link", "standing")
-                       if getattr(args, f) is None]
-            if missing:
-                raise appline.Refused("insert needs --" + ", --".join(missing))
-            fields = {f: getattr(args, f, None) or "" for f in FIELDS}
+            fields = _given(args)
             source = cli.source(args.read)
             fields["clause"] = appline.clause_of(source, args.thesis, args.standing)
             ops = [appline.insert_op(args.after, args.name, fields,

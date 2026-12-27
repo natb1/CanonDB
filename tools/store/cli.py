@@ -321,6 +321,8 @@ def parser():
     # the switch; no abbreviation, a gate matching the whole flag
     s = sub.add_parser('grade', allow_abbrev=False); s.add_argument('case')
     s.add_argument('--by-draw', action='store_true')
+    s = sub.add_parser('open-seal', allow_abbrev=False); s.add_argument('seal')
+    s.add_argument('--answer', metavar='FILE', required=True)
     acts = sub.add_parser('switch', allow_abbrev=False).add_subparsers(dest='act')
     acts.required = True
 
@@ -522,7 +524,10 @@ def run(args, runner=None):
         return {'ok': True, 'path': core.backup()}
     if c == 'grade':
         roles.require_command(a, 'grade')
-        return fill('grade', 'grade', c)(a, case=args.case, by_draw=args.by_draw)
+        return fill('grade', 'grade', c)(a, case=args.case, by_draw=args.by_draw, runner=runner)
+    if c == 'open-seal':
+        from store import seal_open
+        return seal_open.open_seal(a, args.seal, args.answer)
     terminal_only(a)
     if c == 'export':
         return lazy('transfer').export_graph(args.out)

@@ -13,8 +13,11 @@ import hashlib
 import json
 import os
 import re
+import time
+from datetime import datetime, timezone
 
-from . import core, rank, roles
+from . import core, journal, paths, rank, roles
+from hypo import board as hboard, record  # tools/ is on the path of every caller (cli.py, the hooks, the tests)
 from .roles import Actor, Refused
 
 PART_MAX = 10000
@@ -30,6 +33,8 @@ ROLE_VIEW = {"sitting": "user", "anticipate": "user", "dictate": "user", "ai-wor
              "consult": None, "bootstrap": None, "interview": None}
 A_READERS = ("sitting", "principal")      # part A (held questions whole, AI rids) goes to these only (R9)
 OWED_KINDS = ("requirement", "correction", "failed", "job")
+PAGE_LATE_S = 120              # a projection not acked this long: the page is behind (DESIGN §7)
+BACKUP_LATE_S = 36 * 3600      # the newest backup older than this is said
 _SENT_END = re.compile(r"[.!?][\"')\]]*(?=\s|$)")
 
 
@@ -144,10 +149,87 @@ def _report_line(oid, body, more=0, conn=None) -> str:
     return _cut(head, A_LINE)
 
 
+def _home_of(conn) -> str:
+    """The home whose store `conn` reads: the environment's where the file is its store, else by the file."""
+    path = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+    if os.path.realpath(paths.db()) == os.path.realpath(path):
+        return paths.home()
+    return os.path.dirname(os.path.dirname(path))
+
+
+def _epoch_s(at):
+    """An ISO time in seconds (its fraction dropped: an ack may carry none); None where it is no time."""
+    try:
+        d = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
+
+
+def _failed_items(conn, home) -> list:
+    """The journal's writes that did not land, from where they stand (R10): failed, or left open or unconfirmed by a
+    process now gone and not found in the store. The cause is never printed (a refusal's words may be any text). A
+    stale or refused line is the hook's to say, at every start and prompt."""
+    try:
+        rows = journal.lines(open_only=True, home=home)
+    except OSError:
+        return [("journal:unreadable", "failed: the journal cannot be read")]
+    out = []
+    for r in sorted(rows, key=lambda r: str(r.get("at") or "")):
+        aid, st = r.get("id"), r.get("state")
+        if not aid or st not in ("failed", "open", "unconfirmed"):
+            continue
+        if st != "failed" and (journal.alive(r) or conn.execute("SELECT 1 FROM txn WHERE client_id=?", (aid,)
+                                                                 ).fetchone()):
+            continue
+        out.append((aid, f"failed: a write of {r.get('at')} did not land; principal failed --all"))
+    return out
+
+
+def _job_items(conn) -> list:
+    """The open jobs, from the board's own rows (R10)."""
+    marks = ",".join("?" * len(hboard.OPEN))
+    return [(jid, f"job: {_fold(kind)} {state}, board {_fold(sitting)}") for jid, kind, state, sitting in conn.execute(
+        f"SELECT id, kind, state, sitting FROM job WHERE state IN ({marks}) ORDER BY sitting, id", hboard.OPEN)]
+
+
+def _page_items(conn, now_s) -> list:
+    """One line where a projection has stood PAGE_LATE_S with no ack at or after it."""
+    late = []
+    for name, at, acked in conn.execute("SELECT name, at, acked_at FROM projection ORDER BY at, name"):
+        made, got = _epoch_s(at), _epoch_s(acked)
+        if made is None or (now_s - made > PAGE_LATE_S and (got is None or got < made)):
+            late.append((name, at))
+    if not late:
+        return []
+    return [("page:behind", f"{len(late)} projected and not acked, the first {late[0][0]} at {late[0][1]}")]
+
+
+def _backup_items(conn, home, now_s) -> list:
+    """One line where the newest backup is older than BACKUP_LATE_S, or where a store that old has none. The time is
+    absolute, so that the line does not change from prompt to prompt."""
+    names = core._backups(home)
+    try:
+        made = os.path.getmtime(names[-1]) if names else None
+    except OSError:
+        made = None
+    if made is not None:
+        if now_s - made <= BACKUP_LATE_S:
+            return []
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(made))
+        return [("backup:late", f"the newest backup is of {at}, over 36 h old")]
+    first = conn.execute("SELECT min(at) FROM txn").fetchone()[0]
+    born = _epoch_s(first)
+    if born is None or now_s - born <= BACKUP_LATE_S:
+        return []
+    return [("backup:late", f"no backup stands; the store's first write is of {first}")]
+
+
 def a_items(conn, reader="principal") -> list:
-    """[{key, text}]: the conventions, then each open owed row as one line (requirement, correction, failed, job),
-    then the reports; the held reports of one session as one batch line, the oldest whole. `reader` is where a later
-    access scheme checks (today the principal reads all)."""
+    """[{key, text}]: the conventions, then each open owed row as one line (requirement, correction, failed, job; the
+    journal's failed writes and the board's open jobs with their kind, no owed row written for them), then the page
+    behind and the backup's age, then the reports; the held reports of one session as one batch line, the oldest
+    whole. `reader` is where a later access scheme checks (today the principal reads all)."""
     out = []
     conv = conn.execute("SELECT body FROM doc WHERE kind='conventions' AND id='sitting' ORDER BY owner LIMIT 1"
                         ).fetchone()
@@ -161,10 +243,18 @@ def a_items(conn, reader="principal") -> list:
         out.append({"key": "conventions:none", "text": "conventions: none"})
     rows = conn.execute("SELECT id, kind, text, opened FROM owed WHERE closed IS NULL"
                         " ORDER BY coalesce(opened, ''), id").fetchall()
+    home, now_s = _home_of(conn), time.time()
+    standing = {"failed": _failed_items(conn, home), "job": _job_items(conn)}
+    owed = {r[0] for r in rows}
     for kind in OWED_KINDS:
         for oid, k, text, _ in rows:
             if k == kind:
                 out.append({"key": oid, "text": _cut(f"[{oid}] {k}: {_fold(text)}", A_LINE)})
+        for key, text in standing.get(kind, ()):
+            if key not in owed:
+                out.append({"key": key, "text": _cut(f"[{key}] {text}", A_LINE)})
+    for key, text in _page_items(conn, now_s) + _backup_items(conn, home, now_s):
+        out.append({"key": key, "text": _cut(f"[{key}] {text}", A_LINE)})
     held: dict = {}
     for oid, k, text, _ in rows:
         if k != "report":
@@ -391,39 +481,47 @@ def _require_view(actor, kind):
 
 
 def role_act(actor: Actor, kind, home=None) -> dict:
-    """`principal role KIND`: one role per epoch; refused for a helper, an unknown kind, a second act in the epoch."""
+    """`principal role KIND`: one role per epoch; refused for a helper and an unknown kind. Where no epoch stands (a
+    session begun before the hooks loaded) one is opened, in the same write. At `files` the role is stored and no
+    part. A second act in the epoch is refused, but one of the same kind, at `store`, where the epoch holds no part:
+    it stores them (a role taken before the flip)."""
     if actor is None or not actor.session or actor.session == "unknown":
         raise Refused("a role act needs a session from the gate's record of the call")
     if actor.agent_id:
         raise Refused("a helper's role comes from its agent file, never by role act")
     if kind not in ROLE_VIEW:
         raise Refused(f"no role kind {kind!r}")
-    c = core.open_store(home, "ro")
-    try:
-        epoch = core.current_epoch(c, actor.session)
-    finally:
-        c.close()
-    if not epoch:
-        raise Refused(f"no epoch open for session {actor.session}")
-    vkind = ROLE_VIEW[kind]
+    vkind = ROLE_VIEW[kind] if record.at_store(home) else None         # a RecordFault stops the act, nothing written
     me = Actor(kind=kind, session=actor.session, call=actor.call, agent_id=actor.agent_id, terminal=actor.terminal)
     got = {}
 
     def apply(t):
+        epoch = core.current_epoch(t.c, actor.session)
+        if not epoch:
+            epoch = 1
+            t.put("epoch", {"session": actor.session, "n": epoch}, {"opened": core.now(), "reason": "startup"})
+        got["epoch"] = epoch
         key = {"session": actor.session, "epoch": epoch}
-        if t.row("session_role", key) is not None:
-            raise Refused(f"session {actor.session} already took a role in epoch {epoch}; a new role needs /clear")
-        t.put("session_role", key, {"kind": kind, "reader": "principal", "opened_seq": t.seq})
+        had = t.row("session_role", key)
+        taken = Refused(f"session {actor.session} already took a role in epoch {epoch}; a new role needs /clear")
+        if had is None:
+            t.put("session_role", key, {"kind": kind, "reader": "principal", "opened_seq": t.seq})
+        elif had["kind"] != kind or vkind is None or t.c.execute(       # a prompt's own part (P..) is no base part
+                "SELECT 1 FROM view WHERE session=? AND epoch=? AND part NOT LIKE 'P%'",
+                (actor.session, epoch)).fetchone():
+            raise taken
         parts = build_view(t.c, vkind, "all", seq=t.seq, a=(kind == "sitting")) if vkind else []   # R9
+        if had is not None and not parts:
+            raise taken
         for p in parts:
             t.put("view", {"session": actor.session, "epoch": epoch, "kind": vkind, "part": p["part"]},
                   {"seq": t.seq, "text": p["text"], "sha256": _sha(p["text"])})
         got["parts"] = [{"part": p["part"], "sha256": _sha(p["text"]), "chars": len(p["text"]), "keys": len(p["keys"])}
                         for p in parts]
 
-    payload = json.dumps({"role": kind, "session": actor.session, "epoch": epoch}).encode()
+    payload = json.dumps({"role": kind, "session": actor.session}).encode()
     ack = core.attempt("role", me, payload, apply, home=home)
-    return {"session": actor.session, "epoch": epoch, "kind": kind, "view_seq": ack["seq"],
+    return {"session": actor.session, "epoch": got["epoch"], "kind": kind, "view_seq": ack["seq"],
             "parts": got.get("parts", [])}
 
 

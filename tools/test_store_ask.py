@@ -296,18 +296,64 @@ class T2Dictated(Base):
         self.row = f"thesis:{self.alpha}:2"
 
     def marked(self):
-        """The recorder's mark is B7's: grant it to reach the code behind the gate."""
+        """Grant the mark, to reach the code behind the gate."""
         return mock.patch.object(ask, "_dictated_mark", return_value=True)
 
-    def test_refused_until_b7_marks_the_row(self):
-        """B1 (1): any user-voice thesis, by sitting or dictate, is refused while no row can carry the mark."""
-        stub = model()
+    def mark(self, extra, kind="recorder"):
+        """The mark as the recorder writes it: one `set` op of `principal write`."""
+        seq = self.q("SELECT seq FROM node WHERE rid=?", (self.alpha,))[0][0]
+        return core.write([{"op": "set", "node": "alpha", "if_seq": seq, "fields": {"extra": extra}}],
+                          K.actor(kind), home=self.h)
+
+    def test_marked_row_passes_untriaged(self):
+        self.mark({"dictated": {"2": "L1"}})
         for kind in ("sitting", "dictate"):
-            with self.assertRaisesRegex(Refused, "waits for B7"):
-                ask.draft_question(K.actor(kind), "L1", self.aim1, dictated=self.row, runner=stub, home=self.h)
+            stub = model()
+            res = ask.draft_question(K.actor(kind), "L1", self.aim1, dictated=self.row, runner=stub, home=self.h)
+            self.assertEqual((res["verdict"], res["origin"], stub.runs()), ("approved", "dictated", 0))
+        self.assertEqual(self.q("SELECT count(*) FROM turn WHERE kind='triage'"), [(0,)])
+        self.assertEqual(self.q("SELECT body FROM turn_text WHERE sha=?", (res["question_sha"],)), [(DICTATED,)])
+
+    def test_question_then_mark_as_the_recorder_writes_them(self):
+        """Two writes, each at the seq it read (the second op of one write would name a seq not yet given)."""
+        gamma = self.r["gamma"]
+
+        def op(**kw):
+            seq = self.q("SELECT seq FROM node WHERE rid=?", (gamma,))[0][0]
+            core.write([{"node": "gamma", "if_seq": seq, **kw}], K.actor("recorder"), home=self.h)
+        op(op="thesis", ord=1, fields={"title": "asked", "text": DICTATED, "voice": "user"})
+        with self.assertRaisesRegex(Refused, "not marked"):
+            ask.draft_question(self.sit, "L1", self.aim1, dictated=f"thesis:{gamma}:1", home=self.h)
+        op(op="set", fields={"extra": {"dictated": {"1": "L1"}}})
+        res = ask.draft_question(self.sit, "L1", self.aim1, dictated=f"thesis:{gamma}:1", home=self.h)
+        self.assertEqual(res["verdict"], "approved")
+
+    def test_unmarked_or_marked_for_another_refused(self):
+        """B1 (1): a user-voice thesis with no mark, or with the mark of another line, ord or shape, is refused."""
+        self.put(lambda t: t.put("line", {"owner": core.DEFAULT_OWNER, "id": "L2"}, {"state": "open", "seq": t.seq}),
+                 "L2")
+        stub = model()
+        for extra in (None, {"dictated": {"2": "L2"}}, {"dictated": {"0": "L1"}}, {"dictated": "L1"},
+                      {"dictated": {"2": True}}, {"dictated": {"2": ["L1"]}}, {"dictated": ["L1"]}):
+            if extra is not None:
+                self.mark(extra)
+            for kind in ("sitting", "dictate"):
+                with self.assertRaisesRegex(Refused, "not marked as a question dictated for line L1", msg=extra):
+                    ask.draft_question(K.actor(kind), "L1", self.aim1, dictated=self.row, runner=stub, home=self.h)
+        self.mark({"dictated": {"2": "L1"}})
+        with self.assertRaisesRegex(Refused, "for line L2"):
+            ask.draft_question(self.sit, "L2", self.aim1, dictated=self.row, runner=stub, home=self.h)
+        for row in ("inbox:art-1", f"node:{self.alpha}", f"case:{self.r['case']}"):       # another form
+            with self.assertRaisesRegex(Refused, "thesis:RID:ORD"):
+                ask.draft_question(self.sit, "L1", self.aim1, dictated=row, runner=stub, home=self.h)
         self.assertEqual(stub.runs(), 0)
         self.assertEqual(self.q("SELECT count(*) FROM turn"), [(0,)])
         self.assertEqual(self.q("SELECT count(*) FROM verdict"), [(0,)])
+
+    def test_only_a_writer_of_the_users_side_marks(self):
+        for kind in ("comparer", "reviewer", "ai-work", "ai-recorder"):
+            with self.assertRaisesRegex(Refused, "may not write"):
+                self.mark({"dictated": {"2": "L1"}}, kind)
 
     def test_words_copied_unchanged_no_model(self):
         stub = model()
@@ -456,7 +502,7 @@ class T5Prior(Base):
                        (clear_q["turn"], "origin 'questioner'"), (held["turn"][:12], "no turn")):
             with self.assertRaisesRegex(Refused, why):
                 ask.seal_turn(self.sit, "prior", q, runner=stub, home=self.h)
-        with self.assertRaisesRegex(Refused, "B4"):
+        with self.assertRaisesRegex(Refused, "view, walk or whole"):
             ask.seal_turn(self.sit, "reader", clear_q["turn"], runner=stub, home=self.h)
         with self.assertRaisesRegex(Refused, "no packet"):
             ask.seal_turn(self.sit, "prior", clear_q["turn"], packet="/tmp/p", runner=stub, home=self.h)

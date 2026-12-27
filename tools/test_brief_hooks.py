@@ -4,7 +4,9 @@ launch by the allow-list, the work in hand into a compaction, and the
 wiring. The launch log is in test_launch_log, the convention check in
 test_convention_gate."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -12,7 +14,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+import store_testkit as kit
+from hypo import record
+from store import paths
 from support import fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -320,6 +326,66 @@ class SubagentTest(Base):
                     code = fh.read()
                 self.assertNotIn('"updatedInput"', code, name)
                 self.assertNotIn('"allow"', code, name)
+
+
+class RecordTest(Base):
+    """The briefs by the record: as ever at `files`, silent at `store`, one line where it cannot be told."""
+
+    START = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "sess-a"}
+    HELPER = {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "principal:comparer"}
+    RUNS = ("1", "2", "3", "4", "inhand")
+
+    def outputs(self):
+        return [self.hook("brief-session.py", self.START, n) for n in self.RUNS] \
+            + [self.hook("brief-subagent.py", self.HELPER, n) for n in self.RUNS[:4]]
+
+    def made_up(self):
+        self.home = kit.home(self)
+        self.env["PRINCIPAL_HOME"] = self.home
+
+    def test_silent_at_store_and_unchanged_at_files(self):
+        self.install()
+        before = self.outputs()                           # a home with no store
+        self.assertIn("# Brief: standing", before[0])
+        self.assertIn("Work in hand", before[4])
+        self.assertIn("# Brief: standing", before[5])
+        self.made_up()
+        started = [os.path.join(d, n) for d, _, names in os.walk(self.env["HOME"]) for n in names
+                   if n == "started.json"]
+        self.assertEqual(len(started), 1)
+        os.unlink(started[0])
+        self.assertEqual(self.outputs(), [""] * 5 + ["{}\n"] * 4)
+        self.assertTrue(os.path.isfile(started[0]))       # the start is recorded all the same
+        record.set_made_up(self.home, "files")
+        self.assertEqual(self.outputs(), before)
+
+    def test_a_fault_is_one_line(self):
+        self.install()
+        self.made_up()
+        os.rename(paths.db(self.home), paths.db(self.home) + ".aside")
+        got = self.outputs()
+        for i in (0, 4):
+            self.assertRegex(got[i], r"\ARECORD-FAULT [^\n]+\n\Z")
+        self.assertEqual(got[1:4], [""] * 3)
+        words = json.loads(got[5])["hookSpecificOutput"]["additionalContext"]
+        self.assertRegex(words, r"\ARECORD-FAULT [^\n]+\Z")
+        self.assertEqual(got[6:], ["{}\n"] * 3)
+        for agent in ("principal:grader", "principal:fetcher"):
+            self.assertEqual(self.hook("brief-session.py", dict(self.START, agent_type=agent), "1"), "")
+        self.assertEqual(self.decision("brief-subagent.py", dict(self.HELPER, agent_type="principal:fetcher")), {})
+
+    def test_a_fault_out_of_a_state_tool_is_said(self):
+        """The flag reads `files`, and a state tool the hook calls cannot tell where its own record is."""
+        session = load_hook("brief-session.py")
+        fault = record.RecordFault("elsewhere", "made-up words")
+        out = io.StringIO()
+        raw = json.dumps(dict(self.START, cwd=self.project)).encode()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(session, "inhand_words", side_effect=fault), \
+                mock.patch.object(session.sys, "stdin", mock.Mock(buffer=io.BytesIO(raw))), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(session.main(["brief-session.py", "inhand"]), 0)
+        self.assertEqual(out.getvalue(), str(fault) + "\n")
 
 
 class WiringTest(unittest.TestCase):

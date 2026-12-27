@@ -8,7 +8,11 @@ the hooks' record of the helpers each session launched, one file to a
 session in the brief's directory, `sessions/<session id>/launches.json`,
 written by the hooks alone (`hooks/inhand-log.py`). This module reads them,
 and only reads: it takes no lock, writes no file, raises no count of
-changes and stamps no time. `tools/inhand.py list`, the pre-compaction hook
+changes and stamps no time. Where the record is the store (`hypo.record`),
+the same three are its rows, read by `inhand.raw`, `board.raw` and
+`inhand.launches`, and said in the same words, known still by their files'
+paths; a record that cannot be told is said as a store that cannot be read,
+never as one that is empty. `tools/inhand.py list`, the pre-compaction hook
 and the session-start print (`hooks/brief-session.py inhand`) print what
 ``view`` gives, in this order:
 
@@ -58,7 +62,7 @@ import stat
 import unicodedata
 from typing import List, Optional, Tuple
 
-from . import board, inhand, regular
+from . import board, inhand, record, regular
 
 #: the most one store's file may hold for the view to read it, and the read
 #: that never blocks on a pipe (`hypo.regular`)
@@ -70,6 +74,27 @@ def read_json(path: str):
     """The JSON at ``path``, or None where nothing stands there."""
     text = read_text(path)
     return None if text is None else json.loads(text)
+
+
+def read_list(path: str):
+    """The list known by its file's ``path``, from the file or from the store,
+    or None where none stands."""
+    directory, name = os.path.split(path)
+    return inhand.raw(directory) if name == inhand.NAME else read_json(path)
+
+
+def _list_stands(path: str) -> bool:
+    """Whether a list stands at ``path``: its file, or the store's rows of the
+    project whose list it is."""
+    if os.path.isfile(path):
+        return True
+    directory, name = os.path.split(path)
+    try:
+        return name == inhand.NAME and inhand.kept(directory) and inhand.raw(directory) is not None
+    except record.RecordFault as exc:
+        if exc.why == "no-project":     # a session's own directory, the store never held it
+            return False
+        raise
 
 
 #: the longest word the view takes from a file, and the longest line but an
@@ -193,7 +218,7 @@ def work_lines(path: Optional[str], clock: Optional[str]) -> Tuple[List[Line], b
     if not path:
         return entry_lines(None, clock), False
     try:
-        raw = read_json(path)
+        raw = read_list(path)
         data = None if raw is None else inhand.checked(raw, path)
     except Exception as exc:  # noqa: BLE001 - a store not read is said, never raised
         return [Line("The work in hand kept at %s could not be read: %s." % (path, _why(exc)))
@@ -212,11 +237,15 @@ def _bounded(rows: List[Line], what: str) -> List[Line]:
 
 def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
     """The board's jobs not done, its lease and its restore mark, read from
-    `state_dir/board.json` without the lock."""
+    `state_dir/board.json` without the lock, or from the store. The board's
+    mark is a file's alone: none is read beside a board the store keeps, nor
+    where it cannot be told who keeps it."""
     path = os.path.join(state_dir, board.FILE)
     out: List[Line] = []
+    a_file = False
     try:
-        raw = read_json(path)
+        a_file = board.kept(path) is None
+        raw = board.raw(path)
         if raw is None:
             out.append(Line("The board: none stands at %s." % path))
             meta, jobs, problems = None, {}, []
@@ -269,8 +298,9 @@ def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
                 out.append(Line("The board's lease: none stands."))
     except Exception as exc:  # noqa: BLE001
         out.append(Line("The board at %s could not be read: %s." % (path, _why(exc))))
-    out.extend(_mark(os.path.join(state_dir, board.RESTORED), "board", "tools/board.py "
-                     "reconcile --by <the sitting's id>", clock))
+    if a_file:
+        out.extend(_mark(os.path.join(state_dir, board.RESTORED), "board", "tools/board.py "
+                         "reconcile --by <the sitting's id>", clock))
     out.extend(_mark(os.path.join(state_dir, inhand.UNRECONCILED), "work in hand",
                      "tools/inhand.py reconcile", clock))
     return out
@@ -294,11 +324,14 @@ def _mark(path: str, what: str, remedy: str, clock: Optional[str]) -> List[Line]
 
 
 def read_launches(brief_dir: str, session) -> list:
-    """The hooks' record of ``session``'s launches; [] where none stands,
-    OSError or ValueError where it cannot be read."""
+    """The hooks' record of ``session``'s launches, from its file or from the
+    store; [] where none stands, OSError or ValueError where it cannot be
+    read, RecordFault where it cannot be told which holds it."""
     where = inhand.session_dir(brief_dir, session)
     if not where:
         return []
+    if record.which(cls="launches") == record.STORE:
+        return [r for r in inhand.launches(brief_dir, session) if isinstance(r, dict)]
     got = read_json(os.path.join(where, "launches.json"))
     if got is None:
         return []
@@ -348,9 +381,9 @@ def others_view(brief_dir: str, session, home: Optional[str],
         try:
             path = inhand.pointer(brief_dir, other)
             kept = (read_text(path) or "").strip() if path else ""
-            if kept and os.path.isfile(kept) and not (
-                    home and os.path.realpath(kept)
-                    == os.path.realpath(inhand.path_of(home))):
+            if kept and not (home and os.path.realpath(kept)
+                             == os.path.realpath(inhand.path_of(home))) \
+                    and _list_stands(kept):
                 apart.append(Line("A list session %s kept apart from the project's stands "
                                   "at %s." % (clean(other), clean(kept))))
         except Exception as exc:  # noqa: BLE001

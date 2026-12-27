@@ -54,8 +54,8 @@ FILLED = [
     (["switch", "revs", "compare", "f"], "frozen", "revs", {"act": "compare", "file": "f"}),
     (["check"], "checkcmd", "check", {"args": []}),
     (["check", "--since", "x", "y"], "checkcmd", "check", {"args": ["--since", "x", "y"]}),
-    (["grade", "c1"], "grade", "grade", {"case": "c1", "by_draw": False}),
-    (["grade", "c1", "--by-draw"], "grade", "grade", {"case": "c1", "by_draw": True}),
+    (["grade", "c1"], "grade", "grade", {"case": "c1", "by_draw": False, "runner": None}),
+    (["grade", "c1", "--by-draw"], "grade", "grade", {"case": "c1", "by_draw": True, "runner": None}),
 ]
 TERMINAL_ONLY = (["restore", "f"], ["export", "--out", "f"], ["import", "g"], ["import-turns", "d"],
                  ["compare", "a", "b"], ["switch", "discard", "--with-written"], ["switch", "discard", "--account", "f"],
@@ -142,6 +142,13 @@ class Filled(Base):
         self.assertEqual(self.run_(["switch", "flip"], "sitting", session="s7")[0], 0)
         a = calls[0][1][0]
         self.assertEqual((a.kind, a.session, a.terminal), ("sitting", "s7", False))
+
+    def test_the_runner_reaches_grade(self):
+        """A test's stub in place of the clean process: without it a real grader would be started."""
+        calls, runner = self.stub("grade", grade={"ok": True}), object()
+        with mock.patch.object(cli, "actor", return_value=TERMINAL), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["grade", "c1"], runner=runner), 0)
+        self.assertIs(calls[0][2]["runner"], runner)
 
     def test_grade_and_backup_are_the_speaker_s(self):
         self.stub("grade", grade={"ok": True})

@@ -7,7 +7,11 @@ and neither defines U until one wins on sealed cases:
 - walk_packet: the walk from the question's anchor: the anchor whole, its raisers up to a root, its siblings, what it
   raises, and the traditions joined to any of these (no size cap at S0, WAVE W12).
 
-Both read the user's and the tradition's sides only, each sentence under its voice label (item 21); no seal body,
+A third is no candidate for U but the measure of what a view misses (RELEVANCE §6 number 1):
+
+- whole_packet: every live node of the two sides, whole, by rid; no size cap, its size given as a number.
+
+All read the user's and the tradition's sides only, each sentence under its voice label (item 21); no seal body,
 turn text, verdict, case situation, owed or report text is read. A stored text holding a packet boundary is refused.
 `mask` drops, for a replay, every sentence that would give the answer or its reason away.
 
@@ -19,7 +23,7 @@ import re
 from . import packets, rank, view
 from .roles import Refused
 
-KINDS = ("view", "walk")
+KINDS = ("view", "walk", "whole")
 #: the sides a U packet reads; no query here names any other
 READ_SIDES = ("user", "tradition")
 #: mask: a sentence sharing this many distinct tokens with the answer is dropped
@@ -147,8 +151,54 @@ def walk_packet(conn, anchor_rid) -> packets.Packet:
     return _packet("\n".join(out), shown)
 
 
+# ---------------------------------------------------------------- the whole side
+
+def whole_text(conn) -> tuple:
+    """(text, rids): every node of READ_SIDES not withdrawn, by rid: its id, what raises it, its question and body, the
+    theses of those sides with their voice, its items. A thesis of another side on a user's node is left out, and so
+    is the id of a raiser of another side. No check of its words: `whole_packet` makes it."""
+    sides = ",".join("?" * len(READ_SIDES))
+    ups: dict = {}
+    for dst, nid in conn.execute(
+            "SELECT DISTINCT e.dst, s.id FROM edge e JOIN node s ON s.rid=e.src WHERE e.kind IN ('term', 'tradition')"
+            f" AND s.side IN ({sides}) AND " + view._live("s") + " ORDER BY e.dst, s.rid", READ_SIDES):
+        ups.setdefault(dst, []).append(nid)
+    out, rids = [], []
+    for rid, nid, side, question, body in conn.execute(
+            f"SELECT rid, id, side, question, body FROM node n WHERE n.side IN ({sides}) AND " + view._live()
+            + " ORDER BY rid", READ_SIDES).fetchall():
+        under = " under " + " ".join(f"[{u}]" for u in ups[rid]) if rid in ups else ""
+        out.append(f"{'tradition' if side == 'tradition' else 'node'} [{nid}]{under} {view._fold(question)}".rstrip())
+        if view._fold(body):
+            out.append("  body: " + view._fold(body))
+        for title, text, voice in conn.execute(
+                f"SELECT title, text, voice FROM thesis WHERE node=? AND (side IS NULL OR side IN ({sides}))"
+                " ORDER BY ord", (rid, *READ_SIDES)):
+            words = " ".join(x for x in (view._fold(title), view._fold(text)) if x)
+            if words:
+                out.append(f"  voice {voice or 'unmarked'}: {words}")
+        for kind, lead, words in conn.execute("SELECT kind, lead, body FROM item WHERE node=? ORDER BY kind, ord",
+                                              (rid,)):
+            words = " ".join(x for x in (view._fold(lead), view._fold(words)) if x)
+            if words:
+                out.append(f"  {kind}: {words}")
+        rids.append(rid)
+    return "\n".join(out), rids
+
+
+def whole_packet(conn) -> packets.Packet:
+    text, rids = whole_text(conn)
+    if not rids:
+        raise Refused("the user's side holds no node: there is no whole side to give")
+    return _packet(text, rids)
+
+
 def build(conn, kind, question, anchor_rid=None) -> packets.Packet:
-    """`view` (no anchor) or `walk` (an anchor); anything else Refused."""
+    """`view` or `whole` (no anchor) or `walk` (an anchor); anything else Refused."""
+    if kind == "whole":
+        if anchor_rid is not None:
+            raise Refused("the whole packet takes no anchor: it is the whole of the two sides")
+        return whole_packet(conn)
     if kind == "view":
         if anchor_rid is not None:
             raise Refused("the view packet takes no anchor: it is ranked by the question's words")
@@ -157,7 +207,7 @@ def build(conn, kind, question, anchor_rid=None) -> packets.Packet:
         if anchor_rid is None:
             raise Refused("the walk packet needs --anchor, a node of the user's side")
         return walk_packet(conn, anchor_rid)
-    raise Refused(f"--packet is view or walk, not {kind!r}: the packet is built inside the call, never read "
+    raise Refused(f"--packet is view, walk or whole, not {kind!r}: the packet is built inside the call, never read "
                   f"from a file")
 
 

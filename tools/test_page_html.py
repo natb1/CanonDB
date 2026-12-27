@@ -13,6 +13,11 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from store import project  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 SKILL = os.path.join(ROOT, "skills", "office-hours", "SKILL.md")
 #: the parts of the skill, read on demand, in the order the skill's text runs
@@ -236,6 +241,9 @@ class PageTest(unittest.TestCase):
             "y", "mo", "d", "hold", "carry",
             # the button back to the top (test_page_top)
             "onclick", "focus", "scrollTo", "matchMedia", "matches"}
+        # what the store's projection adds to every document, given by its code and not by the skill
+        stamp = {"_projection", "projected_at", "due_by", "fault", "backup_at"}
+        self.assertLessEqual(stamp - {"_projection"}, set(project._stamp(1, "t", None, "/nonexistent")))
         given = {"context", "next", "queue", "background", "updated",
                  "heading", "paragraphs", "for", "against", "prediction", "notes", "who", "text",
                  "kind", "line", "case", "prompt", "how", "deferred", "reason", "title",
@@ -243,7 +251,7 @@ class PageTest(unittest.TestCase):
                  "except_days", "off_from", "off_to", "ask", "by",
                  "office_deferred", "since", "bell", "put_at", "resolved_at", "asks",
                  "events", "start", "end", "all_day", "fetched", "log"}
-        self.assertEqual(read - internal, given)
+        self.assertEqual(read - internal, given | stamp)
         for field in ("predicted", "diverged", "addressed"):
             self.assertIn('"%s"' % field, self.script)
         self.assertNotIn("items", read - internal)
@@ -263,6 +271,7 @@ class PageTest(unittest.TestCase):
                "rule": set(re.findall(r"\br\.(\w+)", self.script.replace(
                    self.body("renderContext"), ""))),
                "agenda": set(re.findall(r"\b(?:ag|agenda)\.(\w+)", self.script))}
+        top["current"].discard("_projection")           # the store's, not the skill's
         self.assertEqual(top["current"], {"context", "next", "queue", "background", "updated",
                                           "office_deferred"})
         self.assertEqual(top["rule"], {"day_start", "days", "bells"})
@@ -426,7 +435,7 @@ function run(sc) {
     if (ticks) subs[ticks](snap(sc.ticks));
     out.ticksDoc = ticks || null;
     out.els = {};
-    for (const [id, n] of Object.entries(els)) out.els[id] = { hidden: n.hidden, text: n.textContent };
+    for (const [id, n] of Object.entries(els)) out.els[id] = { hidden: n.hidden, text: n.textContent, cls: n.className };
     out.all = Object.values(els).map(n => n.textContent).join("\n");
     return out;
   });
@@ -596,6 +605,27 @@ class PageBehaviourTest(unittest.TestCase):
             "logged": {"now": cls.NOW, "rule": cls.RULE, "ticks": None,
                        "current": dict(cls.CURRENT, context=cls.LOGGED)},
         }
+        # the projection's stamp, read by the page's own clock (NOW is 09:00)
+        fresh = {"source_seq": 9, "projected_at": "2030-01-02T08:57:00Z", "sitting_open": None, "due_by": None,
+                 "fault": None, "backup_at": "2030-01-02T01:00:00Z"}
+
+        def stamped(cur=None, **more):
+            return {"now": cls.NOW, "rule": cls.RULE, "ticks": None,
+                    "current": dict(cur or cls.put("2030-01-02T08:30:00Z"), _projection=dict(fresh, **more))}
+        scenarios.update({
+            "data_fresh": stamped(),
+            "data_due_later": stamped(due_by="2030-01-02T09:05:00Z"),
+            "data_overdue": stamped(due_by="2030-01-02T08:59:00Z"),
+            "data_bad_due": stamped(due_by="soon"),
+            "data_fault": stamped(fault=2),
+            "data_backup_old": stamped(backup_at="2029-12-31T17:00:00Z"),
+            "data_backup_none": stamped(backup_at=None),
+            "data_no_put_at": stamped(cls.CURRENT),
+            "data_asks_nothing": stamped(cls.put("2030-01-02T08:30:00Z", asks=False)),
+            "data_resolved": stamped(cls.put("2030-01-02T08:30:00Z", resolved_at="2030-01-02T08:40:00Z")),
+            "data_unknown": stamped(new_field={"a": [1]}, fault={"odd": 1}, projected_at=7, backup_at=[1]),
+            "data_no_object": dict(stamped(), current=dict(cls.CURRENT, _projection="odd")),
+        })
         # N6: a zone not UTC, where the bell's local 08:00 is 13:00Z
         zoned = {"held_zoned": {"now": cls.NOW, "rule": cls.RULE, "ticks": None,
                                 "current": cls.put("2030-01-02T12:50:00Z")},
@@ -634,6 +664,45 @@ class PageBehaviourTest(unittest.TestCase):
             self.assertEqual(out["net"], [], name)
             self.assertLessEqual(set(out["made"]), {"p", "span", "b", "li", "div", "ul", "#text"},
                                  name)
+
+    def test_the_data_s_age_is_always_shown(self):
+        self.assertTrue(self.shown("data_fresh", "data"))
+        self.assertEqual(self.text("data_fresh", "data-age"), "Data of 2030-01-02 08:57, 3 minutes old.")
+        self.assertEqual(self.text("data_fresh", "data-backup"), "Last backup 2030-01-02 01:00, 8 hours ago.")
+        for part in ("data-late", "data-fault"):
+            self.assertFalse(self.shown("data_fresh", part), part)
+        # a document the store did not project: no block, as before the switch
+        self.assertFalse(self.shown("rung", "data"))
+        # the 30 s clock redraws it, so a dead session's page still speaks
+        self.assertIn("function clock() { renderData();", self.script)
+
+    def test_a_passed_due_by_shows_and_one_to_come_does_not(self):
+        self.assertTrue(self.shown("data_overdue", "data-late"))
+        self.assertIn("due by 2030-01-02 08:59", self.text("data_overdue", "data-late"))
+        self.assertFalse(self.shown("data_due_later", "data-late"))
+        self.assertTrue(self.shown("data_bad_due", "data-late"))
+
+    def test_waiting_on_you_since(self):
+        self.assertEqual(self.text("data_fresh", "data-wait"), "Waiting on you since 2030-01-02 08:30.")
+        self.assertEqual(self.text("data_no_put_at", "data-wait"), "Waiting on you since 2030-01-02 09:00.")
+        for name in ("data_due_later", "data_overdue", "data_asks_nothing", "data_resolved"):
+            self.assertFalse(self.shown(name, "data-wait"), name)
+
+    def test_a_fault_and_an_old_backup_show(self):
+        self.assertTrue(self.shown("data_fault", "data-fault"))
+        self.assertIn("2 writes", self.text("data_fault", "data-fault"))
+        self.assertEqual(self.text("data_backup_old", "data-backup"), "Last backup 2029-12-31 17:00, 40 hours ago.")
+        self.assertEqual(self.text("data_backup_none", "data-backup"), "No backup is known.")
+        for name, cls_ in (("data_fresh", "quiet"), ("data_backup_old", "late"), ("data_backup_none", "late")):
+            self.assertEqual(self.res[name]["els"]["data-backup"]["cls"], cls_, name)
+
+    def test_an_unknown_stamp_breaks_nothing(self):
+        for name in ("data_unknown", "data_no_object"):
+            self.assertEqual(self.text(name, "next-prompt"), "Water the plants", name)
+            self.assertIn("Next bell", self.text(name, "panel-list"), name)
+        self.assertEqual(self.text("data_unknown", "data-age"), "The data's age cannot be read.")
+        self.assertTrue(self.shown("data_unknown", "data-fault"))
+        self.assertFalse(self.shown("data_no_object", "data"))
 
     def test_no_checklist_is_rendered(self):
         for name, out in self.res.items():

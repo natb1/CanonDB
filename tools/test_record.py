@@ -381,6 +381,15 @@ class SetFlag(Base):
         self.set(frozen="")
         self.is_files(store=True)
 
+    def test_a_pipe_in_place_of_state_json_never_hangs(self):
+        os.rename(paths.state_json(self.h), os.path.join(self.tmp, "aside.json"))
+        os.mkfifo(paths.state_json(self.h))
+        done = subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1])\n"
+                               "from hypo import record\nprint(record._state(sys.argv[2])[0])", HERE, self.h],
+                              capture_output=True, text=True, timeout=20)
+        self.assertEqual((done.stdout, done.returncode), ("unreadable\n", 0), done.stderr)
+        self.fault("state-lost" if self.rows().get("record") else "state-unreadable")
+
     def test_differs_not_left_by_a_kill_is_not_accepted(self):
         self.set(frozen=DOC)
         self.state(docs_frozen=DOC2, freeze_id=FID2)                    # not what stood before by `change`

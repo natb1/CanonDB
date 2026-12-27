@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -105,14 +106,23 @@ class Base(unittest.TestCase):
 class T1Project(Base):
     def test_ordo_into_temp_dir(self):
         self.sql(put=("page_doc", {"owner": core.DEFAULT_OWNER, "name": "agenda"}, {"body": "{}"}))
-        d, n = self.ok(["project", "ordo", self.tmp])
+        self.refused(["project", "ordo", self.tmp], "sitting", "page-now-needed")
+        os.makedirs(os.path.join(self.tmp, "now", "ordo"))
+        self.file(os.path.join("now", "ordo", "agenda.json"), "{}")
+        d, n = self.ok(["project", "ordo", self.tmp, "--page-now", os.path.join(self.tmp, "now")])
         self.assertTrue(d["ok"])
         self.assertEqual(n, 1)
         self.assertIn("projected_at", d)
         self.other_keys_kept()
 
+    def test_explore_refused_while_who_can_open_the_page_is_unread(self):
+        self.refused(["project", "explore", self.tmp], "sitting", "access-unread")
+        self.assertEqual(os.listdir(self.tmp), [])
+
     def test_explore_into_temp_dir_prints_no_text(self):
-        code, out, err = self.main(["project", "explore", self.tmp], "principal")
+        from store import project
+        with mock.patch.object(project, "require_owner_alone"):
+            code, out, err = self.main(["project", "explore", self.tmp], "principal")
         self.assertEqual(code, 0, err)
         d = self.one(out)
         self.assertEqual(d["nodes"], 16)                    # 14 user nodes and two traditions; no AI node

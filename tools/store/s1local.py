@@ -53,6 +53,8 @@ SITTING_TOP = {"speaker": None, "predictions": None, "questions": "questions", "
                "rows": None, "coordinator": "coordinator", "tabs": "tabs", "outlines": "outlines", "check": "check",
                "graph.json": "graph", "lines": None, "tradition": "tradition"}
 STATE_FILES = ("board.json", "inhand.json", "reach-readings.json", "smoke.json")
+#: in the name of a file the switch set aside (`<name>.aside-<stamp>`): kept where it was, never a source
+ASIDE = ".aside-"
 LOCK_WAIT = 5.0                                             # N10: a hook's own lock is let go within seconds
 #: R5: a grade word to (verdict_ok, reason_ok); the word itself is kept in the prediction's context
 GRADE_OK = {"agrees": (1, 1), "silent": (None, None), "verdict only": (1, 0), "short of the edge": (1, 0),
@@ -156,6 +158,7 @@ class Sweep:
         self.tables = collections.Counter()
         self.boards = {}                    # project -> content (old loader's shape)
         self.inhand = None                  # the checked list imported
+        self.taken = {}                     # inhand, reach, smoke -> the project whose file was taken
         self.files = {}                     # source sha256 by class and index (no path, R1)
         self.turns_left = {}
         self.redraw = 0
@@ -214,20 +217,19 @@ def _states(sw, projects):
             raise _fault("local-malformed (state)", detail="a project's state directory does not stand")
         order.append((0 if os.path.isfile(os.path.join(d, "board.json")) else 1, name, d))
     order.sort()
-    took = set()
     for _, name, d in order:
         for f in sorted(_listdir(d, "state")):
             if f in STATE_FILES:
                 continue
             sw.left["admin" if f in (".principal-dir", "LAST-BACKUP") or f.endswith(".lock")
-                    or f.endswith(".tmp") else "unclassed"] += 1
+                    or f.endswith(".tmp") or ASIDE in f else "unclassed"] += 1
         b = os.path.join(d, "board.json")
         if os.path.isfile(b):
             _board(sw, name, b)
         i = os.path.join(d, "inhand.json")
         if os.path.isfile(i):
-            _inhand(sw, i, "inhand" in took)
-            took.add("inhand")
+            _inhand(sw, i, "inhand" in sw.taken)
+            sw.taken.setdefault("inhand", name)
         for f, kind, id_ in (("reach-readings.json", "reach", "readings"), ("smoke.json", "smoke", "main")):
             p = os.path.join(d, f)
             if not os.path.isfile(p):
@@ -237,10 +239,10 @@ def _states(sw, projects):
                 doc_rows.check(kind, id_, body, tmp_root=sw.tmp_root)
             except Refused as e:
                 raise _fault("local-malformed (%s)" % kind, detail="%s: %s" % (p, e))
-            if kind in took:
+            if kind in sw.taken:
                 sw.left[kind + "-other"] += 1
                 continue
-            took.add(kind)
+            sw.taken[kind] = name
             sw.files["%s:%d" % (kind, len(sw.files))] = _sha(raw)
             sw.add("doc", {"owner": OWNER, "kind": kind, "id": id_}, {"rev": 0, "body": _jd(body)})
 
@@ -298,12 +300,12 @@ def _brief(sw, root):
     for proj in sorted(_listdir(root, "launches")):
         pd = os.path.join(root, proj)
         if not os.path.isdir(pd):
-            sw.left["brief-derived"] += 1
+            sw.left["admin" if ASIDE in proj else "brief-derived"] += 1
             continue
         for f in sorted(_listdir(pd, "launches")):
             if f == "sessions" and os.path.isdir(os.path.join(pd, f)):
                 continue
-            sw.left["brief-derived"] += 1
+            sw.left["admin" if ASIDE in f else "brief-derived"] += 1
         sd = os.path.join(pd, "sessions")
         for sid in sorted(_listdir(sd, "launches")) if os.path.isdir(sd) else []:
             d = os.path.join(sd, sid)
@@ -326,7 +328,7 @@ def _brief(sw, root):
                     sw.add("session", {"id": sid}, {"body": core._jdump(body)})
                 elif f in ("started.json", "inhand.path"):
                     sw.left["brief-session"] += 1
-                elif f.endswith(".lock") or f.endswith(".tmp"):
+                elif f.endswith(".lock") or f.endswith(".tmp") or ASIDE in f:
                     sw.left["admin"] += 1
                 else:
                     sw.left["unclassed"] += 1
@@ -357,7 +359,8 @@ def _sittings(sw, st, sittings) -> dict:
                         sw.left["unclassed"] += 1           # build8 judge R3 (iii): an open sitting's id elsewhere
                     else:
                         out[n] = p
-            elif n == ".principal-dir" or n.endswith(".lock") or n.endswith(".tmp"):
+            elif n == ".principal-dir" or n.endswith(".lock") or n.endswith(".tmp") or (
+                    ASIDE in n and not os.path.islink(p)):
                 sw.left["admin"] += 1
             else:
                 sw.left["unclassed"] += 1                   # build8 verify: a link or a file among the sittings
@@ -367,7 +370,8 @@ def _sittings(sw, st, sittings) -> dict:
 def _walk(d, sw=None, cls="sitting"):
     """Every file under `d`. With `sw` (a directory whose files are imported): a link, of a file or a directory, or
     `d` itself a link, is counted `unclassed` and not read (build8 verify: nothing read from outside the scratch);
-    so is a file that is not a regular one (a fifo, a socket: build8 judge R3 (iv)). A directory that cannot be
+    so is a file that is not a regular one (a fifo, a socket: build8 judge R3 (iv)). A file set aside is counted
+    `admin` and not read. A directory that cannot be
     listed refuses `local-malformed (<cls>)` (judge R3 (i)): never skipped."""
     if sw is not None and os.path.islink(d):
         sw.left["unclassed"] += 1
@@ -389,13 +393,16 @@ def _walk(d, sw=None, cls="sitting"):
             if sw is not None and not stat.S_ISREG(os.lstat(os.path.join(root, f)).st_mode):
                 sw.left["unclassed"] += 1
                 continue
+            if sw is not None and ASIDE in f:
+                sw.left["admin"] += 1
+                continue
             yield os.path.join(root, f)
 
 
 def _sitting(sw, sid, scr, graph_bytes):
     for e in sorted(_listdir(scr, "sitting")):
         p = os.path.join(scr, e)
-        if e == ".principal-dir":
+        if e == ".principal-dir" or (ASIDE in e and os.path.isfile(p) and not os.path.islink(p)):
             sw.left["admin"] += 1
         elif e not in SITTING_TOP:
             sw.left["unclassed"] += 1
@@ -461,14 +468,14 @@ def _lines(sw, sid, d):
             sw.left["unclassed"] += 1
             continue
         if not os.path.isdir(ld):
-            sw.left["lines-other"] += 1
+            sw.left["admin" if ASIDE in line else "lines-other"] += 1
             continue
         for n in sorted(_listdir(ld, "line-local")):
             nd = os.path.join(ld, n)
             if os.path.islink(nd):
                 sw.left["unclassed"] += 1
             elif not os.path.isdir(nd):
-                sw.left["lines-other"] += 1
+                sw.left["admin" if ASIDE in n else "lines-other"] += 1
             elif n == "held":
                 sw.left["held"] += sum(1 for _ in _walk(nd))
             elif n.startswith("drawn-"):
@@ -489,7 +496,7 @@ def _lines(sw, sid, d):
                     elif os.path.isdir(p):
                         sw.left["lines-other"] += sum(1 for _ in _walk(p))
                     else:
-                        sw.left["lines-other"] += 1
+                        sw.left["admin" if ASIDE in f else "lines-other"] += 1
     try:
         cands, left_out = turns.read_candidates(dirs)
     except Refused as e:

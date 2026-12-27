@@ -74,6 +74,14 @@ write and the rest are deleted, each guarded; READ is the tab's view.
 ``incoming insert`` lands one item per call: the document takes no insert
 anchored on a block it has not placed yet, so a second item for the same
 raiser is a second call, ``--after-item`` the id the first call's ack gave.
+
+Where the record is the store, the same arguments print ``{"ops": [...]}`` for
+``principal write``. READ is then the saved output of ``principal show --whole
+NODE``, and an id names a part of the node, as ``hypo/appline.py`` lists them
+(``thesis:0``, ``term:0:<question>``, ``definition:2``, ``note:0``, ``case:1``,
+``hinge:thesis``); a form with no READ takes ``--after NODE`` or
+``NODE/<part>``. The seq READ shows is each op's ``if_seq``. An act no row can
+hold (the lineage, a header list, a link within the notebook) is refused.
 """
 
 from __future__ import annotations
@@ -85,7 +93,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import cli, inplace  # noqa: E402
+from hypo import cli, inplace, record  # noqa: E402
 from hypo.appline import Refused  # noqa: E402
 
 cli.quiet_pipe()
@@ -364,12 +372,25 @@ def _ops(args) -> list:
     raise Refused("no %s %s" % (part, mode))  # pragma: no cover - argparse decides
 
 
+def _store_ops(args) -> list:
+    """The ops of one ``principal write``, where the record is the store."""
+    path = getattr(args, "read", None) or getattr(args, "thesis_read", None)
+    if isinstance(inplace.STORE_ACTS.get((args.part, args.mode)), str):
+        path = None  # refused by name, whatever READ holds
+    return inplace.store_ops(args, cli.source(path) if path else None,
+                             lambda words: print(words, file=sys.stderr))
+
+
 def main(argv=None) -> int:
     if cli.mount_absent(argv):
         return 1
     args = _parser().parse_args(argv)
     try:
-        ops = _ops(args)
+        stored = record.at_store()
+    except record.RecordFault as exc:
+        return record.say(exc)
+    try:
+        ops = _store_ops(args) if stored else _ops(args)
     except Refused as exc:
         print("REFUSED %s" % exc, file=sys.stderr)
         return 1
@@ -377,7 +398,7 @@ def main(argv=None) -> int:
         print("ERROR read: %s" % exc, file=sys.stderr)
         return 1
     payload = {"ops": ops}
-    if (args.part, args.mode) == ("note", "delete"):
+    if not stored and (args.part, args.mode) == ("note", "delete"):
         # the document holds a call to the ifRev it names and not an op to
         # its own, as ``hypo/apply.py`` says: the read's rev goes on the call
         payload = {"ifRev": ops[0]["ifRev"], "ops": ops}

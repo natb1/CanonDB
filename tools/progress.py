@@ -50,6 +50,11 @@ new record can start; it refuses a record that reads. `tools/brief.py install` a
 `predictions`, where the graph they are given is the open sitting's
 `$SCRATCH/graph.json`. Every change is made under the record's lock and
 written whole. Exit 1 on a refusal.
+Where the record is the store, the same is read and written as a
+row of the store and no file is; run it there as `principal progress …`. A write
+another write came before is made again on what is read anew, three times in
+all, then exits 3; a record that cannot be told is one `RECORD-FAULT` line and
+exit 2. `aside` refuses there.
 """
 
 from __future__ import annotations
@@ -60,7 +65,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli, progress, state  # noqa: E402
+from hypo import brief, cli, progress, record, state  # noqa: E402
+from store import roles  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -96,7 +102,8 @@ def main(argv=None) -> int:
         root = brief.project_root(os.getcwd(), os.environ)
         got = progress.open_sitting(root, os.environ)
         if args.mode == "aside":
-            print("set aside: %s" % progress.aside(got["scratch"], args.at or progress.now()))
+            print("set aside: %s" % progress.aside(got["scratch"], args.at or progress.now(),
+                                                    got["id"]))
             return 0
         if args.mode == "adopt":
             try:
@@ -120,6 +127,11 @@ def main(argv=None) -> int:
                               args.at or progress.now(), args.session,
                               getattr(args, "reason", None), args.detail)
         print("%s: %s at %s" % (args.step, row["state"], row["at"]))
+    except record.RecordFault as exc:
+        return record.say(exc)
+    except roles.Stale as exc:
+        print("REFUSED: %s" % exc, file=sys.stderr)
+        return exc.code
     except (progress.Refused, OSError, ValueError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1

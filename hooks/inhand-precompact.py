@@ -35,25 +35,33 @@ def _load(name, file):
     return module
 
 
+def speaking(b, call) -> bool:
+    """Whether the hook fires in the speaking session's own turn: an input
+    that parsed, with no agent id, whose agent type (where the session was
+    started as one) is given all."""
+    return bool(call) and not call.get("agent_id") \
+        and b.side_for(call.get("agent_type"), call.get("cwd"), os.environ) == "all"
+
+
 def main() -> int:
     try:
         raw = sys.stdin.buffer.read()
     except (OSError, ValueError):
         raw = b""
     try:
-        b = _load("principal_briefing", "briefing.py")
-        session = _load("principal_brief_session", "brief-session.py")
+        b = _load("principal_hookwords", "hookwords.py")
         call = b.call(raw)
         # a helper's compaction, or one that cannot be told apart from it,
         # is given nothing of the session's work in hand
-        if not session.speaking(b, call):
+        if not speaking(b, call):
             return 0
         root, directory = b.where(call.get("cwd") or os.getcwd(), os.environ)
         if not root or not directory:
             return 0
-        sys.stdout.write(session.inhand_words(b, directory, call.get("session_id"), root))
+        sys.stdout.write(b.inhand_words(directory, call.get("session_id"), root))
     except Exception as exc:  # pragma: no cover - fail open, in one line
-        print("The work in hand could not be read: %s" % type(exc).__name__)
+        fault = type(exc).__name__ == "RecordFault"      # its own words name no id and no path
+        print("The work in hand could not be read: %s" % (exc if fault else type(exc).__name__))
     return 0
 
 

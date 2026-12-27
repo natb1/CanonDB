@@ -1,4 +1,5 @@
-"""Work in hand and the session records on tables (wave S0-3, package J; inert until the switch wave).
+"""Work in hand and the session records on tables (wave S0-3, package J), read and written by hypo.inhand where the
+record is the store. The table holds one list: hypo.inhand asks for it for the one project whose list was carried.
 
 Each entry of `in_hand` and `schedule` is one `inhand` row (id = the entry's id, kind = the list's name, session =
 the entry's session, body = the entry); an entry gone from the list (hypo.inhand.done pops it) keeps its row with
@@ -22,8 +23,8 @@ LISTS = tuple(hinhand.KINDS)                       # in_hand, schedule
 ORDER = "order"                                    # the doc body's key for each list's order of ids; never exported
 # Writers (J brief): roles.KINDS names no `inhand` or `session` write right, so the sets stand here (reported for
 # K's follow-up). The store's own hook actor is kind None with no agent_id and no call, of a known session.
-INHAND_WRITERS = frozenset({"sitting", "coordinator", "checker", "principal"})
-SESSION_WRITERS = frozenset({"sitting", "coordinator", "principal"})
+INHAND_WRITERS = frozenset({"sitting", "coordinator", "checker", "principal", "carry"})
+SESSION_WRITERS = frozenset({"sitting", "coordinator", "principal", "carry"})
 
 
 def _who(actor):
@@ -115,15 +116,19 @@ def _write(t, data):
                                               "seq": t.seq})
 
 
-def save(actor: Actor, old: dict, new: dict, home=None) -> dict:
+def save(actor: Actor, old: dict, new: dict, home=None, *, client_id=None, retry=None, rev=None) -> dict:
     """`new` written over `old` (the list as read, unchanged) in one attempt of kind `inhand`; its rev is old's + 1
-    (as hypo.inhand.changed). Stale (exit 3) where the stored rev is not old's."""
+    (as hypo.inhand.changed). Stale (exit 3) where the stored rev is not old's. `client_id`, `retry`: as core.attempt
+    has them; a change made again after a Stale retries its own line, so that none is left open. `rev`: the
+    carry's alone, the rev of the file it brings, kept as it is."""
     _require(actor, INHAND_WRITERS, "work in hand")
     if not isinstance(old, dict) or not isinstance(old.get("rev", 0), int):
         raise Refused("save needs the list as read")
     read_rev = int(old.get("rev") or 0)
     data = _checked_copy(new, "the new list")
-    data["rev"] = read_rev + 1
+    if rev is not None and actor.kind != "carry":
+        raise Refused(f"{_who(actor)} may not set the list's rev (only carry)")
+    data["rev"] = read_rev + 1 if rev is None else int(rev)
 
     def apply(t):
         d = t.row("doc", _doc_key(DOC_KIND, DOC_ID))
@@ -133,7 +138,8 @@ def save(actor: Actor, old: dict, new: dict, home=None) -> dict:
         _write(t, data)
 
     ack = core.attempt("inhand", actor, payload("inhand.save", rev=data["rev"],
-                                                ids={k: [e["id"] for e in data[k]] for k in LISTS}), apply, home=home)
+                                                ids={k: [e["id"] for e in data[k]] for k in LISTS}), apply, home=home,
+                       client_id=client_id, retry=retry)
     return {"ok": True, "seq": ack["seq"], "rev": data["rev"]}
 
 
@@ -180,9 +186,9 @@ def _session_body(body) -> dict:
     return {"launches": launches, "record": record}
 
 
-def session_put(actor: Actor, sid, body, if_seq, home=None) -> dict:
+def session_put(actor: Actor, sid, body, if_seq, home=None, *, client_id=None, retry=None) -> dict:
     """Session `sid`'s row becomes `body`, in one attempt of kind `session`. A row standing needs if_seq equal to
-    its seq (else Stale); a new row takes if_seq None or 0."""
+    its seq (else Stale); a new row takes if_seq None or 0. `client_id`, `retry`: as `save`."""
     if not (is_hook_actor(actor) or (actor and actor.kind in SESSION_WRITERS)):
         raise Refused(f"{_who(actor)} may not write a session record (only "
                       f"{', '.join(sorted(SESSION_WRITERS))} and the store's hook)")
@@ -202,5 +208,5 @@ def session_put(actor: Actor, sid, body, if_seq, home=None) -> dict:
         t.put("session", {"id": sid}, {"body": core._jdump(b), "seq": t.seq})
 
     ack = core.attempt("session", actor, payload("session.put", session=sid, launches=len(b["launches"])), apply,
-                       home=home)
+                       home=home, client_id=client_id, retry=retry)
     return {"ok": True, "seq": ack["seq"]}

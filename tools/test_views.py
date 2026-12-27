@@ -2,6 +2,9 @@
 
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -9,6 +12,7 @@ from unittest import mock
 from hypo import views
 from support import read_fixture, run
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = "mcp__claude_ai_Claude_Docs__read"
 
 
@@ -1331,6 +1335,70 @@ class FilterTest(unittest.TestCase):
             self.assertNotIn("keeps the lamp", fh.read())
         with open(os.path.join(self.out, "n2.json")) as fh:
             self.assertIn("newer", fh.read())
+
+    def by_record(self):
+        """The jobs of one filter, and a run of it: exit, both streams, what it wrote."""
+        views_ = self.fetched("s1-open-r1-fetch", {"Lamps": tab_xml()})
+        self.h.begun([self.job(batch="open", kind="fetch", state="done", result={"views": views_}),
+                      self.job(batch="b2", kind="seal", state="claimed",
+                               claimed_by="coordinator")])
+
+        def go(tools=HERE, out=self.out):
+            done = subprocess.run([sys.executable, "-B", os.path.join(tools, "views.py"), "filter",
+                                   out], cwd=self.h.project, env=self.h.env,
+                                  capture_output=True, text=True, timeout=60)
+            wrote = {}
+            for name in sorted(os.listdir(out)) if os.path.isdir(out) else []:
+                with open(os.path.join(out, name)) as fh:
+                    wrote[name] = fh.read()
+            shutil.rmtree(out, ignore_errors=True)
+            return done.returncode, done.stdout, done.stderr, wrote
+        return go
+
+    def test_at_files_as_before_and_at_store_the_same(self):
+        from test_combined import before, to_store
+        go = self.by_record()
+        other = os.path.join(os.path.dirname(self.out), "s1-b2-r9-seal")
+        want, none = go(), go(out=other)
+        self.assertEqual((want[0], sorted(want[3])), (0, ["manifest.json", "n1.json"]), want)
+        self.assertIn("is not a claimed", none[2])
+        to_store(self.h.env, {"notebook:x#": self.h.state})
+        self.assertFalse(os.path.exists(self.h.path))
+        self.assertEqual((go(), go(out=other)), (want, none))
+        os.remove(os.path.join(self.h.home, ".claude", "principal", "state.json"))
+        shutil.rmtree(os.path.join(self.h.home, ".claude", "principal", "store"))
+        self.h.write_config({"projects": {"notebook:x#": self.h.state}, "sittings": {}})
+        self.by_record()
+        old = before(self)
+        self.assertEqual((go(tools=old), go(tools=old, out=other)), (want, none))
+
+    def test_a_fault_is_said_and_nothing_is_written(self):
+        from test_combined import fault, to_store
+        go = self.by_record()
+        to_store(self.h.env, {"notebook:x#": self.h.state})
+        fault(self.h.env)
+        code, out, err, wrote = go()
+        self.assertEqual((code, out, wrote), (2, "", {}))
+        self.assertTrue(err.startswith("RECORD-FAULT store-gone"), err)
+        self.assertEqual(err.splitlines()[1:], ["nothing was written"])
+
+    def test_a_fault_in_lead_py_is_said(self):
+        """tools/lead.py finds the board as this tool does."""
+        from test_combined import fault, to_store
+        self.h.begun()
+        question = self.h.file("question.md", "made up")
+        to_store(self.h.env, {"notebook:x#": self.h.state})
+        fault(self.h.env)
+        for args in (("job", "--question", question, "--id", "s1-b2-r1-lead", "--notebook", "doc:x"),
+                     ("record", "--question", question, "--job", "s1-b2-r1-lead", "-o",
+                      os.path.join(self.h.tmp, "lead.json"), "--session", "sess-1")):
+            done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "lead.py"), *args],
+                                  cwd=self.h.project, env=self.h.env, capture_output=True,
+                                  text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+            self.assertTrue(done.stderr.startswith("RECORD-FAULT store-gone"), done.stderr)
+            self.assertEqual(len(done.stderr.splitlines()), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.h.tmp, "lead.json")))
 
     def test_a_tab_written_since_its_last_fetch_fails_the_run(self):
         first = self.fetched("s1-open-r1-fetch", {"Lamps": tab_xml()})

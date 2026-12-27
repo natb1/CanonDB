@@ -18,8 +18,9 @@ GATE = os.path.join(ROOT, "hooks", "kind-bash-gate.py")
 HOOKS = os.path.join(ROOT, "hooks", "hooks.json")
 TOOLS = os.path.join(ROOT, "tools")
 
-NO_SHELL = ("question-reader", "clean-reader", "fetcher", "grader", "recorder", "reviewer", "comparer",
-            "ai-recorder")
+NO_SHELL = ("question-reader", "clean-reader", "fetcher", "import-fetcher", "grader")
+#: the kinds that run three commands of the store and nothing else
+STORE_HELPERS = ("recorder", "ai-recorder", "comparer", "reviewer")
 
 #: the two shapes a session's scratch takes, below the root each stands in
 SESSION = "claude-1000/-home-u-proj/0b7c6f2e-1d2a-4c3b-9e8f-7a6b5c4d3e2f/scratchpad/sit"
@@ -415,6 +416,11 @@ class WhoTest(Gate):
                 why = self.denied("principal:" + kind, "date -u")
                 self.assertIn("runs nothing in the shell", why)
 
+    def test_the_kinds_with_three_commands_run_nothing_else(self):
+        for kind in STORE_HELPERS:
+            with self.subTest(kind=kind):
+                self.assertIn("runs only principal write", self.denied("principal:" + kind, "date -u"))
+
     def test_the_main_thread_and_the_interviewer_keep_what_they_had(self):
         for agent in (None, "", "principal:interviewer", "interviewer", "general-purpose",
                       "fork", "other:checker"):
@@ -562,6 +568,136 @@ class Round1cTest(Gate):
         for given in (env, self.env):
             self.silent("principal:coordinator", "%s/views.py --helper a1 %s/lists/j1 "
                         "--list-only" % (TOOLS, self.mine), env=given)
+
+
+class PrincipalTest(Gate):
+    """The narrow allowance of the store's command: by kind, by shape, alone in its call."""
+
+    THREE = ("write --from %(file)s", "show u-garden", "show --whole u-garden", "find 'the garden beds' water")
+    BOARD = ("board next --json", "board status", "board verify", "board show s1-b1-r1-seal")
+    BOARD_WRITES = ("board claim s1-b1-r1-seal --by coordinator --lease 0123456789abcdef",
+                    "board done s1-b1-r1-seal --by coordinator --result %(mine)s/results/r.json "
+                    "--lease 0123456789abcdef",
+                    "board lease drop --by coordinator --lease 0123456789abcdef")
+    INHAND = ("inhand list %(state)s", "inhand add %(state)s 'a made-up errand' --schedule",
+              "inhand done %(state)s w1")
+
+    def setUp(self):
+        super().setUp()
+        self.state = os.path.join(self.home, "made-up-state")
+        os.makedirs(self.state)
+        config = os.path.join(self.home, ".claude", "principal")
+        os.makedirs(config)
+        with open(os.path.join(config, "state.json"), "w") as fh:
+            json.dump({"projects": {"beds": self.state}}, fh)
+        self.file = os.path.join(self.scratch, "speaker", "out", "ops.json")
+        os.makedirs(os.path.dirname(self.file))
+        with open(self.file, "w") as fh:
+            fh.write('{"ops": []}')
+        self.store = os.path.join(self.env["PRINCIPAL_HOME"], "store")
+        os.makedirs(self.store)
+
+    def spelled(self, words):
+        return "principal " + words % {"file": self.file, "mine": self.mine, "state": self.state}
+
+    def test_each_command_for_its_kinds_and_no_other(self):
+        table = {words: STORE_HELPERS for words in self.THREE}
+        table.update({words: ("coordinator", "checker") for words in self.BOARD + self.INHAND})
+        table.update({words: ("coordinator",) for words in self.BOARD_WRITES})
+        table["check"] = ("checker",)
+        for words, kinds in table.items():
+            for kind in STORE_HELPERS + NO_SHELL + ("coordinator", "checker"):
+                with self.subTest(words=words, kind=kind):
+                    (self.silent if kind in kinds else self.denied)("principal:" + kind, self.spelled(words))
+
+    def test_only_alone_in_the_call(self):
+        for kind, words in (("recorder", self.THREE[0]), ("comparer", "show u-garden"),
+                            ("reviewer", "find garden"), ("coordinator", "board status"),
+                            ("coordinator", self.INHAND[0]), ("checker", "check"),
+                            ("checker", "board status")):
+            good = self.spelled(words)
+            self.silent("principal:" + kind, good)
+            for bad in ("%s; id", "%s && id", "id && %s", "%s | cat", "cat x | %s", "%s > /tmp/x", "%s < /tmp/x",
+                        "%s $(id)", "%s `id`", "%s \"$(id)\"", "%s $HOME", "%s &", "%s\nid", "(%s)", "%s *",
+                        "PRINCIPAL_HOME=/tmp/x %s", "A+=b %s", "env %s", "command %s", "%s # x", "%s <<E\nx\nE"):
+                with self.subTest(kind=kind, bad=bad % good):
+                    self.denied("principal:" + kind, bad % good)
+
+    def test_the_file_of_a_write(self):
+        def make(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write("{}")
+            return path
+        outside = make(os.path.join(self.base, "elsewhere", "ops.json"))
+        project = make(os.path.join(self.project, "ops.json"))
+        in_store = make(os.path.join(self.store, "ops.json"))
+        link = os.path.join(self.scratch, "speaker", "link.json")
+        os.symlink(self.file, link)
+        out = os.path.join(self.scratch, "speaker", "out-link.json")
+        os.symlink(outside, out)
+        folder = os.path.join(self.scratch, "folder")
+        os.symlink(os.path.dirname(self.file), folder)
+        top = os.path.join(self.scratch, "a", "b", "top")
+        os.makedirs(os.path.dirname(top))
+        os.symlink(self.scratch, top)
+        into = os.path.join(self.base, "into")
+        os.symlink(self.scratch, into)
+        twice = make(os.path.join(self.scratch, "speaker", "twice.json"))
+        os.link(twice, twice + ".too")
+        fifo = os.path.join(self.scratch, "speaker", "fifo")
+        os.mkfifo(fifo)
+        for path in (outside, project, in_store, link, out, folder + "/ops.json",
+                     top + "/speaker/out/ops.json", into + "/speaker/out/ops.json", twice, fifo,
+                     os.path.dirname(self.file), self.file + ".none", "ops.json", "-", "/dev/stdin",
+                     self.scratch + "/speaker/../speaker/out/ops.json"):
+            with self.subTest(path=path):
+                self.denied("principal:recorder", "principal write --from %s" % path)
+        self.silent("principal:recorder", "principal write --from %s" % self.file)
+
+    def test_no_other_shape(self):
+        f = self.file
+        for bad in ("principal", "principal write", "principal write %s" % f, "principal write --from",
+                    "principal write --from=%s" % f, "principal write --fr %s" % f,
+                    "principal write --from %s --retry x" % f, "principal write --from %s --from %s" % (f, f),
+                    "principal write --from %s x" % f, "principal show", "principal show a b",
+                    "principal show a --whole --whole", "principal show a --all", "principal find",
+                    "principal find --x y", "principal show %s/store.db" % self.store,
+                    "principal find %s/store.db" % self.store, "principal withdraw a b", "principal undo 3",
+                    "principal role sitting", "principal view user all --out %s" % f, "principal near a",
+                    "principal export --out %s" % f, "principal health", "/tmp/principal show a",
+                    os.path.join(ROOT, "bin", "principal") + " show a", "./principal show a",
+                    "cat %s/store.db" % self.store, "sqlite3 %s/store.db .dump" % self.store):
+            for kind in ("recorder", "ai-recorder", "comparer", "reviewer"):
+                with self.subTest(kind=kind, bad=bad):
+                    self.denied("principal:" + kind, bad)
+
+    def test_what_no_kind_runs(self):
+        """B5: the made-up record is set by no kind; nor the switch, the hook, Python, a path of the store."""
+        record = os.path.join(TOOLS, "hypo", "record.py")
+        for bad in ("python3 tools/hypo/record.py made-up %s store" % self.home,
+                    "python3 %s made-up %s store" % (record, self.home), "%s made-up %s files" % (record, self.home),
+                    "principal switch check", "principal switch flip", "principal switch freeze",
+                    "principal hook pre", "python3 -c 'import store'", "principal ops lines",
+                    "principal backup", "principal restore x", "principal progress status", "principal smoke run",
+                    "sha256sum %s/store.db" % self.store):
+            for kind in STORE_HELPERS + NO_SHELL + ("coordinator", "checker"):
+                with self.subTest(kind=kind, bad=bad):
+                    self.denied("principal:" + kind, bad)
+
+    def test_the_board_and_the_work_in_hand_in_their_shapes(self):
+        for kind in ("coordinator", "checker"):
+            for bad in ("board lease take --by coordinator", "board restamp", "board", "board status --all",
+                        "board next --if-rev 3", "inhand", "inhand list", "inhand list %s x" % self.state,
+                        "inhand list %s" % self.home, "inhand list %s" % self.scratch,
+                        "inhand list %s" % self.store, "inhand add %s" % self.state,
+                        "inhand add %s w --at T" % self.state, "inhand handover %s w" % self.state,
+                        "inhand hold %s" % self.state, "inhand export %s" % self.state,
+                        "inhand import %s /x" % self.state, "check --list", "check x.json"):
+                with self.subTest(kind=kind, bad=bad):
+                    self.denied("principal:" + kind, "principal " + bad)
+        self.denied("principal:coordinator", "principal board done s1-b1-r1-seal --by coordinator --result "
+                    "/tmp/x --lease 0123456789abcdef")
 
 
 class HooksFileTest(unittest.TestCase):

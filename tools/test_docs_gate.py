@@ -1,65 +1,280 @@
-"""Tests of the docs-write gate (hooks/docs-write-gate.py).
+"""Tests of the docs-write gate (hooks/docs-write-gate.py): the frozen notebook by its id, and no other document.
 
-Temporary PRINCIPAL_HOME. Run: cd tools && python3 -m unittest test_docs_gate"""
+Made-up data and temporary homes only. Run: cd tools && python3 -m unittest test_docs_gate"""
 
+import datetime
+import hashlib
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
-from test_store_hook_view import ROOT, Base, load_gate
-from store import core, paths
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+GATE = os.path.join(ROOT, "hooks", "docs-write-gate.py")
+sys.path.insert(0, HERE)
+
+import store_testkit as kit  # noqa: E402
+from hypo import record  # noqa: E402
+from store import core, frozen, paths  # noqa: E402
+
+USER = kit.actor("principal", "terminal")
+ME = kit.actor("sitting", "sess-now")
+DOC = "00000000-aaaa-4bbb-8ccc-000000000001"
+OTHER = "00000000-aaaa-4bbb-8ccc-000000000002"
+LINK = "https://example.invalid/artifact/"
+SERVERS = ("mcp__claude_ai_Claude_Docs__", "mcp__Claude_Docs__", "mcp__plugin_made_up_server__")
+VERBS = ("update", "batch", "create", "delete")
+
+
+def load_gate():
+    spec = importlib.util.spec_from_file_location("docs_write_gate", GATE)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def given(doc, **kw):
+    return {"container": {"kind": "project", "id": doc}, "ref": {"object": "node", "id": "n-made-up"},
+            "payload": {"ops": []}, **kw}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.h = kit.home(self)
+        record.set_made_up(self.h, "files")
+        self.g = load_gate()
+        self.env = {"PRINCIPAL_HOME": self.h, "PATH": os.environ["PATH"], "HOME": os.path.dirname(self.h)}
+        self.p = os.path.join(os.path.dirname(self.h), "project")
+        os.makedirs(os.path.join(self.p, ".principal"))
+        self.key(DOC)
+
+    def key(self, doc, **kw):
+        with open(os.path.join(self.p, ".principal", "notebook.json"), "w", encoding="utf-8") as fh:
+            json.dump({"artifact": LINK + doc, **kw}, fh)
+
+    def freeze(self, doc=DOC):
+        return record.set_flag(USER, frozen=doc, home=self.h)
+
+    def raw(self, tool=SERVERS[0] + "update", doc=DOC, session="sess-now", cwd=None, ti=None):
+        return self.g.decide({"tool_name": tool, "session_id": session, "cwd": cwd or self.p,
+                              "tool_input": given(doc) if ti is None else ti}, self.env)
+
+    def denied(self, *a, **kw):
+        out = self.raw(*a, **kw)
+        if not out:
+            return False
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        said = out["hookSpecificOutput"]["permissionDecisionReason"]
+        for word in (DOC, OTHER, self.h, "example.invalid"):
+            self.assertNotIn(word, said)
+        return True
+
+    def state(self, **kw):
+        st = core.read_state(self.h)
+        st.update(kw)
+        core.write_state(st, self.h)
 
 
 class T5DocsGate(Base):
-    TOOLS = ("mcp__claude_ai_Claude_Docs__update", "mcp__claude_ai_Claude_Docs__batch",
-             "mcp__claude_ai_Claude_Docs__create", "mcp__claude_ai_Claude_Docs__delete",
-             "mcp__Claude_Docs__update", "mcp__Claude_Docs__batch", "mcp__Claude_Docs__create",
-             "mcp__Claude_Docs__delete")
-    READS = ("mcp__claude_ai_Claude_Docs__read", "mcp__claude_ai_Claude_Docs__query",
-             "mcp__claude_ai_Claude_Docs__guide", "mcp__claude_ai_Claude_Docs__export", "Read")
+    def test_the_notebook_denied_under_any_server_name_another_passes(self):
+        self.freeze()
+        for s in SERVERS:
+            for v in VERBS:
+                self.assertTrue(self.denied(s + v), s + v)
+                self.assertTrue(self.denied(s + v, doc=LINK + DOC.upper() + "?x=1"), s + v)
+                self.assertFalse(self.denied(s + v, doc=OTHER), s + v)
 
-    def freeze(self, v):
-        st = core.read_state(self.h)
-        if v is None:
-            st.pop("docs_frozen", None)
-        else:
-            st["docs_frozen"] = v
-        core.write_state(st, self.h)
+    def test_every_project_of_the_home(self):
+        self.freeze()
+        self.assertTrue(self.denied(cwd=os.path.dirname(self.h)))
 
-    def test_frozen_denies_writes_only(self):
-        g = load_gate()
-        self.freeze(True)
-        for t in self.TOOLS:
-            out = g.decide({"tool_name": t}, self.env)
-            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", t)
-            self.assertIn("principal", out["hookSpecificOutput"]["permissionDecisionReason"])
-        for t in self.READS:
-            self.assertEqual(g.decide({"tool_name": t}, self.env), {}, t)
+    def test_reads_and_other_tools_pass(self):
+        self.freeze()
+        for t in (SERVERS[0] + "read", SERVERS[0] + "query", SERVERS[0] + "guide", SERVERS[0] + "export", "Read", None):
+            self.assertFalse(self.denied(t), t)
 
-    def test_not_frozen_or_unreadable(self):
-        g = load_gate()
-        for v in (False, None):
-            self.freeze(v)
-            for t in self.TOOLS:
-                self.assertEqual(g.decide({"tool_name": t}, self.env), {}, (v, t))
-        os.chmod(paths.state_json(self.h), 0)
-        try:
-            self.assertEqual(g.decide({"tool_name": self.TOOLS[0]}, self.env), {})
-        finally:
-            os.chmod(paths.state_json(self.h), 0o600)
+    def test_not_frozen_passes(self):
+        for v in VERBS:
+            self.assertFalse(self.denied(SERVERS[0] + v), v)
+        self.freeze()
+        record.set_flag(USER, frozen="", home=self.h)
+        self.assertFalse(self.denied())
+
+    def test_a_batch_member_and_a_new_document(self):
+        self.freeze()
+        t = SERVERS[1] + "batch"
+        self.assertTrue(self.denied(t, ti={**given(OTHER), "batch": [{"verb": "update", "ref": {"object": "project",
+                                                                                                "id": DOC}}]}))
+        self.assertFalse(self.denied(t, ti={"batch": [], "container": {"kind": "project", "create": {"name": "new"}}}))
+
+    def test_words_that_mention_the_notebook_are_no_write_of_it(self):
+        self.freeze()
+        self.assertFalse(self.denied(ti=given(OTHER, payload={"ops": [{"text": "see " + LINK + DOC}]})))
+        self.assertFalse(self.denied("mcp__made_up_tracker__create", ti={"title": "t", "body": "see " + LINK + DOC}))
+        self.assertTrue(self.denied("mcp__made_up_tracker__update", ti={"doc": LINK + DOC}))
+
+    def test_a_call_that_names_no_document(self):
+        bare = {"ref": {"object": "node", "id": "n-made-up"}, "payload": {}}
+        self.assertFalse(self.denied(ti=bare))
+        self.freeze()
+        for t in (SERVERS[0] + "update", SERVERS[2] + "update"):
+            self.assertTrue(self.denied(t, ti=bare), t)
+        self.assertTrue(self.denied(ti="no object"))
+        self.assertFalse(self.denied("mcp__made_up_tracker__create", ti={"title": "t"}))
+
+    def test_the_key_file_alone(self):
+        self.key(DOC, frozen=True)
+        self.assertTrue(self.denied())
+        self.assertFalse(self.denied(doc=OTHER))
+        self.assertFalse(self.denied(cwd=os.path.dirname(self.h)))    # another project, and the flag not set
+        self.key(DOC, frozen=False)
+        self.assertFalse(self.denied())
+
+    def test_no_store_denied_by_id_where_the_key_file_does_not_say_it(self):
+        h2 = tempfile.mkdtemp(prefix="principal-second-")
+        self.addCleanup(shutil.rmtree, h2, True)
+        self.env["PRINCIPAL_HOME"] = h2
+        self.assertFalse(self.denied())
+        record.set_flag(USER, frozen=DOC, home=h2, code="ab" * 8)
+        self.assertTrue(self.denied())
+        self.assertFalse(self.denied(doc=OTHER))
+
+
+class Faults(Base):
+    def test_a_fault_denies_every_id_it_can_read(self):
+        self.state(record="store")                                    # differs; nothing frozen
+        with self.assertRaises(record.RecordFault):
+            record.read(self.h)
+        self.assertTrue(self.denied())                                # by the key file, which does not say frozen
+        self.assertFalse(self.denied(doc=OTHER))
+
+    def test_a_fault_by_each_place(self):
+        self.freeze()
+        self.key(OTHER)
+        away = os.path.dirname(self.h)
+        self.state(docs_frozen=False, freeze_id=None)                 # the store alone names it
+        self.assertTrue(self.denied(cwd=away))
+        self.state(docs_frozen=DOC)                                   # state.json alone can be read
+        os.rename(paths.db(self.h), paths.db(self.h) + ".away")
+        self.assertTrue(self.denied(cwd=away))
+        self.assertFalse(self.denied(doc=OTHER, cwd=away))
+
+    def test_state_json_missing_and_a_frozen_key_file(self):
+        self.freeze()
+        self.key(DOC, frozen=True)
+        os.rename(paths.state_json(self.h), paths.state_json(self.h) + ".away")
+        self.assertTrue(self.denied())
+        os.rename(paths.store_dir(self.h), paths.store_dir(self.h) + ".away")
+        self.assertTrue(self.denied())
+
+    def test_a_freeze_that_names_no_document(self):
+        self.state(docs_frozen=True)                                  # what the old gate was turned by
+        self.assertTrue(self.denied())
+        away = os.path.dirname(self.h)
+        self.assertTrue(self.denied(doc=OTHER, cwd=away))             # no id to compare with
+        self.assertFalse(self.denied("mcp__made_up_tracker__create", ti={"title": "t"}, cwd=away))
+
+    def test_record_py_not_loading_the_key_file_denies(self):
+        self.g.RECORD = os.path.join(self.p, "no-such.py")
+        self.key(DOC, frozen=True)
+        self.assertTrue(self.denied())
+        self.assertFalse(self.denied(doc=OTHER))
+
+    def test_the_notebook_s_gate_not_loading(self):
+        self.freeze()
+        self.g.NOTEBOOK_GATE = os.path.join(self.p, "no-such.py")
+        self.assertTrue(self.denied())
+        self.assertTrue(self.denied(doc=OTHER))                       # nothing to tell it from the notebook by
+
+
+class Opening(Base):
+    def setUp(self):
+        super().setUp()
+        self.freeze()
+        self.key(DOC, frozen=True)
+        self.d = os.path.join(self.h, "switch")
+        self.path = os.path.join(self.d, "line-open.json")
+
+    def open(self, ago=0, **kw):
+        os.makedirs(self.d, exist_ok=True)
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=ago)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump({"session": "sess-now", "doc": DOC, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), **kw}, fh)
+
+    def test_passes_once_as_frozen_py_opens_it(self):
+        frozen.line(ME, act="open", home=self.h)
+        self.assertFalse(self.denied())
+        self.assertTrue(os.path.exists(self.path + ".used"))
+        self.assertTrue(self.denied())
+        frozen.line(ME, act="open", home=self.h)                      # again: the first may have failed at the service
+        self.assertFalse(self.denied())
+        self.assertEqual(len([n for n in os.listdir(self.d) if ".used" in n]), 2)     # both kept
+        frozen.line(ME, act="done", home=self.h)
+
+    def test_not_for_another_session_document_or_tool(self):
+        self.open()
+        self.assertTrue(self.denied(session="sess-other"))
+        self.assertTrue(self.denied(session=None))
+        for v in ("batch", "create", "delete"):
+            self.assertTrue(self.denied(SERVERS[0] + v), v)
+        self.assertTrue(self.denied(ti={**given(DOC), "ref": {"object": "project", "id": OTHER}}))
+        self.assertFalse(self.denied(doc=OTHER))
+        self.assertTrue(os.path.exists(self.path))                    # none of them took it
+        self.assertFalse(self.denied())
+        self.open(doc=OTHER)
+        self.assertTrue(self.denied())
+
+    def test_not_after_ten_minutes_nor_from_the_future(self):
+        for ago in (11, -5):
+            self.open(ago=ago)
+            self.assertTrue(self.denied(), ago)
+        self.open(ago=9)
+        self.assertFalse(self.denied())
+
+    def test_not_after_done(self):
+        self.open()
+        frozen.line(ME, act="done", home=self.h)
+        self.assertFalse(os.path.exists(self.path))
+        self.open()                                                   # a stop between done and closing leaves it
+        self.assertTrue(self.denied())
+
+    def test_not_while_the_flag_cannot_be_told(self):
+        self.open()
+        self.state(record="store")
+        self.assertTrue(self.denied())
+        self.assertTrue(os.path.exists(self.path))
+
+
+class Process(Base):
+    def run_gate(self, raw):
+        p = subprocess.run([sys.executable, "-B", GATE], input=raw, capture_output=True, env=self.env, cwd=self.p,
+                           timeout=60)
+        self.assertEqual((p.returncode, p.stderr), (0, b""))
+        return json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"] if p.stdout.strip() else None
 
     def test_subprocess(self):
-        self.freeze(True)
-        gate = os.path.join(ROOT, "hooks", "docs-write-gate.py")
-        p = subprocess.run([sys.executable, gate], input=json.dumps({"tool_name": self.TOOLS[0]}).encode(),
-                           capture_output=True, env=self.env, timeout=60)
-        self.assertEqual(p.returncode, 0)
-        self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
-        p = subprocess.run([sys.executable, gate], input=json.dumps({"tool_name": self.READS[0]}).encode(),
-                           capture_output=True, env=self.env, timeout=60)
-        self.assertEqual(p.stdout.strip(), b"")
+        self.freeze()
+
+        def raw(verb, doc):
+            return json.dumps({"tool_name": SERVERS[0] + verb, "cwd": self.p, "tool_input": given(doc)}).encode()
+        self.assertEqual(self.run_gate(raw("update", DOC)), "deny")
+        self.assertIsNone(self.run_gate(raw("update", OTHER)))
+        self.assertIsNone(self.run_gate(raw("read", DOC)))
+        self.assertEqual(self.run_gate(raw("update", DOC)[:-1]), "deny")          # cut off: it holds the id
+        self.assertIsNone(self.run_gate(b"{"))
+
+    def test_falling_over_denies(self):
+        raw = json.dumps({"tool_name": SERVERS[0] + "update", "tool_input": given(OTHER)}).encode()
+        code = ("import runpy, sys; m = runpy.run_path(%r); g = m['main'].__globals__\n"
+                "g['frozen_ids'] = None\nsys.exit(m['main']())" % GATE)
+        p = subprocess.run([sys.executable, "-B", "-c", code], input=raw, capture_output=True, env=self.env, timeout=60)
+        self.assertIn(b'"deny"', p.stdout, p.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

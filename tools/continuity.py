@@ -100,7 +100,8 @@ from typing import List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import board, brief, cli, continuity, inhand, lines, persist, predictions, state  # noqa: E402
+from hypo import board, brief, cli, continuity, inhand, lines, persist, predictions, record, \
+    state  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -142,16 +143,37 @@ def _dir(path: str, what: str, recorded_as: str = "") -> None:
         names = os.listdir(path)
     except OSError as exc:
         raise Missing("%s: %s cannot be read: %s" % (what, path, exc))
-    if not [n for n in names if n != state.MARKER]:
+    if not [n for n in names if n != state.MARKER] \
+            and not (recorded_as == "state" and _stored(path)):
         raise Missing("%s: %s is empty" % (what, path))
 
 
+def _stored(state_dir: str) -> bool:
+    """Whether the store keeps the list or the board of this `$STATE`, which
+    then holds neither file."""
+    return inhand.kept(state_dir) or board.kept(os.path.join(state_dir, board.FILE)) is not None
+
+
+def _rows(read, where: str, path: str, what: str):
+    """What ``path`` would hold, ``read`` of ``where`` from the store; Missing,
+    in the file's words, where none stands or it cannot be read."""
+    try:
+        got = read(where)
+    except (OSError, ValueError) as exc:
+        raise Missing("%s: %s cannot be read: %s" % (what, path, exc))
+    if got is None:
+        raise Missing("%s: %s is missing" % (what, path))
+    return got
+
+
 def _jobs(state_dir: str) -> list:
-    """The board's jobs, read from `<state_dir>/board.json` as they stand,
-    each an object (`board.py verify` holds the rest); Missing where no
-    board stands there or it cannot be read."""
+    """The board's jobs, read from `<state_dir>/board.json`, or from the store
+    where it keeps the board, as they stand, each an object (`board.py verify`
+    holds the rest); Missing where no board stands there or it cannot be
+    read."""
     path = os.path.join(state_dir, board.FILE)
-    data = _load(path, "board")
+    data = _load(path, "board") if board.kept(path) is None \
+        else _rows(board.raw, path, path, "board")
     jobs = data.get("jobs") if isinstance(data, dict) else None
     if not isinstance(jobs, dict):
         raise Missing("board: %s holds no jobs object" % path)
@@ -401,7 +423,9 @@ def _check(args, now) -> int:
     if args.state:
         def check_state():
             _dir(args.state, "state directory", "state")
-            if not os.path.isfile(inhand.path_of(args.state)):
+            if inhand.kept(args.state):
+                _rows(inhand.raw, args.state, inhand.path_of(args.state), "work in hand")
+            elif not os.path.isfile(inhand.path_of(args.state)):
                 raise Missing("work in hand: %s is missing" % inhand.path_of(args.state))
             try:
                 kept = inhand.load(args.state)
@@ -570,6 +594,13 @@ def main(argv=None) -> int:
     p.add_argument("--graph", required=True)
     p.add_argument("--sitting", required=True)
     args = ap.parse_args(argv)
+    try:
+        return _run_mode(args)
+    except record.RecordFault as exc:
+        return record.say(exc)
+
+
+def _run_mode(args) -> int:
     if args.mode == "prune":
         return _prune(args)
     now = continuity.when(args.now) if args.now else \

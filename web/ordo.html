@@ -60,6 +60,9 @@ main:focus { outline: none; }
 .bell { background: var(--against-soft); border-left: 3px solid var(--against); border-radius: 0 8px 8px 0; padding: 10px 16px; display: flex; flex-direction: column; gap: 2px; }
 .bell p { margin: 0; }
 .bell-msg { font-weight: 600; color: var(--against); }
+.data { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
+.data p { margin: 0; }
+.data .late { font-weight: 600; color: var(--against); }
 summary { cursor: pointer; font-family: var(--display); font-weight: 600; }
 .wait[open] summary { margin-bottom: 12px; }
 .wait li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
@@ -96,6 +99,13 @@ summary { cursor: pointer; font-family: var(--display); font-weight: 600; }
 
 <main id="main" tabindex="-1">
  <div class="col" id="col-a">
+  <div id="data" class="data" hidden>
+    <p id="data-late" class="late" role="status" hidden></p>
+    <p id="data-fault" class="late" role="status" hidden></p>
+    <p id="data-wait" hidden></p>
+    <p id="data-age" class="quiet"></p>
+    <p id="data-backup" class="quiet" hidden></p>
+  </div>
   <div id="bell" class="bell" role="status" hidden>
     <p id="bell-msg" class="bell-msg"></p>
     <p id="bell-next" class="quiet"></p>
@@ -727,6 +737,33 @@ summary { cursor: pointer; font-family: var(--display); font-weight: 600; }
   }
   function refresh() { bellSig = ""; renderBell(); }
 
+  // The projection's stamp on ordo/current (tools/store/project.py `_stamp`), read against this page's own clock,
+  // so that it speaks though every session is dead. A document the store did not project carries none: no block.
+  function ago(ms) {
+    var m = ms > 0 ? Math.floor(ms / 60000) : 0, n = m < 60 ? m : m < 2880 ? Math.floor(m / 60) : Math.floor(m / 1440);
+    return n + (m < 60 ? " minute" : m < 2880 ? " hour" : " day") + (n === 1 ? "" : "s");
+  }
+  function dated(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm(d); }
+  // Changed only when its words are: a status said again every 30 s would be read aloud again.
+  function say(id, t) { var p = $(id); p.hidden = !t; if (p.textContent !== t) p.textContent = t; }
+  function renderData() {
+    var p = current && current._projection, has = !!p && typeof p === "object";
+    $("data").hidden = !has;
+    if (!has) return;
+    var now = new Date(), at = parseWhen(p.projected_at), due = parseWhen(p.due_by), n = theNext();
+    say("data-late", !p.due_by ? "" : !due ? "When the session's next word is due cannot be read."
+      : due < now ? "Overdue: the session's next word was due by " + dated(due) + "." : "");
+    say("data-fault", !p.fault ? "" : p.fault === 1 ? "Fault: 1 write to the store failed and stands open."
+      : "Fault: " + (p.fault > 1 ? p.fault : "some") + " writes to the store failed and stand open.");
+    // no word due from the session, and an action that asks something: it waits on the user
+    var since = n && n.asks !== false && !isDone(n) ? parseWhen(n.put_at) || parseWhen(current.updated) || at : null;
+    say("data-wait", !p.due_by && since ? "Waiting on you since " + dated(since) + "." : "");
+    say("data-age", at ? "Data of " + dated(at) + ", " + ago(now - at) + " old." : "The data's age cannot be read.");
+    var b = parseWhen(p.backup_at), old = !b || now - b > 36 * 3600000;
+    $("data-backup").className = old ? "late" : "quiet";
+    say("data-backup", b ? "Last backup " + dated(b) + ", " + ago(now - b) + " ago." : "No backup is known.");
+  }
+
   function setStatus(t) { $("status").textContent = t; }
   function renderStatus() {
     if (failed) return;
@@ -736,7 +773,7 @@ summary { cursor: pointer; font-family: var(--display); font-weight: 600; }
     setStatus((u ? "Updated " + u + "." : "") + (timedOut ? " May be out of date." : ""));
   }
 
-  function renderAll() { renderContext(); renderBackground(); refresh(); renderStatus(); }
+  function renderAll() { renderData(); renderContext(); renderBackground(); refresh(); renderStatus(); }
 
   function onError(e) {
     failed = true; loaded = true;
@@ -759,7 +796,7 @@ summary { cursor: pointer; font-family: var(--display); font-weight: 600; }
     if (d !== ticksDay) subTicks(d);
   }
 
-  function clock() { syncDay(); renderBell(); }
+  function clock() { renderData(); syncDay(); renderBell(); }
 
   async function start() {
     renderAll();

@@ -30,6 +30,9 @@ are the links of one block to one gone block where they would lead to
 different entries. The target is decided by the link's words alone, so
 each repoint is reported and read at the next batch point's review. Then
 the questions are optional, and `--tabs` is needed only with them.
+
+Where the record is the store the tool is refused: an edge there names a
+question by its id, so no write leaves a link behind it to repoint.
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import xml.etree.ElementTree as ET  # noqa: E402
 
-from hypo import apply, appline, cli, inplace, model, page, render, spec, text  # noqa: E402
+from hypo import apply, appline, cli, inplace, model, page, record, render, spec, text  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -188,6 +191,12 @@ def main(argv=None) -> int:
         ap.error("name the rewritten questions, or give --dangling")
     if args.questions and not args.tabs:
         ap.error("--tabs is needed with the rewritten questions")
+    try:
+        if record.at_store():
+            print("REFUSED relink has no meaning at the store: %s" % inplace.NO_LINK, file=sys.stderr)
+            return 1
+    except record.RecordFault as exc:
+        return record.say(exc)
 
     graph = cli.load_graph(args.graph)
     if graph is None:

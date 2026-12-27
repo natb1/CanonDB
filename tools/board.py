@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """board.py <mode> [ID] … — the gate on the board of jobs, `$STATE/board.json`.
 
+Where the record is the store and it holds this project's board, every mode
+is of the store's rows and no file, lock or restore's mark is read or written;
+run it there as `principal board <mode> …`. A write that finds another write
+came between is made again on the board read anew, STORE_TRIES times in all,
+then exits 3. A record that cannot be told is one `RECORD-FAULT` line on
+stderr and exit 2.
+
 The board is one file in the project's `$STATE`, found as `tools/state.py
 where` finds it, from the project the cwd stands in; no mode takes its
 path. Where no `$STATE` is recorded, where the one recorded is gone, or
@@ -81,12 +88,15 @@ import sys
 # elsewhere never imports a `hypo` that stands beside the link
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import atomic, board, brief, cli, state, views  # noqa: E402
+from hypo import atomic, board, brief, cli, record, state, views  # noqa: E402
+from store import roles  # noqa: E402
 
 cli.quiet_pipe()
 
 #: how long a writing mode waits for the board's lock
 LOCK_TIMEOUT = 5.0
+#: how many times a change is made on the store before another's writes win
+STORE_TRIES = 3
 #: the modes that write the board
 WRITING = ("init", "add", "claim", "done", "fail", "retry", "release", "wait", "resume",
            "lease", "reconcile", "import", "repair", "restamp")
@@ -284,36 +294,57 @@ def _change(found: board.Board, args, now: str):
 
 
 def _write(path: str, args) -> int:
+    if board.kept(path) is None:
+        with atomic.locked(path, timeout=LOCK_TIMEOUT):
+            return _write_once(path, args)
+    again = None
+    for _ in range(STORE_TRIES):
+        args.scanned_out = False
+        try:
+            return _write_once(path, args, again)
+        except roles.Stale as exc:
+            again = exc.attempt
+        except board.Refused:
+            if again:
+                print("attempt %s, made before the board was read again, stands open: "
+                      "withdraw it" % again, file=sys.stderr)
+            raise
+    print("REFUSED: another write came between the read and the write %d times; nothing was "
+          "written: read the board again and try once more (attempt %s)" % (STORE_TRIES, again))
+    return roles.Stale.code
+
+
+def _write_once(path: str, args, again=None) -> int:
+    """Read the board, make the change, write it, say it. ``again``: the
+    attempt of the same change that found the store's board written since."""
     home = os.path.dirname(path)
-    with atomic.locked(path, timeout=LOCK_TIMEOUT):
-        found = board.load(path)
-        if args.if_rev is not None and found.rev != args.if_rev:
-            raise board.Refused(["the board is at rev %d, not %d" % (found.rev, args.if_rev)])
-        mark = board.restored(home)
-        if args.mode == "repair":
-            return _repair(path, found)
-        if mark is not None and args.mode in ("add", "claim", "init", "import"):
-            raise board.Refused([restored_refusal(mark)])
-        if args.mode == "reconcile" and mark is None:
-            raise board.Refused(["the board carries no mark of a restore; nothing to reconcile"])
-        if args.mode == "reconcile" and found.meta is None and not found.problems:
-            # the copy held no board: nothing of a board lost since is known
-            os.remove(os.path.join(home, board.RESTORED))
-            print("no board stood in the restored copy: nothing of a board lost since is "
-                  "known, and none of its jobs is added again")
-            print("the restore's mark cleared")
-            print("nothing to write", file=sys.stderr)
-            return 0
-        now = clock()
-        new, said = _change(found, args, now)
-        if found.meta is None or new.meta != found.meta or new.jobs != found.jobs:
-            atomic.write_json(path, board.commit(found, new, now))
-            rev = found.rev + 1
-        else:
-            rev = None
-        if args.mode == "reconcile":
-            os.remove(os.path.join(home, board.RESTORED))
-            said.append("the restore's mark cleared")
+    found = board.load(path)
+    if args.if_rev is not None and found.rev != args.if_rev:
+        raise board.Refused(["the board is at rev %d, not %d" % (found.rev, args.if_rev)])
+    mark = board.restored(home)
+    if args.mode == "repair":
+        return _repair(path, found, again)
+    if mark is not None and args.mode in ("add", "claim", "init", "import"):
+        raise board.Refused([restored_refusal(mark)])
+    if args.mode == "reconcile" and mark is None:
+        raise board.Refused(["the board carries no mark of a restore; nothing to reconcile"])
+    if args.mode == "reconcile" and found.meta is None and not found.problems:
+        # the copy held no board: nothing of a board lost since is known
+        os.remove(os.path.join(home, board.RESTORED))
+        print("no board stood in the restored copy: nothing of a board lost since is "
+              "known, and none of its jobs is added again")
+        print("the restore's mark cleared")
+        print("nothing to write", file=sys.stderr)
+        return 0
+    now = clock()
+    new, said = _change(found, args, now)
+    if found.meta is None or new.meta != found.meta or new.jobs != found.jobs:
+        rev = board.store_board(path, found, new, now, again)
+    else:
+        rev = None
+    if args.mode == "reconcile":
+        os.remove(os.path.join(home, board.RESTORED))
+        said.append("the restore's mark cleared")
     for line in said:
         print(line)
     print("rev %d" % rev if rev is not None else "nothing to write", file=sys.stderr)
@@ -324,17 +355,16 @@ def restored_refusal(mark: dict) -> str:
     return "%s; until then add, claim, init and import refuse" % board.restored_words(mark)
 
 
-def _repair(path: str, found: board.Board) -> int:
+def _repair(path: str, found: board.Board, again=None) -> int:
     """Remove the temporaries a write cut off left, and set the count of
     jobs right where it is the board's one problem; refuse everything else.
-    Called under the lock."""
-    for tmp in atomic.temporaries(path):
+    Called under the lock, where the board is a file."""
+    for tmp in _temporaries(path):
         os.remove(tmp)
         print("removed %s, left by a write cut off" % tmp)
     if board.only_count_wrong(found):
         fixed = board.Board(found.meta, found.jobs, found.rev, [])
-        data = board.commit(found, fixed, found.meta["stamp"])
-        atomic.write_json(path, data)
+        board.store_board(path, found, fixed, found.meta["stamp"], again)
         print("set the count of jobs to %d" % len(found.jobs))
         return 0
     if found.problems:
@@ -344,6 +374,12 @@ def _repair(path: str, found: board.Board) -> int:
     return 0
 
 
+def _temporaries(path: str) -> list:
+    """What a write of the board's file cut off left; none beside a board the
+    store keeps, whose files are not this tool's any more."""
+    return [] if board.kept(path) is not None else atomic.temporaries(path)
+
+
 def _read(path: str, args) -> int:
     found = board.load(path)
     home = os.path.dirname(path)
@@ -351,12 +387,12 @@ def _read(path: str, args) -> int:
         problems = list(found.problems)
         if found.meta is None and not found.problems:
             problems.append("no board stands at %s; run board.py init" % path)
-        for tmp in atomic.temporaries(path):
+        for tmp in _temporaries(path):
             problems.append("%s stands, left by a write cut off: run board.py repair" % tmp)
         mark = board.restored(home)
         if mark is not None:
             problems.append(board.restored_words(mark))
-        network = state.on_network(home)
+        network = state.on_network(home) if board.kept(path) is None else None
         if network:
             print("WARNING: $STATE stands on a network filesystem (%s), on which the board's "
                   "lock is not safe" % network, file=sys.stderr)
@@ -411,6 +447,8 @@ def main(argv=None) -> int:
         if args.mode in WRITING:
             return _write(path, args)
         return _read(path, args)
+    except record.RecordFault as exc:
+        return record.say(exc)
     except atomic.Busy:
         print("REFUSED: the board's lock was not had within %g seconds: another write holds "
               "it; read the board again and try once more" % LOCK_TIMEOUT)
@@ -419,6 +457,9 @@ def main(argv=None) -> int:
         for reason in exc.reasons:
             print("REFUSED: %s" % reason)
         return 1
+    except roles.StoreFail as exc:
+        print("REFUSED: %s" % exc)
+        return exc.code
     except OSError as exc:
         print("REFUSED: %s" % exc)
         return 1

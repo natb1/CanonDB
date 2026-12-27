@@ -27,6 +27,23 @@ T = "2030-02-01T00:00:00Z"
 T1 = "2030-02-08T00:00:00Z"
 
 
+_SAVED = {}
+
+
+def setUpModule():
+    """A home that holds no store: the record is the notebook, whatever machine runs this."""
+    _SAVED.update(home=os.environ.get("PRINCIPAL_HOME"), made=tempfile.mkdtemp())
+    os.environ["PRINCIPAL_HOME"] = _SAVED["made"]
+
+
+def tearDownModule():
+    if _SAVED["home"] is None:
+        os.environ.pop("PRINCIPAL_HOME", None)
+    else:
+        os.environ["PRINCIPAL_HOME"] = _SAVED["home"]
+    shutil.rmtree(_SAVED["made"], ignore_errors=True)
+
+
 def rec(lid, state="open", kind="question", anchors=(), opened="2030-01-01T00:00:00Z",
         **more):
     out = {"id": lid, "title": "Line %s" % lid, "kind": kind, "state": state,

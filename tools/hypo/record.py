@@ -119,12 +119,13 @@ def _carried(meta: dict) -> dict:
 
 def _state(home) -> tuple:
     """(`absent` | `unreadable` | `ok`, state.json's object)."""
+    from hypo import regular
     from store import paths
     try:
-        with open(paths.state_json(home), encoding="utf-8") as fh:
-            d = json.load(fh)
-    except FileNotFoundError:
-        return "absent", {}
+        text = regular.read_text(paths.state_json(home))        # never waiting on a pipe
+        if text is None:
+            return "absent", {}
+        d = json.loads(text)
     except (OSError, ValueError):
         return "unreadable", {}
     return ("ok", d) if isinstance(d, dict) else ("unreadable", {})

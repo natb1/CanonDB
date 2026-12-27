@@ -17,7 +17,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
-from store import cli, core, doc_rows, paths  # noqa: E402
+from hypo import record  # noqa: E402
+from store import cli, core, doc_rows, journal, paths  # noqa: E402
 from store.roles import Actor, Refused, Stale  # noqa: E402
 
 BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
@@ -154,7 +155,30 @@ class T2Guard(Base):
         self.assertEqual(self.doc_count(), 0)
 
 
+class T2Retry(Base):
+    def lines(self):
+        return [(r["id"], r["state"]) for r in journal.lines(home=self.h)]
+
+    def test_a_stale_write_tried_again_takes_over_its_line(self):
+        a = doc_rows.put(SITTING, "smoke", "main", SMOKE, None, home=self.h)
+        with self.assertRaises(Stale):
+            doc_rows.put(SITTING, "smoke", "main", {"records": {}}, None, home=self.h, client_id="amadeup00001")
+        self.assertEqual(self.lines(), [("amadeup00001", "stale")])
+        b = doc_rows.put(SITTING, "smoke", "main", {"records": {}}, a["seq"], home=self.h, retry="amadeup00001")
+        self.assertEqual(b["client_id"], "amadeup00001")
+        self.assertEqual(self.lines(), [])
+        self.assertEqual(self.get("smoke", "main"), ({"records": {}}, b["seq"]))
+
+
 class T3Checker(Base):
+    def test_the_copy_checked_is_read_as_a_file_wherever_the_record_is(self):
+        for word in ("store", "files"):
+            for carried in (None, {}):
+                record.set_made_up(self.h, word, carried=carried)
+                for (kind, id), body in BODIES.items():
+                    with self.subTest(record=word, carried=carried, kind=kind):
+                        doc_rows.check(kind, id, body)
+
     def test_malformed_progress_refused_with_reason(self):
         for body, why in (({"sitting": SID, "steps": []}, "is not a record of the opening's progress"),
                           ({"sitting": "s-other", "rev": 0, "steps": {}}, "record of sitting 's-other'"),
@@ -215,6 +239,25 @@ class T4Writers(Base):
         with self.assertRaises(Refused):
             doc_rows.put(RECORDER, "smoke", "main", SMOKE, None, home=self.h)
         self.assertEqual(self.doc_count(), 1)
+
+    def test_carry_brings_what_stands_in_files_and_no_conventions(self):
+        carry = kit.actor("carry")
+        for (kind, id), body in BODIES.items():
+            with self.subTest(kind=kind):
+                if kind == "conventions":
+                    with self.assertRaises(Refused):
+                        doc_rows.put(carry, kind, id, body, None, home=self.h)
+                else:
+                    doc_rows.put(carry, kind, id, body, None, home=self.h)
+                    self.assertEqual(self.get(kind, id)[0], body)
+        self.assertEqual(self.doc_count(), 3)
+
+    def test_the_kinds_ids_and_the_other_writers_stand(self):
+        self.assertEqual(doc_rows.KINDS, ("progress", "reach", "smoke", "conventions"))
+        self.assertEqual(doc_rows.FIXED_ID, {"reach": "readings", "smoke": "main", "conventions": "sitting"})
+        self.assertEqual({k: set(v) - {"carry"} for k, v in doc_rows.WRITERS.items()}, {
+            "progress": {"sitting", "principal"}, "smoke": {"sitting", "principal"},
+            "reach": {"sitting", "recorder", "principal"}, "conventions": {"principal"}})
 
     def test_write_row_op_round_this_module_refused(self):
         ops = {"ops": [{"op": "row", "table": "doc", "key": {"kind": "progress", "id": SID},

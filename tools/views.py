@@ -93,7 +93,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from hypo import board, brief, cli, state, views  # noqa: E402
+from hypo import board, brief, cli, record, state, views  # noqa: E402
 
 cli.quiet_pipe()
 
@@ -146,7 +146,12 @@ def filtered(argv, env=None) -> int:
     except (state.Refused, OSError) as exc:
         print("ERROR board: %s; nothing was written" % exc, file=sys.stderr)
         return 1
-    found = board.load(os.path.join(home, board.FILE))
+    try:
+        found = board.load(os.path.join(home, board.FILE))
+    except record.RecordFault as exc:
+        code = record.say(exc)
+        print("nothing was written", file=sys.stderr)
+        return code
     errors = list(found.problems)
     job = found.jobs.get(jid)
     if not errors and (not isinstance(job, dict) or job.get("kind") not in views.GUARDED

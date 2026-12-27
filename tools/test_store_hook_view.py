@@ -72,7 +72,9 @@ class T1Epochs(Base):
         self.role()
         first = self.on_role()
         self.assertIn("alpha", first)
-        self.assertEqual(self.start("compact"), first)               # byte for byte, same stamps
+        again = self.start("compact")                               # the same parts, built at the compaction's seq
+        self.assertEqual(re.sub(r"seq \d+( at \S+)?|sha \w+", "", again), re.sub(r"seq \d+( at \S+)?|sha \w+", "", first))
+        self.assertGreater(*[int(re.search(r"A-001 seq (\d+)", t).group(1)) for t in (again, first)])
         self.assertEqual(self.epochs(), [(1, 0, "startup")])          # no epoch opened
         self.assertIsNone(self.start("resume"))
         self.assertIsNone(self.start("clear"))
@@ -133,14 +135,27 @@ class T3Faults(Base):
         c.execute("DELETE FROM view")                                # a stored view lost
         c.close()
         self.assertTrue(self.on_role().startswith("VIEW NOT LOADED"))
-        self.assertTrue(self.start("compact").startswith("VIEW NOT LOADED"))
+        self.assertIn("alpha asks", self.start("compact"))          # built anew there
 
     def test_store_unreachable(self):
         self.start("startup")
         self.role()
         os.remove(paths.db(self.h))
-        self.assertTrue(self.on_role().startswith("STORE UNREACHABLE"))
-        self.assertTrue(self.start("compact").startswith("STORE UNREACHABLE"))
+        self.assertTrue(self.on_role().startswith("RECORD-FAULT store-gone"))
+        self.assertTrue(self.start("compact").startswith("RECORD-FAULT store-gone"))
+
+    def test_store_unreachable_under_a_good_flag(self):
+        """The flag read, the store then not to be opened: STORE UNREACHABLE."""
+        self.start("startup")
+        self.role()
+        real = hook_view._open
+
+        def broken(home):
+            raise hook_view.StoreFail("made-up")
+        hook_view._open = broken
+        self.addCleanup(setattr, hook_view, "_open", real)
+        self.assertEqual(self.on_role(), "STORE UNREACHABLE: made-up")
+        self.assertEqual(self.start("compact"), "STORE UNREACHABLE: made-up")
 
     def test_no_store_silent(self):
         env = dict(self.env, PRINCIPAL_HOME=os.path.join(self.tmp, "none"))

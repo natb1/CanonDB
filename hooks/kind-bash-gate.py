@@ -73,8 +73,20 @@ gate binds. So a kind that holds it is held here to its work:
   (`env`, `$ENV`, `$JQ_BUILD_CONFIGURATION`) nor where it stands
   (`input_filename`, `$__loc__`, `get_prog_origin`) nor a module
   (`modulemeta`); `mkdir -p` of its own directories;
-- the fetcher, the recorder, the clean reader, the question reader, the
-  reviewer, the grader, the comparer and the AI's recorder run nothing.
+- the recorder, the AI's recorder, the comparer and the reviewer run three
+  commands of the store, each alone in its call: `principal write --from
+  FILE`, FILE a file that stands under a scratch root, held as above, no
+  link and reached through none; `principal show ID [--whole]`; and
+  `principal find WORDS`;
+- the coordinator and the checker run, besides, `principal board …`: the
+  coordinator in the shapes of `board.py` above, the checker in those that
+  only read, `next`, `status`, `verify` and `show`; and `principal inhand
+  list|add|done DIR …`, DIR the `$STATE` the state config records; the
+  checker also `principal check`, with no option. The store's command is
+  named by its plain name, `principal`; no other command of it is any
+  kind's, and no path of the store is given to one;
+- the fetcher, the import fetcher, the clean reader, the question reader
+  and the grader run nothing.
 
 The command is read as the shell would read it, quotes and all, and is
 refused where it holds what would make it more than the one program named:
@@ -104,6 +116,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -121,7 +134,8 @@ def _sibling(name: str, file: str):
 #: what the gates take from `kinds.py`; a file without them is no rule
 SHARED = ("kind_of", "named_any", "spelled", "plugin_name", "places", "defined_here",
           "consumer", "held", "resolved", "within", "within_folded", "claude_home",
-          "in_jobs_tmp", "project_roots", "plugin_roots", "under", "below_scratch")
+          "in_jobs_tmp", "project_roots", "plugin_roots", "under", "below_scratch", "in_store",
+          "state_configs")
 
 try:
     KINDS = _sibling("principal_kinds", "kinds.py")
@@ -134,13 +148,16 @@ except BaseException:  # no rule is no decision: the call is blocked
 
 CHECKER = "checker"
 COORDINATOR = "coordinator"
+#: the kinds that run three commands of the store and nothing else
+STORE_HELPERS = ("ai-recorder", "comparer", "recorder", "reviewer")
 #: the kinds that run nothing in the shell
-NO_SHELL = ("ai-recorder", "clean-reader", "comparer", "fetcher", "grader", "import-fetcher", "question-reader",
-            "recorder", "reviewer")
-CONFINED = (CHECKER, COORDINATOR) + NO_SHELL
+NO_SHELL = ("clean-reader", "fetcher", "grader", "import-fetcher", "question-reader")
+CONFINED = (CHECKER, COORDINATOR) + STORE_HELPERS + NO_SHELL
 
 CHECKER_TOOLS = ("page.py", "read.py", "check.py")
 COORDINATOR_TOOLS = ("board.py", "views.py")
+#: the store's command, by its plain name
+PRINCIPAL = "principal"
 
 #: the checker's one listing, as its definition writes it, over a path of
 #: the letters a session's scratch is spelled in
@@ -170,6 +187,11 @@ BOARD_SHAPES = {
     "lease": (False, {"--by": "by", "--lease": "token"}, ("--by", "--lease")),
 }
 BOARD_MODES = tuple(BOARD_SHAPES)
+#: the board's modes that only read, the checker's
+BOARD_READS = ("next", "status", "verify", "show")
+#: the modes of the work in hand the coordinator and the checker run: how
+#: many words follow the directory, and the options
+INHAND_SHAPES = {"list": (0, ()), "add": (1, ("--schedule",)), "done": (1, ())}
 #: the acts of `lease`
 LEASE_ACTS = ("take", "drop")
 #: the reasons the coordinator fails a job it claimed with
@@ -193,11 +215,15 @@ JQ_NAMES = re.compile(r"\benv\b|\$ENV|\binput_filename\b|\$__loc__|\$__prog|\bim
 SAYS = {
     CHECKER: ("a checker runs only page.py, read.py and check.py by their absolute "
               "paths under the plugin's tools directory, with the options and the one "
-              "listing its definition gives, writing only under a check directory"),
+              "listing its definition gives, writing only under a check directory, and principal "
+              "check, board (its modes that read) and inhand, each alone"),
     COORDINATOR: ("a coordinator runs only board.py and views.py by their absolute paths "
                   "under the plugin's tools directory, date -u, sha256sum, mkdir -p and "
-                  "jq, each alone, over paths under its own coordinator directory"),
+                  "jq, each alone, over paths under its own coordinator directory, and principal "
+                  "board and inhand, each alone"),
 }
+SAYS.update({k: "this kind runs only principal write --from a file under the sitting's scratch, "
+                "principal show and principal find, each alone in its call" for k in STORE_HELPERS})
 NOTHING = "this kind runs nothing in the shell; its work is done with the tools it was given"
 
 
@@ -333,6 +359,84 @@ def no_option_names(pattern: str) -> None:
         raise Refused("a file named as an option")
 
 
+def no_link(path: str, env) -> None:
+    """Refuse a path that is a link, or passes through one that stands below
+    a scratch root or leads there. A link above the roots, as the machine's
+    own `/tmp` may be, is not the sitting's to place."""
+    here = os.path.normpath(path)
+    while True:
+        up = os.path.dirname(here)
+        if os.path.islink(here):
+            stands = os.path.join(os.path.realpath(up), os.path.basename(here))
+            if any(KINDS.below_scratch(p, env) is not None
+                   for p in (stands, os.path.realpath(here))):
+                raise Refused("a link in the file's path")
+        if up == here:
+            return
+        here = up
+
+
+def no_store_path(args: list, cwd, env) -> None:
+    if any(KINDS.in_store(a, env, cwd) for a in args):
+        raise Refused("a path of the store")
+
+
+def store_helper(command: str, cwd, env) -> None:
+    """`principal write --from FILE`, `show ID [--whole]` or `find WORDS`."""
+    scan(command)
+    argv = shlex.split(command)
+    if program(argv) != PRINCIPAL:
+        raise Refused("a program it does not run")
+    name, args = (argv[1] if len(argv) > 1 else ""), argv[2:]
+    no_store_path(args, cwd, env)
+    if name == "write":
+        positional, options = parse(args, paths=("--from",))
+        if positional or [o for o, _ in options] != ["--from"]:
+            raise Refused("principal write other than --from one file")
+        path = options[0][1]
+        where = KINDS.held(path, cwd, env)
+        if not where or not KINDS.below_scratch(where, env):
+            raise Refused("a file outside the sitting's scratch (%s)" % path)
+        no_link(path, env)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            raise Refused("no such file (%s)" % path)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise Refused("no plain file, or one with another name (%s)" % path)
+    elif name == "show":
+        positional, options = parse(args, flags=("--whole",))
+        if len(positional) != 1 or len(options) > 1:
+            raise Refused("principal show other than one id, --whole at most once")
+    elif name == "find":
+        positional, _ = parse(args)
+        if not positional:
+            raise Refused("principal find with no words")
+    else:
+        raise Refused("a command of the store it does not run")
+
+
+def inhand(args: list, cwd, env) -> None:
+    """`list DIR`, `add DIR WORDS [--schedule]` or `done DIR ID`, DIR a
+    `$STATE` the state config records."""
+    if not args or args[0] not in INHAND_SHAPES:
+        raise Refused("a mode of the work in hand it does not run")
+    words, flags = INHAND_SHAPES[args[0]]
+    positional, options = parse(args[1:], flags=flags)
+    if len(positional) != 1 + words or len(options) > 1:
+        raise Refused("principal inhand %s other than over the state directory%s"
+                      % (args[0], " and one word" if words else ""))
+    known = set()
+    for data in KINDS.state_configs(env):
+        projects = data.get("projects") if data else None
+        if isinstance(projects, dict):
+            known |= {os.path.realpath(p) for p in projects.values()
+                      if isinstance(p, str) and os.path.isabs(p) and "\0" not in p}
+    where = KINDS.resolved(positional[0])
+    if not where or where not in known:
+        raise Refused("a directory that is no recorded state directory (%s)" % positional[0])
+
+
 def checker(command: str, cwd, env) -> None:
     if SCOPE in command:
         raise Refused("the listing's stand-in word typed")
@@ -344,6 +448,19 @@ def checker(command: str, cwd, env) -> None:
     scan(command, star=True)
     argv = shlex.split(command)
     word = program(argv)
+    if word == PRINCIPAL:
+        scan(command)                             # no pattern here
+        name, rest = (argv[1] if len(argv) > 1 else ""), argv[2:]
+        no_store_path(rest, cwd, env)
+        if found:
+            raise Refused("the listing anywhere but as read.py's --scope")
+        if name == "check" and not rest:
+            return None
+        if name == "board" and rest[:1] and rest[0] in BOARD_READS:
+            return board(rest, cwd, env)
+        if name == "inhand":
+            return inhand(rest, cwd, env)
+        raise Refused("a command of the store it does not run")
     if not is_tool(word, CHECKER_TOOLS, env):
         raise Refused("a program outside the sequence")
     name, args = os.path.basename(word), argv[1:]
@@ -488,6 +605,13 @@ def coordinator(command: str, cwd, env) -> None:
         return board(args, cwd, env)
     if is_tool(word, ("views.py",), env):
         return views(args, cwd, env)
+    if word == PRINCIPAL:
+        no_store_path(args[1:], cwd, env)
+        if args[:1] == ["board"]:
+            return board(args[1:], cwd, env)
+        if args[:1] == ["inhand"]:
+            return inhand(args[1:], cwd, env)
+        raise Refused("a command of the store it does not run")
     if word == "date":
         if args[:1] == ["-u"] and (len(args) == 1 or (len(args) == 2 and args[1].startswith("+"))):
             return None
@@ -654,7 +778,7 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
     try:
         if not isinstance(command, str) or not command.strip():
             raise Refused("no command")
-        (checker if kind == CHECKER else coordinator)(command, cwd, env)
+        {CHECKER: checker, COORDINATOR: coordinator}.get(kind, store_helper)(command, cwd, env)
     except (Refused, ValueError, TypeError, KeyError) as exc:
         return _answer("deny", "%s; refused: %s" % (SAYS[kind], exc))
     return {}

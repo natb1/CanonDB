@@ -23,6 +23,7 @@ HOOKS = os.path.join(ROOT, "hooks")
 from hypo import board as hboard, views as hviews  # noqa: E402
 from store import core, first_import, journal  # noqa: E402
 from store.roles import Refused  # noqa: E402
+from test_store_first_import import freeze  # noqa: E402
 from test_board import META, T1, content, job, run as run_tool  # noqa: E402
 
 TOOL = "mcp__claude_ai_Claude_Docs__read"
@@ -181,6 +182,7 @@ class Fetch(unittest.TestCase):
         self.home = os.path.join(self.tmp, "home")
         self.ph = os.path.join(self.tmp, "ph")
         core.init(home=self.ph, mode="chat")
+        self.fid = freeze(self.ph, ART)
         self.project = os.path.join(self.tmp, "project")
         self.nb(AI)
         self.state = os.path.join(self.tmp, "state")
@@ -910,18 +912,15 @@ class TVerify(Fetch):
         self.assertFalse(os.path.exists(self.plan_dir))
 
     def test_reads_of_another_document_than_the_plans_refused(self):
-        """The key's document changed after the plan; the fetchers read the new one: refused."""
-        other = "docother0123456789ab"
-        self.plan()
-        jobs = self.jobs_given()
-        for n, j in enumerate(jobs, 1):
-            self.transcript("h%d" % n, self.nodes(n), doc=other)
-            j["result"] = {"helper": "h%d" % n, "status": "ok", "tabs": 2}
-        self.board(jobs)
-        real = first_import.read_notebook
-        with mock.patch.object(first_import, "read_notebook",
-                               lambda env=None, cwd=None: dict(real(env, cwd), document=other)):
-            self.refused([j["id"] for j in jobs], "other-document")
+        """The plan is of another document than the one frozen, named by the key and read: refused. (A key changed after
+        the plan is stopped before, by guard 1: the freeze is of the old document.)"""
+        jobs = self.fetched()
+        p = os.path.join(self.plan_dir, "plan.json")
+        with open(p) as fh:
+            pl = json.load(fh)
+        with open(p, "w") as fh:
+            json.dump(dict(pl, document="docother0123456789ab"), fh)
+        self.refused(jobs, "other-document")
 
     def test_a_permit_naming_another_session_inside_is_not_taken(self):
         d = first_import.permits_dir(self.ph)
@@ -1211,7 +1210,9 @@ class TLaunchGate(unittest.TestCase):
         coord["session_id"] = SESSION                                                 # build10 R4: the call's id
         self.assertTrue(self.denied(self.run_gate(coord)))                           # no store: not offered
         core.init(home=self.ph, mode="chat")
-        self.assertEqual(self.run_gate(coord), {})                                    # offered: allowed
+        self.assertTrue(self.denied(self.run_gate(coord)))                           # not frozen: not offered
+        freeze(self.ph, ART)
+        self.assertEqual(self.run_gate(coord), {})                                   # offered: allowed
         self.assertEqual(first_import.recorded_sessions(self.ph), {SESSION})         # and recorded
         for c in (self.call("principal:import-fetcher"),                              # the main thread
                   self.call("import-fetcher", "principal:interviewer"),               # the interviewer
@@ -1226,6 +1227,7 @@ class TLaunchGate(unittest.TestCase):
 
     def test_build10_the_launch_records_its_session_or_is_denied(self):
         core.init(home=self.ph, mode="chat")
+        freeze(self.ph, ART)
         other = "1b2c3d4e-0000-4000-8000-000000000001"
         for sid in (SESSION, other):                                                  # two launches: both kept
             c = self.call("principal:import-fetcher", "principal:coordinator", "a1")
