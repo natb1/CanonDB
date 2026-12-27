@@ -622,15 +622,93 @@ def _not_own(line):
                       "nothing written")
 
 
+# whose write a sitting may send again as it stands (CODE-C §3): the kinds that write for it and cannot come back
+STOOD_FOR = ("recorder", "ai-recorder")
+
+
+def _saved(aid, home) -> bytes | None:
+    """The payload kept for a line; None where none is."""
+    try:
+        with open(paths.payload_file(aid, home), "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise StoreFail(f"the payload kept for {aid} cannot be read: {e.strerror}; nothing written") from None
+
+
+def _resend(line, actor, payload, home) -> Actor:
+    """The actor a retry is judged as (CODE-C §3); refused before the line is claimed, so a refusal leaves it byte for
+    byte. A recorder's write is sent again by its own kind, by `principal`, or, with no new words, by the main thread of
+    a sitting, which then stands in for that kind; any other line by the retrier's own right. With no payload the bytes
+    kept are those the line was made with, unless the write landed: then the line is only struck."""
+    aid, bare = line["id"], not payload.strip()
+    made = line.get("made_by") or line.get("kind")       # a line of before `made_by`: the kind it names
+    as_, stand_in = actor, False
+    if made in STOOD_FOR and actor.kind not in (made, "principal"):
+        if actor.kind != "sitting" or actor.agent_id:
+            raise Refused(f"resend-not-yours: line {aid} is of kind {made}; only that kind, or a sitting's own session, "
+                          "sends it again; nothing written")
+        if not bare:
+            raise Refused(f"resend-only: line {aid} is of kind {made}, and a sitting sends it again only as it stands: "
+                          f"`write --retry {aid}` with no payload, or withdraw it and give the job again; nothing written")
+        # `resend`: no main thread's write, so `log_writes` logs nothing, as when the helper wrote it
+        as_, stand_in = Actor(kind=made, session=actor.session, call=actor.call, agent_id="resend"), True
+    if not bare:
+        return as_
+    kept = _saved(aid, home)                             # before the look-up: a write landing between is found by it
+    try:
+        c = open_store(home, "ro")
+        try:
+            landed = c.execute("SELECT 1 FROM txn WHERE client_id=?", (aid,)).fetchone()
+        finally:
+            c.close()
+    except sqlite3.Error as e:
+        raise StoreFail(f"{e} (attempt {aid}); nothing written, the line as it was") from None
+    if landed:
+        return as_
+    if stand_in and line.get("state") == "withdrawn":
+        raise Refused(f"line {aid} is withdrawn; nothing written")
+    if stand_in and (kept is None or not line.get("psha")):
+        raise Refused(f"resend-unheld: line {aid} holds nothing its write could be sent again by; withdraw it and give "
+                      "the job again; nothing written")
+    if kept is not None and line.get("psha") and _sha(kept)[:PSHA] != line["psha"]:
+        raise Refused(_changed(aid, stand_in))
+    return as_
+
+
+PSHA = 32
+
+
+def _changed(aid, stand_in):
+    return (f"resend-changed: the payload kept for {aid} is not the one its line was made with; nothing written; withdraw "
+            + (f"{aid} and give the job again" if stand_in else f"{aid}, or write --retry {aid} with its payload"))
+
+
+def _bare_words(word, aid, seq):
+    """All that a sitting is told of an ai-recorder's write it sent again and that did not go: its class, its id and its
+    seq; the error's own text may hold a word of the AI's side."""
+    if word == "unconfirmed":
+        return (f"an ai-recorder's write sent again: landed at seq {seq}, not confirmed (attempt {aid}); "
+                f"write --retry {aid} settles it")
+    if word == "failed":
+        return f"an ai-recorder's write sent again: failed, nothing written (attempt {aid}); write --retry {aid} once more"
+    return (f"an ai-recorder's write sent again: {word}, nothing written (attempt {aid}); withdraw {aid} and give the "
+            "job again")
+
+
 def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], retry=None, sealed=False,
-            home=None, client_id=None, own=None) -> dict:
+            home=None, client_id=None, own=None, stand=None) -> dict:
     """DESIGN §5 steps 1-9. Returns the ack {ok, seq, client_id[, earlier, same_payload]}; raises StoreFail,
     Stale or Refused with the journal line left open (failed, stale, refused, unconfirmed). `client_id`: a first
     attempt's id given by the caller (`first-import` names it in its report before the attempt, item 43 B4.2).
     `own`: a write the hook makes for itself, in words; its line carries them and no payload file. Failed or
     unconfirmed, it stands for the hook to try again and bars nothing (journal.own_left); refused or stale, it could
     never land and is struck. Such a line is retried with `own` only: a session's retry of it is refused, the line as
-    it was."""
+    it was. The line of a write neither the hook's own nor sealed says who made it (`made_by`) and which bytes (`psha`);
+    by them a retry is judged (`_resend`), and the kind it is judged as is `txn.actor` and the `actor` of the Txn that
+    `apply` gets, while the line names the process that runs. `stand(conn)`: the actor this write is judged as, where
+    only the store can tell it (undo)."""
     _umask()
     if isinstance(payload, str):
         payload = payload.encode()
@@ -641,18 +719,23 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     pid = os.getpid()
     me = {"session": actor.session, "pid": pid, "pstart": journal.pstart(pid), "at": now(), "call": actor.call,
           "actor": actor.agent_id or "main", "kind": actor.kind, "state": "open", "payload": None, "seq": None}
+    as_ = actor                                          # who the write is judged as and written by
     if own:
         me["own"] = own
     # 1. the line first (rule 6: a retry looks up its id first, then the payload)
     if retry:
         aid = retry
         if not own:
-            _not_own(j.find(aid)[1])
+            line = j.find(aid)[1]
+            _not_own(line)
+            as_ = _resend(line, actor, payload, home) if line else actor
         slot = j.claim({**me, "id": aid}, reuse_id=aid)
         if slot is None:
             raise StoreFail(f"no journal line {aid} to retry")
     else:
         aid = client_id or "a" + uuid.uuid4().hex[:12]
+        if not own and not sealed:
+            me.update(made_by=actor.kind, psha=_sha(payload)[:PSHA])
         slot = j.claim({"id": aid, **me})
         if slot is None:
             raise StoreFail("journal full: no struck or withdrawn line to reuse")
@@ -661,10 +744,13 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if own:                                          # no attempt id in the words: it is none of the session's
             exc = type(exc)(str(exc).replace(f" (attempt {aid})", ""))
             state = "struck" if state in ("refused", "stale") else state
+        elif as_ is not actor and as_.kind == "ai-recorder":
+            exc = type(exc)(_bare_words(state, aid, kw.get("seq")))
         j.set(slot, state=state, cause=str(exc)[:200], **kw)
         raise exc
 
     pf = paths.payload_file(aid, home)
+    bare = bool(retry) and not own and not payload.strip()
 
     def take_payload():
         if sealed:
@@ -673,11 +759,17 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if own:
             return payload
         if payload.strip():
-            j.set(slot, payload=_payload_save(aid, payload, home))
+            saved = _payload_save(aid, payload, home)
+            j.set(slot, payload=saved, **({"psha": _sha(payload)[:PSHA]} if retry else {}))    # it follows the bytes kept
             return payload
-        if retry and os.path.exists(pf):
-            with open(pf, "rb") as fh:
-                saved = fh.read()
+        try:
+            saved = _saved(aid, home) if retry else None
+        except StoreFail as e:
+            fail(StoreFail(f"{e} (attempt {aid})"), "failed")
+        if saved is not None:
+            held = (j.find(aid)[1] or {}).get("psha")    # read again: another retry may have saved others meanwhile
+            if held and _sha(saved)[:PSHA] != held:
+                fail(Refused(_changed(aid, as_ is not actor)), "refused")
             j.set(slot, payload=pf)
             return saved
         fail(Refused(f"no payload (attempt {aid})"), "refused")
@@ -713,19 +805,23 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             r = c.execute("SELECT seq, payload_sha FROM txn WHERE client_id=?", (aid,)).fetchone()
             if r:                                        # only an explicit retry racing another reaches here
                 c.execute("ROLLBACK")
+                if bare:                                 # as `_landed`: struck, whatever the saved bytes are
+                    return _landed(j, slot, aid, r, b"", pf, fail)
                 if r[1] != psha:
                     raise Refused(f"attempt {aid} landed earlier at seq {r[0]} with another payload; nothing written")
                 j.set(slot, state="struck", seq=r[0], by="retry found it landed")
                 _rm(pf)
                 return {"ok": True, "seq": r[0], "client_id": aid, "earlier": True, "same_payload": True}
+            if stand:
+                as_ = stand(c) or actor
             # 4. the txn row, client_id the attempt id
             seq = c.execute("INSERT INTO txn(at, actor, session, kind, client_id, payload_sha) VALUES(?,?,?,?,?,?)",
-                            (now(), actor.kind, actor.session, kind, aid, psha)).lastrowid
-            t = Txn(c, seq, actor)
+                            (now(), as_.kind, as_.session, kind, aid, psha)).lastrowid
+            t = Txn(c, seq, as_)
             t.payload = payload
             # 5, 6. guards and rows
             apply(t)
-            record.guard_content(t, kind, actor)         # guard 2: at `files` no content goes into the store
+            record.guard_content(t, kind, as_)         # guard 2: at `files` no content goes into the store
             if t.n == 0:
                 raise Refused("the attempt changes no row")
             want = _sha(_jdump(t.rows).encode())
@@ -734,7 +830,9 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             c.execute("COMMIT")                          # 7. synchronous=FULL
         except Stale as e:
             _rollback(c)
-            fail(Stale(f"{e}; read again, then write --retry {aid}"), "stale")
+            again = (f"read again, then write --retry {aid}" if as_ is actor else   # a stand-in has no words to mend it by
+                     f"withdraw {aid} and give the job again")
+            fail(Stale(f"{e}; {again}"), "stale")
         except Refused as e:
             _rollback(c)
             fail(Refused(f"{e} (attempt {aid})"), "refused")
@@ -771,20 +869,32 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
 
 
 def _landed(j, slot, aid, r, payload, pf, fail) -> dict:
-    """A retry whose id landed: struck with its seq. The payload compared is the one given, else the saved one;
-    a different one given is refused and the saved payload is kept, so a retry with it still settles the line."""
+    """A retry whose id landed: struck with its seq. A different payload given is refused and the saved one is kept, so
+    a retry with it still settles the line. With none given the line is struck whatever the saved one says; one that is
+    not what landed is no copy of it, so its file is kept and the ack says so (`same_payload` false, `kept` true)."""
     seq, sha = r
     given = payload if payload.strip() else None
-    if given is None and os.path.exists(pf):
-        with open(pf, "rb") as fh:
-            given = fh.read()
-    if given is not None and _sha(given) != sha:
+    if given is None:
+        same = None
+        try:
+            with open(pf, "rb") as fh:
+                same = _sha(fh.read()) == sha
+        except FileNotFoundError:
+            pass
+        except OSError:
+            same = False
+        j.set(slot, state="struck", seq=seq, by="retry found it landed")
+        ack = {"ok": True, "seq": seq, "client_id": aid, "earlier": True, "same_payload": same}
+        if same is False:
+            return {**ack, "kept": True}
+        _rm(pf)
+        return ack
+    if _sha(given) != sha:
         fail(Refused(f"attempt {aid} landed earlier at seq {seq} with another payload; nothing written; "
                      f"retry with no payload, or withdraw {aid}, settles the line"), "refused", seq=seq)
     j.set(slot, state="struck", seq=seq, by="retry found it landed")
     _rm(pf)
-    return {"ok": True, "seq": seq, "client_id": aid, "earlier": True,
-            "same_payload": None if given is None else True}
+    return {"ok": True, "seq": seq, "client_id": aid, "earlier": True, "same_payload": True}
 
 
 def _rollback(c):
@@ -984,9 +1094,63 @@ def _op_withdraw_node(t, op, actor):
     t.touched.add((n["owner"], n["id"]))
 
 
+# The kinds that read the AI's side and report to a session that does not: their report is a kind and numbers (CODE-C §1)
+SHAPED = frozenset({"comparer", "reviewer", "ai-recorder"})
+REPORT_MAX, REPORT_NUMBERS = 400, 20
+REPORT_ID = re.compile(r"o[0-9a-f]{12}|report-([a-z-]+)-[0-9a-f]{1,64}")
+
+
+def _once(pairs):
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("a key twice")
+    return dict(pairs)
+
+
+def _report_shape(t, op):
+    """Refused `report-shape` unless the report is `{kind, rid?, rids?, n?}` and nothing else; its words are never
+    said back. A `case` report asks for a case of the user's side: each row it names is a node of that side."""
+    from . import view
+    kinds = set(view.REPORT_KINDS) | {"case", "late"}
+
+    def whole(v):
+        return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2 ** 63
+
+    def no(why):
+        raise Refused(f"report-shape: {why}; a report of this kind is JSON {{kind, rid?, rids?, n?}}, at most "
+                      f"{REPORT_NUMBERS} whole numbers and {REPORT_MAX} characters")
+    text = _val(op["text"])
+    if not isinstance(text, str) or len(text) > REPORT_MAX:
+        no("no text, or too long")
+    try:
+        b = json.loads(text, object_pairs_hook=_once)
+    except (ValueError, RecursionError):
+        b = None
+    if not isinstance(b, dict) or set(b) - {"kind", "rid", "rids", "n"}:
+        no("not that object")
+    if not isinstance(b.get("kind"), str) or b["kind"] not in kinds:
+        no("no kind of report")
+    if "rids" in b and not isinstance(b["rids"], list):
+        no("rids is no list")
+    rids = b.get("rids", []) + ([b["rid"]] if "rid" in b else [])
+    numbers = rids + ([b["n"]] if "n" in b else [])
+    if len(numbers) > REPORT_NUMBERS or not all(whole(v) for v in numbers):
+        no("not so many whole numbers")
+    if op.get("id"):
+        m = REPORT_ID.fullmatch(op["id"]) if isinstance(op["id"], str) else None
+        if not m or (m[1] and m[1] not in kinds):
+            no("an id that is not a report's")
+    if b["kind"] == "case":
+        for rid in rids:
+            n = t.row("node", {"rid": rid})
+            if n is None or n["side"] == "ai":
+                no("a case is asked for by rows of the user's side only")
+
+
 def _op_owed(t, op, actor):
     _need(op, "kind", "text")
     require_write(actor, "report" if op["kind"] == "report" else "owed")
+    if op["kind"] == "report" and actor.kind in SHAPED:
+        _report_shape(t, op)
     oid = op.get("id") or "o" + uuid.uuid4().hex[:12]
     if t.row("owed", {"id": oid}) is not None:
         raise Refused(f"owed {oid} exists")
@@ -1041,12 +1205,29 @@ def _op_row(t, op, actor):
     t.put(tbl, key, {**fields, "seq": t.seq})
 
 
+def _op_place(t, op, actor) -> dict:
+    """A drawn answer made a node of the AI's side, its words copied by the store (draws.py); returns its part of the
+    ack."""
+    require_write(actor, "ai")
+    try:
+        draws = importlib.import_module(__package__ + ".draws")
+    except ModuleNotFoundError as e:
+        if e.name != __package__ + ".draws":
+            raise StoreFail(f"place: {e}") from None
+        draws = None
+    if not hasattr(draws, "place"):
+        raise Refused("not-built: place")
+    return draws.place(t, op, actor)
+
+
 OPS = {"node": _op_node, "set": _op_set, "thesis": _op_thesis, "edge": _op_edge, "unedge": _op_unedge,
        "application": _op_application, "item": _op_item, "withdraw_node": _op_withdraw_node, "owed": _op_owed,
-       "close_owed": _op_close_owed, "row": _op_row}
+       "close_owed": _op_close_owed, "row": _op_row, "place": _op_place}
 
 
-def apply_ops(t: Txn, ops, actor: Actor):
+def apply_ops(t: Txn, ops, actor: Actor) -> list:
+    """Every op in its order; returns what the ops have to say in the ack (`place` alone has)."""
+    said = []
     if not isinstance(ops, list) or not ops:
         raise Refused("no ops")
     for op in ops:
@@ -1057,7 +1238,10 @@ def apply_ops(t: Txn, ops, actor: Actor):
             raise Refused(f"op {k} is not written through write")
         if k not in OPS:
             raise Refused(f"unknown op {k!r}")
-        OPS[k](t, op, actor)
+        part = OPS[k](t, op, actor)
+        if part is not None:
+            said.append(part)
+    return said
 
 
 CITE = re.compile(r"\[([A-Za-z0-9][\w.:\-]*)\]")
@@ -1153,12 +1337,14 @@ def log_writes(t, ops, actor: Actor) -> int:
 def write(ops, actor: Actor, retry=None, home=None) -> dict:
     """`principal write`: many ops in one attempt, whole or not at all. With retry and ops None, the saved payload.
     A main session's write logs its acts in the same transaction (log_writes); the ack says `log_failed: n` when
-    the log's rows did not land."""
+    the log's rows did not land, and `placed` holds what each `place` answered. A retry is judged as `attempt` says; a
+    sitting that sent an ai-recorder's write again is told `ok`, the seq and the id alone."""
     payload = b"" if ops is None else json.dumps({"ops": ops}, separators=(",", ":")).encode()
-    failed = {"n": 0}
+    failed = {"n": 0, "placed": []}
 
     def run(t):
-        if actor is None or actor.kind is None:
+        by = t.actor
+        if by is None or by.kind is None:
             raise Refused("an actor with no kind writes nothing")
         try:
             d = json.loads(t.payload)
@@ -1166,12 +1352,15 @@ def write(ops, actor: Actor, retry=None, home=None) -> dict:
             raise Refused(f"payload is not JSON: {e}")
         if not isinstance(d, dict) or "ops" not in d:
             raise Refused("payload has no ops")
-        apply_ops(t, d["ops"], actor)
-        failed["n"] = log_writes(t, d["ops"], actor)
+        placed = apply_ops(t, d["ops"], by)
+        failed["n"] = log_writes(t, d["ops"], by)
+        failed["placed"] = placed if by is actor or by.kind != "ai-recorder" else []
 
     ack = attempt("write", actor, payload, run, retry=retry, home=home)
     if failed["n"]:
         ack["log_failed"] = failed["n"]
+    if failed["placed"]:
+        ack["placed"] = failed["placed"]
     return ack
 
 
@@ -1233,11 +1422,19 @@ def _side_token(t, tbl, img):
 
 def undo(seq, actor: Actor, home=None) -> dict:
     """DESIGN §12: write the old images of seq as a new write; refused when a later seq touched the same row.
-    `rev` only rises; a node row is never deleted (an inserted node is withdrawn instead, by withdraw_node)."""
+    `rev` only rises; a node row is never deleted (an inserted node is withdrawn instead, by withdraw_node).
+    The main thread of a sitting undoes a recorder's seq by the recorder's right, and as `recorder` (CODE-C §3): it
+    carries no new words, and an undo so made can be undone the same way. Any other seq by its own right."""
     if actor is None or actor.kind is None:
         raise Refused("an actor with no kind undoes nothing")
     seq = int(seq)
     payload = _jdump({"undo": seq}).encode()
+
+    def stand(c):
+        r = c.execute("SELECT actor FROM txn WHERE seq=?", (seq,)).fetchone()
+        if r and r[0] == "recorder" and actor.kind == "sitting" and not actor.agent_id:
+            return Actor(kind="recorder", session=actor.session, call=actor.call, agent_id="resend")
+        return None
 
     def run(t):
         rows = t.c.execute("SELECT n, tbl, key, op, old, new FROM change WHERE seq=? ORDER BY n DESC", (seq,)).fetchall()
@@ -1254,7 +1451,7 @@ def undo(seq, actor: Actor, home=None) -> dict:
             img = old if old is not None else new
             tok = _side_token(t, tbl, img)
             if tok is not None:
-                require_write(actor, tok)
+                require_write(t.actor, tok)
             if op == "ins":
                 if tbl == "node":
                     raise Refused("undo would delete a node; withdraw it instead")
@@ -1271,7 +1468,7 @@ def undo(seq, actor: Actor, home=None) -> dict:
                 t.put(tbl, key, vals)
         t.c.execute("UPDATE txn SET undoes=? WHERE seq=?", (seq, t.seq))
 
-    return attempt("undo", actor, payload, run, home=home)
+    return attempt("undo", actor, payload, run, home=home, stand=stand)
 
 
 # ---------------------------------------------------------------- epochs

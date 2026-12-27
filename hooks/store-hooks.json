@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "^mcp__.*__(update|batch|create|delete)$",
+        "matcher": "^(mcp__.*__(update|batch|create|delete)|Artifact)$",
         "hooks": [
           {
             "type": "command",

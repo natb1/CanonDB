@@ -3,6 +3,7 @@
 - (b) answerer_packet: the AI side only, by store counter `rid`: per node its parent's rid, its question where a kept
   answer turn on it carries that question and the verdict is not `leak`, and the answer of record where that first
   kept turn is blind. Nothing of the user's graph, no slug id, no title.
+- of_record: which answer turn is of record for a question on a node; draws.py asks it too.
 - (c) row_list and questioner_packet: one list of row ids, user leads and the (b) packet, each line marked.
 - triager_text: the user-side rows of that same list, rendered byte for byte as in (c); an AI row is refused.
 
@@ -137,6 +138,18 @@ def _thesis_of(conn, rid, sha):
     return None
 
 
+def of_record(conn, qsha, on):
+    """The id of the answer turn of record of question `qsha` on the nodes `on` (one rid, or several): the first kept one
+    by (seq, draw_index, id), a case's draw never. None where there is none. A turn on no node is never of record."""
+    on = [on] if isinstance(on, int) else [r for r in on or () if r is not None]
+    marks = ",".join("?" * len(on))
+    first = conn.execute(
+        f"SELECT id FROM turn WHERE kind='answer' AND kept=1 AND question_sha=? AND node IN ({marks})"
+        " AND coalesce(json_extract(meta, '$.origin'), '') <> 'case'"
+        " ORDER BY seq, coalesce(draw_index, 0), id LIMIT 1", (qsha, *on)).fetchone()
+    return first[0] if first else None
+
+
 def _entry(conn, rid, parent, question) -> dict:
     """One AI node's block: its question when shown, the answer of record when shown, the turn id shown."""
     e = {"rid": rid, "parent": parent, "question": None, "answer": None, "turn": None}
@@ -147,16 +160,11 @@ def _entry(conn, rid, parent, question) -> dict:
     v = bound.verdict_of(conn, qsha)
     if v is None or v["state"] == "leak":
         return e
-    on = [rid] + ([parent] if parent is not None else [])
-    marks = ",".join("?" * len(on))
-    first = conn.execute(
-        f"SELECT id, blind, output_sha FROM turn WHERE kind='answer' AND kept=1 AND question_sha=? AND node IN ({marks})"
-        " AND coalesce(json_extract(meta, '$.origin'), '') <> 'case'"
-        " ORDER BY seq, coalesce(draw_index, 0), id LIMIT 1", (qsha, *on)).fetchone()
-    if first is None:
+    tid = of_record(conn, qsha, [rid] + ([parent] if parent is not None else []))
+    if tid is None:
         return e
     e["question"] = _clean(q, f"node {rid}'s question")
-    tid, blind, out = first
+    blind, out = conn.execute("SELECT blind, output_sha FROM turn WHERE id=?", (tid,)).fetchone()
     if blind and out:
         text = _thesis_of(conn, rid, out)
         if text is not None:

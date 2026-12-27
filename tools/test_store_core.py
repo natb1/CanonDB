@@ -485,6 +485,23 @@ class T4Rules(Base):
             self.refused([{"op": "row", "table": op, "key": {"id": "x"}}])
         core.write([{"op": "row", "table": "line", "key": {"id": "l1"}, "fields": {"state": "open"}}], PRINCIPAL)
 
+    def test_a_report_is_a_kind_and_numbers(self):
+        """From the kinds that read the AI's side a report holds no words (CODE-C §1); a sitting's own is as it was."""
+        self.seeded()
+        rep = lambda text: [{"op": "owed", "kind": "report", "text": text}]          # noqa: E731
+        full = json.dumps({"kind": "late", "rids": list(range(1, 21))})
+        bad = ("a made-up sentence", json.dumps({"kind": "late", "rids": list(range(1, 22))}), full.ljust(401),
+               json.dumps({"kind": "made-up"}))
+        for kind in ("comparer", "reviewer", "ai-recorder"):
+            who = Actor(kind=kind, session="s-test", agent_id="h1")
+            for text in bad:
+                with self.subTest(kind=kind, text=text[:30]):
+                    self.assertRegex(str(self.refused(rep(text), who)), "^report-shape")
+            for text in (full.ljust(400), '{"kind":"attenuation","rid":3,"n":1}', '{"kind":"case"}'):
+                self.assertTrue(core.write(rep(text), who)["ok"])
+        for text in bad:
+            self.assertTrue(core.write(rep(text), Actor(kind="sitting", session="s-test"))["ok"])
+
     def test_no_op_attempt(self):
         self.seeded()
         s = self.seq_of("beta")

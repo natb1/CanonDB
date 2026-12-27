@@ -118,6 +118,41 @@ class DueTest(unittest.TestCase):
         self.assertIn("names no model and canon", rows[0].reasons[0])
 
 
+class PlacedTest(unittest.TestCase):
+    """With ``placed``: answers not landed, whose hinge names no commit."""
+
+    def due(self, mutate, model="Fable 5.1", moved=lambda qid, canon, above: None, **kw):
+        return again.due(_graph(_data(mutate)), model, moved, placed=True, **kw)
+
+    def test_an_answer_not_landed_is_due_by_its_model_alone(self):
+        def mutate(d):
+            by_id(d, "ti-esti")["state"] = "in thread"
+        rows = self.due(mutate)
+        self.assertEqual([r.question for r in rows], ["canon", "party", "ti-esti"])
+        self.assertEqual({tuple(r.reasons) for r in rows}, {("model: %s, now Fable 5.1" % MODEL,)})
+        self.assertEqual(rows.canon_unread, 3)
+        same = self.due(mutate, model=MODEL)
+        self.assertEqual((list(same), same.canon_unread), ([], 3))
+
+    def test_the_canon_is_read_where_a_commit_is_known(self):
+        rows = self.due(None, model=MODEL, moved=lambda qid, canon, above: above)
+        self.assertEqual([(r.question, r.reasons) for r in rows][0],
+                         ("canon", ["canon above moved since the opening entry: ti-esti"]))
+        self.assertEqual(rows.canon_unread, 0)
+
+    def test_withdrawn_unanswered_and_the_principals_are_left_out(self):
+        def mutate(d):
+            by_id(d, "ti-esti")["state"] = "withdrawn"
+            by_id(d, "canon")["theses"][0]["text"] = " "
+            del by_id(d, "party")["answerer"]
+        self.assertEqual([r.question for r in self.due(mutate)], ["party"])
+
+    def test_without_placed_a_plain_list_as_before(self):
+        rows = again.due(_graph(_data(lambda d: land(d, "ti-esti"))), MODEL, lambda *a: None, placed=False)
+        self.assertIs(type(rows), list)
+        self.assertEqual([r.question for r in rows], ["ti-esti"])
+
+
 class GitTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()

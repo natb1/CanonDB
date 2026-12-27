@@ -18,6 +18,7 @@ ROOT = os.path.dirname(HERE)
 from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, hook_view, paths, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
+import test_store_delivery as delivery  # noqa: E402  (its made-up store and transcript)
 
 ME = Actor(kind="principal", session="terminal", call=None, agent_id=None, terminal=True)
 S = "sess-v"
@@ -226,6 +227,98 @@ class T4Confined(Base):
 
     def test_no_role_nothing(self):
         self.assertIsNone(self.start("startup"))
+
+
+class T4bBack(delivery.Base):
+    """A line of part A that was said closed and comes back, with the same words, is said again; and closed again."""
+
+    def owed(self, closed):
+        delivery.kit._attempt(self.h, "import", {"closed": closed}, lambda t: t.put("owed", {"id": "ow-job"}, {"closed": closed}))
+
+    def said(self):
+        return [ln for ln in (self.prompt("the letters") or "").splitlines() if ln.startswith("[ow-job]")]
+
+    def test_said_at_each_turn_of_it_and_once(self):
+        line = [ln for ln in self.take_role().splitlines() if ln.startswith("[ow-job]")]
+        self.assertEqual(len(line), 1)
+        self.said()
+        for n in range(1, 4):
+            self.owed("2026-01-0%dT00:00:00Z" % n)
+            self.assertEqual((self.said(), self.said()), (["[ow-job] closed"], []), n)
+            self.owed(None)
+            self.assertEqual((self.said(), self.said()), (line, []), n)
+
+    def test_back_between_two_prompts(self):
+        self.take_role()
+        self.said()
+        self.owed("2026-01-01T00:00:00Z")
+        self.owed(None)
+        self.assertEqual(self.said(), [])                           # never said closed: the copy held is right
+
+
+class T5NoRole(Base):
+    """At `store`, in a project with a notebook file, a session with no role is told where the record is."""
+
+    LINE = "The record is the store: the entry point's block says what to read"
+
+    def setUp(self):
+        super().setUp()
+        self.project, self.bare = os.path.join(self.tmp, "beds"), os.path.join(self.tmp, "none")
+        os.makedirs(os.path.join(self.project, ".principal"))
+        os.makedirs(os.path.join(self.project, "deep"))
+        os.makedirs(self.bare)
+        self.key = os.path.join(self.project, ".principal", "notebook.json")
+        with open(self.key, "w") as fh:
+            fh.write("{}")
+        p = mock.patch.dict(os.environ)
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+
+    def at(self, source, cwd=None, session=S, taken=0):
+        return hook_view.on_start({"session_id": session, "source": source, "cwd": cwd or self.project}, self.env, taken)
+
+    def test_told_at_each_start_with_no_role(self):
+        for source in ("startup", "startup", "resume", "compact", "clear", "resume"):
+            self.assertEqual(self.at(source), self.LINE, source)
+        self.assertEqual(self.at("startup", os.path.join(self.project, "deep"), "sess-2"), self.LINE)
+        self.assertEqual(self.at("resume", session="sess-of-before-the-store"), self.LINE)
+
+    def test_with_a_role_what_was_said(self):
+        self.at("startup")
+        self.role()
+        self.assertIsNone(self.at("resume"))
+        got = self.at("startup")                                    # a confined launch: the view, and no line
+        self.assertIn("alpha asks", got)
+        self.assertNotIn(self.LINE, got)
+        self.assertNotIn(self.LINE, self.at("compact"))
+        self.assertEqual(self.at("clear"), self.LINE)               # the new epoch holds no role
+        self.role("consult")                                        # a role with no view by design is a role
+        for source in ("startup", "compact", "resume"):
+            self.assertIsNone(self.at(source), source)
+
+    def test_nothing_with_no_key(self):
+        for source in ("startup", "resume", "compact", "clear"):
+            self.assertIsNone(self.at(source, self.bare), source)
+        with open(self.key, "w") as fh:
+            fh.write("not json")
+        self.assertIsNone(self.at("startup", session="sess-3"))
+
+    def test_nothing_at_files_nor_on_a_fault(self):
+        record.set_made_up(self.h, "files")
+        for source in ("startup", "resume", "compact", "clear"):
+            self.assertIsNone(self.at(source), source)
+        with mock.patch.object(record, "at_store", side_effect=record.RecordFault("bad-value", "made up")):
+            for source in ("startup", "resume", "compact"):
+                got = self.at(source)
+                self.assertIn("made up", got)
+                self.assertEqual(got, self.at(source, self.bare))
+                self.assertNotIn(self.LINE, got)
+
+    def test_within_what_is_taken(self):
+        self.assertEqual(self.at("startup", taken=hook_view.OUT_MAX - len(self.LINE)), self.LINE)
+        self.assertEqual(self.at("resume", taken=hook_view.OUT_MAX - 20), self.LINE[:20])
+        self.assertIsNone(self.at("resume", taken=hook_view.OUT_MAX))
 
 
 if __name__ == "__main__":

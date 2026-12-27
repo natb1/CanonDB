@@ -23,7 +23,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin", "principal")
 
 from hypo import record  # noqa: E402  (loaded before any test names a home)
-from store import clean, cli, core, hook, journal, paths, project, view  # noqa: E402
+from store import clean, cli, core, hook, journal, paths, project, roles, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
 S = "sess-1"
@@ -213,7 +213,7 @@ class T2StorePaths(Base):
                           ("Bash", {"command": "grep -n principal.db tools/store/paths.py"}),
                           ("Bash", {"command": "ls tools/store principal/store"})):
             self.assertFalse(self.deny(self.ev("pre", tool_name=tool, tool_input=tin, cwd=ROOT)), (tool, tin))
-        self.assertEqual(self.ev("pre", tool_name="Read", tool_input={"file_path": paths.journal_bin(self.h)},
+        self.assertEqual(self.ev("pre", tool_name="Read", tool_input={"file_path": os.path.join(self.h, "state.json")},
                                  agent_id="ag1", agent_type="recorder"), {})
 
     def test_calls_bin_as_the_store(self):
@@ -361,6 +361,96 @@ class T5Owed(Base):
         p, out = self.run_call("principal withdraw %s 'given up'" % aid)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.ev("stop", stop_hook_active=False), {})
+
+
+class T5bWhoseLine(Base):
+    """What a line that waits says, by the kind that made the write: `made_by` where the line has it, else `kind`."""
+
+    PLANTED = "node zeta-hidden moved; read again"
+
+    def line(self, state, kind, made_by=None):
+        self.n += 1
+        r = {"id": "awho%09d" % self.n, "session": S, "pid": 1, "pstart": "0", "at": journal.now(), "call": "cW", "actor": "main",
+             "kind": kind, "state": state, "payload": None, "seq": None, "cause": self.PLANTED}
+        journal.journal(self.h).claim(dict(r, made_by=made_by) if made_by else r)
+        return r["id"]
+
+    def said(self, aid):
+        got = [ln for ln in self.words(self.ev("stop", stop_hook_active=False)).splitlines() if aid in ln]
+        self.assertEqual(len(got), 1, got)
+        return got[0]
+
+    def test_an_ai_side_s_cause_is_not_said(self):
+        for state in ("stale", "refused"):
+            for kind, made in [(k, m) for k in ("ai-recorder", "comparer", "reviewer", "ai-work") for m in (None, k)] + [
+                    ("sitting", "ai-recorder"), ("sitting", "comparer"), ("principal", "ai-work")]:
+                self.assertNotIn("zeta-hidden", self.said(self.line(state, kind, made)), (state, kind, made))
+            for kind, made in (("sitting", None), ("sitting", "sitting"), ("recorder", None), ("sitting", "recorder"), ("dictate", None),
+                               ("ai-recorder", "sitting")):
+                self.assertIn(self.PLANTED, self.said(self.line(state, kind, made)), (state, kind, made))
+
+    def test_a_recorder_s_stale_line_asks_a_new_job(self):
+        for kind, made in (("recorder", None), ("recorder", "recorder"), ("sitting", "recorder"), ("ai-recorder", None), ("sitting", "ai-recorder")):
+            aid = self.line("stale", kind, made)
+            said = self.said(aid)
+            self.assertTrue(said.endswith("; `principal withdraw %s REASON`, then a new record job with the ops made anew" % aid), said)
+            self.assertNotIn("--retry", said)
+
+    def test_a_line_nobody_can_send_again_offers_no_resend(self):
+        for kind, made in (("comparer", None), ("comparer", "comparer"), ("reviewer", None), ("sitting", "reviewer")):
+            for state in ("stale", "refused"):
+                aid = self.line(state, kind, made)
+                self.assertEqual(self.said(aid), "STORE OWED: attempt %s (by %s, call cW) %s; nobody can send it again: the sitting's own "
+                                 "session runs `principal withdraw %s REASON`, then gives the job again" % (aid, kind, state, aid))
+            for state in ("open", "failed"):                    # dead before its commit, or failed
+                said = self.said(self.line(state, kind, made))
+                self.assertNotIn("--retry", said)
+                self.assertIn("the sitting's own session runs `principal withdraw ", said)
+        aid = self.line("stale", "comparer", "comparer")        # and what is said can be done
+        core.withdraw(aid, "a made-up reason", Actor(kind="sitting", session=S), home=self.h)
+        self.assertNotIn(aid, json.dumps(self.ev("stop", stop_hook_active=False)))
+
+    def test_every_other_line_says_what_it_said(self):
+        for state, kind, made in (("stale", "sitting", None), ("stale", "sitting", "sitting"), ("refused", "recorder", None),
+                                  ("refused", "sitting", "recorder"), ("stale", "dictate", None)):
+            aid = self.line(state, kind, made)
+            self.assertEqual(self.said(aid), "STORE OWED: attempt %s (by %s, call cW) %s: %s; read again, then `principal write --retry %s`, "
+                             "or `principal withdraw %s REASON`" % (aid, kind, state, self.PLANTED, aid, aid)
+                             + (" (from the sitting's own session, with no payload; no other helper's)" if "recorder" in (kind, made) else ""))
+
+    def test_a_line_with_no_ops_asks_its_command_again(self):
+        """A bare retry of an undo's line that did not land is refused, and it is not offered."""
+        me, J = Actor(kind="sitting", session=S), journal.journal(self.h)
+        with self.assertRaises(core.Refused):
+            core.undo(999999, me, home=self.h)
+        i, r = next((i, r) for i, r in enumerate(J.read()) if r and r["state"] == "refused")
+        with self.assertRaisesRegex(core.Refused, "no ops"):
+            core.write(None, me, retry=r["id"], home=self.h)
+        words = "; it is not sent again: `principal withdraw %s REASON`, then, if it is still wanted, `principal undo 999999` again" % r["id"]
+        for state in ("refused", "stale", "failed", "open"):
+            J.set(i, state=state, pid=1, pstart="0", told=None)
+            said = self.said(r["id"])
+            self.assertTrue(said.endswith(words), (state, said))
+            self.assertNotIn("--retry", said.replace(str(J.read()[i].get("cause")), ""))
+        core.withdraw(r["id"], "a made-up reason", me, home=self.h)
+        for state in ("refused", "stale", "failed"):            # a write's own payload is sent again
+            aid = self.line(state, "sitting", "sitting")
+            with open(paths.payload_file(aid, self.h), "w") as fh:
+                json.dump({"ops": []}, fh)
+            J.set(J.find(aid)[0], payload=paths.payload_file(aid, self.h))
+            self.assertIn("`principal write --retry %s`" % aid, self.said(aid))
+        for state, payload in (("refused", {"done": 3}), ("failed", None)):
+            aid = self.line(state, "sitting", "sitting")
+            i, _ = J.find(aid)
+            with open(paths.payload_file(aid, self.h), "w") as fh:
+                json.dump(payload, fh)
+            J.set(i, payload=paths.payload_file(aid, self.h) if payload else "withheld: sealed")
+            said = self.said(aid)
+            self.assertTrue(said.endswith("its own command again"), said)
+            self.assertNotIn("--retry", said)
+
+    def test_an_unreadable_line_sends_no_one_to_the_journal(self):
+        self.assertNotIn("and the journal file", hook._fault_line({"id": None, "state": "unreadable"}, "unreadable"))
 
 
 class T6Unreadable(Base):
@@ -593,6 +683,53 @@ class T13Paths(Base):
                           ("Monitor", {"ws": {"url": "wss://made.up"}})):
             self.assertEqual(self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work), {}, (tool, tin))
 
+    def test_no_session_reads_a_saved_payload_or_the_journal(self):
+        """A saved payload holds a write of either side whole, and the journal every kind's causes."""
+        aid = "a0123456789ab"
+        pd, pf, jb = paths.payload_dir(self.h), paths.payload_file(aid, self.h), paths.journal_bin(self.h)
+        with open(pf, "w") as fh:
+            fh.write("{}")
+        link = os.path.join(self.work, "link")
+        os.symlink(pd, link)
+        calls = [(tool, {"file_path": p}) for tool in ("Read", "Write", "Edit") for p in (pf, pd + "/x", jb, link + "/x")]
+        calls += [("Bash", {"command": c}) for c in (
+            "cat " + pf, "cat %s/x" % pd, "ls " + pd, "cp %s ." % jb, "cat link/x", "cat ../home/payload/x",
+            "strings $PRINCIPAL_HOME/journal.bin", "cat ${PRINCIPAL_HOME}/payload/x", "cd %s && cat payload/x" % self.h,
+            "cd %s/payload; cat x" % self.h, "cat %s/pay*/*" % self.h, "cat %s/j*.bin" % self.h, "cat %s/**/payload/*" % self.tmp,
+            "cd $(echo x) && cat journal.bin", "cd $(echo x) && cat payload/%s.json" % aid, "cd $(echo x) && cat %s.json" % aid,
+            "echo x > %s/x" % pd, "principal write --from " + pf)]
+        calls += [("Grep", {"pattern": "x", "path": pd}), ("Grep", {"pattern": "x", "path": self.h, "glob": "payload/*"}),
+                  ("Glob", {"pattern": pd + "/*"}), ("Glob", {"pattern": "**/payload/*", "path": self.h})]
+        for kind in (None, "general-purpose") + tuple("principal:" + k for k in sorted(roles.KINDS)):
+            for agent in (None, "ag1"):
+                for tool, tin in calls:
+                    out = self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work, agent_id=agent, agent_type=kind)
+                    self.assertTrue(denied(out), (kind, agent, tool, tin))
+        # as a helper's bare names, where no path is written: run by an interpreter
+        for c in ("python3 -c \"open('%s/x')\"" % pd, "python3 -c \"open('journal.bin')\""):
+            self.assertTrue(denied(self.ev("pre", tool_name="Bash", tool_input={"command": c}, cwd=self.work, agent_id="ag1",
+                                           agent_type="principal:comparer")), c)
+
+    def test_a_project_s_own_payload_stays_free(self):
+        own = os.path.join(self.work, "payload")
+        os.makedirs(own)
+        for agent in (None, "ag1"):
+            for tool, tin in (("Read", {"file_path": own + "/x"}), ("Write", {"file_path": own + "/x"}), ("Edit", {"file_path": "payload/x"}),
+                              ("Bash", {"command": "cat payload/x %s/y" % own}), ("Bash", {"command": "cd %s && cat payload/x" % self.work}),
+                              ("Bash", {"command": "cd $(echo x) && cat payload/x.json"}), ("Bash", {"command": "ls %s-not" % paths.payload_dir(self.h)}),
+                              ("Glob", {"pattern": "**/payload/*", "path": self.work}), ("Grep", {"pattern": "payload", "path": own}),
+                              ("Read", {"file_path": os.path.join(self.h, "state.json")})):
+                self.assertEqual(self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work, agent_id=agent), {}, (agent, tool, tin))
+
+    def test_a_payload_given_in_the_call(self):
+        """The form the shell gate gives a kind with no file tool: one write, with its call id, its payload untouched."""
+        body = '{"ops": [{"op": "node", "id": "delta", "root": true, "side": "user",\n"fields": {"question": "is $HOME `id` it\'s"}}]}'
+        c = "principal write --from - <<'EOF'\n%s\nEOF" % body
+        with mock.patch.object(hook, "call_kind", lambda *a: "anticipate"):
+            out = self.ev("pre", tool_name="Bash", tool_input={"command": c}, cwd=self.work, agent_id="ag1", agent_type="principal:comparer")
+        self.assertRegex(out["hookSpecificOutput"]["updatedInput"]["command"], r"^PRINCIPAL_CALL=c\w+ " + re.escape(c) + "$")
+        self.assertIn("principal write --from -", [r["command"] for r in journal.calls(self.h).read() if r])
+
     def test_the_page_s_word_is_the_store_s(self):
         """The owner's word for the exploring page is given at the terminal alone: no session's tool reaches its file."""
         w = project._word_file(self.h)
@@ -687,7 +824,6 @@ class T14Answered(unittest.TestCase):
         return res
 
     def test_good_and_refused(self):
-        from store import roles
         self.seen = set()
         node = self.file("n.json", {"ops": [{"op": "node", "id": "delta", "root": True, "side": "user",
                                              "fields": {"question": "is delta so"}}]})
@@ -757,6 +893,26 @@ class T14Answered(unittest.TestCase):
              "fields": {"situation": "a made-up errand", "voice": "user", "state": "open", "seal": sid}}]}))
         self.good("grade", "c2", answers=("agrees",))
         self.bad("grade", "no-case")
+        from store import predicted
+        conn = core.open_store(self.h, "ro")
+        read = predicted.digest(conn)
+        conn.close()
+        root = tempfile.mkdtemp(prefix="claude-", dir=os.path.realpath("/tmp"))
+        self.addCleanup(shutil.rmtree, root, True)
+        scratch = os.path.join(root, "made-up", "scratchpad")   # where alone these commands read a file
+        os.makedirs(scratch)
+        own = ("seal-own", "--question", self.file(os.path.join(scratch, "own-q.txt"), "Should the made-up gate be painted this year?"),
+               "--prediction", self.file(os.path.join(scratch, "own-p.txt"), "Yes: the made-up paint is peeling."), "--read")
+        sid = self.good(*own, read)["seal"]
+        self.bad(*own, read)                                    # one of this session's stands unopened
+        self.good("seal-own", "--give-up", sid)
+        self.bad("seal-own", "--give-up", sid)
+        self.bad(*own, "0" * 64, codes=(3,))                    # not the lessons of now
+        core.open_epoch(Actor(kind=None, session=S), "clear", home=self.h)
+        self.good("role", "interview")
+        said = self.file(os.path.join(scratch, "round.json"), {"section": "aims", "text": "a made-up admission, restated"})
+        self.good("admit", "--n", "1", "--from", said)
+        self.bad("admit", "--n", "3", "--from", said)           # a gap
         self.assertEqual(self.seen, set(roles.JOURNALED))
 
     def test_only_the_command_s_own_words_answer(self):

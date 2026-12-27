@@ -27,6 +27,10 @@ ME = kit.actor("sitting", "sess-now")
 DOC = "00000000-aaaa-4bbb-8ccc-000000000001"
 OTHER = "00000000-aaaa-4bbb-8ccc-000000000002"
 LINK = "https://example.invalid/artifact/"
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+BIG = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa"          # invented, and as long in base 58 as a true one
+BIG2 = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000ab"
+SITE = "https://claude.ai/"
 SERVERS = ("mcp__claude_ai_Claude_Docs__", "mcp__Claude_Docs__", "mcp__plugin_made_up_server__")
 VERBS = ("update", "batch", "create", "delete")
 
@@ -36,6 +40,15 @@ def load_gate():
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+def short(doc):
+    """A UUID as the short page address writes it."""
+    n, out = int(doc.replace("-", ""), 16), ""
+    while n:
+        n, r = divmod(n, 58)
+        out = B58[r] + out
+    return out
 
 
 def given(doc, **kw):
@@ -70,7 +83,7 @@ class Base(unittest.TestCase):
             return False
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         said = out["hookSpecificOutput"]["permissionDecisionReason"]
-        for word in (DOC, OTHER, self.h, "example.invalid"):
+        for word in (DOC, OTHER, BIG, BIG2, short(BIG), self.h, "example.invalid"):
             self.assertNotIn(word, said)
         return True
 
@@ -259,6 +272,143 @@ class Opening(Base):
         self.assertTrue(os.path.exists(self.path))
 
 
+class PageTool(Base):
+    """The page tool, `Artifact`. The shape of its input is the tool's own schema's: `action`, `url`, `path`."""
+
+    def setUp(self):
+        super().setUp()
+        self.key(BIG)
+
+    def page(self, action="delete", url=None, cwd=None, **kw):
+        ti = {k: v for k, v in dict(kw, action=action, url=url).items() if v is not None}
+        return self.denied("Artifact", ti=ti, cwd=cwd)
+
+    @staticmethod
+    def forms(doc):
+        """Both address forms: with and without scheme, query, fragment and a trailing `/`."""
+        for a in ("claude.ai/code/artifact/" + doc, "claude.ai/artifact/" + short(doc), "claude.ai/artifact/" + doc):
+            for head in ("https://", ""):
+                for tail in ("", "/", "?x=1", "#top", "/?x=1"):
+                    yield head + a + tail
+
+    def frozen_each_way(self):
+        """At `files` and at `store`, the flag holding the long form or the short one."""
+        for rec in ("files", "store"):
+            record.set_made_up(self.h, rec)
+            for doc in (BIG, SITE + "artifact/" + short(BIG)):
+                self.freeze(doc)
+                yield rec, doc
+                record.set_flag(USER, frozen="", home=self.h)
+
+    def test_the_short_form_is_base_58(self):
+        self.assertEqual(short(BIG), "WkDgykNX5Knm7Hzv1BMgxy")        # the invented pair, written out
+        self.assertEqual(self.g.long_id(short(BIG)), BIG)
+        for word in ("", "z" * 22, "short", "0" * 22, short(BIG)[:-1] + "0", short(BIG) + "1"):
+            self.assertIsNone(self.g.long_id(word), word)
+
+    def test_a_delete_of_the_notebook_denied(self):
+        for at in self.frozen_each_way():
+            for url in self.forms(BIG):
+                self.assertTrue(self.page(url=url), (at, url))
+                self.assertTrue(self.page(url=url, path="0" * 32), (at, url))     # one asset of it
+
+    def test_a_publish_onto_the_notebook_denied(self):
+        for at in self.frozen_each_way():
+            for url in self.forms(BIG):
+                for action in ("publish", None):                                  # absent: publish
+                    self.assertTrue(self.page(action, url, file_path="/made/up.html"), (at, action, url))
+                self.assertTrue(self.page("a-later-word", url), (at, url))
+
+    def test_another_page_passes(self):
+        for at in self.frozen_each_way():
+            for url in self.forms(BIG2):
+                for action in ("delete", "publish", None, "a-later-word"):
+                    self.assertFalse(self.page(action, url, file_path="/made/up.html"), (at, action, url))
+
+    def test_a_publish_with_no_url_passes(self):
+        for at in self.frozen_each_way():
+            for action in ("publish", None):
+                self.assertFalse(self.page(action, file_path="/made/up.html"), at)
+                self.assertFalse(self.page(action, file_path="/made/%s.html" % BIG), at)     # no address of the call
+
+    def test_what_changes_no_page_passes(self):
+        for at in self.frozen_each_way():
+            for action in ("read", "list", "open", "pin", "unpin", "quickstart"):
+                for url in (SITE + "code/artifact/" + BIG, SITE + "artifact/" + short(BIG), None):
+                    self.assertFalse(self.page(action, url), (at, action, url))
+
+    def test_a_delete_that_cannot_be_read(self):
+        unread = [{"action": "delete"}, {"action": "delete", "url": ""}, {"action": "delete", "url": 7},
+                  {"action": "delete", "url": SITE + "artifact/"}, {"action": "delete", "url": SITE + "artifact/what"},
+                  {"action": ["delete"], "url": "x"}, "no object"]
+        for ti in unread:
+            self.assertFalse(self.denied("Artifact", ti=ti), ti)                  # nothing is frozen
+        self.freeze(BIG)
+        for ti in unread:
+            self.assertTrue(self.denied("Artifact", ti=ti), ti)
+        self.assertTrue(self.g.decide({"tool_name": "Artifact", "cwd": self.p}, self.env))
+        self.assertFalse(self.denied("Artifact", ti=json.dumps({"action": "delete", "url": SITE + "artifact/" + BIG2})))
+
+    def test_nothing_frozen_all_pass(self):
+        for url in self.forms(BIG):
+            for action in ("delete", "publish"):
+                self.assertFalse(self.page(action, url), (action, url))
+
+    def test_a_read_asks_nothing_of_the_record(self):
+        self.g.frozen_ids = None
+        self.assertFalse(self.page("read", SITE + "artifact/" + short(BIG)))
+        self.assertFalse(self.page("publish"))
+
+    def test_on_a_fault(self):
+        self.state(record="store")                                    # differs; the key file alone names it
+        for url in self.forms(BIG):
+            self.assertTrue(self.page(url=url), url)
+            self.assertTrue(self.page("publish", url), url)
+        self.assertFalse(self.page(url=SITE + "artifact/" + short(BIG2)))
+        self.assertTrue(self.page())
+        self.assertFalse(self.page("read", SITE + "artifact/" + short(BIG)))
+        self.key(SITE + "artifact/" + short(BIG))                     # the key file holds the short form
+        self.assertTrue(self.page(url=SITE + "code/artifact/" + BIG))
+        self.state(docs_frozen=True)                                  # no document named anywhere
+        away = os.path.dirname(self.h)
+        self.assertTrue(self.page(url=SITE + "artifact/" + short(BIG2), cwd=away))
+        self.assertFalse(self.page("publish", cwd=away))
+
+    def test_the_notebook_s_gate_not_loading(self):
+        self.freeze(BIG)
+        self.g.NOTEBOOK_GATE = os.path.join(self.p, "no-such.py")
+        for url in self.forms(BIG):
+            self.assertTrue(self.page(url=url), url)
+        self.assertFalse(self.page(url=SITE + "artifact/" + short(BIG2)))
+        self.assertTrue(self.page(url=SITE + "artifact/what"))
+
+    def test_docs_calls_by_the_short_form(self):
+        """A connector takes a page's address as its document's id: the short form of it is the notebook too."""
+        for at in self.frozen_each_way():
+            for doc in (short(BIG), SITE + "artifact/" + short(BIG) + "?x=1"):
+                for v in VERBS:
+                    self.assertTrue(self.denied(SERVERS[0] + v, doc=doc), (at, v, doc))
+                self.assertTrue(self.denied("mcp__made_up_tracker__update", ti={"doc": doc}), (at, doc))
+            self.assertFalse(self.denied(doc=short(BIG2)), at)
+
+    def test_a_bare_project_ref(self):
+        for at in self.frozen_each_way():
+            for s in SERVERS:
+                for v in ("delete", "update"):
+                    for doc in (BIG, short(BIG)):
+                        self.assertTrue(self.denied(s + v, ti={"ref": {"object": "project", "id": doc}}), (at, s, v))
+                    self.assertFalse(self.denied(s + v, ti={"ref": {"object": "project", "id": BIG2}}), (at, s, v))
+        self.state(record="files" if core.read_state(self.h).get("record") == "store" else "store")       # a fault
+        self.assertTrue(self.denied(ti={"ref": {"object": "project", "id": BIG}}))
+
+    def test_the_opening_by_the_short_form(self):
+        self.freeze(BIG)
+        frozen.line(ME, act="open", home=self.h)
+        self.assertTrue(self.page("publish", SITE + "artifact/" + short(BIG)))      # the line is no page call's
+        self.assertFalse(self.denied(doc=SITE + "artifact/" + short(BIG)))
+        self.assertTrue(self.denied(doc=SITE + "artifact/" + short(BIG)))
+
+
 class Process(Base):
     def run_gate(self, raw):
         p = subprocess.run([sys.executable, "-B", GATE], input=raw, capture_output=True, env=self.env, cwd=self.p,
@@ -277,12 +427,34 @@ class Process(Base):
         self.assertEqual(self.run_gate(raw("update", DOC)[:-1]), "deny")          # cut off: it holds the id
         self.assertIsNone(self.run_gate(b"{"))
 
+    def test_the_page_tool(self):
+        """By the shape the tool's schema gives; no live call has been seen."""
+        def raw(doc, **kw):
+            return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Artifact", "session_id": "s1", "cwd": self.p,
+                               "tool_input": dict({"action": "delete", "url": SITE + "artifact/" + doc}, **kw)}).encode()
+        cut = raw(short(BIG2))[:-1]
+        self.assertIsNone(self.run_gate(raw(short(BIG))))
+        self.assertIsNone(self.run_gate(cut))                                     # nothing is frozen
+        self.freeze(BIG)
+        self.assertEqual(self.run_gate(raw(short(BIG))), "deny")
+        self.assertEqual(self.run_gate(raw(short(BIG), path="0" * 32)), "deny")
+        self.assertEqual(self.run_gate(raw(BIG, action="publish")), "deny")
+        self.assertIsNone(self.run_gate(raw(short(BIG2))))
+        self.assertIsNone(self.run_gate(raw(BIG, action="read")))
+        self.assertEqual(self.run_gate(cut), "deny")                              # a delete not to be read
+        self.assertEqual(self.run_gate(raw(short(BIG), action="publish")[:-1]), "deny")
+
     def test_falling_over_denies(self):
         raw = json.dumps({"tool_name": SERVERS[0] + "update", "tool_input": given(OTHER)}).encode()
         code = ("import runpy, sys; m = runpy.run_path(%r); g = m['main'].__globals__\n"
                 "g['frozen_ids'] = None\nsys.exit(m['main']())" % GATE)
         p = subprocess.run([sys.executable, "-B", "-c", code], input=raw, capture_output=True, env=self.env, timeout=60)
         self.assertIn(b'"deny"', p.stdout, p.stderr)
+        for action, want in (("delete", True), ("publish", True), ("read", False)):
+            raw = json.dumps({"tool_name": "Artifact", "tool_input": {"action": action, "url": SITE + "x"}}).encode()
+            p = subprocess.run([sys.executable, "-B", "-c", code], input=raw, capture_output=True, env=self.env,
+                               timeout=60)
+            self.assertEqual(b'"deny"' in p.stdout, want, (action, p.stderr))
 
 
 if __name__ == "__main__":

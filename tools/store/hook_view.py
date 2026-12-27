@@ -22,6 +22,7 @@ on_start, called by `principal hook start` (SessionStart):
   epoch's ledger and prompt parts, and delivers from the first part, all in one write. That write fails: the stored
   view, and why.
 - `resume`: as a prompt; nothing new here.
+- each of them at `store`, in a project with a notebook file, for a session with no role in its current epoch: `NO_ROLE`.
 on_role, called by `principal hook post` after a main session's `principal role`: the parts of (session, current
 epoch) not sent yet. No view stored for a role that has one: `VIEW NOT LOADED`. The store cannot be opened:
 `STORE UNREACHABLE`. No store here at all (state.json names no store_id; the plugin's registry may share state.json):
@@ -53,6 +54,8 @@ from .roles import Actor, StoreFail
 OUT_MAX = 9900                 # an output's characters, the caller's own among them; past 10,000 the harness cuts
 ITEM_MAX = view.PART_MAX - 1 - 200                        # one line's room in a part, as view._pack cuts it
 NOTICE_MAX = 300
+# to a session with no role, where the store is the record: what stands in the project's files is not read as it
+NO_ROLE = "The record is the store: the entry point's block says what to read"
 WORDS_MAX = 12                 # the keywords a subject keeps
 # words that name no matter, kept out of a subject's keywords whatever the graph holds
 STOP = frozenset("""about after all and any are been before but can did does for from had has have her him his how into
@@ -307,6 +310,14 @@ def _compact(session, epoch, home, taken) -> str | None:
     return out.text()
 
 
+def _holds_role(session, epoch, home) -> bool:
+    c = _open(home)
+    try:
+        return _role(c, session, epoch) is not None
+    finally:
+        c.close()
+
+
 def _note_left(session, home) -> bool:
     """Whether the journal holds a line of this session's epoch for the hook to try again."""
     J = journal.journal(home)
@@ -315,6 +326,15 @@ def _note_left(session, home) -> bool:
                               and r.get("state") not in journal.REUSABLE for r in J.read())
     except OSError:
         return False
+
+
+def _no_role(payload, taken) -> str | None:
+    """`NO_ROLE` in a project with a notebook file; nothing elsewhere, nor where that file cannot be read."""
+    try:
+        key = record.key_file((payload or {}).get("cwd"))
+    except record.RecordFault:
+        return None
+    return _say(NO_ROLE, taken) if key else None
 
 
 def on_start(payload, env, taken=0) -> str | None:
@@ -351,8 +371,10 @@ def on_start(payload, env, taken=0) -> str | None:
                 return _say("\n".join(t for t in (fault, said) if t), taken)
         if fault:
             return _say(fault, taken)
-        if not at_store or not epoch:
-            return None                                    # a fresh session holds no role yet
+        if not at_store:
+            return None
+        if reason or not _holds_role(session, epoch, home):
+            return _no_role(payload, taken)                # a fresh session, or a fresh epoch, holds no role yet
         if source == "startup":                            # a confined launch: the role was taken before the harness's
             return deliver(session, home, taken)           # start; delivered now, and only now
         if source == "compact":
@@ -464,16 +486,18 @@ def _deltas(conn, session, epoch, vkind, base, held, waiting, words, seq, a) -> 
     lines_of = {p: set(t.splitlines()) for p, t in texts.items()}
     out = []
     if a:                                                  # part A to the sitting only (JUDGE S0-3 R9)
+        # a key said closed since its newest copy: that copy counts for nothing, so the line is sent again if it comes back
+        shut = {k for k, (_p, s) in held.items() if ("x:" + k) in held and held["x:" + k][1] > s}
         items = [(it["key"], it["text"][:ITEM_MAX]) for it in view.a_items(conn)]
         for k, text in items:
             h = held.get(k)                                # R2: a text of several lines, line by line
             if h is None and k in waiting:
                 continue
-            if h is None or not all(ln in lines_of.get(h[0], ()) for ln in text.splitlines()):
+            if h is None or k in shut or not all(ln in lines_of.get(h[0], ()) for ln in text.splitlines()):
                 out.append(([k], text, None))
         now = {k for k, _ in items}                        # R3: a held A row no longer open is said closed,
         for k in sorted(held):                             # once per copy held (a re-sent view says it again)
-            if k.startswith(("n:", "l:", "x:", "w:", "conventions:")) or k in now or ("x:" + k) in held:
+            if k.startswith(("n:", "l:", "x:", "w:", "conventions:")) or k in now or k in shut:
                 continue
             out.append((["x:" + k], f"[{k}] closed", None))
     built = max((r["seq"] or 0 for r in base), default=0)

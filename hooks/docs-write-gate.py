@@ -1,6 +1,8 @@
-"""The docs-write gate: once the notebook is frozen, refuse every write of it by a Docs connector, and of it alone.
+"""The docs-write gate: once the notebook is frozen, refuse every write of it by a Docs connector or by the page tool,
+and of it alone.
 
-A PreToolUse hook on a connector's writing tools (update, batch, create, delete), whatever the server is called. The
+A PreToolUse hook on a connector's writing tools (update, batch, create, delete), whatever the server is called, and on
+the page tool, `Artifact`, of which it refuses a `delete` and a `publish` whose `url` is the frozen document's. The
 documents refused, compared by id as the notebook's own gate compares them (`doc_id`, `aimed`, `addresses` of
 hooks/notebook-gate.py):
 
@@ -10,7 +12,11 @@ hooks/notebook-gate.py):
   store's, the key file's. Where there is none and one of them could not be read, every write of a Docs server.
 
 Another document's write gets no opinion, and none is given while nothing is frozen. A call to a Docs server that names
-no document the gate can read is refused while something is. A read is never denied.
+no document the gate can read is refused while something is, and so is a page `delete` whose address it cannot read. A
+read is never denied.
+
+A page has two addresses: `claude.ai/code/artifact/<uuid>`, and `claude.ai/artifact/<id>` where the id is the same
+number in base 58 (`long_id`). Either names the document, whichever of the two the flag or the key file holds.
 
 The single opening: `principal switch line open` writes `<home>/switch/line-open.json` {session, doc, at}. The gate takes
 it (renamed `.used`) and lets one `update` of that document by that session pass, within ten minutes, unless the line of
@@ -26,6 +32,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import uuid
 from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +41,10 @@ RECORD = os.path.join(TOOLS, "hypo", "record.py")
 NOTEBOOK_GATE = os.path.join(HERE, "notebook-gate.py")
 WRITING = re.compile(r"^mcp__(.+)__(update|batch|create|delete)$")
 DOCS = re.compile(r"docs", re.I)
+PAGE = "Artifact"
+PASSING = frozenset({"read", "list", "open", "pin", "unpin", "quickstart"})      # the page tool's, which write no page
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 MINUTES = 10
 
 FROZEN = ("The notebook is frozen and is not written any more; it is kept as it stands. Where the record is now: "
@@ -43,6 +54,8 @@ FAULT = ("Where the record is cannot be told (`principal switch check` says why)
          "that is mended.")
 UNCLEAR = ("The notebook is frozen, and this call names no document the gate can read. Name another document by its "
            "container to write it.")
+PAGE_UNCLEAR = ("The notebook is frozen, and this page call does not say plainly which page it changes. Give the page's "
+                "whole address in `url`.")
 
 
 def _load(name, path):
@@ -130,7 +143,35 @@ def frozen_ids(cwd, env):
         untold = untold or key is False
     if key and (fault or key.get("frozen") not in (None, False)):
         ids.add(_id(key.get("artifact")))
-    return ids - {None}, flag, fault, untold
+    ids -= {None}
+    return ids | {i for v in ids for i in long_ids(v)}, flag, fault, untold
+
+
+# ---------------------------------------------------------------- the short form of an address
+
+def long_id(word):
+    """The UUID that one word spells in base 58, as the short page address does; None where it spells none."""
+    if not 16 <= len(word) <= 22 or not all(ch in B58 for ch in word):
+        return None
+    n = 0
+    for ch in word:
+        n = n * 58 + B58.index(ch)
+    return str(uuid.UUID(int=n)) if n < 1 << 128 else None
+
+
+def long_ids(text) -> set:
+    """Every UUID a text holds in the short form; case counts there, so the text comes as it was given."""
+    return {i for i in map(long_id, re.split(r"[^0-9A-Za-z]+", text)) if i} if isinstance(text, str) else set()
+
+
+def _named(G, field) -> str:
+    """The one id a field names: a short form's UUID, else as the notebook's gate reads it."""
+    tail = re.split(r"[?#]", G.plain(field).strip())[0].rstrip("/").rsplit("/", 1)[-1].rsplit("-", 1)[-1]
+    return long_id(tail) or G.doc_id(field)
+
+
+def _hits(G, field, docs) -> bool:
+    return any(G.aimed(field, d) for d in docs) or bool(long_ids(G.plain(field)) & docs)
 
 
 # ---------------------------------------------------------------- what the call names
@@ -156,7 +197,7 @@ def crude(text, ids) -> bool:
     """Whether a text holds one of the ids, hyphens and case aside: for a call the notebook's gate cannot read."""
     flat = text.lower().replace("-", "")
     tails = (re.split(r"[?#]", i)[0].rstrip("/").rsplit("/", 1)[-1] for i in ids)
-    return any(t.lower().replace("-", "") in flat for t in tails if t)
+    return any(t.lower().replace("-", "") in flat for t in tails if t) or bool(long_ids(text) & set(ids))
 
 
 def _aimed(server, tool, given, ids):
@@ -173,9 +214,9 @@ def _aimed(server, tool, given, ids):
             # no call this gate knows: refused only where a value of it is the document's address and nothing else
             fields = [v for v in (given.values() if isinstance(given, dict) else ())
                       if isinstance(v, str) and v.strip() and not re.search(r"\s", v.strip())]
-            return ("frozen" if any(G.doc_id(f) in docs for f in fields) else "other"), set()
-        hit = any(G.aimed(f, d) for f in fields for d in docs)
-        return ("frozen" if hit else "other"), {G.doc_id(f) for f in fields}
+            return ("frozen" if any({G.doc_id(f), _named(G, f)} & docs for f in fields) else "other"), set()
+        hit = any(_hits(G, f, docs) for f in fields)
+        return ("frozen" if hit else "other"), {_named(G, f) for f in fields}
     except Exception:                                # Unclear, or the notebook's gate itself not loading
         if not docs_like:
             return "other", set()
@@ -183,6 +224,54 @@ def _aimed(server, tool, given, ids):
             return ("frozen" if crude(json.dumps(given), ids) else "unclear"), set()
         except (TypeError, ValueError, RecursionError):
             return "unclear", set()
+
+
+# ---------------------------------------------------------------- the page tool
+
+def page_act(given):
+    """(`delete` | `write` | None where the call writes no page that stands, its url). An absent action is `publish`; one
+    that is not known is a write; one that is no word, and an input that is no object, may be a delete."""
+    if isinstance(given, str):
+        try:
+            given = json.loads(given)
+        except (ValueError, RecursionError):
+            pass
+    if not isinstance(given, dict):
+        return "delete", None
+    act, url = given.get("action"), given.get("url")
+    act = "publish" if act is None else act.strip().lower() if isinstance(act, str) else "delete"
+    if act in PASSING or act != "delete" and (url is None or url == ""):
+        return None, url
+    return ("delete" if act == "delete" else "write"), url
+
+
+def page(act, url, ids) -> str:
+    """`frozen` | `other` | `unclear`: the page a delete or a publish onto an address is for."""
+    if not isinstance(url, str) or not url.strip():
+        return "unclear"
+    try:
+        G = _load("principal_notebook_gate", NOTEBOOK_GATE)
+        if _hits(G, url, {G.doc_id(i) for i in ids}):
+            return "frozen"
+        known = UUID.fullmatch(_named(G, url))
+    except Exception:                                # the notebook's gate not loading, or an address it cannot read
+        if crude(url, ids):
+            return "frozen"
+        known = UUID.search(url) or long_ids(url)
+    return "other" if known or act != "delete" else "unclear"
+
+
+def decide_page(call, env) -> dict:
+    act, url = page_act(call.get("tool_input"))
+    if not act:
+        return {}
+    ids, _, fault, untold = frozen_ids(call.get("cwd"), env)
+    if not ids:
+        return deny(FAULT) if fault and untold else {}
+    what = page(act, url, ids)
+    if what == "other":
+        return {}
+    return deny(FAULT if fault else FROZEN if what == "frozen" else PAGE_UNCLEAR)
 
 
 # ---------------------------------------------------------------- the single opening
@@ -220,6 +309,8 @@ def deny(reason) -> dict:
 def decide(call, env=None) -> dict:
     env = os.environ if env is None else env
     tool = (call or {}).get("tool_name")
+    if tool == PAGE:
+        return decide_page(call, env)
     m = WRITING.match(tool) if isinstance(tool, str) else None
     if not m:
         return {}
@@ -240,7 +331,7 @@ def decide(call, env=None) -> dict:
 
 
 def doc_id(value) -> str:
-    return _load("principal_notebook_gate", NOTEBOOK_GATE).doc_id(value)
+    return _named(_load("principal_notebook_gate", NOTEBOOK_GATE), value)
 
 
 def main() -> int:
@@ -253,11 +344,16 @@ def main() -> int:
         try:
             out = decide(call)
         except Exception:                            # a hook that falls over would let the call pass
-            out = deny(FAULT) if DOCS.search(str(call.get("tool_name"))) and WRITING.match(str(call.get("tool_name"))) \
-                else {}
+            tool = str(call.get("tool_name"))
+            out = deny(FAULT) if (page_act(call.get("tool_input"))[0] if tool == PAGE
+                                  else DOCS.search(tool) and WRITING.match(tool)) else {}
     else:                                            # not to be read: refused where it holds a frozen document's id
-        ids = frozen_ids(os.getcwd(), os.environ)[0]
-        out = deny(UNCLEAR) if crude(raw.decode("utf-8", "replace"), ids) else {}
+        ids, _, fault, untold = frozen_ids(os.getcwd(), os.environ)
+        text = raw.decode("utf-8", "replace")
+        if '"%s"' % PAGE in text and "delete" in text and (ids or fault and untold):
+            out = deny(FAULT if fault else PAGE_UNCLEAR)
+        else:
+            out = deny(UNCLEAR) if crude(text, ids) else {}
     if out:
         print(json.dumps(out))
     return 0

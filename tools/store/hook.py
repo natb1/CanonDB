@@ -10,9 +10,10 @@ main(event, stdin_text, env) -> (exit, stdout_json). Always exit 0: a hook that 
   line leaves the session's process tree (`LEAVERS`, or a carrier's program that is a variable or `{}`) the program
   could not tell, and every word counts; so too on a home the program does not hold to that test (`session.guarded`).
   Refused (deny): a call holding more than one store write, or a store write that is not the first command
-  (rule 1; which commands: `roles.write_act`), or one in the background; any call naming a path under H/store/ or the call
-  record H/calls.bin, by every agent session, the speaker too (rule 5: an agent turn by the path test and, in a
-  project that uses the plugin or for a kind of its own, the bare names `principal/store`, `principal.db`, `calls.bin`;
+  (rule 1; which commands: `roles.write_act`), or one in the background; any call naming a path under H/store/ or
+  H/payload/ (the saved payloads), the call record H/calls.bin or the journal H/journal.bin, by every agent session, the
+  speaker too (rule 5: an agent turn by the path test and, in a project that uses the plugin or for a kind of its own,
+  the bare names `principal/store`, `principal.db`, `calls.bin`, `journal.bin`;
   the main session by the path test only, each `cd` of the line
   followed, so a session working on the store's code keeps its source); any Bash call running the `hook`
   subcommand, or this file or cli.py for it (the harness runs hooks, no tool call does: a hook prints a session's stored view to whoever runs it); any Bash call giving `PRINCIPAL_CALL` (the
@@ -859,7 +860,8 @@ def _places(cmds, env, cwd):
 
 
 def _glob_reaches(word, base, env, names_only=False) -> bool:
-    """Whether a pattern can match the store's directory, what is under it, or the call record. After a `**`, only
+    """Whether a pattern can match what `in_store` holds: a directory of the store's, what is under it, or one of its
+    two files. After a `**`, only
     where it goes on to name one of the store's own files. `names_only` (the Glob tool): a last `*` that lists the
     home itself is let through."""
     if not re.search(r"[*?\[{]", word):
@@ -873,13 +875,13 @@ def _glob_reaches(word, base, env, names_only=False) -> bool:
     home = kinds_mod().store_home(env)
     raw = os.path.abspath(os.path.expanduser(env.get("PRINCIPAL_HOME") or home))
     for h in {home, raw}:
-        for leaf in ("store", "calls.bin"):
+        for leaf in kinds_mod().STORE_LEAVES:
             root = os.path.join(h, leaf).casefold().split("/")
             for k, r in enumerate(root):
                 if k >= len(pat):
                     break
                 if pat[k] == "**":
-                    if re.search(r"principal\.db|calls\.bin|journal\.bin|page-word\.json", "/".join(pat[k:])):
+                    if re.search(r"principal\.db|calls\.bin|journal\.bin|page-word\.json|/payload/", "/".join(pat[k:])):
                         return True
                     break
                 if not fnmatch.fnmatchcase(r, pat[k]):
@@ -891,7 +893,7 @@ def _glob_reaches(word, base, env, names_only=False) -> bool:
 
 
 def names_store(tool, tin, env, cwd, bare=True, line=None) -> str | None:
-    """The path under H/store/ (or H/calls.bin) a call names, or None; with `bare`, a shell command's bare names of
+    """The path a call names that `in_store` holds, or None; with `bare`, a shell command's bare names of
     the store count too."""
     K = kinds_mod()
     if tool in SHELL_TOOLS:
@@ -913,13 +915,14 @@ def names_store(tool, tin, env, cwd, bare=True, line=None) -> str | None:
                 if K.in_store(w, env, d) or (full != w and K.in_store(full, env, d)) or _glob_reaches(full, d, env):
                     return w
             if unknown and not os.path.isabs(full) and re.match(
-                    r"(?:\./)?(?:(?:.*/)?store/(?:principal\.db|journal\.bin|page-word\.json)|principal\.db|calls\.bin)", full):
+                    r"(?:\./)?(?:(?:.*/)?store/(?:principal\.db|journal\.bin|page-word\.json)|principal\.db|calls\.bin|journal\.bin"
+                    r"|(?:payload/)?a[0-9a-f]{12}\.json)", full):       # a saved payload by its attempt's id
                 return w + ", after a `cd` whose directory cannot be told"
         if not bare:
             return None
         home = K.store_home(env)
-        for needle in (os.path.join(home, "store"), os.path.join(home, "calls.bin"), "principal/store",
-                       "principal.db", "calls.bin"):
+        for needle in [os.path.join(home, leaf) for leaf in K.STORE_LEAVES] + [
+                "principal/store", "principal.db", "calls.bin", "journal.bin"]:
             if needle in command:
                 return needle
         return None
@@ -994,8 +997,8 @@ def pre(call, env):
     line = Line(command, narrow=sessions.guarded(_home(env), env)) if isinstance(command, str) else None
     hit = names_store(tool, tin, env, cwd, bare=_bare_counts(call, env), line=line)
     if hit:
-        return _deny("the store's directory and call record are no session's to read or write, the speaker's "
-                     "neither (%s); ask through `principal`" % hit)
+        return _deny("the store's directory, saved payloads, journal and call record are no session's to read or "
+                     "write, the speaker's neither (%s); ask through `principal`" % hit)
     if line is None:
         return None
     if line.names_call():
@@ -1044,21 +1047,81 @@ def _what(r):
     return s
 
 
+#: the kinds whose write nobody sends again (CODE-C §3): the helper is gone, its gate gives it no resend, and none stands
+#: in for it
+NOT_RESENT = ("comparer", "reviewer")
+
+
+def _made(r):
+    return r.get("made_by") or r.get("kind")               # after another's resend `kind` is the resender's
+
+
+def _give_up(r):
+    return "nobody can send it again: the sitting's own session runs `principal withdraw %s REASON`, then gives the job again" % r.get("id")
+
+
+def _run_again(r):
+    """What stands in the place of `write --retry` for a line whose payload holds no ops (an undo's, a seal's, `done`'s):
+    a retry of it is refused, so its command is run again. None where it holds ops, or that cannot be told."""
+    p = r.get("payload")
+    if not isinstance(p, str):
+        return None
+    d = {}
+    if not p.startswith("withheld"):                       # a seal's: nothing of it was kept
+        try:
+            with open(p, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(d, dict) or "ops" in d:
+            return None
+    seq = d.get("undo")
+    return "it is not sent again: `principal withdraw %s REASON`, then, if it is still wanted, %s" % (
+        r.get("id"), "`principal undo %d` again" % seq if isinstance(seq, int) else "its own command again")
+
+
+def _by_whom(r):
+    """Said after a resend is offered for a recorder kind's line: another helper's is refused."""
+    return " (from the sitting's own session, with no payload; no other helper's)" if _made(r) in RECORDERS else ""
+
+
 def _fault_line(r, state):
     cause = r.get("cause")
+    if _made(r) in NOT_RESENT and state not in ("landed, not confirmed", "unreadable"):
+        return "STORE FAULT: %s %s%s; nothing written; %s" % (_what(r), state, (": " + cause) if cause else "", _give_up(r))
+    again = None if state in ("landed, not confirmed", "unreadable") else _run_again(r)
+    if again:
+        return "STORE FAULT: %s %s%s; nothing written; %s" % (_what(r), state, (": " + cause) if cause else "", again)
     tail = {"died before its commit": "nothing written; `principal write --retry %s` or `principal withdraw %s REASON`",
             "failed": "nothing written; `principal write --retry %s` once the cause is mended, or `principal withdraw %s REASON`",
             "landed, not confirmed": "`principal write --retry %s` settles it, or `principal withdraw %s REASON`",
-            "unreadable": "the line cannot be read; `principal failed --all` and the journal file"}.get(
+            "unreadable": "the line cannot be read, nor whose write it was; the journal file is looked at from the "
+                          "terminal alone: tell the user"}.get(
         state, "`principal write --retry %s` or `principal withdraw %s REASON`")
     tail = tail.replace("%s", str(r.get("id"))) if "%s" in tail else tail
-    return "STORE FAULT: %s %s%s; %s" % (_what(r), state, (": " + cause) if cause else "", tail)
+    return "STORE FAULT: %s %s%s; %s" % (_what(r), state, (": " + cause) if cause else "", tail) + (
+        "" if state == "unreadable" else _by_whom(r))
+
+
+#: the kinds whose lines' cause may name a node of the AI's side: it is not said (whoever hears it may be of the user's)
+CAUSE_UNSAID = ("ai-recorder", "comparer", "reviewer", "ai-work")
+#: the kinds that write what others made: a stale write of theirs is a new job's, never the writer's to read again
+RECORDERS = ("recorder", "ai-recorder")
 
 
 def _owed_line(r):
-    cause = r.get("cause")
+    made = _made(r)
+    cause = None if made in CAUSE_UNSAID else r.get("cause")
+    if made in RECORDERS and r.get("state") == "stale":
+        return "STORE OWED: %s stale%s; `principal withdraw %s REASON`, then a new record job with the ops made anew" % (
+            _what(r), (": " + cause) if cause else "", r.get("id"))
+    if made in NOT_RESENT:
+        return "STORE OWED: %s %s; %s" % (_what(r), r.get("state"), _give_up(r))
+    again = _run_again(r)
+    if again:
+        return "STORE OWED: %s %s%s; %s" % (_what(r), r.get("state"), (": " + cause) if cause else "", again)
     return "STORE OWED: %s %s%s; read again, then `principal write --retry %s`, or `principal withdraw %s REASON`" % (
-        _what(r), r.get("state"), (": " + cause) if cause else "", r.get("id"), r.get("id"))
+        _what(r), r.get("state"), (": " + cause) if cause else "", r.get("id"), r.get("id")) + _by_whom(r)
 
 
 def _never_line(c):

@@ -189,6 +189,40 @@ class TOnce(Base):
         self.assertEqual(self.row(), row)
 
 
+class TGivenUp(Base):
+    """A seal given up (test_store_seal_own has the command) is never opened, and is not said to await an answer."""
+
+    def give_up(self, sid="s1"):
+        def apply(t):
+            turn, meta = seal_open.turn_of(t.c, sid)
+            t.put("turn", {"id": turn}, {"meta": {**meta, "given_up": "2026-01-06T00:00:00Z"}})
+        K._attempt(self.h, "import", {"give-up": sid}, apply)
+
+    def test_never_opened(self):
+        self.seal(kind="speaker")
+        self.seal("s2", kind="speaker")
+        self.give_up()
+        self.refused("^given-up: seal s1")
+        code, res, err = self.cli("opened-seal", "s1")
+        self.assertEqual(code, 4)
+        self.assertIn("given-up: seal s1", err)
+        self.assertNotIn("once the answer is in", err)
+        self.assertEqual(self.open("s2")["body"], SEALED)                # that seal and no other
+
+    def test_given_up_in_between(self):
+        self.seal(kind="speaker")
+        real, done = core.attempt, []
+
+        def attempt(*a, **kw):
+            if not done:
+                done.append(1)
+                self.give_up()
+            return real(*a, **kw)
+        with mock.patch.object(core, "attempt", attempt), self.assertRaisesRegex(Refused, "given-up"):
+            self.open()
+        self.assertEqual(self.row()[0][3:], (None, None))
+
+
 class TRefused(Base):
     def test_no_answer_yet(self):
         self.seal()

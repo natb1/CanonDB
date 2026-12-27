@@ -31,6 +31,10 @@ sentence with spaces is refused where it would have been stored. A sentence
 run together with underscores is an address all the same: the rule is a
 convention the kinds keep, and this enforces its letter.
 
+Where the record is the store, a job of a kind a command does now is neither
+added nor claimed (`refuse_retired`); one carried there is done, failed,
+shown and counted as ever, and is failed ``superseded`` to clear it.
+
 A job moves ``queued`` to ``claimed`` to ``done`` or ``failed``; a failed
 job may be queued again, and a claimed one whose helper went quiet is
 released, each time with one more attempt, up to the board's
@@ -120,6 +124,12 @@ KINDS = ("seal", "state", "grade", "remedy", "record", "check", "review", "fetch
 COPY = "copy"
 #: what a `copy` job's result holds, and nothing else (V2): no views, no list
 COPY_RESULT = ("helper", "status", "tabs")
+#: the kinds whose work a command of the store does where the record is the
+#: store, each with that command: no such job is added or claimed there
+RETIRED = {"seal": "principal seal-turn", "lead": "principal draft-question",
+           "grade": "principal grade", "copy": "principal view", "fetch": "principal view"}
+#: what a `fetch` is still for there, said in its ``inputs`` as ``purpose``
+FETCH_PURPOSES = ("revs", "late")
 TIERS = ("full", "mid", "small")
 FULL = "full"
 STATES = ("queued", "claimed", "done", "failed", "waiting")
@@ -843,6 +853,37 @@ def add(board: Board, given, now: str) -> Tuple[Board, List[str]]:
     for jid, job in new.items():
         added[jid] = dict(job, state=QUEUED, result={}, attempts=0, created=now, updated=now)
     return _with(board, added), sorted(added)
+
+
+def refuse_retired(jobs, at: str, held: bool = False) -> None:
+    """Refused where one of ``jobs``, given or held, is of a kind retired at
+    the record ``at``, `files` or `store`, which the caller has asked. At
+    `files` none is. One line per job, ``retired-kind: KIND, use COMMAND``
+    first; of jobs the board holds (``held``), the way each is cleared too."""
+    from . import record
+    if at != record.STORE:
+        return
+    reasons: List[str] = []
+    for job in jobs:
+        kind = job.get("kind") if isinstance(job, dict) else None
+        if not isinstance(kind, str) or kind not in RETIRED:
+            continue
+        said = "retired-kind: %s, use %s" % (kind, RETIRED[kind])
+        if kind == "fetch":
+            inputs = job.get("inputs")
+            if isinstance(inputs, dict) and inputs.get("purpose") in FETCH_PURPOSES:
+                continue
+            said += " (a fetch whose inputs.purpose is %s stands)" % " or ".join(FETCH_PURPOSES)
+        if isinstance(job.get("id"), str) and JOB_ID.fullmatch(job["id"]):
+            said += "; job %s" % job["id"]
+        state = job.get("state") if held else None
+        if state in (QUEUED, WAITING) or state == FAILED and job.get("reason") != SUPERSEDED:
+            said += " is %s: fail it with the reason %s" % (state, SUPERSEDED)
+        elif state in STATES:
+            said += " is %s" % state
+        reasons.append(said)
+    if reasons:
+        raise Refused(reasons)
 
 
 def _same(a: dict, b: dict) -> bool:

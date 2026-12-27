@@ -655,8 +655,12 @@ def under(where: str, name: str, env, last: bool = False) -> bool:
 # The principal store (tools/store): its home is PRINCIPAL_HOME, else
 # ~/.claude/principal, and its database lives in <home>/store/. No agent
 # session reads or writes there, the speaker too (DESIGN §5 binding rule 5),
-# nor the call record <home>/calls.bin; the store's own Pre hook
+# nor the call record <home>/calls.bin, the journal <home>/journal.bin and the
+# saved payloads <home>/payload/; the store's own Pre hook
 # (tools/store/hook.py) asks `in_store` of every path a call names.
+
+#: what of the store's home is no session's: a directory with all in it, or a file
+STORE_LEAVES = ("store", "payload", "calls.bin", "journal.bin")
 
 def store_home(env) -> str:
     """The store's home, resolved: PRINCIPAL_HOME, else ~/.claude/principal."""
@@ -666,9 +670,10 @@ def store_home(env) -> str:
 
 
 def in_store(path, env, cwd=None) -> bool:
-    """Whether ``path`` is the store's directory or under it, or the call
-    record (<home>/calls.bin, which holds every call's id): `~` and
-    `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
+    """Whether ``path`` is the store's directory or under it, the call record
+    (<home>/calls.bin, which holds every call's id), the journal
+    (<home>/journal.bin), or the directory of saved payloads
+    (<home>/payload) or under it: `~` and `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
     resolved and case folded (refusing a little more, admitting nothing
     more). Not a string, or empty: False."""
     if not isinstance(path, str) or not path:
@@ -688,7 +693,7 @@ def in_store(path, env, cwd=None) -> bool:
     raw = os.path.abspath(os.path.expanduser(
         env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal")))
     for h in {home, raw}:
-        for root in (os.path.join(h, "store"), os.path.join(h, "calls.bin")):
+        for root in (os.path.join(h, leaf) for leaf in STORE_LEAVES):
             if within_folded(_real(p), _real(root)) or within_folded(os.path.normpath(p), root):
                 return True
     return False

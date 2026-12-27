@@ -16,7 +16,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from . import core, journal, paths, rank, roles
+from . import core, journal, owing, paths, rank, roles
 from hypo import board as hboard, record  # tools/ is on the path of every caller (cli.py, the hooks, the tests)
 from .roles import Actor, Refused
 
@@ -111,8 +111,10 @@ def _report_body(text):
 
 # The report kinds a line names (triage's and PRIMING §2's); any other kind is printed as the bare word `report`
 # (JUDGE S0-3 B2: a body's `kind` is a writer's free text).
-REPORT_KINDS = ("held", "sample", "recheck", "noquestion", "structure", "divergence", "attenuation", "prior-miss")
+REPORT_KINDS = ("held", "sample", "recheck", "noquestion", "structure", "divergence", "attenuation", "prior-miss",
+                "case", "late")
 QUESTION_KINDS = ("held", "sample")
+RIDS_MAX = 20                  # as many as a report may carry (core.py `_op_owed`)
 
 
 def _store_question(conn, oid, body, kind):
@@ -128,10 +130,31 @@ def _store_question(conn, oid, body, kind):
     return q
 
 
+def _whole(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _numbers(body) -> str:
+    """What a report says in numbers beside its `rid`: `rids` and the count `n`. No number is ever cut in two, which
+    would name another row: past RIDS_MAX the rest are counted."""
+    rids = body.get("rids")
+    rids = [r for r in rids if _whole(r) and abs(r) < 1 << 63] if isinstance(rids, list) else []
+    out = ""
+    if rids:
+        out += " rids " + ", ".join(map(str, rids[:RIDS_MAX]))
+        if len(rids) > RIDS_MAX:
+            out += f" and {len(rids) - RIDS_MAX} more"
+    n = body.get("n")
+    if _whole(n) and abs(n) < 1 << 63:
+        out += f" count {n}"
+    return out
+
+
 def _report_line(oid, body, more=0, conn=None) -> str:
-    """A report names its id, its kind (from REPORT_KINDS only) and an AI rid when it carries one; never AI text. A
-    held or sampled report the store wrote carries its question whole and its class (P5 F2, PRIMING §2): the one
-    line past A_LINE."""
+    """A report names its id, its kind (from REPORT_KINDS only), an AI rid when it carries one, and its `rids` and
+    count, which may pass A_LINE and are never cut; never AI text. A
+    held or sampled report the store wrote carries its question whole and its class (P5 F2, PRIMING §2): the
+    other line past A_LINE."""
     from .triage import CLASSES
     kind = body.get("kind")
     kind = kind if kind in REPORT_KINDS else None
@@ -146,7 +169,7 @@ def _report_line(oid, body, more=0, conn=None) -> str:
         if more:
             line += f" and {more} more {kind} in this batch"
         return line
-    return _cut(head, A_LINE)
+    return _cut(head, A_LINE) + _numbers(body)
 
 
 def _home_of(conn) -> str:
@@ -256,11 +279,22 @@ def _backup_items(conn, home, now_s) -> list:
     return [("backup:late", f"no backup stands; the store's first write is of {first}")]
 
 
+def _owing_items(conn) -> list:
+    """What the rows themselves say is owing (owing.py), each a count alone, with no id and no word of any row, and
+    absent at 0. A seal that a case names is counted with its case."""
+    return [(key, f"{words}: {n}") for key, words, n in (
+        ("owing:intents", "intents left open", len(owing.intents(conn))),
+        ("owing:cases", "cases owing a grade", len(owing.cases(conn))),
+        ("owing:seals", "seals with no case", sum(1 for s in owing.seals(conn) if s["case"] is None)),
+        ("owing:anchors", "anchors not judged", len(owing.anchors(conn)))) if n]
+
+
 def a_items(conn, reader="principal") -> list:
     """[{key, text}]: the conventions, then each open owed row as one line (requirement, correction, failed, job; the
     journal's failed writes and the board's open jobs with their kind, no owed row written for them), then the page
-    behind and the backup's age, then the reports; the held reports of one session as one batch line, the oldest
-    whole. `reader` is where a later access scheme checks (today the principal reads all)."""
+    behind and the backup's age, then the counts of what is owing, then the reports; the held reports
+    of one session as one batch line, the oldest whole. `reader` is where a later access scheme checks (today the
+    principal reads all)."""
     out = []
     conv = conn.execute("SELECT body FROM doc WHERE kind='conventions' AND id='sitting' ORDER BY owner LIMIT 1"
                         ).fetchone()
@@ -284,7 +318,7 @@ def a_items(conn, reader="principal") -> list:
         for key, text in standing.get(kind, ()):
             if key not in owed:
                 out.append({"key": key, "text": _cut(f"[{key}] {text}", A_LINE)})
-    for key, text in _page_items(conn, now_s) + _backup_items(conn, home, now_s):
+    for key, text in _page_items(conn, now_s) + _backup_items(conn, home, now_s) + _owing_items(conn):
         out.append({"key": key, "text": _cut(f"[{key}] {text}", A_LINE)})
     held: dict = {}
     for oid, k, text, _ in rows:

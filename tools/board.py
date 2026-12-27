@@ -217,12 +217,16 @@ def _change(found: board.Board, args, now: str):
         return new, ["imported %d job(s)" % len(new.jobs)]
     if m == "add":
         given = _file(args.jobs, "jobs")
+        if isinstance(given, list):
+            board.refuse_retired(given, record.which())
         if isinstance(given, list) and any(isinstance(j, dict) and j.get("kind") == board.COPY
                                            for j in given):
             _copy_offered("added")
         new, added = board.add(found, given, now)
         return new, ["added %s" % jid for jid in added]
     if m == "claim":
+        if args.id in found.jobs:
+            board.refuse_retired([found.jobs[args.id]], record.which(), held=True)
         if (found.jobs.get(args.id) or {}).get("kind") == board.COPY:
             _copy_offered("claimed")
         return board.claim(found, args.id, args.by, now, args.lease), ["claimed %s" % args.id]

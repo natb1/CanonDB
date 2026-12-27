@@ -318,6 +318,90 @@ class T4PartA(Base):
             self.assertIn(f"[ow-many-{i:03d}]", joined)                # never cut
 
 
+class T4Owing(Base):
+    """Part A's counts of what is owing (owing.py), and a report's numbers."""
+    KEYS = ("owing:intents", "owing:cases", "owing:seals", "owing:anchors")
+
+    def items(self):
+        return view.a_items(self.conn())
+
+    def owing(self):
+        return {x["key"]: x["text"] for x in self.items() if x["key"].startswith("owing:")}
+
+    def put(self, apply, actor=K.actor("sitting")):
+        self.n = getattr(self, "n", 0) + 1
+        core.attempt("write", actor, json.dumps({"test": self.n}).encode(), apply, home=self.h)
+
+    def seal(self, sid, kind="reader", opened=None):
+        def apply(t):
+            t.put("seal", {"id": sid}, {"body": "words under seal", "sha256": "0", "sealed_at": "2026-01-01T00:00:00Z",
+                                        "opened_at": opened, "answer": opened and "yes"})
+            t.put("turn", {"id": "t-" + sid}, {"kind": "seal", "seq": t.seq, "meta": {"seal": sid, "kind": kind}})
+        self.put(apply)
+
+    def case(self, cid, seal, actor=K.actor("sitting")):
+        self.put(lambda t: t.put("case", {"owner": core.DEFAULT_OWNER, "id": cid}, {"seal": seal, "seq": t.seq}), actor)
+
+    def test_the_lines_come_and_go(self):
+        before = self.items()
+        self.assertEqual(self.owing(), {})
+        intent = lambda i, done: self.put(lambda t: t.put("intent", {"id": i}, {  # noqa: E731
+            "session": "s-x", "what": "a private aim", "done_seq": done, "seq": t.seq}))
+        line = lambda block: self.put(lambda t: t.put("line", {"owner": core.DEFAULT_OWNER, "id": "L-x"}, {  # noqa: E731
+            "state": "open", "body": {"anchors": [{"tab": "u-beds", "block": block}] * 3}, "seq": t.seq}))
+        intent("i-1", None)
+        intent("i-2", None)
+        line("b-1")
+        self.seal("sl-1")
+        self.seal("sl-2", opened="2026-01-02T00:00:00Z")
+        self.seal("sl-p", "prior")
+        self.case("cs-1", "sl-2")
+        now = self.items()
+        self.assertEqual(self.owing(), {"owing:intents": "[owing:intents] intents left open: 2",
+                                        "owing:cases": "[owing:cases] cases owing a grade: 1",
+                                        "owing:seals": "[owing:seals] seals with no case: 1",
+                                        "owing:anchors": "[owing:anchors] anchors not judged: 3"})
+        self.assertEqual([x for x in now if not x["key"].startswith("owing:")], before)
+        self.assertEqual([x["key"] for x in now if x["key"].startswith("owing:")], list(self.KEYS))
+        text = self.text(self.parts())
+        for x in self.owing().values():
+            self.assertIn(x, text)
+        intent("i-1", 1)
+        self.assertEqual(self.owing()["owing:intents"], "[owing:intents] intents left open: 1")
+        intent("i-2", 1)
+        line("thesis:0")
+        self.case("cs-2", "sl-1")
+        self.put(lambda t: t.put("seal", {"id": "sl-1"}, {"opened_at": "2026-01-02T00:00:00Z", "answer": "yes"}))
+        for i, (cid, sid) in enumerate((("cs-1", "sl-2"), ("cs-2", "sl-1"))):
+            self.put(lambda t: t.put("prediction", {"id": 90 + i}, {"owner": core.DEFAULT_OWNER, "case": cid,
+                                                                    "target": "user", "seal": sid, "verdict_ok": 1}))
+        self.assertEqual(self.items(), before)                         # byte for byte what it was
+
+    def test_an_imported_ungraded_case_raises_none(self):
+        before = self.items()
+        self.case("cs-old", "seal-v1", K.IMPORTER)
+        self.assertEqual(self.items(), before)
+
+    def report(self, oid, body):
+        self.put(lambda t: t.put("owed", {"id": oid}, {"kind": "report", "opened": "2026-01-03T00:09:00Z",
+                                                       "text": json.dumps(body)}))
+        return next(x["text"] for x in self.items() if x["key"] == oid)
+
+    def test_a_report_of_a_case_or_a_late_write_says_its_rids_and_count(self):
+        self.assertEqual(self.report("r-1", {"kind": "case", "rids": [11, 12, 13], "note": "secret words"}),
+                         "[r-1] report case rids 11, 12, 13")
+        self.assertEqual(self.report("r-2", {"kind": "late", "rid": 7, "n": 4}), "[r-2] report late rid 7 count 4")
+        self.assertEqual(self.report("r-3", {"kind": "late", "rids": ["secret", True, 5, None, 1.5], "n": "many"}),
+                         "[r-3] report late rids 5")
+        self.assertEqual(self.report("r-4", {"kind": "case", "rids": "secret", "n": True}), "[r-4] report case")
+
+    def test_no_rid_is_cut_in_two(self):
+        rids = [10 ** 11 + i for i in range(23)]
+        self.assertEqual(self.report("r-5", {"kind": "case", "rids": rids[:20], "n": 20}),
+                         "[r-5] report case rids " + ", ".join(map(str, rids[:20])) + " count 20")
+        self.assertTrue(self.report("r-6", {"kind": "case", "rids": rids}).endswith(f"{rids[19]} and 3 more"))
+
+
 class T5PartB(Base):
     def test_indentation_by_raiser_and_traditions(self):
         b = self.by(self.parts())["B-001"]["text"].splitlines()

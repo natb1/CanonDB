@@ -616,6 +616,60 @@ class ShortIdTest(Base):
             self.silent(call(self.root, container=sent))
 
 
+class PageAddressTest(Base):
+    """`claude.ai/artifact/<id>`, the short page address, holds the document's UUID in base 58. An invented pair."""
+
+    LONG, SHORT = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa", "WkDgykNX5Knm7Hzv1BMgxy"
+    LONG2, SHORT2 = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000ab", "WkDgykNX5Knm7Hzv1BMgxz"
+
+    def calls(self, doc):
+        """Each way a call names a document, by a bare id and by an address."""
+        for a in (doc, "https://claude.ai/artifact/" + doc, "claude.ai/artifact/%s/?x=1#top" % doc,
+                  "https://claude.ai/artifact/a-title-" + doc, "https://claude.ai/artifact/%s/edit" % doc):
+            for action in ("delete", "publish", "read"):
+                yield "Artifact", {"action": action, "url": a}
+            yield "ArtifactComments", {"url": a}
+            for p in PREFIXES:
+                yield p + "export", {"container": {"kind": "project", "id": a}}
+                yield p + "delete", {"ref": {"object": "project", "id": a}}
+                yield p + "update", {"container": {"kind": "project", "id": a}, "payload": {}}
+                yield p + "batch", {"container": {"kind": "project", "id": a}, "batch": []}
+
+    def decision(self, root, tool, given):
+        out = self.gate.decide({"tool_name": tool, "cwd": root, "agent_type": "general-purpose", "agent_id": "a1",
+                                "tool_input": given}, NO_ENV)
+        return out.get("hookSpecificOutput", {}).get("permissionDecision")
+
+    def test_either_form_is_the_notebook_whichever_the_key_holds(self):
+        for key in (self.LONG, self.SHORT, "a-title-" + self.SHORT):
+            tmp = project({"artifact": "https://claude.ai/artifact/" + key})
+            self.addCleanup(tmp.cleanup)
+            for doc in (self.LONG, self.SHORT):
+                for tool, given in self.calls(doc):
+                    self.assertEqual(self.decision(tmp.name, tool, given), "deny", (key, tool, given))
+
+    def test_another_document_by_either_form_is_not(self):
+        for key in (self.LONG, self.SHORT, "a-title-" + self.SHORT):
+            tmp = project({"artifact": "https://claude.ai/artifact/" + key})
+            self.addCleanup(tmp.cleanup)
+            for doc in (self.LONG2, self.SHORT2):
+                for tool, given in self.calls(doc):
+                    self.assertIsNone(self.decision(tmp.name, tool, given), (key, tool, given))
+
+    def test_the_two_gates_read_the_short_form_alike(self):
+        spec = importlib.util.spec_from_file_location("docs_write_gate", os.path.join(ROOT, "hooks",
+                                                                                      "docs-write-gate.py"))
+        docs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(docs)
+        for word, want in ((self.SHORT, self.LONG), (self.SHORT2, self.LONG2), (self.SHORT.lower(), None),
+                           (self.SHORT + "1", None), ("z" * 22, None), ("0" * 22, None), ("made-up", None), ("", None)):
+            self.assertEqual((self.gate.long_id(word), docs.long_id(word)), (want, want), word)
+            text = "https://claude.ai/artifact/%s?x=1" % word
+            self.assertEqual(self.gate.long_ids(text), docs.long_ids(text), word)
+            self.assertEqual(self.gate.long_ids(text), {want} - {None}, word)
+        self.assertEqual(self.gate.long_ids(7), docs.long_ids(7))
+
+
 class Round1cTest(Base):
     """The third review of the gates, on the notebook gate."""
 

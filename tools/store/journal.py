@@ -16,6 +16,8 @@ SLOT, NSLOT = paths.SLOT, paths.NSLOT
 JOURNAL_STATES = ("open", "failed", "stale", "refused", "unconfirmed", "struck", "withdrawn")
 REUSABLE = ("struck", "withdrawn")
 COMMAND_MAX = 160
+# what a line is found and judged by: never cut to make it fit (a `made_by` or `psha` cut short would refuse a resend)
+WHOLE = ("id", "state", "kind", "made_by", "psha")
 
 
 def now() -> str:
@@ -46,13 +48,13 @@ def own_left(rec: dict) -> bool:
 
 
 def encode(rec: dict) -> bytes:
-    """The slot's bytes: JSON, ASCII-escaped, its longest string fields cut until it fits."""
+    """The slot's bytes: JSON, ASCII-escaped, its longest string fields cut until it fits, those of WHOLE never."""
     rec = dict(rec)
     b = json.dumps(rec, separators=(",", ":")).encode()
     while len(b) > SLOT:
-        strs = [(len(json.dumps(v)), k) for k, v in rec.items() if isinstance(v, str) and v]
+        strs = [(len(json.dumps(v)), k) for k, v in rec.items() if isinstance(v, str) and v and k not in WHOLE]
         if not strs:
-            rec = {k: rec[k] for k in ("id", "call", "state") if k in rec}
+            rec = {k: rec[k] for k in (*WHOLE, "call") if k in rec}
             rec["cut"] = 1
             b = json.dumps(rec, separators=(",", ":")).encode()
             break
@@ -123,7 +125,8 @@ class Slots:
             os.close(fd)
 
     def claim(self, rec: dict, reuse_id=None):
-        """Write `rec` into a slot; return its index. With reuse_id, the line of that id is taken over (None if none).
+        """Write `rec` into a slot; return its index. With reuse_id, the line of that id is taken over, what
+        `rec` does not name (`made_by`, `psha`) as it was (None if there is none).
         When full: the oldest reusable slot (journal: struck|withdrawn, then the hook's own left lines; calls: any);
         None if there is none."""
         fd = self._open(fcntl.LOCK_EX)

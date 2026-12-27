@@ -21,7 +21,7 @@ import os
 import sqlite3
 
 from . import core, paths
-from .roles import Actor, Refused
+from .roles import SIDES, Actor, Refused
 
 OWNER = core.DEFAULT_OWNER
 EDGE_KINDS = (("term", "terms"), ("mention", "mentions"), ("tradition", "traditions"))
@@ -268,12 +268,42 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
 # ---------------------------------------------------------------- export
 
 def _graph(conn) -> tuple[dict, int]:
-    names = dict(conn.execute("SELECT rid, id FROM node"))
+    """The whole store in the graph file's shape, and how many unopened seals were left out."""
+    sealed = conn.execute("SELECT count(*) FROM seal WHERE opened_at IS NULL").fetchone()[0]
+    return _build(conn)[0], sealed
+
+
+def graph_of(conn, sides, withdrawn=False) -> tuple[dict, dict]:
+    """(G, left_out): the graph file's shape over the nodes of `sides` alone, `{"questions": N, "edges": M}` counting
+    the questions left out and the edges that led to one. A node withdrawn is left out too, as in rank.py, or its share
+    would go on being told; `withdrawn=True` keeps it. With it a project that only nodes left out stand in goes, and a
+    definition's pointer to one (counted with the edges). A thesis marked with a side outside `sides` goes with its
+    edges, as in rank.node_text, and is counted as `theses`, a key there only where one went."""
+    sides = frozenset((sides,) if isinstance(sides, str) else sides)
+    if not sides or sides - SIDES:
+        raise Refused("a graph is of the sides user, ai, tradition, one or more")
+    return _build(conn, sides, withdrawn)
+
+
+def _build(conn, sides=None, withdrawn=True) -> tuple[dict, dict]:
+    names, kept, gone, stay, left_projects = {}, set(), set(), set(), set()
+    for rid, nid, side, state, project in conn.execute("SELECT rid, id, side, state, project FROM node"):
+        names[rid] = nid
+        if (sides is None or side in sides) and (withdrawn or state != "withdrawn"):
+            kept.add(rid)
+            stay.add(project)
+        else:
+            gone.add(nid)
+            left_projects.add(project)
+    left_projects -= stay
+    left = {"questions": len(gone), "edges": 0}
     Q = []
     cur = conn.execute("SELECT * FROM node WHERE owner=? ORDER BY ord, rid", (OWNER,))
     cols = [d[0] for d in cur.description]
     for r in cur.fetchall():
         r = dict(zip(cols, r))
+        if r["rid"] not in kept:
+            continue
         extra = json.loads(r["extra"] or "{}")
         shapes = extra.pop(THESES_KEY, {})
         q = {"id": r["id"]}
@@ -288,32 +318,41 @@ def _graph(conn) -> tuple[dict, int]:
         for kind, key in ITEM_KINDS:
             items = [json.loads(b) for b, in conn.execute(
                 "SELECT body FROM item WHERE node=? AND kind=? ORDER BY ord", (n, kind))]
+            if kind == "definition" and gone:
+                items = [d for d in (_unpointed(d, gone, left) for d in items) if d is not None]
             if items:
                 q[key] = items
         theses = []
-        for i, *tcols in conn.execute("SELECT ord, title, text, state, assent FROM thesis WHERE node=? ORDER BY ord", (n,)):
+        for i, mark, *tcols in conn.execute(
+                "SELECT ord, side, title, text, state, assent FROM thesis WHERE node=? ORDER BY ord", (n,)):
+            if sides is not None and mark is not None and mark not in sides:
+                left["theses"] = left.get("theses", 0) + 1
+                left["edges"] += conn.execute("SELECT count(*) FROM edge WHERE src=? AND thesis=?", (n, i)).fetchone()[0]
+                continue
             t = {k: dec(v) for k, v in zip(THESIS_COLS, tcols) if v is not None}
             shape = shapes.get(str(i), {})
+            fields = shape.get("fields", {})             # by kind:ord, the row's own ord and not its place among those left
             for kind, key in EDGE_KINDS:
-                L = []
-                for d, rel, *v in conn.execute(
-                        "SELECT dst, relation, anchor, cue, counter, note, title, suspended FROM edge "
+                L, seen = [], set()
+                for d, rel, o, *v in conn.execute(
+                        "SELECT dst, relation, ord, anchor, cue, counter, note, title, suspended FROM edge "
                         "WHERE src=? AND thesis=? AND kind=? ORDER BY ord, rowid", (n, i, kind)):
+                    x = {} if o in seen else fields.get(f"{kind}:{o}", {})
+                    seen.add(o)
+                    if d not in kept:
+                        left["edges"] += 1
+                        continue
                     e = {"to": names[d]}
                     if rel:
                         e["relation"] = rel
                     e.update({a: dec(y) for (a, _), y in zip(EDGE_COLS, v) if y is not None})
+                    e.update(x)
                     L.append(e)
                 t[key] = L
             t["applications"] = [
-                {c: dec(v) for c, v in zip(APP_COLS, a) if v is not None}
-                for a in conn.execute("SELECT name, what, link, standing, note FROM application "
+                {**{c: dec(v) for c, v in zip(APP_COLS, a) if v is not None}, **fields.get(f"application:{o}", {})}
+                for o, *a in conn.execute("SELECT ord, name, what, link, standing, note FROM application "
                                       "WHERE node=? AND thesis=? ORDER BY ord", (n, i))]
-            for k, x in shape.get("fields", {}).items():
-                kind, _, o = k.partition(":")
-                L = t["applications" if kind == "application" else dict(EDGE_KINDS)[kind]]
-                if int(o) < len(L):
-                    L[int(o)].update(x)
             for k in shape.get("absent", []):
                 if not t.get(k):
                     t.pop(k, None)
@@ -325,12 +364,44 @@ def _graph(conn) -> tuple[dict, int]:
     row = conn.execute("SELECT body FROM doc WHERE owner=? AND kind=? AND id=?", (OWNER, *TOP_DOC)).fetchone()
     if row and row[0]:
         G.update(json.loads(row[0]))
-    projects = [p for p, in conn.execute("SELECT id FROM project WHERE owner=? ORDER BY ord, id", (OWNER,))]
+    if sides is not None and sides != SIDES and isinstance(G.get("unread"), list):
+        left["questions"] += len(G.pop("unread"))        # tabs that are no node: of no side known
+    projects = [p for p, in conn.execute("SELECT id FROM project WHERE owner=? ORDER BY ord, id", (OWNER,))
+                if p not in left_projects]
     if projects:
         G["projects"] = projects
     G["questions"] = Q
-    sealed = conn.execute("SELECT count(*) FROM seal WHERE opened_at IS NULL").fetchone()[0]
-    return G, sealed
+    return G, left
+
+
+def _unpointed(d, gone, left):
+    """A definition without what points at a node left out; None where nothing but the pointer defined the word."""
+    if not isinstance(d, dict):
+        return d
+    d = dict(d)
+    if isinstance(d.get("question"), str) and d["question"] in gone:
+        del d["question"]
+        left["edges"] += 1
+    lent = d.get("tradition")
+    if isinstance(lent, dict) and isinstance(lent.get("to"), str) and lent["to"] in gone:
+        del d["tradition"]
+        left["edges"] += 1
+        if not str(d.get("body") or "").strip():
+            return None
+    return d
+
+
+def write_private(out, obj) -> bytes:
+    """`obj` as the graph file is written, in a file of mode 0600. The bytes."""
+    data = (json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    old = os.umask(0o077)
+    try:
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    finally:
+        os.umask(old)
+    return data
 
 
 def export_graph(out, home=None) -> dict:
@@ -340,14 +411,7 @@ def export_graph(out, home=None) -> dict:
         G, sealed = _graph(conn)
     finally:
         conn.close()
-    data = (json.dumps(G, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    old = os.umask(0o077)
-    try:
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-    finally:
-        os.umask(old)
+    data = write_private(out, G)
     c = counts(G)
     return {"ok": True, "path": out, "sha256": hashlib.sha256(data).hexdigest(), "questions": len(G["questions"]),
             "edges": c["edges"], "applications": c["applications"], "seals_left_out": sealed}

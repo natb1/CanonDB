@@ -399,5 +399,92 @@ class T8Forged(Base):
             packets.triager_text(c, [x for x in rows if x["side"] == "user"])
 
 
+class T9OfRecord(Base):
+    """`of_record`, which `_entry` and draws.py ask: the order is (seq, draw_index, id), of kept answers, on the node."""
+
+    @staticmethod
+    def entry_before(conn, rid, parent, question):
+        """`_entry` as it was before `of_record` was taken out of it."""
+        e = {"rid": rid, "parent": parent, "question": None, "answer": None, "turn": None}
+        q = (question or "").strip()
+        if not q:
+            return e
+        v = bound.verdict_of(conn, bound.sha_text(q))
+        if v is None or v["state"] == "leak":
+            return e
+        on = [rid] + ([parent] if parent is not None else [])
+        first = conn.execute(
+            "SELECT id, blind, output_sha FROM turn WHERE kind='answer' AND kept=1 AND question_sha=? AND node IN (%s)"
+            " AND coalesce(json_extract(meta, '$.origin'), '') <> 'case'"
+            " ORDER BY seq, coalesce(draw_index, 0), id LIMIT 1" % ",".join("?" * len(on)),
+            (bound.sha_text(q), *on)).fetchone()
+        if first is None:
+            return e
+        e["question"] = packets._clean(q, f"node {rid}'s question")
+        tid, blind, out = first
+        if blind and out:
+            text = packets._thesis_of(conn, rid, out)
+            if text is not None:
+                e["answer"], e["turn"] = packets._clean(text, f"node {rid}'s answer"), tid
+        return e
+
+    def test_equal_packets_before_and_after(self):
+        r = self.r
+        aim = f"node:{r['ai-one']},{r['ai-two']}:divergent"
+
+        def same():
+            c = self.conn()
+            now = packets.answerer_packet(c, self.aim(aim), "a fair share?")
+            with mock.patch.object(packets, "_entry", self.entry_before):
+                self.assertEqual(packets.answerer_packet(c, self.aim(aim), "a fair share?"), now)
+            return now.text
+        same()
+        self.ask(r["ai-one"], "what is a fair share?", "An equal one.")
+        self.answer(r["ai-one"], "what is a fair share?", "A later one.", draw_index=1)
+        self.assertIn("An equal one.", same())
+        q = "what is owed below?"
+        self.set_q(r["ai-two"], q)
+        self.verdict(q)
+        self.answer(r["ai-root"], q)                                      # on the parent
+        self.assertIn(q, same())
+        self.ask(r["ai-root"], "what stands first?", "The root.", state="clear")
+        self.tx(lambda t: bound.move_verdict(t, bound.sha_text("what stands first?"), "leak"), "verdict")
+        self.assertNotIn("what stands first?", same())
+
+    def test_a_later_draw_of_a_lower_index_is_not_of_record(self):
+        r, q = self.r, "what is a fair share?"
+        s = bound.sha_text(q)
+        first = self.answer(r["ai-one"], q, "The first.", draw_index=2)
+        self.answer(r["ai-one"], q, "The later.", draw_index=1)
+        self.assertEqual(packets.of_record(self.conn(), s, [r["ai-one"]]), first)
+        self.assertEqual(packets.of_record(self.conn(), s, r["ai-one"]), first)
+
+    def test_in_one_write_by_index_then_by_id(self):
+        r, s = self.r, bound.sha_text("q")
+
+        def fn(t):
+            for tid, i in (("t-c", 3), ("t-b", 1), ("t-a", 1)):
+                t.put("turn", {"id": tid}, {"kind": "answer", "node": r["ai-one"], "question_sha": s, "draw_index": i,
+                                            "output_sha": s, "seq": t.seq})
+        self.tx(fn)
+        self.assertEqual(packets.of_record(self.conn(), s, [r["ai-one"]]), "t-a")
+
+    def test_kept_answers_of_that_question_on_that_node_alone(self):
+        r, q = self.r, "what is a fair share?"
+        s = bound.sha_text(q)
+        for no in ([], [None], None):
+            self.answer(None, q)
+            self.assertIsNone(packets.of_record(self.conn(), s, no))
+        self.answer(r["ai-two"], q)
+        self.answer(r["ai-one"], "another?")
+        self.answer(r["ai-one"], q, kind="seal")
+        self.answer(r["ai-one"], q, meta={"origin": "case"})
+        gone = self.answer(r["ai-one"], q)
+        self.tx(lambda t: t.put("turn", {"id": gone}, {"kept": 0}))
+        self.assertIsNone(packets.of_record(self.conn(), s, [r["ai-one"]]))
+        last = self.answer(r["ai-one"], q)
+        self.assertEqual(packets.of_record(self.conn(), s, [r["ai-one"]]), last)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,5 @@
 """The switch's small acts: `switch check` (what stands, before the night), `freeze` and `unfreeze` (the key file and the
-flag), `machine` (which way the second machine is held).
+flag), `machine` (which way the second machine is held), `keys` (the key files of this machine's other checkouts).
 
 The freeze stands in two places: `"frozen": true` in the project's `.principal/notebook.json`, which travels with the
 repository, and the flag (hypo/record.py), which names the document. The key file is written first and cleared last, so a
@@ -7,8 +7,8 @@ stop between the two leaves the docs gate (hooks/docs-write-gate.py) shut; the s
 no store (the second machine) takes the flag alone, in state.json, from the user's terminal, by the other machine's code,
 and prints the proof that `switch machine --way gated` asks for here.
 
-Messages and results carry counts, words, versions, the code and the proof; never a document's id, an address or a
-path."""
+Messages and results carry counts, words, versions, the code and the proof; never a document's id or an address, nor a
+path but those `keys` lists."""
 from __future__ import annotations
 
 import collections
@@ -20,12 +20,13 @@ import os
 import re
 import signal
 import sqlite3
+import subprocess
 
 from hypo import confdir, record
 
 from . import core, journal, paths
 from .carry import no_swap
-from .roles import Actor, Refused, StoreFail, require_command
+from .roles import Actor, Refused, StoreFail, Usage, require_command
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 UNKNOWN = "unknown"                                  # a session whose transcript names no version of the plugin
@@ -51,22 +52,70 @@ def _key() -> tuple:
     return got[0], got[1], doc
 
 
+def _with_frozen(text, want):
+    """`text`, a key file's JSON, with `frozen` put in or taken out and every other byte as it was; None where no such
+    edit gives exactly `want`."""
+    said = re.compile(r'"frozen"\s*:\s*(true|false|null)')
+    tries = []
+    if want.get("frozen") is True:
+        tries += [text[:m.start(1)] + "true" + text[m.end(1):] for m in said.finditer(text)]
+        end, first = re.search(r"\s*\}\s*\Z", text), re.match(r'\s*\{(\s*)"', text)
+        if end and first:
+            gap = first.group(1) or (" " if '": ' in text else "")
+            tries.append(text[:end.start()] + "," + gap + '"frozen": true' + text[end.start():])
+    else:
+        for m in said.finditer(text):
+            before, after = re.search(r",\s*\Z", text[:m.start()]), re.match(r"\s*,\s*", text[m.end():])
+            if before:
+                tries.append(text[:before.start()] + text[m.end():])
+            elif after:
+                tries.append(text[:m.start()] + text[m.end() + after.end():])
+    whole = json.dumps(want, sort_keys=True)
+    for new in tries:
+        try:
+            if json.dumps(json.loads(new), sort_keys=True) == whole:
+                return new
+        except ValueError:
+            pass
+    return None
+
+
 def _key_says(path, named, frozen: bool):
-    """`frozen` said in the key file, whole or not at all; its other keys, their order and the file's mode are kept.
-    Unfrozen is the key's absence."""
+    """`frozen` said in the key file, whole or not at all; its other bytes and the file's mode are kept (where the text
+    cannot be edited so, its other keys and their order). Unfrozen is the key's absence."""
     if (named.get("frozen") is True) if frozen else ("frozen" not in named):
         return
-    named = {k: v for k, v in named.items() if k != "frozen"}
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    try:
+        same = json.loads(raw) == named
+    except ValueError:
+        same = False
+    if not same:
+        raise Refused("key-changed: a notebook file changed while it was being written, and is left as it is; run it again")
+    want = {k: v for k, v in named.items() if k != "frozen"}
     if frozen:
-        named["frozen"] = True
+        want["frozen"] = True
+    try:
+        new = _with_frozen(raw.decode("utf-8"), want)
+    except UnicodeDecodeError:
+        new = None
+    if new is None:
+        new = json.dumps(want, indent=2, ensure_ascii=False) + "\n"
     tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(named, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.chmod(tmp, os.stat(path).st_mode & 0o777)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(new.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)                           # ours, and never the key file
+        except OSError:
+            pass
+        raise
     core._fsync_dir(os.path.dirname(path))
 
 
@@ -287,6 +336,181 @@ def sessions(hours=24, env=None) -> dict:
         older += bool(said - now)
     return {"sessions_alive": len(alive), "sessions_older": older if now else None, "plugin_versions": dict(versions),
             "transcripts_unread": unread}
+
+
+# ---------------------------------------------------------------- the key files of this machine
+
+GIT_TIMEOUT = 30
+_CWD = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _git(where, *words):
+    """What a git command that changes nothing prints, as bytes; None where there is no git, no repository, or it fails.
+    No lock is taken: `status` would else write the index."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        p = subprocess.run(["git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+                            "-C", where, *words], stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT,
+                           env=env)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _worked_in(projects) -> tuple:
+    """(every directory the transcripts name as a line's own, how many transcripts named none or could not be read).
+    Nothing else of a transcript is kept."""
+    dirs, unread = set(), 0
+    for _, path in _transcripts(projects):
+        seen, some = set(), False
+        try:
+            with open(path, "rb") as fh:
+                for line in fh:
+                    for raw in _CWD.findall(line):
+                        if raw in seen:
+                            continue
+                        try:                         # a line's own `cwd`, not one inside what a tool said
+                            d = json.loads(line).get("cwd")
+                            if isinstance(d, str) and os.path.isabs(d):
+                                some = True
+                                dirs.add(d)
+                                if json.loads(b'"' + raw + b'"') == d:
+                                    seen.add(raw)
+                        except (ValueError, AttributeError, RecursionError):
+                            pass
+        except OSError:
+            pass
+        unread += not some
+    return dirs, unread
+
+
+def _checkout(d):
+    """The top of the git checkout `d` is in, or None."""
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
+def _keys_of(dirs) -> tuple:
+    """({directory: the key file it is under, or None}, of `dirs` and of the same place in every worktree of each one's
+    repository; how many checkouts git listed no worktrees of). A directory that is gone still tells of a checkout above it."""
+    from . import branch
+    out, trees, unlisted = {}, {}, 0
+
+    def look(d):
+        if d not in out:
+            try:
+                out[d] = branch.key_path(d)
+            except ValueError:                       # no name a file can have
+                out[d] = None
+
+    for d in sorted(dirs):
+        look(d)
+        try:
+            top = _checkout(os.path.realpath(d))
+        except ValueError:
+            continue
+        if top is None:
+            continue
+        if top not in trees:
+            said = _git(top, "worktree", "list", "--porcelain", "-z")
+            unlisted += said is None
+            trees[top] = [os.fsdecode(w[len(b"worktree "):]) for w in (said or b"").split(b"\0") if w.startswith(b"worktree ")]
+        below = os.path.relpath(os.path.realpath(d), top)
+        for tree in trees[top]:
+            look(os.path.normpath(os.path.join(tree, below)))
+    return out, unlisted
+
+
+def _in_git(path) -> tuple:
+    """(tracked, committed as it stands), each None where git does not say."""
+    where, name = os.path.split(path)
+    said = _git(where, "ls-files", "-v", "--", name)
+    if said is None:
+        return None, None
+    if not said:
+        return False, False
+    dirty = _git(where, "status", "--porcelain", "--", name)
+    if dirty is None or said[:1] == b"S" or said[:1].islower():     # git was told not to look at it
+        return True, None
+    return True, not dirty
+
+
+def _marked(path, doc):
+    """(whether the key at `path` is listed, what it says of the freeze: None where that cannot be told, its object)."""
+    from . import branch
+    try:
+        named = branch.key_says(path)
+    except record.RecordFault:
+        return os.path.lexists(path), None, None     # it may name this notebook: said, never written
+    if record.document_id(named.get("artifact")) != doc:
+        return False, None, None
+    try:
+        return True, branch.says_frozen(named), named
+    except record.RecordFault:
+        return True, None, None
+
+
+def keys(actor: Actor, mark=False, unmark=False, roots=(), home=None) -> dict:
+    """This machine's key files that name the same notebook as this directory's, by the directories in the transcripts,
+    `roots`, and the worktrees of each; with `mark` or `unmark`, `frozen` said or taken out in each. {ok, floor: true,
+    keys: [{path, marked, tracked, committed}], unread, unlisted, roots_without}: `floor` because the list can miss one (the home's
+    flag decides, not these); `marked` as each stands after, None where it cannot be told (such a file is never written);
+    `unread`: transcripts that named no directory; `unlisted`: checkouts git
+    listed no worktrees of; `roots_without`: the `roots` under no key of this notebook."""
+    from . import branch
+    require_command(actor, "switch")
+    if mark and unmark:
+        raise Usage("switch keys: one of --mark and --unmark")
+    roots = [os.path.abspath(r) for r in roots]
+    if not all(os.path.isdir(r) for r in roots):
+        raise Usage("switch keys: a --root is no directory")
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        raise Refused("no-notebook: the directory this was run in is gone") from None
+    here = branch.key_path(cwd)
+    doc = record.document_id(branch.key_says(here).get("artifact")) if here else None
+    if doc is None:
+        raise Refused("no-notebook: no notebook file here names a document; run it in the project's directory")
+    if mark or unmark:
+        no_swap(home)
+        flag = record.read(home)
+        if not flag.store and not _terminal(actor):
+            raise Refused("on a home with no store the notebook files are marked from the user's terminal alone")
+        if mark and not flag.frozen:
+            raise Refused("not-frozen: the notebook is not frozen; nothing changed")
+        if unmark and flag.frozen:
+            raise Refused("frozen: the notebook is frozen; nothing changed")
+        _same(flag.frozen, doc)
+    dirs, unread = _worked_in(os.path.join(confdir.config_home(), "projects"))
+    found, unlisted = _keys_of(dirs | set(roots) | {cwd})
+    listed, failed = [], 0
+    for path in sorted({p for p in found.values() if p}):
+        ours, marked, named = _marked(path, doc)
+        if not ours:
+            continue
+        if named is not None and (mark or unmark):
+            try:
+                _key_says(path, named, bool(mark))
+            except (OSError, Refused):
+                failed += 1
+            ours, marked, named = _marked(path, doc)
+            if not ours:
+                continue
+        tracked, committed = _in_git(path)
+        listed.append({"path": path, "marked": marked, "tracked": tracked, "committed": committed})
+    out = {"ok": not failed, "floor": True, "keys": listed, "unread": unread, "unlisted": unlisted,
+           "roots_without": sum(found.get(r) not in {k["path"] for k in listed} for r in roots)}
+    if failed:
+        e = StoreFail("%d of the notebook files could not be written; each is listed as it stands" % failed)
+        e.reply = out
+        raise e
+    return out
 
 
 # ---------------------------------------------------------------- check

@@ -192,6 +192,90 @@ class T6Seals(Base):
         self.assertEqual(self.export()[0]["seals_left_out"], 0)
 
 
+class T6bGraphOf(Base):
+    ALL = ("user", "ai", "tradition")
+    OPEN = ("user", "tradition")
+
+    def setUp(self):
+        super().setUp()
+        with open(GRAPH) as fh:
+            self.G = json.load(fh)
+
+    def load(self, change=None):
+        if change:
+            change({q["id"]: q for q in self.G["questions"]})
+        transfer.import_graph(self.write_json("in.json", self.G), ai_root=AI_ROOT)
+        c = self.db()
+        self.addCleanup(c.close)
+        return c
+
+    def test_all_sides_equal_the_whole(self):
+        c = self.load()
+        G, left = transfer.graph_of(c, self.ALL)
+        self.assertEqual(json.dumps(G), json.dumps(transfer._graph(c)[0]))
+        self.assertEqual(left, {"questions": 0, "edges": 0})
+
+    def test_the_users_side_holds_no_name_of_the_other(self):
+        def change(q):
+            q["ai-one"].update(question="PLANTED question", project="PLANTED-project")
+            q["ai-one"]["theses"][0]["title"] = "PLANTED title"
+            q["alpha"]["theses"][1]["mentions"][0].update(title="PLANTED edge", cue="PLANTED cue")
+            q["alpha"]["definitions"] = [{"word": "w", "body": "b", "question": "ai-one"},
+                                         {"word": "lent", "tradition": {"to": "ai-one"}},
+                                         {"word": "kept", "tradition": {"to": "trad-one"}, "question": "beta"}]
+            self.G["projects"].insert(0, "PLANTED-project")
+            self.G["unread"] = [{"name": "PLANTED-tab"}]
+        c = self.load(change)
+        G, left = transfer.graph_of(c, self.OPEN)
+        self.assertNotRegex(json.dumps(G), "PLANTED|ai-one")
+        self.assertEqual(left, {"questions": 2, "edges": 3})
+        want = [q for q in self.G["questions"] if q["id"] != "ai-one"]
+        self.assertEqual([q["id"] for q in G["questions"]], [q["id"] for q in want])
+        self.assertEqual(G["questions"][0]["definitions"],
+                         [{"word": "w", "body": "b"}, {"word": "kept", "tradition": {"to": "trad-one"}, "question": "beta"}])
+        self.assertEqual(G["questions"][1:], want[1:])
+        self.assertEqual(G["projects"], ["core", "tradition"])
+        G, left = transfer.graph_of(c, ("ai",))
+        self.assertEqual(([q["id"] for q in G["questions"]], left), (["ai-one"], {"questions": 6, "edges": 0}))
+
+    def test_an_edges_own_fields_stay_on_it(self):
+        """A dissent (it has no column) is not moved to the next edge when one before it is left out, or taken off."""
+        def change(q):
+            q["alpha"]["theses"][0]["terms"] = [{"to": "ai-one", "title": "x", "deadlock": {"counter": "of the first"}},
+                                                {"to": "gamma", "title": "y"},
+                                                {"to": "beta", "title": "z", "deadlock": {"counter": "of the last"}}]
+            q["alpha"]["theses"][0]["applications"] = [{"name": "a", "odd": 1}, {"name": "b"}]
+        c = self.load(change)
+        want = self.G["questions"][0]["theses"][0]
+        self.assertEqual(transfer.graph_of(c, self.OPEN)[0]["questions"][0]["theses"][0]["terms"], want["terms"][1:])
+        c.execute("DELETE FROM edge WHERE title='x'")
+        c.execute("DELETE FROM application WHERE name='a'")
+        got = transfer._graph(c)[0]["questions"][0]["theses"][0]
+        self.assertEqual((got["terms"], got["applications"]), (want["terms"][1:], [{"name": "b"}]))
+
+    def test_a_thesis_of_the_other_side_goes_with_its_edges(self):
+        c = self.load()
+        c.execute("UPDATE thesis SET side='ai' WHERE ord=0 AND node=(SELECT rid FROM node WHERE id='alpha')")
+        G, left = transfer.graph_of(c, self.OPEN)
+        self.assertEqual([t["title"] for t in G["questions"][0]["theses"]], [self.G["questions"][0]["theses"][1]["title"]])
+        self.assertEqual(left, {"questions": 1, "edges": 5, "theses": 1})
+        self.assertEqual(json.dumps(transfer.graph_of(c, self.ALL)[0]), json.dumps(transfer._graph(c)[0]))
+
+    def test_a_withdrawn_node_is_left_out_unless_asked(self):
+        c = self.load()
+        c.execute("UPDATE node SET state='withdrawn' WHERE id='beta'")
+        G, left = transfer.graph_of(c, self.OPEN)
+        self.assertNotIn('"beta"', json.dumps(G))
+        self.assertEqual(left, {"questions": 2, "edges": 2})
+        self.assertEqual(json.dumps(transfer.graph_of(c, self.ALL, withdrawn=True)[0]), json.dumps(transfer._graph(c)[0]))
+
+    def test_sides(self):
+        c = self.load()
+        for sides in ((), ("user", "both"), "nobody"):
+            self.assertRaises(Refused, transfer.graph_of, c, sides)
+        self.assertEqual(transfer.graph_of(c, "ai"), transfer.graph_of(c, ("ai",)))
+
+
 class T7Turns(Base):
     def draws(self, d, packet_bytes, qtext, answers, side=None, bad=None):
         """A made-up clean_turn out dir `d` (a line's `<n>/draws`), its packet and fingerprint beside it."""

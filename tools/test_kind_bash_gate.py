@@ -19,7 +19,7 @@ HOOKS = os.path.join(ROOT, "hooks", "hooks.json")
 TOOLS = os.path.join(ROOT, "tools")
 
 NO_SHELL = ("question-reader", "clean-reader", "fetcher", "import-fetcher", "grader")
-#: the kinds that run three commands of the store and nothing else
+#: the kinds that run commands of the store and nothing else
 STORE_HELPERS = ("recorder", "ai-recorder", "comparer", "reviewer")
 
 #: the two shapes a session's scratch takes, below the root each stands in
@@ -667,10 +667,101 @@ class PrincipalTest(Gate):
                     "principal role sitting", "principal view user all --out %s" % f, "principal near a",
                     "principal export --out %s" % f, "principal health", "/tmp/principal show a",
                     os.path.join(ROOT, "bin", "principal") + " show a", "./principal show a",
-                    "cat %s/store.db" % self.store, "sqlite3 %s/store.db .dump" % self.store):
+                    "cat %s/store.db" % self.store, "sqlite3 %s/store.db .dump" % self.store,
+                    "principal show %s/../payload/a.json" % self.store, "principal find %s/../journal.bin" % self.store,
+                    "principal write --from %s/../payload/a.json" % self.store):
             for kind in ("recorder", "ai-recorder", "comparer", "reviewer"):
                 with self.subTest(kind=kind, bad=bad):
                     self.denied("principal:" + kind, bad)
+
+    HERE = "principal write --from - <<'EOF'\n%s\nEOF"
+    PAYLOAD = '{"ops": [{"why": "it\'s $HOME `id` $(id) \\\\ \\"x\\"; a | b > c # *"},\n EOF, "EOF",\n\tEOF\nEOF2\n]}'
+
+    def test_a_payload_in_the_call(self):
+        """The kinds with no tool that makes a file give a write's payload in the call; no other kind does."""
+        for kind in STORE_HELPERS + NO_SHELL + ("coordinator", "checker"):
+            for payload in ('{"ops": []}', self.PAYLOAD):
+                for end in ("", "\n"):
+                    with self.subTest(kind=kind, payload=payload, end=end):
+                        (self.silent if kind in ("ai-recorder", "comparer", "reviewer") else self.denied)(
+                            "principal:" + kind, self.HERE % payload + end)
+
+    def test_a_payload_in_no_other_form(self):
+        good = self.HERE % self.PAYLOAD
+        for bad in (good + "\nid", good + "\n\n", good + "\n\nid", good + "; id", good + " ", self.HERE % "x\nEOF\nid",
+                    good.replace("<<'EOF'", "<<EOF"), good.replace("<<'EOF'", '<<"EOF"'), good.replace("<<'EOF'", "<<\\EOF"),
+                    good.replace("<<'EOF'", "<<-'EOF'"), good.replace("<<'EOF'", "<<< 'EOF'"),
+                    good.replace("<<'EOF'", "<<'EOF' | tail -1"), good.replace("<<'EOF'", "<<'EOF' > /tmp/x"),
+                    good.replace("<<'EOF'", "<<'EOF'; id"), good.replace("<<'EOF'", "<<'EOF' && id"),
+                    good.replace("<<'EOF'", "<<'EOF' <<'EOF'"), good.replace("<<'EOF'", "<<'E F'"),
+                    good.replace("<<'EOF'", "--retry a1 <<'EOF'"), good.replace("--from -", "--from %s" % self.file),
+                    good.replace(" --from -", ""), good.replace("--from -", "--from /dev/stdin"),
+                    good.replace("write --from -", "withdraw a1 --from -"), good.replace("write --from -", "show a"),
+                    "id; " + good, "id\n" + good, "\n" + good, "A=b " + good, "(" + good + "\n)", good[:-1], good[:-4],
+                    "principal write --from - <<'EOF'", "principal write --from -", "principal write --from - < " + self.file,
+                    self.HERE % "x\nEO\0F\nid", self.HERE % "x\nEOF\r"[:-1] + "\r", "cat x | principal write --from -",
+                    "sh <<'EOF'\nid\nEOF", "sh -c \"" + good + "\""):
+            for kind in ("ai-recorder", "comparer", "reviewer"):
+                with self.subTest(kind=kind, bad=bad):
+                    self.denied("principal:" + kind, bad)
+
+    @unittest.skipUnless(shutil.which("bash"), "no bash here")
+    def test_the_shell_reads_the_payload_as_the_gate_does(self):
+        """What the program is handed is the payload letter for letter, and nothing else is run."""
+        for sh in filter(shutil.which, ("bash", "zsh", "sh")):
+            done = subprocess.run([sh, "-c", "principal() { cat; }\n" + self.HERE % self.PAYLOAD], capture_output=True,
+                                  text=True, env=self.env, timeout=60)
+            self.assertEqual((done.stdout, done.stderr), (self.PAYLOAD + "\n", ""), sh)
+
+    #: each reading form, and who has it
+    READS = ("rows proposal", "rows case c1", "rows round --line L1 --all", "rows doc reach/x --all", "drawn t1",
+             "drawn t1 --from 2", "drawn --line L1", "drawn --line L1 --from 12", "drawn --from 2 --line L1", "reading shares",
+             "reading shares --project beds --price a,b --propose", "reading residue --json --by-share",
+             "reading again --model made-up-model", "reading hinges")
+    LATE = ("switch revs late --helper a1b2 --node n1", "switch revs late --helper a1b2 --node n1 --from 2",
+            "switch revs --node n1 --helper a1b2 late")
+
+    def test_the_readings_by_kind(self):
+        for words, kinds in [(w, ("comparer", "reviewer")) for w in self.READS] + [(w, ("reviewer",)) for w in self.LATE]:
+            for kind in STORE_HELPERS + NO_SHELL + ("coordinator", "checker"):
+                with self.subTest(words=words, kind=kind):
+                    (self.silent if kind in kinds else self.denied)("principal:" + kind, "principal " + words)
+
+    def test_the_readings_in_no_other_shape(self):
+        both, late = ("comparer", "reviewer"), "switch revs late --helper a1b2 --node n1"
+        for words in ("rows proposal", "drawn t1", "drawn --line L1 --from 2", "reading shares --propose", late):
+            for bad in ("%s; id", "%s;id", "%s && id", "id | %s", "%s | cat", "%s > /tmp/x", "%s>x", "%s < /tmp/x", "%s $(id)",
+                        "%s \"$(id)\"", "%s `id`", "%s $HOME", "%s &", "%s\nid", "(%s)", "%s *", "A=b %s", "%s # x",
+                        "%s <<'EOF'\nx\nEOF"):
+                for kind in both:
+                    with self.subTest(kind=kind, bad=bad % words):
+                        self.denied("principal:" + kind, bad.replace("%s", "principal " + words))
+        for bad in ("rows", "rows case c1 c2", "rows round --line", "rows round --line --all", "rows round --line L1 --line L2",
+                    "rows case --all --all", "rows case --out x", "rows case --line=L1", "rows case --al", "rows case ''",
+                    "rows case %s/payload/a.json" % self.env["PRINCIPAL_HOME"],
+                    "drawn", "drawn t1 t2", "drawn t1 --line L1", "drawn --from 2", "drawn --line L1 --from 0",
+                    "drawn --line L1 --from x", "drawn --line L1 --from 2 --from 3", "drawn --line L1 t1", "drawn t1 --all",
+                    "reading", "reading shares x", "reading shares --graph g", "reading digest -o x", "reading digest --out x",
+                    "reading shares --propose --propose", "reading shares --project a --project b", "reading shares --project",
+                    "reading residue --text-file %s" % self.file, "reading again --root .", "reading gaps --repo x",
+                    "reading shares --project=beds", "reading --propose",
+                    late + " --out %s" % self.file, late + " --from 0", late + " --from x", late + " x", late + " --helper a3",
+                    "switch revs late --helper a1b2", "switch revs late --node n1", "switch revs late",
+                    "switch revs late --helper a/../b --node n1", "switch revs save --helper a1b2 --node n1",
+                    "switch revs compare --helper a1b2", "switch revs save %s" % self.file, "switch revs", "switch",
+                    "switch keys", "switch keys --mark", "switch check", "switch flip", "switch freeze", "switch late",
+                    "switch line open", "switch carry", "switch flip late --helper a1b2 --node n1",
+                    "seal-own --give-up s1", "admit --n 1 --from %s" % self.file, "done i1", "report x", "failed --all"):
+            for kind in both:
+                with self.subTest(kind=kind, bad=bad):
+                    self.denied("principal:" + kind, "principal " + bad)
+
+    def test_what_is_said_is_what_the_kind_has(self):
+        for kind, has in (("recorder", ()), ("ai-recorder", ("<<'NAME'",)), ("comparer", ("<<'NAME'", "rows, drawn, reading")),
+                          ("reviewer", ("<<'NAME'", "rows, drawn, reading", "switch revs late with no --out"))):
+            why = self.denied("principal:" + kind, "date -u")
+            for words in ("<<'NAME'", "rows, drawn, reading", "switch revs late with no --out"):
+                self.assertEqual(words in why, words in has, (kind, words))
 
     def test_what_no_kind_runs(self):
         """B5: the made-up record is set by no kind; nor the switch, the hook, Python, a path of the store."""

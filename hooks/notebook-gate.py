@@ -145,7 +145,9 @@ occurs in it, in whatever shape it is written, with or without its hyphens;
 and where the field's trailing id, or any part of its last segment after a
 hyphen, is with its hyphens removed a beginning of at least `SHORTEST`
 characters of the notebook's id with its hyphens removed: an id written
-short, or without hyphens, is the notebook's all the same. Before any of
+short, or without hyphens, is the notebook's all the same. The short page
+address, `claude.ai/artifact/<id>`, holds the UUID in base 58 and is read as
+that UUID, in the notebook file and in a call. Before any of
 this a field is read as the id it spells: percent-encoding is decoded (to
 three levels), compatibility forms are folded (full-width letters and
 digits to their plain forms), every Unicode hyphen and dash to `-`, and
@@ -169,6 +171,7 @@ import re
 import sys
 import unicodedata
 import urllib.parse
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")
@@ -303,18 +306,46 @@ def plain(value) -> str:
     return INVISIBLE.sub("", text.translate(HYPHENS))
 
 
+#: the digits of the short page address
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def long_id(word):
+    """The UUID that one word spells in base 58, as the short page address
+    does; None where it spells none. hooks/docs-write-gate.py holds the same
+    function, since it must read an address where this file does not load; a
+    test holds the two alike."""
+    if not 16 <= len(word) <= 22 or not all(ch in B58 for ch in word):
+        return None
+    n = 0
+    for ch in word:
+        n = n * 58 + B58.index(ch)
+    return str(uuid.UUID(int=n)) if n < 1 << 128 else None
+
+
+def long_ids(text) -> set:
+    """Every UUID a text holds in the short form; case counts there, so the
+    text comes as it was given."""
+    return {i for i in map(long_id, re.split(r"[^0-9A-Za-z]+", text)) if i} if isinstance(text, str) else set()
+
+
 def doc_id(value) -> str:
     """The id a document is written as: the trailing id of the last path
-    segment, without a query or a fragment, in lower case."""
+    segment, without a query or a fragment, in lower case; the UUID, where
+    it is the short page address's id (`long_id`)."""
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         raise Unclear("an id that is not a string")
     text = plain(value).strip().split("#", 1)[0].split("?", 1)[0].rstrip("/")
-    segment = text.rsplit("/", 1)[-1].lower()
+    given = text.rsplit("/", 1)[-1]
+    segment = given.lower()
     if not segment:
         raise Unclear("an empty id")
     found = UUID.search(segment)
     if found:
         return found.group(0)
+    spelled_out = long_id(given.rsplit("-", 1)[-1])
+    if spelled_out:
+        return spelled_out
     found = TAIL.search(segment)
     return found.group(1) if found else segment
 
@@ -329,11 +360,11 @@ def _segment(value) -> str:
 def aimed(value, notebook: str) -> bool:
     """Whether an addressing field names the notebook: its trailing id is the
     notebook's, the notebook's id occurs anywhere in it with or without
-    hyphens, or its trailing id or a part of its last segment after a hyphen
+    hyphens or in the short form, or its trailing id or a part of its last segment after a hyphen
     is, hyphens removed, a beginning of at least ``SHORTEST`` characters of
     the notebook's id."""
     text = plain(value).lower()
-    if doc_id(value) == notebook or notebook in text:
+    if doc_id(value) == notebook or notebook in text or notebook in long_ids(plain(value)):
         return True
     flat = notebook.replace("-", "")
     if flat in text.replace("-", ""):
