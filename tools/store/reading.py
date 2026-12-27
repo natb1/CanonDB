@@ -19,6 +19,8 @@ import sys
 
 from hypo import again as due_again
 from hypo import cli as tool_cli
+from hypo import model as graphs
+from hypo import project as projects
 
 from . import checkcmd, core, roles, transfer
 from .roles import Refused, Usage
@@ -98,6 +100,18 @@ def _newest_model(conn) -> str:
     return model
 
 
+def many_entries(graph) -> list:
+    """The WARN of each project of `graph` that has more than one entry, as where what raised one is withdrawn: the graph
+    leaves that out. The share codes then differ, and `ops lines` says these same words."""
+    return ["WARN %s has %d entries (%s): the first is taken as its root, and the shares stand on it; point the others "
+            "to what raises them" % ("the project %s" % name if name else "the notebook", len(ids), ", ".join(ids))
+            for name, ids in projects.candidates(graph).items() if len(ids) > 1]
+
+
+def _weighs(tool, given) -> bool:
+    return tool in ("shares", "digest") or tool == "residue" and "by-share" in given
+
+
 def _tool(name):
     """tools/NAME.py, by its path."""
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), name + ".py")
@@ -132,7 +146,7 @@ def _again(path, model, project) -> int:
 
 def _run(tool, given, home) -> int:
     """The tool over the export; its words printed once that is gone."""
-    model = given.get("model")
+    model, warned = given.get("model"), []
 
     def write(path):
         nonlocal model
@@ -147,6 +161,11 @@ def _run(tool, given, home) -> int:
                 model = _newest_model(conn)
         finally:
             conn.close()
+        if _weighs(tool, given):
+            r = graphs._Reader()
+            graph = graphs.Graph.read(r, made)
+            if not r.problems:                           # else the tool says them, and gives no share
+                warned.extend(many_entries(graph))
         transfer.write_private(path, made)
 
     said, errs = io.StringIO(), io.StringIO()
@@ -163,7 +182,7 @@ def _run(tool, given, home) -> int:
                 raise core.StoreFail("reading %s: the tool failed (%s)%s" % (tool, type(e).__name__, (
                     "; run it in the checkout it reads" if tool == "gaps" else ""))) from e
     sys.stdout.write(said.getvalue())
-    sys.stderr.write(errs.getvalue())
+    sys.stderr.write("".join(w + "\n" for w in warned) + errs.getvalue())
     return code or 0
 
 

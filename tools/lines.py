@@ -353,12 +353,10 @@ def _shares(args):
             raise lines.Refused(["the graph cannot be read"])
         carried = share.shares(graph)
         found = {name: ids for name, ids in project.candidates(graph).items() if ids}
-        for name, ids in found.items() if not args.graph else ():
-            if len(ids) > 1:  # as where what raised one is withdrawn: the graph leaves it out
-                print("WARN %s has %d entries (%s): the first is taken as its root, and the shares "
-                      "stand on it; point the others to what raises them"
-                      % ("the project %s" % name if name else "the notebook", len(ids),
-                         ", ".join(ids)), file=sys.stderr)
+        if not args.graph:
+            from store.reading import many_entries  # what `principal reading` says of the same graph
+            for words in many_entries(graph):
+                print(words, file=sys.stderr)
         roots = lines.Roots({name: carried.get(ids[0], 0.0)
                              for name, ids in found.items() if name},
                             of={q.id: q.project or None for q in graph.questions},

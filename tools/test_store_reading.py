@@ -198,6 +198,56 @@ class SameAsByHand(Base):
         self.assertNotIn("a thing left open", said("sitting", "residue")[0])
 
 
+class ManyEntries(Base):
+    """A raiser withdrawn leaves its child an entry of its project: the share codes differ there, and it is said."""
+    WEIGH = (("shares",), ("shares", "--price", "beta"), ("shares", "--propose"), ("residue", "--by-share"),
+             ("digest", "--project", "p1"))
+    NOT = (("residue",), ("divergence",), ("crossing",))
+
+    def orphan(self):
+        """alpha raises mid, mid raises aa-kid; mid withdrawn. Over what `fill` made."""
+        for i, (nid, state) in enumerate((("mid", "withdrawn"), ("aa-kid", "held"))):
+            self.sql("INSERT INTO node(owner, id, side, project, kind, state, pressure, question, body, answerer, extra, ord)"
+                     " VALUES('%s', '%s', 'user', 'p1', 'definitional', '%s', '0', 'q %s', 'b-%s', 'principal',"
+                     " '{\"tab\": \"t-%s\"}', %d)" % (core.DEFAULT_OWNER, nid, state, nid, nid, nid, 90 + i))
+        self.sql("INSERT INTO thesis(node, ord, title, text, state, assent, side) SELECT rid, 0, 't', 'x', 'held', 'none',"
+                 " 'user' FROM node WHERE id='mid'",
+                 *("INSERT INTO edge(src, thesis, kind, dst, title, ord) SELECT a.rid, 0, 'term', b.rid, 'x', 7 FROM node a,"
+                   " node b WHERE a.id='%s' AND b.id='%s'" % e for e in (("alpha", "mid"), ("mid", "aa-kid"))))
+
+    def test_what_ops_lines_says(self):
+        self.fill()
+        for form in self.WEIGH:
+            self.assertNotIn("WARN", said("sitting", *form)[1], form)
+        self.orphan()
+        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "store", "cli.py"), "ops", "lines", "order",
+                               "--at", "2026-12-27T00:00:00Z"], capture_output=True, text=True,
+                              env=kit.call(self.home, "sitting"), cwd=self.tmp)
+        warn = [ln for ln in done.stderr.splitlines() if ln.startswith("WARN ") and " entries " in ln]
+        self.assertEqual(len(warn), 1, done.stderr)
+        self.assertIn("the project p1 has 2 entries (aa-kid, alpha)", warn[0])
+        for form in self.WEIGH:
+            self.assertEqual(said("sitting", *form)[1].splitlines()[0], warn[0], form)       # word for word
+        for form in self.NOT:
+            self.assertNotIn("WARN", said("sitting", *form)[1], form)
+
+    def test_no_share_moves(self):
+        self.fill()
+        self.orphan()
+        path = self.by_hand()
+        with open(path, encoding="utf-8") as fh:
+            G = json.load(fh)
+        G["questions"] = [q for q in G["questions"] if q["id"] != "mid"]
+        for q in G["questions"]:
+            for t in q["theses"]:
+                t["terms"] = [e for e in t["terms"] if e["to"] != "mid"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(G, fh)
+        out, _, code = said("sitting", "shares")
+        self.assertEqual((out, code), self.tool("shares", path)[::2])
+        self.assertIn("aa-kid", out)
+
+
 class GapsTest(Base):
     def setUp(self):
         super().setUp()

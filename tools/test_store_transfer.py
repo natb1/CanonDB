@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 
 from hypo import record  # noqa: E402
 from store import core, journal, paths, transfer, turns  # noqa: E402
-from store.roles import Refused  # noqa: E402
+from store.roles import Actor, Refused  # noqa: E402
 
 GRAPH = os.path.join(HERE, "fixtures", "store", "store-graph.json")
 AI_ROOT = os.path.join(HERE, "fixtures", "store", "store-ai-root.json")
@@ -252,6 +252,53 @@ class T6bGraphOf(Base):
         c.execute("DELETE FROM application WHERE name='a'")
         got = transfer._graph(c)[0]["questions"][0]["theses"][0]
         self.assertEqual((got["terms"], got["applications"]), (want["terms"][1:], [{"name": "b"}]))
+
+    def test_a_removed_edge_takes_its_own_fields_with_it(self):
+        """The next edge at its ord is exported without the dead one's; so an application; an undo brings all back."""
+        def change(q):
+            q["alpha"]["theses"][0].update(
+                terms=[{"to": "gamma", "title": "y", "deadlock": {"counter": "kept"}},
+                       {"to": "beta", "title": "z", "deadlock": {"counter": "gone"}}],
+                applications=[{"name": "a", "odd": 1}, {"name": "b", "odd": 2}], mentions=[], traditions=[])
+        self.load(change)
+        me = Actor(kind="principal", session="s1", terminal=True)
+        was = json.dumps(transfer._graph(self.db())[0])
+
+        def write(op):
+            seq = self.db().execute("SELECT seq FROM node WHERE id='alpha'").fetchone()[0]
+            return core.write([{**op, "if_seq": seq}], me)["seq"]
+
+        def alpha():
+            return transfer._graph(self.db())[0]["questions"][0]["theses"][0]
+        edge = {"src": "alpha", "kind": "term", "dst": "beta"}
+        core.undo(write({"op": "unedge", **edge}), me)
+        self.assertEqual(json.dumps(transfer._graph(self.db())[0]), was)
+        write({"op": "unedge", **edge})
+        write({"op": "edge", **edge, "fields": {"title": "new"}})
+        self.assertEqual(self.db().execute("SELECT ord FROM edge WHERE title='new'").fetchone(), (1,))
+        self.assertEqual(alpha()["terms"], [{"to": "gamma", "title": "y", "deadlock": {"counter": "kept"}},
+                                            {"to": "beta", "title": "new"}])
+        write({"op": "application", "node": "alpha", "ord": 1, "drop": True})
+        write({"op": "application", "node": "alpha", "fields": {"name": "c"}})
+        self.assertEqual(alpha()["applications"], [{"name": "a", "odd": 1}, {"name": "c"}])
+
+    def test_two_edges_at_one_ord(self):
+        """The fields of an ord are the first's alone; they go with it and not with the second."""
+        def change(q):
+            q["alpha"]["theses"][0]["terms"] = [{"to": "gamma", "deadlock": {"counter": "the first's"}}]
+        self.load(change)
+        me = Actor(kind="principal", session="s1", terminal=True)
+
+        def write(op, dst):
+            seq = self.db().execute("SELECT seq FROM node WHERE id='alpha'").fetchone()[0]
+            core.write([{"op": op, "src": "alpha", "kind": "term", "dst": dst, "if_seq": seq,
+                         **({"fields": {"ord": 0}} if op == "edge" else {})}], me)
+            return transfer._graph(self.db())[0]["questions"][0]["theses"][0]["terms"]
+        first = {"to": "gamma", "deadlock": {"counter": "the first's"}}
+        self.assertEqual(write("edge", "beta"), [first, {"to": "beta"}])
+        self.assertEqual(write("unedge", "beta"), [first])
+        self.assertEqual(write("edge", "beta"), [first, {"to": "beta"}])
+        self.assertEqual(write("unedge", "gamma"), [{"to": "beta"}])
 
     def test_a_thesis_of_the_other_side_goes_with_its_edges(self):
         c = self.load()

@@ -444,7 +444,56 @@ class T5bWhoseLine(Base):
             aid = self.line(state, kind, made)
             self.assertEqual(self.said(aid), "STORE OWED: attempt %s (by %s, call cW) %s: %s; read again, then `principal write --retry %s`, "
                              "or `principal withdraw %s REASON`" % (aid, kind, state, self.PLANTED, aid, aid)
-                             + (" (from the sitting's own session, with no payload; no other helper's)" if "recorder" in (kind, made) else ""))
+                             + (" (from the sitting's own session, with no payload; no other helper's)" if "recorder" in (kind, made)
+                                else " (sent again by kind dictate alone)" if kind == "dictate" else ""))
+
+    def test_a_write_its_maker_may_not_make_offers_no_resend(self):
+        """A right's refusal comes again at each retry: the words give the way that lands, and it is the program's own cause
+        they are read from."""
+        p, out = self.run_call("principal write --from %s" % self.node_payload())
+        r = [r for r in journal.lines(S, home=self.h) if r["state"] == "refused"][-1]
+        with self.assertRaisesRegex(core.Refused, "may not write user"):                    # no retry lands
+            core.write(None, Actor(kind="sitting", session=S), retry=r["id"], home=self.h)
+        J = journal.journal(self.h)
+        J.set(J.find(r["id"])[0], pid=1, pstart="0")                                          # the retry was made in this process
+        said = self.said(r["id"])
+        self.assertTrue(said.endswith("; it cannot land as it is: `principal withdraw %s REASON`, then give the ops to a record job" % r["id"]), said)
+        self.assertNotIn("--retry", said)
+        core.withdraw(r["id"], "a made-up reason", Actor(kind="sitting", session=S), home=self.h)
+        self.assertEqual(self.ev("stop", stop_hook_active=False), {})
+        for kind, sides, end in (("sitting", "user", "give the ops to a record job"), ("sitting", "ai or user", "give the ops to a record job"),
+                                 ("sitting", "ai", "leave the ops to a kind that may write them"), ("dictate", "ai", "leave the ops to a kind that may write them"),
+                                 ("recorder", "ai", "leave the ops to a kind that may write them")):
+            with mock.patch.object(type(self), "PLANTED", "kind %r may not write %s" % (kind, sides)):
+                said = self.said(self.line("refused", kind, kind))
+            self.assertTrue(said.endswith("REASON`, then " + end), said)
+            self.assertNotIn("--retry", said)
+        with mock.patch.object(type(self), "PLANTED", "the words \"kind 'x' may not write user\" stand in a row"):
+            self.assertIn("--retry", self.said(self.line("refused", "sitting", "sitting")))  # another cause that holds the words
+
+    def test_a_recorder_s_line_of_another_session_is_not_offered_to_this_one(self):
+        """Its own session's main thread alone stands in for the recorder."""
+        for state in ("refused", "failed", "open"):
+            for made in ("recorder", "ai-recorder"):
+                aid = self.line(state, made, made)
+                there = [ln for ln in self.words(self.ev("start", session_id="sess-9", source="startup")).splitlines() if aid in ln]
+                self.assertEqual(len(there), 1, (state, made))
+                self.assertIn("this session cannot send it again: `principal withdraw %s REASON`" % aid, there[0])
+                self.assertNotIn("--retry", there[0])
+        aid = self.line("refused", "sitting", "sitting")            # a sitting sends a sitting's
+        there = [ln for ln in self.words(self.ev("start", session_id="sess-8", source="startup")).splitlines() if aid in ln]
+        self.assertIn("--retry", there[0])
+        for made, other, want in (("recorder", True, 0), ("recorder", False, 1), ("comparer", False, 0), ("sitting", True, 1)):
+            said = hook._fault_line({"id": aid, "kind": made, "state": "unconfirmed"}, "landed, not confirmed", other)
+            self.assertEqual("--retry" in said, bool(want), said)
+            self.assertEqual("settled by itself" in said, not want, said)
+
+    def test_no_payload_is_named_of_a_line_nobody_sends_again(self):
+        for made in ("comparer", "reviewer"):
+            r = {"id": "awho1", "kind": made, "made_by": made, "state": "stale", "payload": "/made/up.json"}
+            self.assertNotIn("payload", hook._owed_line(r))
+            self.assertNotIn("payload", hook._fault_line(dict(r, state="open"), "died before its commit"))
+        self.assertIn("payload /made/up.json", hook._owed_line(dict(r, made_by="recorder")))
 
     def test_a_line_with_no_ops_asks_its_command_again(self):
         """A bare retry of an undo's line that did not land is refused, and it is not offered."""
@@ -778,9 +827,116 @@ class T13Paths(Base):
         for tool, tin, cwd in calls:
             self.assertFalse(self.search(tool, tin, cwd), (tool, tin, cwd))
 
+    def at_user_home(self):
+        """A made-up user home: the store's under `.claude/principal`, and a directory `proj` beside it."""
+        up = os.path.join(self.tmp, "u")
+        h = os.path.join(up, ".claude", "principal")
+        for d in (h, os.path.join(h, "store"), os.path.join(h, "payload"), os.path.join(up, "proj", "a"), os.path.join(up, ".claude", "projects")):
+            os.makedirs(d, exist_ok=True)
+        return up, dict(self.env, PRINCIPAL_HOME=h, HOME=up)
+
+    def said(self, tool, tin, env, cwd):
+        with mock.patch.dict(os.environ, {"HOME": env["HOME"], "PRINCIPAL_HOME": env["PRINCIPAL_HOME"]}):
+            out = hook.pre({"tool_name": tool, "tool_input": tin, "cwd": cwd, "session_id": S, "tool_use_id": "t"}, env) or {}
+        return (out.get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
+
+    def test_a_pattern_with_a_directory_part_is_read_against_the_home_s_path(self):
+        up, env = self.at_user_home()
+        for pat, kind, want in (
+                (None, None, 1), ("proj/**", None, 0), ("proj/**/*.json", None, 0), ("proj/*", None, 0), ("/proj/**", None, 0), ("*/*.json", None, 0),
+                ("{proj,src}/**", None, 0), ("{proj/**,*.md}", None, 0), ("**/proj/**", None, 0), ("**/*.py", None, 0), ("proj/a/*.db", None, 0),
+                (".claude/projects/**", None, 0), ("!.claude/**", None, 0), ("!.claude", None, 0), ("*.py *.md", None, 0), ("*.py,*.md", None, 0),
+                ("**", None, 1), ("**/*", None, 1), ("**/*.json", None, 1), ("*/principal/**", None, 1), (".claude/**", None, 1), (".CLAUDE/**", None, 1),
+                ("{proj,.claude}/**", None, 1), ("{proj/**,*.json}", None, 1), ("!proj/**", None, 1), ("!*.json", None, 1), ("*.py *.json", None, 1),
+                ("*.py,*.json", None, 1), (".claude/principal/pay*/*", None, 1), (".claude/*/payload/a1*", None, 1), ("!.claude/** *.json", None, 1),
+                ("*.{py,json}", None, 1), ("*.{py,md}", None, 0),
+                # where a glob lets a file in, ripgrep leaves the type aside
+                ("*.json", "py", 1), ("proj/**", "json", 0), ("*.py", "json", 0), ("!*.md", "py", 0), ("!*.md", "json", 1), (None, "py", 0), (None, "json", 1)):
+            tin = {"pattern": "x", "path": up, **({"glob": pat} if pat else {}), **({"type": kind} if kind else {})}
+            self.assertEqual(bool(self.said("Grep", tin, env, up)), bool(want), (pat, kind))
+        # one that leaves out is read from where the tool runs too: from elsewhere it leaves nothing out
+        self.assertTrue(self.said("Grep", {"pattern": "x", "path": up, "glob": "!.claude/**"}, env, self.work))
+        self.assertFalse(self.said("Grep", {"pattern": "x", "path": up, "glob": "!.claude"}, env, self.work))
+        self.assertTrue(self.said("Grep", {"pattern": "x", "path": up, "glob": "u/.claude/**"}, env, self.tmp))
+
+    def test_a_shell_search_s_patterns_too(self):
+        up, env = self.at_user_home()
+        for c, want in (
+                ("rg --hidden -g 'proj/**' x", 0), ("rg --hidden -g '!.claude/**' x", 0), ("rg --hidden -g '.claude/**' x", 1), ("rg --hidden -g '!*.md' x", 1),
+                ("rg --hidden -g '*.{py,md}' x", 0), ("rg --hidden -g '*.{py,json}' x", 1), ("rg --hidden -g '*.json' -t py x", 1),
+                ("rg --hidden --regexp x", 1), ("rg --hidden --regexp x proj", 0), ("rg --hidden --file f ~", 1), ("rg --hidden --files", 1), ("cd proj && rg --hidden --file f ~", 1),
+                ("cd proj && rg --hidden --files ~", 1), ("cd proj && rg --hidden x", 0), ("rg --hidden -g '*.py' -t json x", 0), ("ug --hidden x ~", 1),
+                ("grep -r --include='proj/*' x .", 0), ("grep -r --include='*.{json,py}' x .", 1), ("grep -r --include='pay*/*' x .", 1),
+                ("grep -r --exclude-dir=.claude x .", 0), ("grep -r x ~/*", 0), ("grep -r x ~/.c*", 1), ("grep -r x ~/{proj,.claude}", 1), ("grep -r x ~/{proj,src}", 0),
+                ("find . -path './proj/*' -exec grep x {} +", 0), ("find . -not -path '*/.claude/*' -type f -exec grep x {} +", 0),
+                ("find . ! -path './.claude/*' -exec grep x {} +", 0), ("find . -path ./.claude -prune -o -type f -exec grep x {} +", 0),
+                ("find ~ -path ~/.claude -prune -o -type f -exec grep x {} +", 0), ("find ~ -not -path \"$HOME/.claude/*\" -exec grep x {} +", 0),
+                ("find ~ -wholename ~/.claude/principal/journal.bin -exec grep x {} +", 1),
+                ("find . -name node_modules -prune -o -type f -exec grep x {} +", 1), ("find . -name '*.py' -o -name '*.json' -exec grep x {} +", 1),
+                ("find . -name '*.json' -path './proj/*' -exec grep x {} +", 0), ("find . -maxdepth 2 -type f -exec grep x {} +", 0),
+                ("find . -maxdepth 4 -type f -exec grep x {} +", 1), ("find . -not -name '*.json' -exec grep x {} +", 1),
+                ("find . -type f -ok grep x {} ';'", 1), ("find . -type f | parallel grep x", 1), ("find -L . -type f -exec grep x {} +", 1)):
+            self.assertEqual(bool(self.said("Bash", {"command": c}, env, up)), bool(want), c)
+
+    def test_with_no_store_on_the_machine_no_search_is_refused(self):
+        up, env = self.at_user_home()
+        h = env["PRINCIPAL_HOME"]
+        calls = [("Grep", {"pattern": "x"}), ("Grep", {"pattern": "x", "path": up + "/.claude"}), ("Grep", {"pattern": "x", "path": "/"}),
+                 ("Bash", {"command": "grep -r x ~"}), ("Bash", {"command": "rg --hidden x ~"}), ("Bash", {"command": "find ~ -type f | xargs grep x"}),
+                 ("Bash", {"command": "rm -rf ~/.claude/principal"})]
+        for tool, tin in calls:
+            self.assertTrue(self.said(tool, tin, env, up), (tool, tin))
+        os.rmdir(h + "/store")
+        self.assertTrue(self.said("Grep", {"pattern": "x"}, env, up))                # the saved payloads alone stand
+        os.rmdir(h + "/payload")
+        with open(h + "/state.json", "w") as fh:                                     # the plugin's registry is no store
+            fh.write("{}")
+        for tool, tin in calls:
+            self.assertEqual(self.said(tool, tin, env, up), "", (tool, tin))
+        os.rmdir(up + "/.claude/projects")
+        shutil.rmtree(up + "/.claude")
+        for tool, tin in calls:
+            self.assertEqual(self.said(tool, tin, env, up), "", (tool, tin))
+
+    def test_what_is_refused_is_told_and_the_way_round_passes(self):
+        up, env = self.at_user_home()
+        h = env["PRINCIPAL_HOME"]
+        for tool, tin, where in (("Grep", {"pattern": "x"}, up), ("Bash", {"command": "grep -r x ~"}, "~")):
+            self.assertEqual(self.said(tool, tin, env, up), "a search of all under %s would read the principal store's own files in %s (saved "
+                             "payloads, the journal), which no session reads: name the directory you want instead, or hold the search to a kind of "
+                             "file the store has none of (`*.py`, `*.md`); what the store holds is asked through `principal`" % (where, h))
+        for tool, tin in (("Grep", {"pattern": "x", "path": up + "/proj"}), ("Grep", {"pattern": "x", "glob": "*.py"}), ("Grep", {"pattern": "x", "glob": "*.md"}),
+                          ("Bash", {"command": "grep -r x ~/proj"}), ("Bash", {"command": "grep -r --include='*.md' x ~"})):
+            self.assertEqual(self.said(tool, tin, env, up), "", tin)
+        self.assertEqual(self.said("Bash", {"command": "rm -rf ~/.claude"}, env, up), "`rm` of ~/.claude would take away the principal store's home "
+                         "(%s) or files in it, the record with them: no session removes or moves it, the user alone may, at their own terminal; "
+                         "name what is beside it" % h)
+
+    def test_the_home_is_not_taken_away(self):
+        up, env = self.at_user_home()
+        os.symlink(env["PRINCIPAL_HOME"], up + "/link")
+        for c in ("rm -rf ~/.claude/principal", "rm -r ~/.claude/principal/", "rm --recursive --force ~/.claude/principal", "rm -fR .claude/principal", "rm -rf -- ~/.claude",
+                  "rm -rf $PRINCIPAL_HOME", "D=~/.claude; rm -rf $D/principal", "cd ~/.claude && rm -rf principal", "cd ~/.claude/principal; rm -rf .",
+                  "rm -rf proj ~/.claude/principal", "rm -rf ~/.claude/*", "rm -rf ~/.claude/{principal,projects}", "rm -rf ~/.c*", "rm -rf ~/.c*/prin*", "rm -rf ~", "rm -rf link/",
+                  "rm -rf ~/.CLAUDE/principal", "mv ~/.claude/principal /tmp/x", "mv ~/.claude ~/old", "mv -t /tmp ~/.claude/principal", "mv -S .b ~/.claude x",
+                  "mv --target-directory=/tmp proj ~/.claude", "timeout 9 rm -rf ~/.claude", "sudo rm -rf ~/.claude", "sh -c 'rm -rf ~/.claude'", "true && (rm -rf ~/.claude)",
+                  "trash ~/.claude/principal", "gio trash ~/.claude", "find ~ -delete", "find ~/.claude/principal -type f -delete", "find ~ -name '*.json' -delete",
+                  "find ~ -mtime +9 -delete", "find ~ -name principal -exec rm -rf {} +", "find ~ -type d -name .claude | xargs rm -rf",
+                  "find ~ -maxdepth 1 -name '.c*' -exec mv {} /tmp ';'", "echo x | xargs rm -rf ~/.claude", "rsync -a --delete proj/ ~/.claude/",
+                  "rsync -a --remove-source-files ~/.claude /tmp/x"):
+            why = self.said("Bash", {"command": c}, env, up)
+            self.assertIn("would take away the principal store's home", why, c)
+        self.assertTrue(self.said("Monitor", {"command": "rm -rf ~/.claude"}, env, up))
+        for c in ("rm -rf ~/proj", "rm -rf ~/*", "rm -rf ~/.claude/projects", "rm -f ~/.claude/*", "rm -rf ~/.claude/principal/switch", "rm ~/.claude/principal", "rm -rf link",
+                  "rm -rf ~/.claude/principal-old", "mv ~/x ~/.claude", "mv ~/x ~/.claude/principal", "mv -t ~/.claude proj", "find ~ -name '*.pyc' -delete",
+                  "find ~ -name __pycache__ -exec rm -rf {} +", "find ~ -name node_modules -type d | xargs rm -rf", "find ~/proj -delete", "find ~ -path './proj/*' -delete",
+                  "find ~ -type f -name principal -exec rm {} +", "find ~ -maxdepth 1 -type f -delete", "echo rm -rf ~/.claude", "git rm -r .claude", "ls ~/.claude", "cd ~/.claude && ls",
+                  "rsync -a ~/.claude /tmp/x", "rsync -a --delete ~/.claude /tmp/x", "cp -r proj ~/.claude", "rm -rf $UNKNOWN/principal", "cd proj && rm -rf ."):
+            self.assertEqual(self.said("Bash", {"command": c}, env, up), "", c)
+
     def test_a_hidden_home_is_passed_by_a_search_that_passes_hidden_ones(self):
         env = dict(self.env, PRINCIPAL_HOME=os.path.join(self.tmp, ".conf", "principal"))
-        os.makedirs(env["PRINCIPAL_HOME"])
+        os.makedirs(env["PRINCIPAL_HOME"] + "/store")
         for c, want in (("rg x " + self.tmp, None), ("rg --hidden x " + self.tmp, 1), ("rg -uu x " + self.tmp, 1), ("grep -r x " + self.tmp, 1),
                         ("rg x " + env["PRINCIPAL_HOME"], 1)):
             self.assertEqual(bool(hook.names_store("Bash", {"command": c}, env, self.work)), bool(want), c)

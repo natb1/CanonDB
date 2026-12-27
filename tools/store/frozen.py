@@ -195,7 +195,8 @@ def revs(actor: Actor, act, file=None, helpers=(), home=None) -> dict:
     """`save`: the revisions kept. `compare`: the revisions now against those kept.
     Of FILE: an earlier save of a FILE set aside; {changed, gone, new} as counts, the names in a 0600 file under
     `<home>/switch/`. Of `helpers`: the baseline is written once for a freeze and never moved; a compare gives, and
-    writes 0600, {ok, at, freeze_id, compares, days, file, changed, gone, new}, a row for each tab."""
+    writes 0600, {ok, at, freeze_id, compares, days, file, changed, gone, new}, a row for each tab. Both say the tabs whose
+    latest read gave no revision, {reread_failed, reread_tabs}: a compare with one is not `ok`, nor one of `compares`."""
     if act not in ("save", "compare"):
         raise ValueError(act)
     if (file is None) != bool(helpers):
@@ -254,7 +255,7 @@ class _Transcript:
     """The calls and answers of a helper's transcript, one part a line, as `views.reads` and `views.lift` take them. The
     harness's other lines (`api-request-blob` says the calls again, with no time) and a call under another document's
     container are left out. `at` is, while `views.reads` gives a read, the time of its call; None where the call's line
-    or its answer's names none."""
+    or its answer's names none; `call` is that call's id, and `asks` each call's time and what it asked, by its id."""
 
     def __init__(self, helper, doc):
         try:
@@ -267,6 +268,7 @@ class _Transcript:
             why = str(e) if type(e) is ValueError else type(e).__name__
             raise Refused("revs-no-transcript: %s" % why) from None
         self.root, self.at, self.rows, self.doc = views.tool_results_of(path), None, [], doc
+        self.call, self.asks = None, {}
         for raw in rows:
             try:
                 row = json.loads(raw)
@@ -288,9 +290,11 @@ class _Transcript:
                 if self._other(part):
                     continue
                 calls[part.get("id")] = at
+                self.asks[part.get("id")] = (at, views.asked(part))
             elif part.get("type") == "tool_result":
                 asked = calls.get(part.get("tool_use_id"))
                 self.at = asked if at is not None else None
+                self.call = part.get("tool_use_id")
             yield json.dumps({"message": {"role": role, "content": [part]}})
 
     def reads(self):
@@ -298,6 +302,18 @@ class _Transcript:
         for read, found, error, _ in views.reads(self.lines(), self.root):
             if read.kind != "search" and (found is not None or error):
                 yield self.at, read, found, error
+
+    def looks(self):
+        """(time, read, found, error) of each read asked, in the order asked; one that was denied, failed or never
+        answered has neither `found` nor `error`."""
+        got = {}
+        for _, found, error, _ in views.reads(self.lines(), self.root):
+            if found is not None or error:
+                got[self.call] = (self.at, found, error)
+        for call, (at, read) in self.asks.items():
+            if read is not None and read.kind != "search":
+                at, found, error = got.get(call, (at, None, None))
+                yield at, read, found, error
 
 
 def _fresh(at, floor):
@@ -312,22 +328,24 @@ def _fresh(at, floor):
                       "read again")
 
 
-def _lifted(helpers, flag, floor) -> dict:
-    """{node: (rev, the tab's name or None)} of every tab of the tab list, from the reads of `helpers`: the latest whole
-    tab list, the latest read of each tab, its first page or its outline enough. Refused where one tab was not read."""
+def _lifted(helpers, flag, floor) -> tuple:
+    """({node: (rev, the tab's name or None)} of every tab of the tab list, the tabs whose latest read gave no revision),
+    from the reads of `helpers`: the latest whole tab list, the latest read of each tab that gave a revision, its first
+    page or its outline enough. Such a revision is true, and a write since is not seen by it: hence the second. Refused
+    where one tab was not read."""
     lists, tabs, others = [], [], False
     for helper in dict.fromkeys(helpers):
-        for at, read, found, error in _Transcript(helper, flag.frozen).reads():
+        for at, read, found, error in _Transcript(helper, flag.frozen).looks():
             if read.object == "project":
                 if record.document_id(read.id) != flag.frozen:
                     others = True
-                elif error or isinstance(views.tab_list(found).get("files"), list):
-                    lists.append((at, None if error or views.list_incomplete(found) else views.tab_list(found)))
+                elif found is None or found.get("verdict") == "deny":
+                    lists.append((at, None))
+                elif isinstance(views.tab_list(found).get("files"), list):
+                    lists.append((at, None if views.list_incomplete(found) else views.tab_list(found)))
             elif read.object == "node":
-                tag = {} if error else views.tag_of(found)
-                if error or tag:
-                    rev = None if error else _rev(tag, views.data_of(found), found)
-                    tabs.append((at, read.id, tag.get("node"), rev))
+                tag = {} if found is None else views.tag_of(found)
+                tabs.append((at, read.id, tag.get("node"), _rev(tag, views.data_of(found), found) if tag else None))
     if not lists:
         raise Refused("revs-other-document: the tab list read is not the frozen notebook's" if others else
                       "revs-missing: the transcripts hold no read of the tab list")
@@ -339,10 +357,11 @@ def _lifted(helpers, flag, floor) -> dict:
     _fresh(at, floor)
     bodies, names = views.doc_bodies(lst), views.tab_list(lst).get("value")
     names = names.get("tabs") if isinstance(names, dict) else None
-    n, got = len(lst["files"]), {}
+    n, got, last = len(lst["files"]), {}, {}
     for at, asked, node, rev in sorted(tabs, key=lambda e: e[0]):
         asked = bodies.get(asked, asked)
-        if node in (None, asked):                               # another node's view is no read of this tab
+        last[asked] = rev is not None and node in (None, asked) # another node's view is no read of this tab
+        if last[asked]:
             got[asked] = (at, rev)
     out = {}
     for tab, body in bodies.items():
@@ -354,7 +373,11 @@ def _lifted(helpers, flag, floor) -> dict:
             out[body] = (rev, name if isinstance(name, str) and name else None)
     if not n or len(out) != n:
         raise Refused("revs-missing: %d of %d tabs were not read, or their read says no revision" % (n - len(out), n))
-    return out
+    return out, sorted(b for b in out if not last[b])
+
+
+def _reread(tabs) -> dict:
+    return {"reread_failed": len(tabs), "reread_tabs": tabs}
 
 
 def _side(c, node) -> str:
@@ -410,7 +433,7 @@ def _by_reads(act, helpers, flag, home) -> dict:
         if floor is None:
             raise Refused("line-not-done: the revisions are saved after the line on the notebook: `switch line done`, "
                           "then read, then save")
-        now = _lifted(helpers, flag, floor)
+        now, unread = _lifted(helpers, flag, floor)
         c = core.open_store(home, "ro")
         try:
             tabs = {n: [rev, name if _side(c, n) in NAMED else None] for n, (rev, name) in now.items()}
@@ -422,12 +445,12 @@ def _by_reads(act, helpers, flag, home) -> dict:
             _new(path, {"form": READS, "tabs": tabs, "freeze_id": flag.freeze_id, "at": _said(_now())})
         except FileExistsError:
             raise Refused("revs-saved: another save of this freeze was made just now; it is not moved") from None
-        return {"ok": True, "saved": len(tabs)}
+        return {"ok": True, "saved": len(tabs), **_reread(unread)}
     was = _baseline(path, flag, READS)
     since = _when(was.get("at"))
     if since is None:
         raise Refused("revs-unread: the revisions saved name no time")
-    a, b = was["tabs"], _lifted(helpers, flag, since)
+    a, (b, unread) = was["tabs"], _lifted(helpers, flag, since)
     c = core.open_store(home, "ro")
     try:
         def row(n):
@@ -441,9 +464,9 @@ def _by_reads(act, helpers, flag, home) -> dict:
         c.close()
     now = _now()
     out = os.path.join(d, "revs-compare-%s.json" % _stamp())
-    before = len(_compares(d, flag))
-    got = {"ok": True, "at": _said(now), "freeze_id": flag.freeze_id, "compares": before + 1,
-           "days": (now - since).days, "file": out, **rows}
+    whole = sum(1 for g in _compares(d, flag) if not g.get("reread_failed")) + (not unread)
+    got = {"ok": not unread, "at": _said(now), "freeze_id": flag.freeze_id, "compares": whole,
+           "days": (now - since).days, "file": out, **_reread(unread), **rows}
     _new(out, got)
     return got
 

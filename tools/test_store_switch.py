@@ -216,6 +216,26 @@ class NoStore(Base):
         self.assertFalse(switch.unfreeze(USER)["frozen"])
         self.assertFalse(self.shut())
 
+    def test_what_shuts_the_gate_on_a_machine_whose_home_says_nothing(self):
+        """No store here and no flag, as on the second machine or where both places are lost: nothing on the machine says
+        that the notebook is frozen, so an unmarked checkout, or a worktree made before the mark was committed, still
+        writes. The freeze by the code shuts every checkout and one with no key; a committed mark shuts its own."""
+        bare = os.path.join(self.top, "bare")
+        os.makedirs(bare)
+        marked = dict(self.named, frozen=True)
+        self.assertFalse(self.shut())
+        self.write(marked)
+        self.assertTrue(self.shut())
+        self.write(self.named)
+        self.assertFalse(self.shut())
+        switch.freeze(USER, code=CODE)
+        self.assertTrue(self.shut())
+        os.chdir(bare)
+        project, self.p = self.p, bare
+        self.assertTrue(self.shut())
+        self.assertFalse(self.shut(OTHER))
+        self.p = project
+
     def test_not_from_a_session_and_not_without_the_code(self):
         self.refused("terminal alone", switch.freeze, ME, code=CODE)
         self.refused("needs the code", switch.freeze, USER)

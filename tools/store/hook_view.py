@@ -486,8 +486,10 @@ def _deltas(conn, session, epoch, vkind, base, held, waiting, words, seq, a) -> 
     lines_of = {p: set(t.splitlines()) for p, t in texts.items()}
     out = []
     if a:                                                  # part A to the sitting only (JUDGE S0-3 R9)
-        # a key said closed since its newest copy: that copy counts for nothing, so the line is sent again if it comes back
-        shut = {k for k, (_p, s) in held.items() if ("x:" + k) in held and held["x:" + k][1] > s}
+        # a key said closed since its newest copy: that copy counts for nothing, so the line is sent again if it comes back.
+        # At one seq the close is the later: a prompt's own write moves the seq on, and a line of the journal's or the
+        # clock's goes with no write at all
+        shut = {k for k, (_p, s) in held.items() if ("x:" + k) in held and held["x:" + k][1] >= s}
         items = [(it["key"], it["text"][:ITEM_MAX]) for it in view.a_items(conn)]
         for k, text in items:
             h = held.get(k)                                # R2: a text of several lines, line by line

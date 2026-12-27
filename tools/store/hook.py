@@ -39,6 +39,7 @@ from __future__ import annotations
 import fnmatch
 import glob
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -95,6 +96,7 @@ VALUED_LONG = {b: frozenset(words.split()) for b, words in {
 KEPT_WORD = re.compile(r"(?:[^\s$`'\"\\]|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})+")   # of a `--from`, what the record keeps
 SKIPPED = re.compile(r"[\d.]+[smhd]?$|[A-Za-z_]\w*=")            # a number, an assignment: before the program
 FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+FIND_PATHS = frozenset({"-path", "-ipath", "-wholename", "-iwholename"})
 FD_RUNS = frozenset({"-x", "-X", "--exec", "--exec-batch"})
 SHELLS = re.compile(r"(?:sh|bash|zsh|dash|ksh|fish)$")
 INTERPRETERS = re.compile(r"(?:python[\d.]*|pypy[\d.]*|perl|ruby|node|bun|deno|osascript)$")
@@ -908,48 +910,176 @@ GREP_VALUED, SEEK_VALUED = "ABCDdefm", "ABCEMTdefgjmrt"
 LONG_VALUED = frozenset("--after-context --before-context --context --regexp --file --glob --iglob --type --type-not --max-count "
                         "--max-depth --include --exclude --exclude-dir --replace --threads --sort --max-columns "
                         "--binary-files --devices --directories --label --ignore-file --encoding".split())
-STORE_NAMES = ("principal.db", "principal.db-wal", "journal.bin", "calls.bin", "page-word.json", "a0123456789ab.json")
+# files the store's home holds, by where they stand in it: what a pattern is tested against
+STORE_FILES = ("store/principal.db", "store/principal.db-wal", "store/page-word.json", "journal.bin", "calls.bin",
+               "payload/a0123456789ab.json")
+# programs that take away or move what they name with all that is under it
+REMOVERS = frozenset({"rm", "mv", "trash", "trash-put", "rmtrash", "srm"})
+
+
+class Said(str):
+    """A refusal's words, whole, where the call names no path of the store's: `names_store`."""
+
+
+def _homes(env) -> tuple:
+    """The store's home, resolved, and as it is given."""
+    home = kinds_mod().store_home(env)
+    return home, os.path.abspath(os.path.expanduser(env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal")))
+
+
+def _stands(env) -> bool:
+    """Whether a store stands on this machine: with none there is nothing a search could print or a removal lose."""
+    return any(os.path.lexists(os.path.join(h, leaf)) for h in _homes(env) for leaf in ("store", "payload"))
 
 
 def _below(top, env, hidden=True):
     """The path from `top` down to the store's home where `top` is the home or above it, `.` for the home itself; else
     None. `hidden` False: None too where the way down has a directory whose name begins with a dot."""
-    K = kinds_mod()
-    home = K.store_home(env)
-    raw = os.path.abspath(os.path.expanduser(env.get("PRINCIPAL_HOME") or home))
-    for h in (home, raw):
+    for h in _homes(env):
         for p in (os.path.realpath(top), os.path.normpath(top)):
-            if K.within_folded(h, p):
+            if kinds_mod().within_folded(h, p):
                 down = os.path.relpath(h.casefold(), p.casefold())
                 if hidden or not any(s.startswith(".") and s != "." for s in down.split("/")):
                     return down
     return None
 
 
-def _may_match(globs) -> bool:
-    """Whether a search held to files of these patterns (none: every file) can come to one of the store's."""
-    held = [os.path.basename(g.rstrip("/")) for g in globs if g and not g.startswith("!")]
-    held = [re.sub(r"\{[^{}]*\}", "*", g) for g in held]
-    return not held or any(fnmatch.fnmatch(n, g) for n in STORE_NAMES for g in held)
+def _braces(word) -> list:
+    """A pattern's `{a,b}` written out; past six of them, one pattern of everything."""
+    m = re.search(r"\{([^{}]*)\}", word)
+    if not m:
+        return [word]
+    if word.count("{") > 6:
+        return ["**"]
+    return [g for alt in m.group(1).split(",") for g in _braces(word[:m.start()] + alt + word[m.end():])]
+
+
+def _parts_match(path, pat, dots=False) -> bool:
+    """A path's names against a pattern's, `**` any number of them; `dots`: as a shell, for which no `*` begins a hidden
+    name."""
+    if not pat:
+        return not path
+    if pat[0] == "**":
+        while pat[1:2] == ["**"]:
+            pat = pat[1:]
+        if not pat[1:]:
+            return bool(path) and not (dots and any(p.startswith(".") for p in path))
+        for k in range(len(path) + 1):
+            if _parts_match(path[k:], pat[1:], dots):
+                return True
+            if dots and path[k:k + 1] and path[k].startswith("."):
+                return False
+        return False
+    return bool(path) and not (dots and path[0].startswith(".") and not pat[0].startswith(".")) and \
+        fnmatch.fnmatchcase(path[0], pat[0]) and _parts_match(path[1:], pat[1:], dots)
+
+
+def _glob_takes(path, g) -> bool:
+    """ripgrep's rule: a pattern with no `/` but a last one is of the name, at any depth; another is of the whole path."""
+    g = g.casefold()
+    pat = [p for p in g.split("/") if p]
+    return _parts_match(path.casefold().split("/"), pat if "/" in g.rstrip("/") else ["**"] + pat)
+
+
+def _held_to(globs, rels) -> bool:
+    """Whether a search held to `globs` (`!g` leaves out; the last that matches decides) comes to one file of the store's:
+    `rels`, its path from where the search begins and from where it is run (None: not known), since a tool may read a
+    pattern from either: one that lets in counts from either, one that leaves out only from both."""
+    said, kept = None, False
+    for g in (g for w in globs for g in _braces(w)):
+        if g.startswith("!"):
+            if all(r and any(_glob_takes("/".join(r.split("/")[:k + 1]), g[1:]) for k in range(r.count("/") + 1)) for r in rels):
+                said = False
+        else:
+            kept = True
+            if any(r and _glob_takes(r, g) for r in rels):
+                said = True
+    return not kept if said is None else said
+
+
+def _globbed(globs, down, at, env) -> bool:
+    """`_held_to` of each file of the store's; `down`: the home's path from where the search begins, `at`: where it is run."""
+    home = _homes(env)[0]
+    for f in STORE_FILES:
+        rel = os.path.normpath(os.path.join(down, f))
+        full, base = os.path.join(home, f), os.path.realpath(at) if at else None
+        run = None if base is None else os.path.relpath(full, base) if kinds_mod().within(full, base) else full.lstrip("/")
+        if _held_to(globs, (rel, run)):
+            return True
+    return False
+
+
+def _tool_globs(glob_, kind) -> list:
+    """What the Grep tool is held to: its `glob`, which may be several parted by spaces or commas, and its `type`, which
+    ripgrep leaves aside where a glob lets the file in or out."""
+    globs = [g for w in (glob_.split() if isinstance(glob_, str) else ()) for g in ([w] if "{" in w else w.split(",")) if g]
+    if isinstance(kind, str) and kind and all(g.startswith("!") for g in globs):
+        globs.insert(0, "*." + kind)
+    return globs
+
+
+def _include_takes(path, g) -> bool:
+    """grep's rule: of the name, or, with a `/`, of the end of the path, its `*` passing over `/`."""
+    path, g = path.casefold(), g.casefold()
+    return fnmatch.fnmatchcase(os.path.basename(path), g) if "/" not in g else any(
+        fnmatch.fnmatchcase(path, w) for w in (g, "*/" + g))
+
+
+def _found(rest, top, down, removing=False) -> bool:
+    """Whether `find TOP ...` comes to a file of the store's, by its `-name` and `-path`, `!`, `-o`, `-prune` and
+    `-maxdepth`; its other tests count for nothing. `removing`: to a directory of the store's, or one it is under, too."""
+    depth = next((int(v) for o, v in zip(rest, rest[1:]) if o == "-maxdepth" and v.isdigit()), None)
+    branches, neg, i = [{"yes": [], "no": [], "prune": False, "type": None}], False, 0
+    while i < len(rest):
+        w, b = rest[i], branches[-1]
+        i += 1
+        if w in ("-o", "-or"):
+            branches.append({"yes": [], "no": [], "prune": False, "type": None})
+        elif w in ("!", "-not"):
+            neg = True
+            continue
+        elif w in FIND_PATHS or w in ("-name", "-iname"):
+            b["no" if neg else "yes"].append((w not in FIND_PATHS, "".join(rest[i:i + 1]).casefold()))
+            i += 1
+        elif w == "-type" and not neg:
+            b["type"] = "".join(rest[i:i + 1])
+        elif w == "-prune":
+            b["prune"] = True
+        neg = False
+
+    def takes(b, path):
+        def one(t):
+            return fnmatch.fnmatchcase(os.path.basename(path) if t[0] else path, t[1])
+        return all(one(t) for t in b["yes"]) and not any(one(t) for t in b["no"])
+    ends = [(os.path.normpath(os.path.join(down, f)), "f") for f in STORE_FILES]
+    if removing:
+        ways = os.path.normpath(os.path.join(down, "store")).split("/")
+        ends += [("/".join(ways[:k + 1]), "d") for k in range(len(ways))]
+    top = top.rstrip("/").casefold()
+    for end, sort in ends:
+        steps = end.split("/")
+        if depth is not None and len(steps) > depth:
+            continue
+        ways = [top] + [top + "/" + "/".join(steps[:k + 1]) for k in range(len(steps))]
+        if any(b["prune"] and takes(b, w) for b in branches for w in ways):
+            continue
+        if any(not b["prune"] and takes(b, ways[-1]) and not (removing and b["type"] and sort not in b["type"]) for b in branches):
+            return True
+    return False
 
 
 def _search(words, fed=False):
-    """(the places a command searches with all that is under them, whether hidden directories too, the file patterns it
-    is held to, the directory names it leaves out); None where it is no such search. No place: where it is run.
-    `fed`: some of the line runs `xargs`, so that what `find` lists may be read."""
+    """(the places a command searches with all that is under them, whether hidden directories too, whether it comes to a
+    file of the store's: of the place as written, the home's path from it, where it is run and the environment); None
+    where it is no such search. No place: where it is run. `fed`: some of the line runs `xargs`, so that what `find`
+    lists may be read."""
     k = next((k for k, w in enumerate(words) if GREPS.match(_base(w)) or _base(w) in SEEKERS or _base(w) == "find"), None)
     if k is None or k and _base(words[0]) not in CARRIERS and not (_base(words[0]) == "git" and "--no-index" in words):
         return None
     b, rest = _base(words[k]), words[k + 1:]
     if b == "find":
-        tops = []
-        for w in rest:
-            if w.startswith(("-", "(", "!")):
-                break
-            tops.append(w)
-        names = [v for o, v in zip(rest, rest[1:]) if o in ("-name", "-iname", "-path", "-wholename")]
-        return (tops, True, names, []) if fed or any(
-            w in ("-exec", "-execdir", "-ok", "-okdir") for w in rest) else None
+        return (_tops(rest), True, lambda top, down, at, env: _found(rest, top, down)) if fed or any(
+            w in FIND_RUNS for w in rest) else None
     grep = bool(GREPS.match(b))
     got, free, i = [], [], 0                                    # [(option, its value or None)], the other words
     while i < len(rest):
@@ -978,17 +1108,104 @@ def _search(words, fed=False):
     if grep and not (said & {"-r", "-R", "--recursive", "--dereference-recursive"} or "--no-index" in words
                      or "recurse" in values("-d", "--directories")):
         return None
-    globs = values("--include") if grep else values("-g", "--glob", "--iglob") + ["*." + t for t in values("-t", "--type")]
     if not said & {"-e", "-f", "--regexp", "--file", "--files"}:
         free = free[1:]                                         # the first is the pattern
-    return free, grep or bool(said & {"--hidden", "-.", "-u"}), globs, [v.rstrip("/") for v in values("--exclude-dir")]
+    if grep:
+        held = [g for w in values("--include") for g in _braces(w)]
+        out = [v.rstrip("/") for v in values("--exclude-dir")]
+
+        def may(top, down, at, env):
+            return not any(fnmatch.fnmatch(s, x) for s in down.split("/") for x in out) and (
+                not held or any(_include_takes(os.path.normpath(os.path.join(down, f)), g) for f in STORE_FILES for g in held))
+    else:
+        globs = values("-g", "--glob", "--iglob")
+        if all(g.startswith("!") for g in globs):
+            globs = ["*." + t for t in values("-t", "--type")] + globs
+
+        def may(top, down, at, env):
+            return _globbed(globs, down, at, env)
+    return free, grep or bool(said & {"--hidden", "-.", "-u"}), may
 
 
-def _searches_home(cmds, env, cwd):
-    """The place a shell command searches whole that is the store's home or above it, or None. A relative one is read
-    from the last `cd` before it; one that cannot be told is passed."""
+def _tops(rest) -> list:
+    """The places `find` begins at."""
+    k = next((k for k, w in enumerate(rest) if w.startswith(("-", "(", "!")) and w not in ("-H", "-L", "-P")), len(rest))
+    return [w for w in rest[:k] if w not in ("-H", "-L", "-P")]
+
+
+def _removal(words, fed=False):
+    """(the program, the places a command takes away or moves with all that is under them, None or what tells whether
+    `find` comes to a file or a directory of the store's); None where it does neither. `fed`: the line's `xargs` removes."""
+    k = next((k for k, w in enumerate(words) if _base(w) in REMOVERS or _base(w) in ("find", "gio", "rsync")), None)
+    if k is None or k and _base(words[0]) not in CARRIERS:
+        return None
+    b, rest = _base(words[k]), words[k + 1:]
+    if b == "find":
+        runs = any(w in FIND_RUNS for w in rest) and any(_base(w) in REMOVERS for w in rest)
+        if not (runs or fed or "-delete" in rest):
+            return None
+        return b, _tops(rest) or ["."], lambda top, down: _found(rest, top, down, removing=runs or fed)
+    if b == "gio":
+        return (b, rest[1:], None) if rest[:1] == ["trash"] else None
+    free, opts, into, i = [], [], False, 0
+    while i < len(rest):
+        w, i = rest[i], i + 1
+        if w == "--":
+            free += rest[i:]
+            break
+        if not w.startswith("-") or w == "-":
+            free.append(w)
+            continue
+        opts.append(w)
+        if b == "mv" and (w.startswith("--target") or re.match(r"-[a-zA-Z]*t", w) and not w.startswith("--")):
+            into = True
+            i += w.endswith("t") or w == "--target-directory"
+    if b == "rm" and not any(re.match(r"-[a-zA-Z]*[rR]|--r", w) for w in opts):
+        return None                                             # it takes files alone
+    if b == "mv" and not into and len(free) > 1:
+        free = free[:-1]
+    if b == "rsync":
+        free = (free[-1:] if any(w.startswith("--del") for w in opts) else []) + (
+            free[:-1] if "--remove-source-files" in opts else [])
+    return b, free, None
+
+
+def _written(full, at, env) -> list:
+    """The paths a word of the command stands for; a pattern's are the home and what it is under where it matches them,
+    then the first of those that are there."""
+    p, out = os.path.join(at or "/", full), []
+    for g in _braces(p):
+        if not glob.has_magic(g):
+            out.append(g)
+            continue
+        pat = [w for w in os.path.normpath(g).casefold().split("/") if w]
+        for h in _homes(env):
+            names = [w for w in h.split("/") if w]
+            out += ["/" + "/".join(names[:k + 1]) for k in range(len(names))
+                    if _parts_match([n.casefold() for n in names[:k + 1]], pat, dots=True)]
+        if not glob.has_magic(os.path.dirname(g)):           # a link that leads there; one listing, never a walk
+            out += itertools.islice(glob.iglob(g), 50)
+    return out
+
+
+def _takes_home(p, env) -> bool:
+    """Whether taking `p` away takes the store's home: it is the home or above it. A link that leads there is only a link,
+    unless the home is given by it or the word ends in a slash."""
+    q, K = os.path.normpath(p), kinds_mod()
+    whole = p.endswith("/") or os.path.basename(p) in (".", "..")
+    at = os.path.realpath(p) if whole else os.path.join(os.path.realpath(os.path.dirname(q)), os.path.basename(q))
+    home, raw = _homes(env)
+    return K.within_folded(home, at) or K.within_folded(raw, q)
+
+def _whole_home(cmds, env, cwd):
+    """The refusal of a shell command that takes away the store's home, or searches all that is under it or what it is
+    under; None where there is none. A relative path is read from the last `cd` before it; one that cannot be told is
+    passed."""
+    if not _stands(env):
+        return None
     at, names = cwd if isinstance(cwd, str) and cwd else None, {}
-    fed = any(_base(w) in ("xargs", "parallel") for c in cmds for w in c.texts()[:1])
+    fed = [c.texts() for c in cmds if any(_base(w) in ("xargs", "parallel") for w in c.texts()[:1])]
+    fed_away = any(_base(w) in REMOVERS for words in fed for w in words)
     for c in cmds:
         for name, value in c.assigns:
             names[name] = _expand(value, names, env)
@@ -998,23 +1215,44 @@ def _searches_home(cmds, env, cwd):
             to = os.path.expanduser(_expand(to, names, env))
             at = to if os.path.isabs(to) else os.path.join(at, to) if at and "$" not in to else None
             continue
-        got = _search(words, fed)
-        if got is None or not _may_match(got[2]):
-            continue
-        for w in got[0] or ["."]:
-            full = os.path.expanduser(_expand(w, names, env))
-            if "$" in full or not (os.path.isabs(full) or at):
-                continue
-            for p in glob.glob(os.path.join(at or "/", full))[:50] or [os.path.join(at or "/", full)]:
-                down = _below(p, env, hidden=got[1])
-                if down is not None and not any(fnmatch.fnmatch(s, x) for s in down.split("/") for x in got[3]):
-                    return w
+
+        words = words[:1] + [os.path.expanduser(_expand(w, names, env)) if o in FIND_PATHS else w for o, w in zip(words, words[1:])]
+
+        def places(ws):
+            for w in ws:
+                full = os.path.expanduser(_expand(w, names, env))
+                if "$" not in full and (os.path.isabs(full) or at):
+                    for p in _written(full, at, env):
+                        yield w, p, p if os.path.isabs(full) or glob.has_magic(full) else full
+        away = _removal(words, fed_away)
+        for w, p, said in places(away[1] if away else ()):
+            if away[2] is None:
+                hit = _takes_home(p, env)
+            else:
+                down = _below(p, env)
+                hit = down is not None and away[2](said, down)
+            if hit:
+                return Said("`%s` of %s would take away the principal store's home (%s) or files in it, the record with "
+                            "them: no session removes or moves it, the user alone may, at their own terminal; name what "
+                            "is beside it" % (away[0], w, _homes(env)[1]))
+        got = _search(words, bool(fed))
+        for w, p, said in places((got[0] or ["."]) if got else ()):
+            down = _below(p, env, hidden=got[1])
+            if down is not None and got[2](said, down, at, env):
+                return _searched(w, env)
     return None
+
+
+def _searched(where, env):
+    return Said("a search of all under %s would read the principal store's own files in %s (saved payloads, the journal), "
+                "which no session reads: name the directory you want instead, or hold the search to a kind of file the "
+                "store has none of (`*.py`, `*.md`); what the store holds is asked through `principal`" % (
+                    where, _homes(env)[1]))
 
 
 def names_store(tool, tin, env, cwd, bare=True, line=None) -> str | None:
     """The path a call names that `in_store` holds, or None; with `bare`, a shell command's bare names of
-    the store count too."""
+    the store count too. A `Said` where it names none and would search or take away the home: the refusal whole."""
     K = kinds_mod()
     if tool in SHELL_TOOLS:
         command = tin.get("command")
@@ -1028,9 +1266,9 @@ def names_store(tool, tin, env, cwd, bare=True, line=None) -> str | None:
                 cmds += _Shell(inner).cmds
             except (ValueError, RecursionError):
                 pass
-        hit = _searches_home(cmds, env, cwd)
+        hit = _whole_home(cmds, env, cwd)
         if hit:
-            return "a search of all under %s, with the store's home in it: name a narrower place" % hit
+            return hit
         at, unknown, names = _places(cmds, env, cwd)
         for w in words:
             full = _expand(w, names, env)
@@ -1061,10 +1299,10 @@ def names_store(tool, tin, env, cwd, bare=True, line=None) -> str | None:
             d = os.path.join(cwd, d)
         if isinstance(p, str) and (K.in_store(p, env, d) or _glob_reaches(p, d, env, names_only=tool == "Glob")):
             return p
-        kind = tin.get("type")
-        held = [g for g in (p, "*." + kind if isinstance(kind, str) and kind else None) if isinstance(g, str)]
-        if tool == "Grep" and isinstance(d, str) and _below(d, env) is not None and all(_may_match([g]) for g in held):
-            return "a search of all under %s, with the store's home in it: name a narrower place" % (tin.get("path") or "here")
+        if tool == "Grep" and isinstance(d, str) and _stands(env):
+            down = _below(d, env)
+            if down is not None and _globbed(_tool_globs(p, tin.get("type")), down, cwd, env):
+                return _searched(tin.get("path") or d, env)
     return None
 
 
@@ -1123,6 +1361,8 @@ def pre(call, env):
     command = tin.get("command") if tool in SHELL_TOOLS else None
     line = Line(command, narrow=sessions.guarded(_home(env), env)) if isinstance(command, str) else None
     hit = names_store(tool, tin, env, cwd, bare=_bare_counts(call, env), line=line)
+    if isinstance(hit, Said):
+        return _deny(str(hit))
     if hit:
         return _deny("the store's directory, saved payloads, journal and call record are no session's to read or "
                      "write, the speaker's neither (%s); ask through `principal`" % hit)
@@ -1169,7 +1409,7 @@ def _what(r):
     if r.get("call"):
         bits.append("call %s" % r["call"])
     s = " (".join([bits[0], ", ".join(bits[1:])]) + ")" if len(bits) > 1 else bits[0]
-    if pay:
+    if pay and _made(r) not in NOT_RESENT:               # nobody sends theirs again: no file is kept for it, or named
         s += ", payload %s" % pay
     return s
 
@@ -1208,15 +1448,43 @@ def _run_again(r):
 
 
 def _by_whom(r):
-    """Said after a resend is offered for a recorder kind's line: another helper's is refused."""
-    return " (from the sitting's own session, with no payload; no other helper's)" if _made(r) in RECORDERS else ""
+    """Said after a resend is offered for a line that is not a sitting's own: every other's is refused."""
+    made = _made(r)
+    if made in RECORDERS:
+        return " (from the sitting's own session, with no payload; no other helper's)"
+    return " (sent again by kind %s alone)" % made if made and made != "sitting" else ""
 
 
-def _fault_line(r, state):
+#: a refusal of the maker's right: no reading again lets that write land. The sides it names
+NO_RIGHT = re.compile(r"kind '[\w-]+' may not write ([\w ]+)")
+
+
+def _no_right(r):
+    """What stands in the place of `write --retry` for a line refused because its maker may not write there; else None."""
+    m = NO_RIGHT.match(str(r.get("cause") or ""))
+    if not m:
+        return None
+    return "it cannot land as it is: `principal withdraw %s REASON`, then %s" % (
+        r.get("id"), "give the ops to a record job" if _made(r) == "sitting" and "user" in m.group(1).split(" or ")
+        else "leave the ops to a kind that may write them")
+
+
+def _not_here(r, other):
+    """What stands in the place of `write --retry` for a recorder kind's line of another session: that session's own main
+    thread alone stands in for it. Else None."""
+    return "this session cannot send it again: `principal withdraw %s REASON`, then, if it is still wanted, give the job again" % (
+        r.get("id")) if other and _made(r) in RECORDERS else None
+
+
+def _fault_line(r, state, other=False):
+    """`other`: the line is of a session that is not the reader's."""
     cause = r.get("cause")
+    if state == "landed, not confirmed" and (_made(r) in NOT_RESENT or _not_here(r, other)):
+        return "STORE FAULT: %s %s%s; it is settled by itself at the first check that can read the store (`principal health`)" % (
+            _what(r), state, (": " + cause) if cause else "")
     if _made(r) in NOT_RESENT and state not in ("landed, not confirmed", "unreadable"):
         return "STORE FAULT: %s %s%s; nothing written; %s" % (_what(r), state, (": " + cause) if cause else "", _give_up(r))
-    again = None if state in ("landed, not confirmed", "unreadable") else _run_again(r)
+    again = None if state in ("landed, not confirmed", "unreadable") else _not_here(r, other) or _run_again(r)
     if again:
         return "STORE FAULT: %s %s%s; nothing written; %s" % (_what(r), state, (": " + cause) if cause else "", again)
     tail = {"died before its commit": "nothing written; `principal write --retry %s` or `principal withdraw %s REASON`",
@@ -1234,7 +1502,7 @@ def _fault_line(r, state):
 RECORDERS = ("recorder", "ai-recorder")
 
 
-def _owed_line(r):
+def _owed_line(r, other=False):
     made = _made(r)
     cause = None if journal.cause_unsaid(r) else r.get("cause")
     if made in RECORDERS and r.get("state") == "stale":
@@ -1242,7 +1510,7 @@ def _owed_line(r):
             _what(r), (": " + cause) if cause else "", r.get("id"))
     if made in NOT_RESENT:
         return "STORE OWED: %s %s; %s" % (_what(r), r.get("state"), _give_up(r))
-    again = _run_again(r)
+    again = _no_right(r) or _not_here(r, other) or _run_again(r)
     if again:
         return "STORE OWED: %s %s%s; %s" % (_what(r), r.get("state"), (": " + cause) if cause else "", again)
     return "STORE OWED: %s %s%s; read again, then `principal write --retry %s`, or `principal withdraw %s REASON`" % (
@@ -1349,7 +1617,7 @@ class Check:
                 continue                                   # still being written
             who = (" (session %s)" % r.get("session")) if other else ""
             if st in ("stale", "refused"):
-                self.owed.append(_owed_line(r) + who)
+                self.owed.append(_owed_line(r, other) + who)
                 continue
             if st in ("open", "unconfirmed"):
                 seq = self.landed(r.get("id"))
@@ -1365,11 +1633,11 @@ class Check:
                     continue
                 state = "died before its commit" if st == "open" else (
                     "landed, not confirmed" if seq == "unknown" else "unconfirmed and not found")
-                self.faults.append(_fault_line(r, state) + who)
+                self.faults.append(_fault_line(r, state, other) + who)
                 self.mark_lines.append(i)
                 continue
             if st == "failed" and not r.get("told"):
-                self.faults.append(_fault_line(r, "failed") + who)
+                self.faults.append(_fault_line(r, "failed", other) + who)
                 self.mark_lines.append(i)
 
     def started(self, c):

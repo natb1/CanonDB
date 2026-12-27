@@ -101,11 +101,11 @@ class TResend(Base):
     def test_a_recorder_s_killed_write_lands_by_the_sitting(self):
         aid = self.killed("recorder", self.ops())
         self.assertNotEqual(self.body(), "two")
-        logs = self.q("SELECT count(*) FROM log")
         ack = core.write(None, SITTING, retry=aid)
         self.assertEqual((ack["ok"], ack["client_id"], self.body()), (True, aid, "two"))
         self.assertEqual(self.by(ack["seq"]), ("recorder", "s-sit"))
-        self.assertEqual(self.q("SELECT count(*) FROM log"), logs)
+        self.assertEqual(self.q("SELECT l.act, l.actor, s.session FROM log l JOIN subject s ON s.rid=l.subject WHERE l.seq=?",
+                                ack["seq"]), [("written", "recorder", "s-sit")])       # as when the helper wrote it
         line = self.line(aid)
         self.assertEqual((line["state"], line["kind"], line["call"], line["pid"], line["made_by"]),
                          ("struck", "sitting", "c-sit", os.getpid(), "recorder"))
@@ -182,14 +182,151 @@ class TResend(Base):
         with self.assertRaisesRegex(Stale, "read again, then write --retry"):
             core.write(None, RECORDER, retry=aid)
 
-    def test_other_kinds_lines_go_by_the_retrier_s_right(self):
-        for made, node in ((DICTATE, "beta"), (COMPARER, "omega")):
-            with self.subTest(made.kind):
-                aid = self.failed(made, self.ops(node=node))
-                with self.assertRaisesRegex(Refused, "kind 'sitting' may not write"):
-                    core.write(None, SITTING, retry=aid)
-                self.assertNotEqual(self.body(node), "two")
-                self.assertEqual(self.line(aid)["made_by"], made.kind)
+    def test_no_other_kind_s_line_is_sent_again(self):
+        """Not even one whose every row the retrier may write: it would land as the retrier's own (F1)."""
+        round_ = [{"op": "row", "table": "line_round", "key": {"line": "l-made", "id": "r1"}, "fields": {"body": "{}"}}]
+        report = [{"op": "owed", "kind": "report", "text": PLANT}]
+        lines = [(COMPARER, round_), (COMPARER, report), (REVIEWER, round_), (COMPARER, self.ops(node="omega")),
+                 (DICTATE, self.ops())]
+        for made, ops in lines:
+            aid = self.failed(made, ops)
+            for who in (SITTING, HELPER, RECORDER, Actor(kind="bootstrap", session="s-sit")):
+                for new in (None, self.ops("the retrier's")):
+                    with self.subTest(made=made.kind, op=ops[0]["op"], by=who.kind, new=bool(new)):
+                        self.assertNotIn("sitting", self.refused_whole("resend-not-yours", aid, who, new))
+            self.clear(aid, SITTING)
+        self.assertEqual(self.q("SELECT count(*) FROM line_round WHERE line='l-made'"), [(0,)])
+
+    def test_the_maker_s_kind_and_the_terminal_send_any_again(self):
+        for by in (COMPARER, C.PRINCIPAL):
+            aid = self.failed(COMPARER, self.ops(f"by {by.kind}", "omega"))
+            ack = core.write(None, by, retry=aid)
+            self.assertEqual((self.by(ack["seq"])[0], self.body("omega")), ("comparer", f"by {by.kind}"))
+
+    def test_who_is_shown_the_terminal_s_resend_goes_by_the_maker(self):
+        """A resend by the terminal, bare or with the payload, lands as the maker's: no sitting is shown its words."""
+        from store import rows
+        core.write([{"op": "row", "table": "line", "key": {"id": "l-made"}, "fields": {"state": "open"}}], SITTING)
+        for n, made in enumerate((COMPARER, REVIEWER)):
+            for bare in (True, False):
+                rid = f"r{2 * n + bare + 1}"
+                ops = [{"op": "row", "table": "line_round", "key": {"line": "l-made", "id": rid}, "fields": {"body": {"t": PLANT}}}]
+                aid = self.failed(made, ops)
+                self.failed(C.PRINCIPAL, retry=aid)      # and once more after a resend that failed
+                ack = core.write(None if bare else ops, C.PRINCIPAL, retry=aid)
+                with self.subTest(made=made.kind, bare=bare):
+                    self.assertEqual(self.by(ack["seq"])[0], made.kind)
+                    with self.assertRaises(Refused):
+                        rows.rows(SITTING, "round", rid, line="l-made")
+                    self.assertEqual(rows.rows(C.PRINCIPAL, "round", rid, line="l-made")["row"]["body"], {"t": PLANT})
+        self.assertEqual(rows.rows(SITTING, "round", line="l-made")["held"], 4)
+        aid = self.failed(COMPARER, [{"op": "owed", "kind": "report", "text": PLANT}])
+        with self.assertRaisesRegex(Refused, "report-shape"):        # its report is held to its shape
+            core.write(None, C.PRINCIPAL, retry=aid)
+        aid = self.failed(ops=self.ops("a recorder's"))
+        self.assertEqual(self.by(core.write(None, C.PRINCIPAL, retry=aid)["seq"])[0], "principal")
+
+    def test_a_line_of_before_made_by_keeps_its_maker(self):
+        aid = self.failed(COMPARER, self.ops("old", "omega"))
+        self.unwrite(aid, "made_by")
+        self.failed(C.PRINCIPAL, retry=aid)
+        self.assertEqual((self.line(aid)["kind"], self.line(aid)["made_by"]), ("principal", "comparer"))
+        self.assertEqual(self.by(core.write(None, C.PRINCIPAL, retry=aid)["seq"])[0], "comparer")
+
+    def test_the_terminal_is_told_all_of_an_ai_recorder_s(self):
+        aid = self.failed(AI_RECORDER, self.ops("made", PLANT))
+        core.write(self.ops("another", PLANT), AI_RECORDER)
+        with self.assertRaisesRegex(Stale, PLANT + ".*read again, then write --retry"):
+            core.write(None, C.PRINCIPAL, retry=aid)
+
+    def test_no_payload_is_kept_of_a_write_nobody_sends_again(self):
+        """A comparer's or reviewer's, once stale or refused, and its line and its writer are told; no other's, no other state."""
+        for made in (COMPARER, REVIEWER, AI_RECORDER, RECORDER, SITTING):
+            goes = made in (COMPARER, REVIEWER)
+            for state, cls in (("stale", Stale), ("refused", Refused)):
+                node = "beta" if made is RECORDER else "omega"
+                ops = self.ops(f"{made.kind} {state}", node, if_seq=0 if state == "stale" else None)
+                if state == "refused":
+                    ops = [{"op": "set", "node": "no-such", "if_seq": 1, "fields": {"body": "x"}}]
+                if made is SITTING:
+                    ops = [{"op": "row", "table": "page_doc", "key": {"name": "p"}, "fields": {"body": "x"}}]
+                    if state == "stale":
+                        core.write(ops, made)
+                        ops[0]["if_seq"] = 0
+                for by in (made, C.PRINCIPAL):
+                    aid = self.failed(made, ops)
+                    pf = paths.payload_file(aid, self.home)
+                    self.assertTrue(os.path.exists(pf))  # `failed` may yet be sent as it stands
+                    with self.subTest(made=made.kind, state=state, by=by.kind):
+                        with self.assertRaises(cls) as cm:
+                            core.write(None, by, retry=aid)
+                        line = self.line(aid)
+                        self.assertEqual((line["state"], os.path.exists(pf)), (state, not goes))
+                        self.assertEqual("payload file is removed" in str(cm.exception), goes)
+                        self.assertEqual(line["payload"].startswith("removed"), goes)
+                    self.clear(aid, SITTING)
+
+    def test_a_payload_that_cannot_be_removed_is_said(self):
+        ops = self.ops("made", "omega", if_seq=1)
+        with mock.patch.object(core.os, "unlink", side_effect=PermissionError(13, "made-up fault")), \
+                self.assertRaisesRegex(Stale, "could not be removed: made-up fault") as cm:
+            core.write(ops, COMPARER)
+        aid = C.attempt_id(str(cm.exception))
+        self.assertEqual(self.line(aid)["payload"], paths.payload_file(aid, self.home))
+
+    def test_ops_made_anew_land_on_a_stale_line_of_the_comparer_s(self):
+        with self.assertRaisesRegex(Stale, "with its ops made anew") as cm:
+            core.write(self.ops("made", "omega", if_seq=1), COMPARER)
+        aid = C.attempt_id(str(cm.exception))
+        core.write(self.ops("made anew", "omega"), COMPARER, retry=aid)
+        self.assertEqual((self.body("omega"), self.line(aid)["state"]), ("made anew", "struck"))
+
+    def test_no_cause_of_another_s_stale_write_is_told(self):
+        aid = self.failed(COMPARER, self.ops("made", PLANT))
+        core.write(self.ops("another", PLANT), AI_RECORDER)
+        self.assertNotIn(PLANT, self.refused_whole("resend-not-yours", aid, SITTING))
+        with self.assertRaisesRegex(Stale, PLANT):
+            core.write(None, COMPARER, retry=aid)
+        self.assertNotIn(PLANT, self.refused_whole("resend-not-yours", aid, SITTING))
+
+    def test_the_stand_in_is_of_the_line_s_own_session(self):
+        for made, node in ((RECORDER, "beta"), (AI_RECORDER, "omega")):
+            aid = self.failed(made, self.ops("stood for", node))
+            for ses in ("s-other", "unknown", None):
+                with self.subTest(made=made.kind, session=ses):
+                    self.refused_whole("resend-not-yours", aid, Actor(kind="sitting", session=ses))
+            ack = core.write(None, SITTING, retry=aid)
+            self.assertEqual((self.by(ack["seq"]), self.body(node)), ((made.kind, "s-sit"), "stood for"))
+        for ses in ("unknown", None):                    # two sessions not known are not one
+            aid = self.failed(Actor(kind="recorder", session=ses), self.ops("lost"))
+            self.refused_whole("resend-not-yours", aid, Actor(kind="sitting", session=ses))
+            self.clear(aid, SITTING)
+
+    def test_whoever_s_line_is_withdrawn_by_any_sitting(self):
+        """No line is left that nobody can clear: `withdraw` asks no kind and no session."""
+        for kind in sorted(roles.KINDS):
+            for state in ("failed", "stale", "refused", "open", "unconfirmed"):
+                aid = "a%012x" % (1000 + self.n_lines())
+                journal.journal(self.home).claim({"id": aid, "session": "s-gone", "pid": None, "kind": kind,
+                                                  "made_by": kind, "state": state, "at": core.now()})
+                with self.subTest(kind=kind, state=state):
+                    self.clear(aid, SITTING)
+
+    def test_a_landed_one_of_another_kind_is_cleared_by_withdraw(self):
+        aid = self.killed("comparer", self.ops("landed", "omega"), fault="kill_after_commit")
+        self.assertIn(f"withdraw {aid}", self.refused_whole("resend-not-yours", aid, SITTING))
+        self.assertTrue(core.withdraw(aid, "given up", SITTING)["landed"])
+        self.assertEqual((self.line(aid)["state"], self.body("omega")), ("struck", "landed"))
+
+    def n_lines(self):
+        return len([r for r in journal.journal(self.home).read() if r])
+
+    def clear(self, aid, who):
+        J = journal.journal(self.home)
+        J.set(J.find(aid)[0], pid=None)                  # its writer is gone
+        core.withdraw(aid, "given up", who)
+        self.assertEqual(self.line(aid)["state"], "withdrawn")
+        self.assertFalse(os.path.exists(paths.payload_file(aid, self.home)))
 
     def test_own_new_payload_then_bare(self):
         aid = self.failed(ops=self.ops("old"))

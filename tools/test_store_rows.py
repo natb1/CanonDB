@@ -32,13 +32,22 @@ USER_SEES, ALL_SEE, AI_SEES = {"mine", "imp"}, {"mine", "both", "ai", "imp"}, {"
 SEES = {**{k: USER_SEES for k in ("sitting", "anticipate", "dictate", "consult")},
         **{k: ALL_SEE for k in ("comparer", "reviewer", "bootstrap", "principal")}, "ai-work": AI_SEES, "interview": set()}
 TWO = {"sitting", "principal"}
+P = ["p%012x" % n for n in range(9)]                     # proposals' ids, of the one shape
+
+
+class _Prop:
+    @staticmethod
+    def format(maker):
+        return P[list(MAKERS).index(maker)]
+
+
 CASES = {"sitting", "anticipate", "dictate", "consult", "bootstrap", "comparer", "reviewer", "principal"}
 WHO = {"page": TWO, "doc": TWO, "seal": TWO, "case": CASES, "round": CASES,
        "intent": {"sitting", "anticipate", "dictate", "bootstrap", "ai-work", "principal"},
        "proposal": {"sitting", "dictate", "comparer", "reviewer", "bootstrap", "principal"}}
 #: {table: (its key column in the output, the id of the row a maker made)}
 IDS = {"page": ("name", "{}-page"), "doc": ("id", "progress/{}"), "case": ("id", "{}-case"), "seal": ("id", "{}-seal"),
-       "intent": ("id", "{}-intent"), "proposal": ("id", "{}-prop"), "round": ("id", "{}-round")}
+       "intent": ("id", "{}-intent"), "proposal": ("id", _Prop), "round": ("id", "{}-round")}
 
 
 class Base(unittest.TestCase):
@@ -127,7 +136,7 @@ class T1Matrix(Base):
             self.seal(name + "-seal", by)
             self.case(name + "-case", name + "-seal", by)
             self.row("intent", {"id": name + "-intent"}, {"session": "s1", "what": "write " + name}, by)
-            self.row("proposal", {"id": name + "-prop"}, {"a": "alpha", "b": "beta", "op": "move", "detail": {"w": name}}, by)
+            self.row("proposal", {"id": _Prop.format(name)}, {"a": "alpha", "b": "beta", "op": "move", "detail": {"w": name}}, by)
             self.round("L1", name + "-round", by)
 
     def forms(self, table, who):
@@ -185,8 +194,8 @@ class T1Matrix(Base):
                         self.assertEqual((a[0], b[0], one), (set(), set(), set()))
 
     def test_change_is_read_once(self):
-        """`change` has no index by key: one read of it for the command's rows, however many (and one inside owing or
-        an interview's own lines at most)."""
+        """`change` has no index by key: one read of it for the command's rows, however many, and one more for a line's
+        rounds: who opened the line."""
         real, seen = core.open_store, []
 
         def opened(*a, **kw):
@@ -198,7 +207,7 @@ class T1Matrix(Base):
                 for a in ({}, {"all": True}, {"id": IDS[table][1].format("mine")}):
                     seen.clear()
                     self.ask(table, **a, **({"line": "L1"} if table == "round" else {}))
-                    self.assertEqual(len(seen), 1, (table, a))
+                    self.assertEqual(len(seen), 2 if table == "round" else 1, (table, a))
 
     def test_nothing_is_written(self):
         def state():
@@ -224,8 +233,8 @@ class T1Matrix(Base):
             with self.subTest(table=table):
                 self.assertEqual((keys(table, **kw), keys(table, i, **kw)), (cols, cols | more))
         cols = {"id", "op", "trigger", "state", "by", "a", "b", "seq"}
-        self.assertEqual((keys("proposal"), keys("proposal", "mine-prop")), (cols, cols))
-        self.assertEqual((keys("proposal", who=COMPARER), keys("proposal", "mine-prop", who=COMPARER)),
+        self.assertEqual((keys("proposal"), keys("proposal", P[0])), (cols, cols))
+        self.assertEqual((keys("proposal", who=COMPARER), keys("proposal", P[0], who=COMPARER)),
                          (cols, cols | {"anchor", "detail"}))
         out = self.ask("page", "mine-page")
         self.assertEqual(out, {"ok": True, "table": "page", "row": {
@@ -239,10 +248,12 @@ class T2Rule(Base):
         return rows.shown(K.actor(who), set(kinds))
 
     def test_shown(self):
-        for k in ("import", "carry", "principal", "sitting", "recorder", "coordinator", "interview"):
+        for k in ("import", "carry", "principal", "sitting", "recorder", "coordinator"):
             self.assertTrue(self.shown("sitting", k), k)
-        for k in ("comparer", "ai-work", "ai-recorder", "answerer", "bootstrap", None, "no such kind"):
+        for k in ("comparer", "ai-work", "ai-recorder", "answerer", "bootstrap", "interview", None, "no such kind"):
             self.assertFalse(self.shown("sitting", k), k)
+        for who in roles.KINDS:                          # an interview reads no side: its rows are not everyone's
+            self.assertEqual(self.shown(who, "interview"), who in ("interview", "dictate", "principal"), who)
         self.assertFalse(self.shown("sitting", "sitting", "comparer"))     # each of its writers
         self.assertFalse(self.shown("ai-work", "import"))
         self.assertFalse(self.shown("ai-work", "principal"))
@@ -468,8 +479,41 @@ class T5Rounds(Base):
             with self.assertRaises(Refused):
                 self.ask(table, who=me)
         self.assertEqual(self.ids("round", "dictate", line="mine"), (["r1", "r2"], 0))         # the comparing run
-        self.round("mine", "r2", SITTING, body="written over")
-        self.assertEqual(self.ids("round", me), (["r1"], 1))
+        for who in CASES - {"dictate", "principal"}:     # to every other kind the line is not there, by any session
+            for a in (SITTING.session, "s7"):
+                with self.subTest(who=who, session=a):
+                    with self.assertRaises(Refused) as e:
+                        self.ask("round", who=K.actor(who, a), line="mine")
+                    self.assertEqual(str(e.exception), rows.NO_LINE)
+                    self.no_row("round", "r1", who=K.actor(who, a), line="mine")
+        self.assertEqual(self.ids("round", "principal", line="mine"), (["r1", "r2"], 0))
+        self.assertEqual(self.ids("round", line="sat"), (["r1"], 0))
+
+    def test_nobody_writes_on_an_interview_s_line(self):
+        me = K.actor("interview", "s7")
+        self.line("mine", me, state="closed")
+        self.round("mine", "r1", me), self.line("sat"), self.round("sat", "r1")
+        seq = {t: self.q(f"SELECT seq FROM {t} WHERE {c}='mine'")[0][0] for t, c in (("line", "id"), ("line_round", "line"))}
+        was = [self.q(f"SELECT * FROM {t} ORDER BY 1, 2, 3") for t in ("line", "line_round", "txn")]
+        ops = [("line", {"id": "mine"}, {"state": "open"}), ("line_round", {"line": "mine", "id": "r1"}, {"body": "{}"}),
+               ("line_round", {"line": "mine", "id": "r2"}, {"body": "{}"})]
+        for who in (SITTING, K.actor("sitting", "s7"), K.actor("dictate"), K.actor("anticipate"), COMPARER,
+                    K.actor("recorder"), K.actor("principal")):
+            for tbl, key, vals in ops:
+                if not roles.may_write(who, tbl):
+                    continue
+                with self.subTest(who=who.kind, key=key), self.assertRaisesRegex(Refused, "^interview-line"):
+                    core.write([{"op": "row", "table": tbl, "key": key, "if_seq": seq[tbl], "fields": vals}], who, home=self.h)
+        with self.assertRaisesRegex(Refused, "^interview-line"):         # nor by any other command's way to the row
+            self.round("mine", "r2", SITTING)
+        with self.assertRaisesRegex(Refused, "^interview-line"):
+            core.undo(seq["line_round"], SITTING, home=self.h)
+        self.assertEqual([self.q(f"SELECT * FROM {t} ORDER BY 1, 2, 3") for t in ("line", "line_round", "txn")], was)
+        core.write([{"op": "row", "table": "line_round", "key": {"line": "sat", "id": "r2"}, "fields": {"body": "{}"}}],
+                   SITTING, home=self.h)
+        self.round("mine", "r2", me)
+        core.undo(seq["line_round"], K.actor("principal"), home=self.h)  # the terminal takes an admission back
+        self.assertEqual(self.ids("round", me), (["r2"], 0))
 
     def test_an_interview_with_two_lines(self):
         me = K.actor("interview", "s7")
@@ -530,30 +574,44 @@ class T7Proposals(Base):
                                            "detail": {"why": "sorrel reason"}, **kw}, COMPARER)
 
     def test_both_ends_on_the_users_side(self):
-        self.prop("p1"), self.prop("p2", b="ai-one"), self.prop("p3", a="ai-one", b="alpha"), self.prop("p4", b=None)
-        self.prop("p5", b="nowhere"), self.prop("p6", a="alpha-old"), self.prop("p7", a="ai-old")
-        self.prop("sorrel words as an id")
+        self.prop(P[1]), self.prop(P[2], b="ai-one"), self.prop(P[3], a="ai-one", b="alpha"), self.prop(P[4], b=None)
+        self.prop(P[5], b="nowhere"), self.prop(P[6], a="alpha-old"), self.prop(P[7], a="ai-old")
+        self.prop("sorrel words as an id"), self.prop("sorrel-said-so")
         for who in ("sitting", "dictate"):
-            self.assertEqual(self.ids("proposal", who), (["p1", "p6"], 6))
-            self.assertNotIn("sorrel", json.dumps([self.ask("proposal", who=who), self.ask("proposal", "p1", who=who)]))
-            for pid in ("p2", "p3", "p4", "p5", "p7", "sorrel words as an id"):
+            self.assertEqual(self.ids("proposal", who), ([P[1], P[6]], 7))
+            self.assertNotIn("sorrel", json.dumps([self.ask("proposal", who=who), self.ask("proposal", P[1], who=who)]))
+            for pid in (P[2], P[3], P[4], P[5], P[7], "sorrel words as an id", "sorrel-said-so", "p000000000001x"):
                 self.no_row("proposal", pid, who=who)
         self.assertEqual(self.ids("proposal", COMPARER)[1], 0)
-        self.assertEqual(self.ask("proposal", "p2", who=COMPARER)["row"]["detail"], {"why": "sorrel reason"})
+        self.assertEqual(self.ask("proposal", P[2], who=COMPARER)["row"]["detail"], {"why": "sorrel reason"})
 
     def test_free_words(self):
         free = {k: "sorrel says so" for k in ("op", "trigger", "state", "by")}
-        self.prop("p1", **free)
-        r = self.ask("proposal", "p1")["row"]
+        self.prop(P[1], **free)
+        r = self.ask("proposal", P[1])["row"]
         self.assertEqual({k: r[k] for k in free}, dict.fromkeys(free, "-"))
-        r = self.ask("proposal", "p1", who=COMPARER)["row"]
+        r = self.ask("proposal", P[1], who=COMPARER)["row"]
         self.assertEqual({k: r[k] for k in free}, free)
-        self.prop("p2", op="add_above", trigger="Written-twice", state="open")
-        r = self.ask("proposal", "p2")["row"]
+        self.prop(P[2], op="add_above", trigger="Written-twice", state="open")
+        r = self.ask("proposal", P[2])["row"]
         self.assertEqual([r[k] for k in ("op", "trigger", "state", "by")], ["add above", "written twice", "open", "comparer"])
-        self.prop("p3", trigger="7"), self.prop("p4", trigger="8")
-        self.assertEqual([self.ask("proposal", p)["row"]["trigger"] for p in ("p3", "p4")], ["7", "-"])
-        self.assertIsNone(self.ask("proposal", "p3")["row"]["op"])
+        self.prop(P[3], trigger="7"), self.prop(P[4], trigger="8")
+        self.assertEqual([self.ask("proposal", p)["row"]["trigger"] for p in (P[3], P[4])], ["7", "-"])
+        self.assertIsNone(self.ask("proposal", P[3])["row"]["op"])
+
+    def test_an_id_is_the_store_s_to_shape(self):
+        def put(pid, state="open", **kw):
+            return core.write([{"op": "row", "table": "proposal", "key": {"id": pid}, "fields": {"state": state}, **kw}],
+                              COMPARER, home=self.h)
+        for bad in ("sorrel-said-so", "sorrel", "p1", "p00000000000G", "p0000000000001", P[1] + "\n", "P00000000000a", 7):
+            with self.subTest(bad), self.assertRaisesRegex(Refused, "^proposal-id") as e:
+                put(bad)
+            self.assertNotIn("sorrel", str(e.exception))
+        seq = put(P[1])["seq"]
+        put(P[1], "made", if_seq=seq)
+        self.prop("of-before", state="open")             # one that stands is moved on, whatever its id
+        put("of-before", "refused", if_seq=self.q("SELECT seq FROM proposal WHERE id='of-before'")[0][0])
+        self.assertEqual(self.q("SELECT id, state FROM proposal ORDER BY id"), [("of-before", "refused"), (P[1], "made")])
 
 
 if __name__ == "__main__":

@@ -116,6 +116,20 @@ class Launch(unittest.TestCase):
         self.g.RECORD = os.path.join(self.top, "no-such.py")
         self.assertIn("cannot be told", self.said("principal:grader"))
 
+    def test_a_word_of_the_record_that_is_not_known_is_a_fault(self):
+        """record.py says `files` or `store`; another word, from a later record.py, is not taken as told."""
+        self.at("files")
+        self.g.RECORD = os.path.join(self.top, "later.py")
+        cut = json.dumps({"tool_name": "Agent", "tool_input": {"subagent_type": "principal:grader"}})[:-1].encode()
+        for word in ("mirror", "", "STORE", True, None):
+            with open(self.g.RECORD, "w", encoding="utf-8") as fh:
+                fh.write("class F:\n    record = %r\n\n\ndef read(home=None):\n    return F\n" % (word,))
+            self.assertIsNone(self.g.record_is(self.env), word)
+            for kind in tuple(COMMANDS) + ("fetcher",):
+                self.assertEqual(self.said("principal:" + kind, {}), self.g.FAULT % kind, (word, kind))
+            self.assertIsNone(self.said("principal:fetcher"), word)   # the coordinator's
+            self.assertTrue(self.g.unparsed(cut), word)
+
     def test_no_store_and_no_key_is_files(self):
         empty = tempfile.mkdtemp(prefix="principal-none-")
         self.addCleanup(shutil.rmtree, empty, True)

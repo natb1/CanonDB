@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -490,6 +491,25 @@ class AtStore(Store):
         code, out, err = self.cli("ops", "lines", "touch-flag", d.root, "b", "--answer", "answers/2.md", "--versions",
                                   d.versions, "--at", T1)
         self.assertEqual((code, json.loads(out)[0]["if_version"]), (0, 11), err)
+
+
+class Ground(unittest.TestCase):
+    """`ground_of_rows`: the store's blocks by the node's id and by each alias of it."""
+
+    def test_a_ring_of_aliases_ends_and_names_no_node(self):
+        def late(*_):
+            raise AssertionError("a ring of aliases is followed for ever")
+        before = signal.signal(signal.SIGALRM, late)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 5)
+        blocks, aside = lines.ground_of_rows(
+            [(1, "mornings", "user", "live")], [(1, 0, "user", "Early.")],
+            [("a", "b"), ("b", "a"), ("self", "self"), ("into", "a"),                  # rings, and a way into one
+             ("older", "old"), ("old", "mornings")])
+        h = hashlib.sha256(b"Early.").hexdigest()
+        want = [e for tab in ("mornings", "older", "old") for e in ({"tab": tab}, {"tab": tab, "block": "thesis:0", "h": h})]
+        self.assertEqual((blocks, aside), (want, set()))
 
 
 if os.environ.get("LINES_GOLDEN"):                       # run once over the tools as they stood before the store

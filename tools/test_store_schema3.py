@@ -19,7 +19,7 @@ sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
 from hypo import record  # noqa: E402
-from store import cli, core, journal, paths, roles  # noqa: E402
+from store import cli, core, journal, paths, rank, roles  # noqa: E402
 from store.roles import Actor, Refused, StoreFail  # noqa: E402
 
 BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
@@ -233,9 +233,20 @@ class T3Log(Base):
         core.write([self.thesis_op("beta", "plain", ord_=6)], SPEAKER, home=self.h)     # reused, not made twice
         self.assertEqual(len(self.q("SELECT rid FROM subject WHERE session='s1' AND text='unknown'")), 1)
 
+    def test_a_recorder_s_write_is_logged_under_its_sitting_s_subject(self):
+        subj = self.open_subject()
+        ack = core.write([self.thesis_op("alpha", "see [beta]")], RECORDER, home=self.h)
+        self.assertEqual({(r[0], r[1], r[2], r[3], r[6]) for r in kit.log_rows(self.h)},
+                         {(subj, self.r["alpha"], "written", "recorder", ack["seq"]),
+                          (subj, self.r["beta"], "cited", "recorder", ack["seq"])})
+        c = sqlite3.connect(paths.db(self.h))
+        self.addCleanup(c.close)
+        self.assertEqual(rank.log_order(c, ("user",)), sorted([self.r["alpha"], self.r["beta"]]))
+
     def test_helper_and_unknown_session_log_nothing(self):
         self.open_subject()
-        core.write([self.thesis_op("alpha", "see [beta]")], RECORDER, home=self.h)
+        core.write([self.thesis_op("alpha", "see [beta]")], Actor(kind="dictate", session="s1", agent_id="agent-9"),
+                   home=self.h)
         core.write([self.thesis_op("alpha", "see [beta]", ord_=7)],
                    Actor(kind="dictate", session="unknown"), home=self.h)
         self.assertEqual(kit.log_rows(self.h), [])

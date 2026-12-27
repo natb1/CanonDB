@@ -656,6 +656,26 @@ class PageAddressTest(Base):
                 for tool, given in self.calls(doc):
                     self.assertIsNone(self.decision(tmp.name, tool, given), (key, tool, given))
 
+    def test_the_short_form_in_another_case_or_cut_short_is_refused(self):
+        """For safety alone: a live look found that the Docs service refuses such an id itself."""
+        for key in (self.LONG, self.SHORT):
+            tmp = project({"artifact": "https://claude.ai/artifact/" + key})
+            self.addCleanup(tmp.cleanup)
+            for doc in (self.SHORT.lower(), self.SHORT.upper(), self.SHORT[:12], self.SHORT[:12].lower()):
+                for tool, given in self.calls(doc):
+                    self.assertEqual(self.decision(tmp.name, tool, given), "deny", (key, tool, given))
+            for doc in (self.SHORT[:11], self.SHORT[1:], self.SHORT2.lower()):
+                for tool, given in self.calls(doc):
+                    self.assertIsNone(self.decision(tmp.name, tool, given), (key, tool, given))
+
+    def test_a_short_form_not_whole_lets_no_writer_through(self):
+        tmp = project({"artifact": "https://claude.ai/artifact/" + self.LONG, "ai_root": [{"node": "n-ai", "tab": "t-ai"}]})
+        self.addCleanup(tmp.cleanup)
+        for doc, want in ((self.SHORT, None), (self.SHORT.lower(), "deny"), (self.SHORT[:12], "deny")):
+            out = self.gate.decide({"tool_name": UPDATE, "cwd": tmp.name, "agent_type": "principal:comparer",
+                                    "agent_id": "a1", "tool_input": inserting("n-1", container=doc)}, NO_ENV)
+            self.assertEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), want, (doc, out))
+
     def test_the_two_gates_and_the_tools_read_the_short_form_alike(self):
         from hypo import views
         spec = importlib.util.spec_from_file_location("docs_write_gate", os.path.join(ROOT, "hooks",
@@ -668,6 +688,10 @@ class PageAddressTest(Base):
             text = "https://claude.ai/artifact/%s?x=1" % word
             self.assertEqual(self.gate.long_ids(text), docs.long_ids(text), word)
             self.assertEqual(self.gate.long_ids(text), {want} - {None}, word)
+            for part in (text, text.lower(), word[:12], word[:11]):
+                for doc in (self.LONG, self.LONG2, "made-up"):
+                    self.assertEqual(self.gate.near(part, doc), docs.near(part, doc), (part, doc))
+        self.assertEqual((self.gate.NEAR, self.gate.near(7, self.LONG)), (docs.NEAR, docs.near(7, self.LONG)))
         self.assertEqual(self.gate.long_ids(7), docs.long_ids(7))
 
 

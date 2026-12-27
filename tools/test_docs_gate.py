@@ -157,6 +157,40 @@ class T5DocsGate(Base):
         self.key(DOC, frozen=False)
         self.assertFalse(self.denied())
 
+    def test_both_keys_are_read_and_either_one_s_mark_is_enough(self):
+        """A session started in one checkout works in another: `CLAUDE_PROJECT_DIR` names the first, the cwd is the second."""
+        self.env["PRINCIPAL_HOME"] = os.path.join(self.p, "no-home")  # the second machine: its home says nothing
+        other = os.path.join(os.path.dirname(self.h), "started-in")
+        os.makedirs(os.path.join(other, ".principal"))
+        self.env["CLAUDE_PROJECT_DIR"] = other
+
+        def started(text):
+            with open(os.path.join(other, ".principal", "notebook.json"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        for theirs, mine, want in ((False, False, False), (False, True, True), (True, False, True), (True, True, True)):
+            started(json.dumps({"artifact": LINK + DOC, "frozen": theirs}))
+            self.key(DOC, frozen=mine)
+            self.assertEqual(self.denied(), want, (theirs, mine))
+            self.assertEqual(self.denied("Artifact", ti={"action": "delete", "url": LINK + DOC}), want, (theirs, mine))
+            self.assertFalse(self.denied(doc=OTHER), (theirs, mine))
+        started(json.dumps({"artifact": LINK + OTHER}))               # each mark is of its own document alone
+        self.assertTrue(self.denied())
+        self.assertFalse(self.denied(doc=OTHER))
+        started("{")                                                  # one that cannot be read hides no mark
+        self.assertTrue(self.denied())
+
+    def test_on_a_fault_both_keys_name_their_documents(self):
+        other = os.path.join(os.path.dirname(self.h), "started-in")
+        os.makedirs(os.path.join(other, ".principal"))
+        self.env["CLAUDE_PROJECT_DIR"] = other
+        with open(os.path.join(other, ".principal", "notebook.json"), "w", encoding="utf-8") as fh:
+            json.dump({"artifact": LINK + OTHER}, fh)
+        self.assertFalse(self.denied() or self.denied(doc=OTHER))
+        self.state(record="store")                                    # the two places differ
+        self.assertTrue(self.denied())
+        self.assertTrue(self.denied(doc=OTHER))
+        self.assertFalse(self.denied(doc=BIG))
+
     def test_no_store_denied_by_id_where_the_key_file_does_not_say_it(self):
         h2 = tempfile.mkdtemp(prefix="principal-second-")
         self.addCleanup(shutil.rmtree, h2, True)
@@ -390,6 +424,38 @@ class PageTool(Base):
                     self.assertTrue(self.denied(SERVERS[0] + v, doc=doc), (at, v, doc))
                 self.assertTrue(self.denied("mcp__made_up_tracker__update", ti={"doc": doc}), (at, doc))
             self.assertFalse(self.denied(doc=short(BIG2)), at)
+
+    def test_the_short_form_in_another_case_or_cut_short(self):
+        """For safety alone. A live look found that the Docs service itself refuses a short id in lower case or cut short
+        (it knows no such document), so no write is known to reach the notebook this way."""
+        s = short(BIG)
+        near = (s.lower(), s.upper(), s.swapcase(), s[:12], s[:12].lower(), s[:-1])
+        self.assertEqual(self.g.NEAR, 12)
+        self.freeze(BIG)
+        forms = ("%s", SITE + "artifact/%s", SITE + "artifact/a-title-%s/?x=1")
+        for doc in [f % w for w in near for f in forms]:
+            self.assertTrue(self.denied(doc=doc), doc)
+            self.assertTrue(self.denied("mcp__made_up_tracker__update", ti={"doc": doc}), doc)
+            self.assertTrue(self.page("publish", doc), doc)
+        for doc in (s.lower(), s[:12]):
+            for v in VERBS:
+                self.assertTrue(self.denied(SERVERS[0] + v, doc=doc), (v, doc))
+            self.assertTrue(self.denied(ti={"ref": {"object": "project", "id": doc}}), doc)
+            self.assertTrue(self.page("delete", SITE + "artifact/" + doc), doc)
+        for doc in (s[:11], s[1:], s[:12] + "z", short(BIG2), short(BIG2).lower(), "x" + s[:12]):
+            self.assertFalse(self.denied(doc=doc), doc)
+            self.assertFalse(self.page("publish", SITE + "artifact/" + doc), doc)
+        self.g.NOTEBOOK_GATE = os.path.join(self.p, "no-such.py")
+        for w in near:                                                # read without the notebook's gate
+            self.assertTrue(self.page("publish", SITE + "artifact/" + w), w)
+        self.assertFalse(self.page("publish", SITE + "artifact/" + s[:11]))
+
+    def test_the_opening_is_not_for_a_short_form_that_is_not_whole(self):
+        self.freeze(BIG)
+        frozen.line(ME, act="open", home=self.h)
+        for w in (short(BIG).lower(), short(BIG)[:12]):
+            self.assertTrue(self.denied(doc=w), w)
+        self.assertFalse(self.denied(doc=short(BIG)))                 # neither took it
 
     def test_a_bare_project_ref(self):
         for at in self.frozen_each_way():

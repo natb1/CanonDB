@@ -261,6 +261,60 @@ class NewCommands(Base):
                     self.refused(self.run_(argv, kind), "record-files: the store is behind")
             self.assertEqual(calls, [], argv)
 
+    def test_the_terminal_is_told_the_store_is_behind(self):
+        """`of` in the JSON and the same words on stderr, of what reads; `seal-own` is refused before its attempt."""
+        of = "the store, which is behind the notebook"
+        for flag in ("files", "store"):
+            record.set_made_up(self.h, flag)
+            late = flag == "files"
+            for argv, module, func, _, who in NEW:
+                if "principal" not in who:
+                    continue
+                calls = self.stub(module, **{func: 0 if module == "reading" else {"ok": True}})
+                with self.subTest(argv=argv, flag=flag):
+                    code, js, _, err = self.run_(argv, who=TERMINAL)
+                    if argv[0] == "seal-own" and late:
+                        self.refused((code, js, _, err), "record-files: the store is behind")
+                        self.assertEqual(calls, [])
+                        continue
+                    self.assertEqual(len(calls), 1)
+                    reads = late and argv[0] in ("rows", "drawn", "reading")
+                    self.assertEqual((code, err), (0, "of: %s\n" % of if reads else ""))
+                    if argv[0] != "reading":
+                        self.assertEqual(js, {"ok": True, **({"of": of} if reads else {})})
+
+    def test_a_seal_at_files_leaves_no_line(self):
+        from store import journal
+        K.seed(self.h)
+        record.set_made_up(self.h, "files")
+        for name in ("q", "p"):
+            with open(os.path.join(self.tmp, name), "w", encoding="utf-8") as fh:
+                fh.write("Made-up words of %s?" % name)
+        was = len(list(journal.lines()))
+        with mock.patch.object(roles, "scratch_file", lambda p, *a, **k: p):
+            self.refused(self.run_(["seal-own", "--give-up", "s1"], who=TERMINAL), "no prediction is sealed")
+        self.assertEqual(len(list(journal.lines())), was)
+
+    def test_a_reading_at_files(self):
+        """Its JSON object says it too; its other text and its exit stand as they are."""
+        record.set_made_up(self.h, "files")
+        of = "the store, which is behind the notebook"
+        for text, want in (("made-up text\n", None), ("[1, 2]\n", None), ('{\n  "count": 2\n}\n', {"of": of, "count": 2}),
+                           ('{"é": 1}\n', {"of": of, "é": 1})):
+            def reading(actor, tool, args):
+                print(text, end="")
+                print("WARN made-up", file=sys.stderr)
+                return 2
+            self.put_module("reading", types.SimpleNamespace(reading=reading))
+            code, _, out, err = self.run_(["reading", "crossing"], who=TERMINAL)
+            self.assertEqual((code, err), (2, "WARN made-up\nof: %s\n" % of))
+            self.assertEqual(out if want is None else json.loads(out), text if want is None else want)
+
+        def refuses(actor, tool, args):
+            raise roles.Refused("made up")
+        self.put_module("reading", types.SimpleNamespace(reading=refuses))
+        self.assertEqual(self.run_(["reading", "crossing"], who=TERMINAL)[3], "REFUSED made up\n")   # its first word
+
     def test_hidden_is_not_built(self):
         self.absent("rows", "draws", "reading", "seal_own", "admit")
         for argv, *_, who in NEW:

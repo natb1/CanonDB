@@ -22,7 +22,7 @@ from typing import Callable
 from hypo import record                      # tools/ is on the path wherever store is; it imports store in functions only
 
 from . import journal, paths
-from .roles import (Actor, Refused, ROW_TABLES, SIDES, Stale, StoreFail, may_write, require_any_write,
+from .roles import (Actor, KINDS, Refused, ROW_TABLES, SIDES, Stale, StoreFail, may_write, require_any_write,
                     require_write)
 
 __all__ = ["StoreFail", "Stale", "Refused", "Actor", "Txn", "open_store", "init", "attempt", "write", "withdraw",
@@ -488,12 +488,42 @@ def _val(v):
     return _jdump(v) if isinstance(v, (dict, list)) else v
 
 
+INTERVIEW = "interview"
+
+
+def interview_lines(conn) -> set:
+    """{(owner, id)} of every line whose first change is by kind `interview`, of any session (admit.py `_own`)."""
+    first: dict = {}
+    for key, kind in conn.execute("SELECT c.key, t.actor FROM change c LEFT JOIN txn t ON t.seq=c.seq WHERE c.tbl='line'"
+                                  " ORDER BY c.seq, c.n"):
+        k = json.loads(key)
+        first.setdefault((k.get("owner"), k.get("id")), kind)
+    return {i for i, kind in first.items() if kind == INTERVIEW}
+
+
 class Txn:
     """One attempt's transaction: every row put or dropped is recorded in `change` under `seq`."""
 
     def __init__(self, conn, seq, actor: Actor | None = None):
         self.c, self.seq, self.actor, self.n, self.rows = conn, seq, actor, 0, []
         self.touched: set = set()
+        self._interviews = None
+
+    def not_an_interviews(self, tbl, key):
+        """Refused where the row is a line an interview opened, or a round of one: `admit` alone writes those."""
+        if tbl not in ("line", "line_round"):
+            return
+        if self._interviews is None:
+            self._interviews = interview_lines(self.c)
+        if (key.get("owner", DEFAULT_OWNER), key.get("line" if tbl == "line_round" else "id")) in self._interviews:
+            raise Refused("interview-line: that line is an interview's, and only `principal admit` of its own session "
+                          "writes on it")
+
+    def _held(self, tbl, key):
+        """`not_an_interviews` for every way to a row (an undo and a drafted question too), but for the interview itself
+        and for the terminal, whose undo is the one way to take an admission back."""
+        if self.actor is None or self.actor.kind not in (INTERVIEW, "principal"):
+            self.not_an_interviews(tbl, key)
 
     def _check(self, tbl, d):
         cols = _cols(self.c, tbl)
@@ -527,6 +557,7 @@ class Txn:
         self._check(tbl, {**key, **vals})
         if tbl == "prediction" and vals.get("target", key.get("target")) == "ai":
             raise Refused("prediction target 'ai' is refused until its trial")
+        self._held(tbl, key)
         old = self.row(tbl, key)
         if old is not None:
             vals = {k: v for k, v in vals.items() if old.get(k) != v}
@@ -546,6 +577,7 @@ class Txn:
 
     def drop(self, tbl, key) -> bool:
         key = {k: _val(v) for k, v in key.items()}
+        self._held(tbl, key)
         old = self.row(tbl, key)
         if old is None:
             return False
@@ -624,6 +656,21 @@ def _not_own(line):
 
 # whose write a sitting may send again as it stands (CODE-C §3): the kinds that write for it and cannot come back
 STOOD_FOR = ("recorder", "ai-recorder")
+# whose write, once judged and turned down, is of no more use to anyone: the helper is gone and nobody stands in for it. It
+# holds words of both records, so its payload file goes when its line turns `stale` or `refused` (`_unkept`)
+NOT_RESENT = ("comparer", "reviewer")
+
+
+def _unkept(aid, home) -> tuple[str, str]:
+    """The payload file of such a line removed: what its line says of it, and what the one who wrote is told."""
+    pf = paths.payload_file(aid, home)
+    if not os.path.lexists(pf):
+        return "none kept", ""
+    try:
+        os.unlink(pf)
+    except OSError as e:
+        return pf, f"; its payload file could not be removed: {e.strerror}"
+    return "removed: not to be sent again as it was", "; its payload file is removed"
 
 
 def _saved(aid, home) -> bytes | None:
@@ -639,21 +686,29 @@ def _saved(aid, home) -> bytes | None:
 
 def _resend(line, actor, payload, home) -> Actor:
     """The actor a retry is judged as (CODE-C §3); refused before the line is claimed, so a refusal leaves it byte for
-    byte. A recorder's write is sent again by its own kind, by `principal`, or, with no new words, by the main thread of
-    a sitting, which then stands in for that kind; any other line by the retrier's own right. With no payload the bytes
-    kept are those the line was made with, unless the write landed: then the line is only struck."""
+    byte. A write is sent again by the kind that made it or by `principal`; a recorder's also, with no new words, by the
+    main thread of the sitting whose session the line is of, which then stands in for that kind. Whoever else holds the
+    line's id withdraws it, which asks no kind. With no payload the bytes kept are those the line was made with, unless
+    the write landed: then the line is only struck. The terminal's resend of the write of a kind that reads the AI's side
+    is judged as that kind and lands as its own: who is shown a row goes by who made its words (rows.py)."""
     aid, bare = line["id"], not payload.strip()
-    made = line.get("made_by") or line.get("kind")       # a line of before `made_by`: the kind it names
+    made = journal.made(line)                            # a line of before `made_by`: the kind it names
     as_, stand_in = actor, False
-    if made in STOOD_FOR and actor.kind not in (made, "principal"):
-        if actor.kind != "sitting" or actor.agent_id:
-            raise Refused(f"resend-not-yours: line {aid} is of kind {made}; only that kind, or a sitting's own session, "
-                          "sends it again; nothing written")
+    if actor.kind not in (made, "principal"):
+        stood = made in STOOD_FOR
+        known = actor.session not in (None, "", "unknown")
+        if not (stood and actor.kind == "sitting" and not actor.agent_id and known
+                and line.get("session") == actor.session):
+            raise Refused(f"resend-not-yours: line {aid} is of kind {made}; only that kind"
+                          + (", or the main thread of the sitting whose session it is of," if stood else "")
+                          + f" sends it again; nothing written; `withdraw {aid} REASON` clears it and says whether it landed")
         if not bare:
             raise Refused(f"resend-only: line {aid} is of kind {made}, and a sitting sends it again only as it stands: "
                           f"`write --retry {aid}` with no payload, or withdraw it and give the job again; nothing written")
-        # `resend`: no main thread's write, so `log_writes` logs nothing, as when the helper wrote it
+        # `resend`: as when the helper wrote it: `log_writes` logs a recorder's write and not an ai-recorder's
         as_, stand_in = Actor(kind=made, session=actor.session, call=actor.call, agent_id="resend"), True
+    if actor.kind == "principal" and "ai" in KINDS.get(made, {}).get("read", ()):
+        as_ = Actor(kind=made, session=actor.session, call=actor.call, agent_id="resend")
     if not bare:
         return as_
     kept = _saved(aid, home)                             # before the look-up: a write landing between is found by it
@@ -707,7 +762,8 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     never land and is struck. Such a line is retried with `own` only: a session's retry of it is refused, the line as
     it was. The line of a write neither the hook's own nor sealed says who made it (`made_by`) and which bytes (`psha`);
     by them a retry is judged (`_resend`), and the kind it is judged as is `txn.actor` and the `actor` of the Txn that
-    `apply` gets, while the line names the process that runs. `stand(conn)`: the actor this write is judged as, where
+    `apply` gets, while the line names the process that runs. A comparer's or reviewer's line turned `stale` or `refused`
+    keeps no payload file; the error and the line's `payload` say so. `stand(conn)`: the actor this write is judged as, where
     only the store can tell it (undo)."""
     _umask()
     if isinstance(payload, str):
@@ -720,6 +776,7 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     me = {"session": actor.session, "pid": pid, "pstart": journal.pstart(pid), "at": now(), "call": actor.call,
           "actor": actor.agent_id or "main", "kind": actor.kind, "state": "open", "payload": None, "seq": None}
     as_ = actor                                          # who the write is judged as and written by
+    maker = actor.kind                                   # whose words they are
     if own:
         me["own"] = own
     # 1. the line first (rule 6: a retry looks up its id first, then the payload)
@@ -728,7 +785,9 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if not own:
             line = j.find(aid)[1]
             _not_own(line)
-            as_ = _resend(line, actor, payload, home) if line else actor
+            if line:
+                as_ = _resend(line, actor, payload, home)
+                maker = me["made_by"] = journal.made(line)    # said by a line of before `made_by` too, from here on
         slot = j.claim({**me, "id": aid}, reuse_id=aid)
         if slot is None:
             raise StoreFail(f"no journal line {aid} to retry")
@@ -744,8 +803,11 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if own:                                          # no attempt id in the words: it is none of the session's
             exc = type(exc)(str(exc).replace(f" (attempt {aid})", ""))
             state = "struck" if state in ("refused", "stale") else state
-        elif as_ is not actor and as_.kind == "ai-recorder":
+        elif as_ is not actor and as_.kind == "ai-recorder" and actor.kind != "principal":
             exc = type(exc)(_bare_words(state, aid, kw.get("seq")))
+        elif maker in NOT_RESENT and state in ("stale", "refused") and not sealed:
+            kw["payload"], said = _unkept(aid, home)
+            exc = type(exc)(str(exc) + said)
         j.set(slot, state=state, cause=str(exc)[:200], **kw)
         raise exc
 
@@ -769,7 +831,7 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if saved is not None:
             held = (j.find(aid)[1] or {}).get("psha")    # read again: another retry may have saved others meanwhile
             if held and _sha(saved)[:PSHA] != held:
-                fail(Refused(_changed(aid, as_ is not actor)), "refused")
+                fail(Refused(_changed(aid, as_ is not actor and actor.kind != "principal")), "refused")
             j.set(slot, payload=pf)
             return saved
         fail(Refused(f"no payload (attempt {aid})"), "refused")
@@ -830,8 +892,9 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             c.execute("COMMIT")                          # 7. synchronous=FULL
         except Stale as e:
             _rollback(c)
-            again = (f"read again, then write --retry {aid}" if as_ is actor else   # a stand-in has no words to mend it by
-                     f"withdraw {aid} and give the job again")
+            again = (f"withdraw {aid} and give the job again"    # a stand-in has no words to mend it by
+                     if as_ is not actor and actor.kind != "principal" else f"read again, then write --retry {aid}"
+                     + (" with its ops made anew" if maker in NOT_RESENT else ""))
             fail(Stale(f"{e}; {again}"), "stale")
         except Refused as e:
             _rollback(c)
@@ -1014,6 +1077,15 @@ def _op_thesis(t, op, actor):
     t.touch(n["owner"], n["id"])
 
 
+def _drop_fields(t, n, thesis, kind, ord_):
+    """What a removed edge or application had beside its columns (`node.extra`, by kind:ord; transfer.py) goes with it, or
+    the next one to take its ord would be exported with it. `n`: the node's row, read in this op."""
+    extra = json.loads(n["extra"] or "{}")
+    shape = (extra.get("~theses") or {}).get(str(thesis)) or {}
+    if (shape.get("fields") or {}).pop(f"{kind}:{ord_}", None) is not None:
+        t.put("node", {"owner": n["owner"], "id": n["id"]}, {"extra": extra})
+
+
 def _edge_key(t, op, src):
     _need(op, "dst", "kind")
     dst = t.node(_owner(op), op["dst"])
@@ -1039,8 +1111,16 @@ def _op_unedge(t, op, actor):
     _need(op, "src")
     src = t.guard(_owner(op), op["src"], op.get("if_seq"))
     require_write(actor, src["side"])
-    if not t.drop("edge", _edge_key(t, op, src)):
+    key = _edge_key(t, op, src)
+    old = t.row("edge", key)
+    if old is None:
         raise Refused("no such edge")
+    at = (key["src"], key["thesis"], key["kind"], old["ord"])
+    first = t.c.execute("SELECT dst, relation FROM edge WHERE src=? AND thesis=? AND kind=? AND ord=? ORDER BY rowid",
+                        at).fetchone()                   # of two at one ord the fields are the first's, as an export reads
+    t.drop("edge", key)
+    if first == (key["dst"], key["relation"]):
+        _drop_fields(t, src, *at[1:])
     t.touch(src["owner"], src["id"])
 
 
@@ -1060,6 +1140,7 @@ def _op_application(t, op, actor):
     if op.get("drop"):
         if not t.drop("application", key):
             raise Refused("no such application")
+        _drop_fields(t, n, th, "application", key["ord"])
     else:
         t.put("application", key, fields)
     t.touch(n["owner"], n["id"])
@@ -1168,6 +1249,9 @@ def _op_close_owed(t, op, actor):
     t.put("owed", {"id": op["id"]}, {"closed": now(), "closed_to": op.get("closed_to")})
 
 
+PROPOSAL_ID = re.compile(r"p[0-9a-f]{12}")              # neutral: a sitting reads it, and its maker reads both sides
+
+
 def _op_row(t, op, actor):
     tbl = op.get("table")
     if tbl in FORBIDDEN:
@@ -1192,8 +1276,11 @@ def _op_row(t, op, actor):
     if set(key) != pk:                                   # a part of a key would reach every row it matches
         raise Refused(f"row {tbl}: the key is the whole primary key ({', '.join(sorted(pk))}), "
                       f"not {', '.join(sorted(key))}")
+    t.not_an_interviews(tbl, key)
     fields = _fields(op, set(key) | {"seq"})
     old = t.row(tbl, key)
+    if tbl == "proposal" and old is None and not (isinstance(key["id"], str) and PROPOSAL_ID.fullmatch(key["id"])):
+        raise Refused("proposal-id: a proposal's id is `p` and 12 of 0-9a-f, and no words")
     if old is not None:                                  # rule 4: no unseen overwrite
         if op.get("if_seq") is None:
             raise Refused(f"an edit of {tbl} {key} names no if_seq")
@@ -1301,10 +1388,13 @@ def _log_subject(t, session) -> int:
 
 def log_writes(t, ops, actor: Actor) -> int:
     """The log of writes (RELEVANCE §4), in the write's own transaction: `written` for each node the ops touched,
-    `cited` for each existing `[id]` in written text. A main session's write only. The log's rows and an `unknown`
-    subject are not `change` rows (undo leaves them; they are acts, not graph state). Returns the rows that failed
+    `cited` for each existing `[id]` in written text. Of a main session's write, and of a `recorder`'s, a helper's or one
+    a sitting sent again in its stead: it is the sitting's, and goes under its session's subject. The log's rows and an
+    `unknown` subject are not `change` rows (undo leaves them; they are acts, not graph state). Returns the rows that failed
     to land (0 when all did): a log failure never fails the write."""
-    if actor is None or actor.agent_id or not actor.session or actor.session == "unknown":
+    if actor is None or not actor.session or actor.session == "unknown":
+        return 0
+    if actor.agent_id and actor.kind != "recorder":
         return 0
     rows: list = []
     try:
@@ -1336,9 +1426,9 @@ def log_writes(t, ops, actor: Actor) -> int:
 
 def write(ops, actor: Actor, retry=None, home=None) -> dict:
     """`principal write`: many ops in one attempt, whole or not at all. With retry and ops None, the saved payload.
-    A main session's write logs its acts in the same transaction (log_writes); the ack says `log_failed: n` when
-    the log's rows did not land, and `placed` holds what each `place` answered. A retry is judged as `attempt` says; a
-    sitting that sent an ai-recorder's write again is told `ok`, the seq and the id alone."""
+    A main session's write, and a recorder's, logs its acts in the same transaction (log_writes); the ack says
+    `log_failed: n` when the log's rows did not land, and `placed` holds what each `place` answered. A retry is judged as
+    `attempt` says; a sitting that sent an ai-recorder's write again is told `ok`, the seq and the id alone."""
     payload = b"" if ops is None else json.dumps({"ops": ops}, separators=(",", ":")).encode()
     failed = {"n": 0, "placed": []}
 
@@ -1354,7 +1444,7 @@ def write(ops, actor: Actor, retry=None, home=None) -> dict:
             raise Refused("payload has no ops")
         placed = apply_ops(t, d["ops"], by)
         failed["n"] = log_writes(t, d["ops"], by)
-        failed["placed"] = placed if by is actor or by.kind != "ai-recorder" else []
+        failed["placed"] = placed if by is actor or by.kind != "ai-recorder" or actor.kind == "principal" else []
 
     ack = attempt("write", actor, payload, run, retry=retry, home=home)
     if failed["n"]:

@@ -7,16 +7,22 @@ documents refused, compared by id as the notebook's own gate compares them (`doc
 hooks/notebook-gate.py):
 
 - the one the flag names (tools/hypo/record.py), in every project;
-- the project's own, where its nearest `.principal/notebook.json` says `"frozen": true`, whatever the flag says;
+- the project's own, where its `.principal/notebook.json` says `"frozen": true`, whatever the flag says: both the one of
+  the directory the session was started in and the nearest one of the directory it works in, either one's mark enough;
 - where the flag cannot be told (a RecordFault, or record.py not loading), every one that can be read: state.json's, the
-  store's, the key file's. Where there is none and one of them could not be read, every write of a Docs server.
+  store's, the key files'. Where there is none and one of them could not be read, every write of a Docs server.
 
 Another document's write gets no opinion, and none is given while nothing is frozen. A call to a Docs server that names
 no document the gate can read is refused while something is, and so is a page `delete` whose address it cannot read. A
 read is never denied.
 
 A page has two addresses: `claude.ai/code/artifact/<uuid>`, and `claude.ai/artifact/<id>` where the id is the same
-number in base 58 (`long_id`). Either names the document, whichever of the two the flag or the key file holds.
+number in base 58 (`long_id`). Either names the document, whichever of the two the flag or the key file holds. The short
+one in another case, or cut to its first twelve letters or more, names it too (`near`): base 58 tells case apart, so no
+address of it is written so, and refusing one costs nothing.
+
+A `publish` with no `url` passes, though the page tool may put it at the address a file was published to before: such a
+page is never the notebook.
 
 The single opening: `principal switch line open` writes `<home>/switch/line-open.json` {session, doc, at}. The gate takes
 it (renamed `.used`) and lets one `update` of that document by that session pass, within ten minutes, unless the line of
@@ -46,6 +52,7 @@ PASSING = frozenset({"read", "list", "open", "pin", "unpin", "quickstart"})     
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 MINUTES = 10
+NEAR = 12                                           # letters of a short id that are enough to refuse by
 
 FROZEN = ("The notebook is frozen and is not written any more; it is kept as it stands. Where the record is now: "
           "`principal switch check`. At `store`, write it with `principal write`; while the record is moving, hold the "
@@ -74,25 +81,27 @@ def home_of(env) -> str:
     return os.path.abspath(os.path.expanduser(h))
 
 
-def key_file(cwd, env):
-    """The nearest notebook file's object, `CLAUDE_PROJECT_DIR` first, then the cwd and what is above it; None where
-    there is none, False where it cannot be read."""
-    where = [env.get("CLAUDE_PROJECT_DIR")]
+def key_files(cwd, env) -> list:
+    """The notebook files' objects, at most two: `CLAUDE_PROJECT_DIR`'s, and the nearest of the cwd and what is above it.
+    False for one that cannot be read. Both, since a session started in one checkout may work in another."""
+    where = []
     here = os.path.abspath(cwd) if isinstance(cwd, str) and cwd else None
     while here:
         where.append(here)
         here = None if os.path.dirname(here) == here else os.path.dirname(here)
-    for d in where:
-        p = os.path.join(d, ".principal", "notebook.json") if d else ""
-        if not p or not os.path.lexists(p):
+    out = []
+    for dirs in ([env.get("CLAUDE_PROJECT_DIR")], where):
+        p = next((p for p in (os.path.join(d, ".principal", "notebook.json") for d in dirs if d) if os.path.lexists(p)),
+                 None)
+        if p is None:
             continue
         try:
             with open(p, encoding="utf-8-sig") as fh:
                 got = json.load(fh)
         except (OSError, ValueError, RecursionError):
-            return False
-        return got if isinstance(got, dict) else False
-    return None
+            got = False
+        out.append(got if isinstance(got, dict) else False)
+    return out
 
 
 def _id(value):
@@ -129,7 +138,7 @@ def frozen_ids(cwd, env):
     """(ids, flag or None, fault, untold): the documents refused; whether the flag could not be told, and whether then
     a place that may name one could not be read."""
     home, ids, flag, fault, untold = home_of(env), set(), None, False, False
-    key = key_file(cwd, env)
+    keys = key_files(cwd, env)
     try:
         flag = _load("principal_record", RECORD).read(home)
     except Exception:                                # a RecordFault, or record.py itself: either way not to be told
@@ -140,9 +149,10 @@ def frozen_ids(cwd, env):
         for v in _places(home):
             ids.add(_id(v))
             untold = untold or bool(v and not _id(v))
-        untold = untold or key is False
-    if key and (fault or key.get("frozen") not in (None, False)):
-        ids.add(_id(key.get("artifact")))
+        untold = untold or False in keys
+    for key in keys:
+        if key and (fault or key.get("frozen") not in (None, False)):
+            ids.add(_id(key.get("artifact")))
     ids -= {None}
     return ids | {i for v in ids for i in long_ids(v)}, flag, fault, untold
 
@@ -164,6 +174,19 @@ def long_ids(text) -> set:
     return {i for i in map(long_id, re.split(r"[^0-9A-Za-z]+", text)) if i} if isinstance(text, str) else set()
 
 
+def near(text, doc) -> bool:
+    """Whether a text holds the short form of a document's UUID, whole or cut to a beginning of `NEAR` letters or more,
+    in any case. For refusing alone: it says which document a call may be meant for, never which it names."""
+    found = UUID.search(doc)
+    if not found or not isinstance(text, str):
+        return False
+    n, short = int(found.group(0).replace("-", ""), 16), ""
+    while n:
+        n, r = divmod(n, 58)
+        short = B58[r] + short
+    return any(len(w) >= NEAR and short.lower().startswith(w.lower()) for w in re.split(r"[^0-9A-Za-z]+", text))
+
+
 def _named(G, field) -> str:
     """The one id a field names: a short form's UUID, else as the notebook's gate reads it."""
     tail = re.split(r"[?#]", G.plain(field).strip())[0].rstrip("/").rsplit("/", 1)[-1].rsplit("-", 1)[-1]
@@ -171,7 +194,7 @@ def _named(G, field) -> str:
 
 
 def _hits(G, field, docs) -> bool:
-    return any(G.aimed(field, d) for d in docs) or bool(long_ids(G.plain(field)) & docs)
+    return any(G.aimed(field, d) or near(G.plain(field), d) for d in docs) or bool(long_ids(G.plain(field)) & docs)
 
 
 # ---------------------------------------------------------------- what the call names
@@ -197,7 +220,8 @@ def crude(text, ids) -> bool:
     """Whether a text holds one of the ids, hyphens and case aside: for a call the notebook's gate cannot read."""
     flat = text.lower().replace("-", "")
     tails = (re.split(r"[?#]", i)[0].rstrip("/").rsplit("/", 1)[-1] for i in ids)
-    return any(t.lower().replace("-", "") in flat for t in tails if t) or bool(long_ids(text) & set(ids))
+    return any(t.lower().replace("-", "") in flat for t in tails if t) or bool(long_ids(text) & set(ids)) \
+        or any(near(text, i) for i in ids)
 
 
 def _aimed(server, tool, given, ids):
@@ -214,7 +238,8 @@ def _aimed(server, tool, given, ids):
             # no call this gate knows: refused only where a value of it is the document's address and nothing else
             fields = [v for v in (given.values() if isinstance(given, dict) else ())
                       if isinstance(v, str) and v.strip() and not re.search(r"\s", v.strip())]
-            return ("frozen" if any({G.doc_id(f), _named(G, f)} & docs for f in fields) else "other"), set()
+            return ("frozen" if any({G.doc_id(f), _named(G, f)} & docs or any(near(G._segment(f), d) for d in docs)
+                                    for f in fields) else "other"), set()
         hit = any(_hits(G, f, docs) for f in fields)
         return ("frozen" if hit else "other"), {_named(G, f) for f in fields}
     except Exception:                                # Unclear, or the notebook's gate itself not loading

@@ -4,7 +4,7 @@
 every kind that wrote it (`change` joined to `txn.actor`) reads no side the asker may not read. `writers` finds the
 kinds, `shown` judges them, and every row printed, and every row a printed one draws on, goes through both. One not
 shown is counted in `held`; asked for by its id it is refused in the words of an id that is not there. The one widening
-is `proposal` for a kind that reads no AI side (`_proposals`).
+is `proposal` for a kind that reads no AI side (`_proposals`). What an interview wrote is narrower: `HEARERS` alone.
 
 Nothing is written: no journal line, no `opened` log. No seal's body, no `line.body` and no prior's question is in any
 output."""
@@ -35,6 +35,10 @@ DOCS = frozenset({"conventions", "progress", "reach", "smoke", "board", "inhand"
 #: writers whose rows count as the user's side, whatever they read themselves
 _AS_USER = frozenset({"import", "carry", "principal"})
 
+#: who may be shown what an interview wrote: itself (its own session's lines alone, `_rounds`), the comparing run, the
+#: terminal
+HEARERS = frozenset({core.INTERVIEW, "dictate", "principal"})
+
 #: a row's key within its table, the owner left out
 _KEY = {"page_doc": ("name",), "doc": ("kind", "id"), "case": ("id",), "case_node": ("case", "node"), "seal": ("id",),
         "turn": ("id",), "prediction": ("id",), "intent": ("id",), "proposal": ("id",), "line_round": ("line", "id")}
@@ -46,7 +50,6 @@ STATES = frozenset({"open", "made", "refused", "undone", "withdrawn"})
 TRIGGERS = ("user's word", "check error", "pressure", "failed prediction", "half gives way", "written twice",
             "cited together")
 _TRIGGERS = frozenset(TRIGGERS) | {str(n) for n in range(1, len(TRIGGERS) + 1)}
-_ID = re.compile(r"[A-Za-z0-9][\w.:\-]{0,63}")     # a proposal's id is its maker's to choose: another shape is words
 
 
 # ---------------------------------------------------------------- the writer rule
@@ -74,6 +77,8 @@ def _sides(kind) -> frozenset:
 def shown(actor, kinds) -> bool:
     """Whether a row written by `kinds` may be shown to the actor. A row with no known writer is shown to nobody."""
     mine = KINDS[actor.kind]["read"]
+    if kinds and core.INTERVIEW in kinds and actor.kind not in HEARERS:    # it reads no side, so its sides would pass for all
+        return False
     return bool(kinds) and all(k in KINDS and _sides(k) <= mine for k in kinds)
 
 
@@ -226,7 +231,7 @@ def _proposals(conn, actor, every, line):
         r = dict(zip(("id", "op", "trigger", "state", "by", "a", "b", "seq", "anchor", "detail"), r))
         more = {"anchor": r.pop("anchor"), "detail": _body(r.pop("detail"))}
         if narrow:
-            ok = bool(_ID.fullmatch(r["id"])) and all(side.get(r[e]) in USER for e in ("a", "b"))
+            ok = bool(core.PROPOSAL_ID.fullmatch(r["id"])) and all(side.get(r[e]) in USER for e in ("a", "b"))
             r.update(op=word(r["op"], OPS), trigger=word(r["trigger"], _TRIGGERS), state=word(r["state"], STATES),
                      by=r["by"] if r["by"] is None or r["by"] in KINDS else NO_WORD)
             more = {}
@@ -237,14 +242,16 @@ def _proposals(conn, actor, every, line):
 
 
 def _rounds(conn, actor, every, line):
-    """The rounds of one line, a closed line's and closed ones too: an interview's are all closed (admit.py). An
-    interview's own lines are told by their first writer's kind and session, for a session cleared from a sitting may
+    """The rounds of one line, a closed line's and closed ones too: an interview's are all closed (admit.py). A line an
+    interview opened is to every kind but HEARERS a line that is not there. An interview's own lines are told by their first writer's kind and session, for a session cleared from a sitting may
     keep its id."""
     if actor.kind == "interview":
         own = admit._own(conn, actor.session) if actor.session and actor.session != "unknown" else []
         lines = own if line is None else [line] if line in own else None
     else:
         there = conn.execute("SELECT 1 FROM line WHERE owner=? AND id=?", (OWNER, line)).fetchone()
+        if there and actor.kind not in HEARERS and (OWNER, line) in core.interview_lines(conn):
+            there = None
         lines = [line] if there else None
     if lines is None:
         raise Refused(NO_LINE)

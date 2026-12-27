@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 ROOT = os.path.dirname(HERE)
 
 from hypo import record  # noqa: E402  (loaded before any test names a home)
-from store import core, hook_view, paths, view  # noqa: E402
+from store import core, hook_view, journal, paths, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
 import test_store_delivery as delivery  # noqa: E402  (its made-up store and transcript)
 
@@ -254,6 +254,30 @@ class T4bBack(delivery.Base):
         self.owed("2026-01-01T00:00:00Z")
         self.owed(None)
         self.assertEqual(self.said(), [])                           # never said closed: the copy held is right
+
+    def test_a_close_at_the_copy_s_own_seq(self):
+        """A failed write's line comes and goes with the journal, and no transaction with it: after a compaction the copy
+        and the close bear the same seq, and the close is still the newer."""
+        J, aid = journal.journal(self.h), "aback00000001"
+        J.claim({"id": aid, "session": "sess-B", "pid": 1, "pstart": "0", "at": "2026-01-01T00:00:00.000Z", "call": "cB", "actor": "main",
+                 "kind": "sitting", "state": "failed", "payload": None, "seq": None, "cause": "made-up"})
+        i = J.find(aid)[0]
+
+        def said(out):
+            return [ln for ln in (out or "").splitlines() if ln.startswith("[%s]" % aid)]
+        self.take_role()
+        self.tx.boundary()
+        out = hook_view.on_start({"session_id": delivery.S, "source": "compact"}, self.env)
+        self.tx.hook("SessionStart", out)
+        line = said(out)
+        self.assertEqual(len(line), 1)
+        J.set(i, state="withdrawn")
+        self.assertEqual(said(self.prompt("the letters")), ["[%s] closed" % aid])
+        copy, shut = (self.q("SELECT max(seq) FROM ledger WHERE session=? AND key=?", (delivery.S, k))[0][0] for k in (aid, "x:" + aid))
+        self.assertEqual(copy, shut)                                 # the case this test is for
+        J.set(i, state="failed")
+        self.assertEqual(said(self.prompt("the letters")), line)
+        self.assertEqual(said(self.prompt("the letters")), [])
 
 
 class T5NoRole(Base):

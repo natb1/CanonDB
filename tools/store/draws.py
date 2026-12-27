@@ -11,9 +11,9 @@ import json
 import re
 import uuid
 
-from hypo import hinges, model, spec
+from hypo import hinges, model, record, spec
 
-from . import bound, core, packets, roles, transfer
+from . import bound, checkcmd, core, packets, roles, transfer
 from .clean import clean_turn
 from .roles import Refused
 
@@ -103,8 +103,8 @@ def _page(out, start) -> dict:
 
 def drawn(actor, turn=None, line=None, start=1, home=None) -> dict:
     """`principal drawn TURN | --line LINE [--from N]` -> {ok, questions: [{turn, line, aim, question, verdict, answers:
-    [{turn, draw_index, blind, of_record, text}], unkept}], next?, imported?}. `imported`: the answers of the line that the
-    first import brought, which have no draft here and are not shown."""
+    [{turn, draw_index, blind, of_record, text}], unkept}], next?, imported?, of?}. `imported`: the answers of the line that
+    the first import brought, which have no draft here and are not shown. `of`: the store is behind; it is counted in a page."""
     roles.require_command(actor, "drawn")
     if (turn is None) == (line is None):
         raise roles.Usage("drawn TURN | --line LINE [--from N]")
@@ -115,6 +115,8 @@ def drawn(actor, turn=None, line=None, start=1, home=None) -> dict:
         conn.execute("BEGIN")                     # one state of the store for the whole answer
         what = "SELECT id, output_sha, meta FROM turn WHERE kind='draft-question' AND "
         out = {"ok": True, "questions": []}
+        if not record.at_store(home):
+            out["of"] = checkcmd.BEHIND
         if turn is not None:
             drafts = conn.execute(what + "id=?", (turn,)).fetchall()
             if not drafts:

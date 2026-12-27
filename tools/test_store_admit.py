@@ -223,7 +223,10 @@ class Lines(Base):
         def touch(lid):
             return lambda t: t.put("line", {"owner": core.DEFAULT_OWNER, "id": lid}, {"body": {"x": 1}, "seq": t.seq})
         core.attempt("write", ME, b"{}", touch("l-sitting"), home=self.h)
-        core.attempt("write", SITTING, b"{}", touch(mine), home=self.h)
+        core.attempt("write", kit.actor("principal"), b"{}", touch(mine), home=self.h)
+        with self.assertRaisesRegex(Refused, "^interview-line"):
+            core.attempt("write", SITTING, b"{}", lambda t: t.put("line", {"owner": core.DEFAULT_OWNER, "id": mine},
+                                                                  {"state": "open", "seq": t.seq}), home=self.h)
         self.refused("not-yours", 1, adm("one"), line="l-sitting")
         self.assertEqual(self.admit(2, adm("two"))["line"], mine)
 
@@ -244,7 +247,7 @@ class Lines(Base):
         def drop(t):
             t.drop("line_round", {"owner": core.DEFAULT_OWNER, "line": lid, "id": "r1"})
             t.drop("line", {"owner": core.DEFAULT_OWNER, "id": lid})
-        core.attempt("write", SITTING, b"{}", drop, home=self.h)
+        core.attempt("write", kit.actor("principal"), b"{}", drop, home=self.h)
         self.refused("not-yours", 2, adm("two"), line=lid)
         self.assertNotEqual(self.admit(1, adm("two"))["line"], lid)
 

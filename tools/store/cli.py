@@ -188,14 +188,37 @@ def terminal_only(a):
 
 
 def behind(args, a):
-    """Refuses, at `files`, what would read or write a store that is behind (AT_FILES)."""
+    """Whether the store is behind, of a command that reads or writes it (AT_FILES has the others). At `files` all but the
+    terminal are refused; `seal-own` is refused to it too, here, for refused under the lock it would leave a line."""
     name = 'project ' + args.what if args.cmd == 'project' else args.cmd
-    if name in AT_FILES:
-        return
-    if not record.at_store() and a.kind != 'principal':
+    if name in AT_FILES or record.at_store():
+        return False
+    if a.kind != 'principal':
         if a.why and a.why != roles.NO_TERMINAL:      # nobody's call: that is what is wrong with it, not the record
             raise core.Refused('%s: %s' % (args.cmd, a.why))
         raise core.Refused('record-files: the store is behind; read the notebook')
+    if name == 'seal-own':
+        raise core.Refused('record-files: the store is behind; no prediction is sealed in it; nothing written')
+    return True
+
+
+def told_behind(read):
+    """What `read()` gives, `rows` and `drawn` a dict and `reading` an exit, with `of` in every JSON object it gives or
+    prints and the same words on stderr: the store it was read from is behind."""
+    from store.checkcmd import BEHIND
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        res = read()
+    text = said.getvalue()
+    try:
+        made = json.loads(text)
+    except ValueError:
+        made = None
+    if isinstance(made, dict):
+        text = json.dumps({'of': BEHIND, **made}, ensure_ascii=False, indent=2 if '\n' in text.strip() else None) + '\n'
+    sys.stdout.write(text)
+    sys.stderr.write('of: %s\n' % BEHIND)
+    return {**res, 'of': BEHIND} if isinstance(res, dict) else res
 
 
 def switch_right(a, args):
@@ -281,8 +304,14 @@ def revs(a, args):
                                             start=1 if args.start is None else args.start)
     if (args.file is None) != bool(args.helper) or (args.node, args.out, args.start) != (None, None, None):
         raise Usage('switch revs save|compare FILE | --helper ID [--helper ID ...]')
-    return given(fill('frozen', 'revs', name), name + ' --helper', a, act=args.what, file=args.file,
-                 helpers=tuple(args.helper) or None)
+    got = given(fill('frozen', 'revs', name), name + ' --helper', a, act=args.what, file=args.file,
+                helpers=tuple(args.helper) or None)
+    if got.get('ok') is not False:
+        return got
+    out(got)                                    # what was found is said, and it is no whole compare
+    sys.stderr.write('REFUSED revs-reread: the latest read of %d tab(s) gave no revision (`reread_tabs`); read them '
+                     'again and compare again\n' % got['reread_failed'])
+    return Exit(4)
 
 
 def by_hand():
@@ -645,7 +674,7 @@ def run(args, runner=None):
             return first_import.plan(args.plan, args.out, args.sitting, batch=args.batch)
         return first_import.first_import(args.jobs)
     a = actor()
-    behind(args, a)
+    late = behind(args, a)
     if c == 'failed':
         session = None if args.all else a.session
         # by the rule of the hook's words: an AI side's cause can hold an AI node's id, and the owner alone reads it here
@@ -719,7 +748,7 @@ def run(args, runner=None):
         return given(doc_rows.done, 'done --left', a, args.id, left=args.left)
     if c in ('rows', 'drawn', 'reading', 'seal-own', 'admit'):
         roles.require_command(a, c)
-        return asked(a, args)
+        return told_behind(lambda: asked(a, args)) if late and c != 'admit' else asked(a, args)
     if c == 'verdict':
         from store import triage
         return triage.verdict_cmd(a, args.sha, args.to, by=args.by)

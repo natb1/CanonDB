@@ -147,7 +147,9 @@ hyphen, is with its hyphens removed a beginning of at least `SHORTEST`
 characters of the notebook's id with its hyphens removed: an id written
 short, or without hyphens, is the notebook's all the same. The short page
 address, `claude.ai/artifact/<id>`, holds the UUID in base 58 and is read as
-that UUID, in the notebook file and in a call. Before any of
+that UUID, in the notebook file and in a call. That short id in another
+case, or cut to its first `NEAR` letters or more, is refused as the
+notebook's (`near`), and lets no writer through. Before any of
 this a field is read as the id it spells: percent-encoding is decoded (to
 three levels), compatibility forms are folded (full-width letters and
 digits to their plain forms), every Unicode hyphen and dash to `-`, and
@@ -240,6 +242,8 @@ TAIL = re.compile(r"(?:^|-)([0-9a-z_]{16,})$")
 
 #: the shortest notebook id the gate will look for inside another string
 SHORTEST = 8
+#: the letters of a short page address's id that are enough to refuse by
+NEAR = 12
 
 REFUSED = ("only the recorder writes the notebook; hand back the rows for a "
            "record job instead")
@@ -327,6 +331,20 @@ def long_ids(text) -> set:
     """Every UUID a text holds in the short form; case counts there, so the
     text comes as it was given."""
     return {i for i in map(long_id, re.split(r"[^0-9A-Za-z]+", text)) if i} if isinstance(text, str) else set()
+
+
+def near(text, doc) -> bool:
+    """Whether a text holds the short form of a document's UUID, whole or cut
+    to a beginning of ``NEAR`` letters or more, in any case. For refusing
+    alone. hooks/docs-write-gate.py holds the same function, as `long_id`."""
+    found = UUID.search(doc)
+    if not found or not isinstance(text, str):
+        return False
+    n, short = int(found.group(0).replace("-", ""), 16), ""
+    while n:
+        n, r = divmod(n, 58)
+        short = B58[r] + short
+    return any(len(w) >= NEAR and short.lower().startswith(w.lower()) for w in re.split(r"[^0-9A-Za-z]+", text))
 
 
 def doc_id(value) -> str:
@@ -863,7 +881,7 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
                     return _answer("deny", FILES)
             notebook = find_notebook(cwd if isinstance(cwd, str) and cwd else None, env)
             parts = []
-            if notebook is not None and any(_aimed(f, notebook)
+            if notebook is not None and any(_aimed(f, notebook) or near(plain(f), notebook)
                                             for f in named(tool, call.get("tool_input"), parts)):
                 return _answer("deny", REFUSED)
             if parts and tool in DELETES and (
@@ -908,7 +926,7 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
             return {}
         parts = []
         fields = addresses(tool, call.get("tool_input"), parts)
-        if any(aimed(field, notebook) for field in fields):
+        if any(aimed(field, notebook) or near(plain(field), notebook) for field in fields):
             return _answer("deny", REFUSED)
         if parts and kind != SPEAKER:
             # a part of a document named by a ref the gate cannot place: the

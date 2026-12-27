@@ -2,8 +2,10 @@
 Made-up data and temporary homes only.
 
 Run: cd tools && python3 -m unittest test_store_frozen"""
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -204,7 +206,9 @@ COMPARED = """{
   {"line": "late-972ebb55097a", "name": null, "node": "n-new", "open": false, "rev": "1", "rev_was": null,
    "side": "unknown"}
  ],
- "ok": true
+ "ok": true,
+ "reread_failed": 0,
+ "reread_tabs": []
 }"""
 
 T0 = datetime.datetime(2026, 12, 27, 12, 0, 0, tzinfo=datetime.timezone.utc)
@@ -260,6 +264,14 @@ class Script:
         return self.read({"object": "node", "id": node}, {"verdict": "allow", "data": data,
                          **({} if rev is None else {"rev": rev})}, {"projection": "outline"}, engine="prose",
                          container={"kind": "project", "id": box or self.doc}, **kw)
+
+    def errored(self, node, answered=True):
+        """A read the harness failed, its words no object; or, not `answered`, one cut off before its answer."""
+        self.read({"object": "node", "id": node}, "API Error: 503 upstream", {"projection": "outline"},
+                  container={"kind": "project", "id": self.doc})
+        if not answered:
+            self.rows.pop()
+        return self
 
     def denied(self, node):
         return self.read({"object": "node", "id": node}, {"verdict": "deny", "reason": "intent-shape", "detail": "d"},
@@ -359,7 +371,7 @@ def line_of(node, rev):
 
 class ByReads(Reads):
     def test_a_transcript_saves(self):
-        self.assertEqual(self.saved(), {"ok": True, "saved": 4})
+        self.assertEqual(self.saved(), {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})
         got = self.js(os.path.join(self.d, "revs.json"))
         self.assertEqual((got["form"], got["tabs"]), ("reads", {
             "alpha": ["3", "Alpha"], "beta": ["5", "Beta"], "trad": ["1", "Old reading"], "ai-one": ["2", None]}))
@@ -394,7 +406,7 @@ class ByReads(Reads):
         self.assertFalse(os.path.exists(os.path.join(self.d, "revs.json")))
         two = self.script().list(BEFORE).outline("beta", 5)
         self.assertEqual(self.go("save", self.put("a1", self.script().every(BEFORE, ["beta"])), self.put("a2", two)),
-                         {"ok": True, "saved": 4})             # what one helper left out another read
+                         {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})             # what one helper left out another read
 
     def test_nothing_lifted_is_no_look(self):
         s = self.script().list(BEFORE)
@@ -412,8 +424,62 @@ class ByReads(Reads):
             s.denied(n)
         for n, (_, rev) in BEFORE.items():
             s.outline(n, rev)
-        s.denied("beta")                                       # after a read: that read stands
-        self.assertEqual(self.go("save", self.put("a1", s))["saved"], 4)
+        s.denied("beta")                                       # after a read: that read stands, and it is said
+        self.assertEqual(self.go("save", self.put("a1", s)),
+                         {"ok": True, "saved": 4, "reread_failed": 1, "reread_tabs": ["beta"]})
+
+    def test_a_later_read_that_gave_nothing_is_said(self):
+        """Each way a later read can give no revision: the earlier one stands, the compare is not whole and not counted."""
+        self.saved()
+        lost = os.path.join(self.sess, "tool-results", "lost.json")
+        ways = {"denied": lambda s: s.denied("beta"), "errored": lambda s: s.errored("beta"),
+                "never answered": lambda s: s.errored("beta", answered=False),
+                "its side file gone": lambda s: s.read(
+                    {"object": "node", "id": "beta"}, "<persisted-output>\nOutput too large (60KB). Full output saved to: "
+                    "%s\n\nPreview:\nx\n</persisted-output>" % lost, {"projection": "outline"}),
+                "no revision": lambda s: s.outline("beta", None), "another's view": lambda s: s.outline("beta", 9, of="trad"),
+                "by its tab's id": lambda s: s.denied("t-beta")}
+        for way, then in ways.items():
+            with self.subTest(way=way):
+                s = self.script().every(BEFORE)
+                then(s)
+                got = self.go("compare", self.put("c1", s))
+                self.assertEqual((got["ok"], got["reread_failed"], got["reread_tabs"], got["compares"], got["changed"]),
+                                 (False, 1, ["beta"], 0, []))
+                self.assertEqual(self.js(got["file"]), got)
+                s.outline("beta", 6)                           # read again: whole
+                got = self.go("compare", self.put("c1", s))
+                self.assertEqual((got["ok"], got["reread_failed"], [r["rev"] for r in got["changed"]]), (True, 0, ["6"]))
+                self.assertEqual(got["compares"], 1)
+                os.unlink(got["file"])                         # so that each way counts from none
+        two = self.go("compare", self.put("c1", self.script().every(BEFORE)),
+                      self.put("c2", Script(self.now - datetime.timedelta(seconds=5)).errored("alpha").denied("trad")))
+        self.assertEqual((two["reread_failed"], two["reread_tabs"]), (2, ["alpha", "trad"]))    # by another helper too
+
+    def test_an_errored_read_is_no_read(self):
+        self.refused("revs-missing: 1 of 4", self.go, "save",
+                     self.put("a1", self.script().every(BEFORE, ["beta"]).errored("beta")))
+
+    def test_a_later_tab_list_that_gave_nothing(self):
+        for found in ({"verdict": "deny", "reason": "r"}, "API Error: 503 upstream"):
+            s = self.script().every(BEFORE)
+            s.read({"object": "project", "id": DOC}, found)
+            self.refused("revs-not-whole", self.go, "save", self.put("a1", s))
+
+    def test_a_compare_not_whole_by_the_command(self):
+        from store import cli
+        self.saved()
+        for more, code, word in ((True, 4, "REFUSED revs-reread: the latest read of 1 tab(s)"), (False, 0, "")):
+            s = self.script().every(BEFORE)
+            if more:
+                s.denied("beta")
+            self.put("c1", s)
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(cli, "actor", return_value=ME), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["switch", "revs", "compare", "--helper", "c1"]), code, err.getvalue())
+            self.assertEqual(json.loads(out.getvalue())["ok"], not more)
+            self.assertTrue(err.getvalue().startswith(word) and bool(err.getvalue()) == more, err.getvalue())
 
     def test_the_later_read_counts(self):
         self.saved()
@@ -458,7 +524,8 @@ class ByReads(Reads):
         s = self.script().every(BEFORE).outline("beta", 9, filed=True)
         self.put("a2", s)
         os.unlink(os.path.join(self.sess, "tool-results", s.side[0][0] + ".json"))
-        self.refused("revs-missing: 1 of 4", self.go, "compare", "a2")   # the later read's revision is not known
+        got = self.go("compare", "a2")                         # the later read's revision is not known
+        self.assertEqual((got["ok"], got["reread_tabs"]), (False, ["beta"]))
 
     def test_old_reads(self):
         self.saved()

@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 
 import store_testkit as K  # noqa: E402
 import test_store_ask as A  # noqa: E402
-from hypo import hinges, model  # noqa: E402
+from hypo import hinges, model, record  # noqa: E402
 from store import ask, bound, checkcmd, core, draws, packets, paths, transfer  # noqa: E402
 from store.roles import Refused, Usage  # noqa: E402
 
@@ -353,6 +353,19 @@ class Drawn(Base):
         self.assertEqual(whole["questions"][0], got["questions"][0])
         self.assertEqual([a["turn"] for a in whole["questions"][1]["answers"]], [fourth])
         self.assertEqual((K.txn_count(self.h), K.log_rows(self.h)), was)
+
+    def test_a_store_that_is_behind_says_so_within_its_pages(self):
+        draft, ids = self.draws_of(answers=[TEXT % n for n in range(6)])
+        self.assertNotIn("of", self.drawn(turn=draft))
+        record.set_made_up(self.h, "files")
+        whole = self.drawn(turn=draft)
+        self.assertEqual(whole["of"], "the store, which is behind the notebook")
+        for limit in range(900, draws._size(whole) + 40, 97):
+            with mock.patch.object(draws, "PAGE_BYTES", limit):
+                pages = self.pages(turn=draft)
+            for p in pages:
+                self.assertEqual(p["of"], whole["of"])
+                self.assertTrue(draws._size(p) <= limit or len(p["questions"][0]["answers"]) == 1)
 
     def test_of_record_as_the_packet_tells_it_after_a_placement(self):
         draft, (first, _s) = self.draws_of()
