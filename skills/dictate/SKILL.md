@@ -4,6 +4,7 @@ description: The principal dictates a change to the hypomnemata. Plan every edit
 disable-model-invocation: true
 allowed-tools: mcp__claude_ai_Claude_Docs__read, mcp__claude_ai_Claude_Docs__update, mcp__claude_ai_Claude_Docs__batch, mcp__Claude_Docs__read, mcp__Claude_Docs__update, mcp__Claude_Docs__batch
 ---
+<!-- record --> **Which record: before anything else here, and again after a compaction.** Read `${CLAUDE_PLUGIN_ROOT}/skills/office-hours/parts/record.md` whole, with the Read tool, and do what it says: run `principal health`, alone, and go by the word `branch`. Where that file cannot be read, or the call is denied or cannot be made, tell the user so in one line and stop: never go on by a guess, never read the notebook to find out. At `files`, once record.md lets you go on, follow the rest of this file. At `store`, nothing below this block is followed, whatever it says of itself: read `${CLAUDE_PLUGIN_ROOT}/skills/dictate/store.md` whole and follow it in place of all below, **Procedure**, **The line**, **Several sessions**, **Carrying**, **Attenuation** and **Drafting a line** included; the role's KIND is `dictate`. At any other word, only what record.md says. <!-- /record -->
 
 # /principal:dictate \<dictation\>
 

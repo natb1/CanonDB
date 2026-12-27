@@ -1,14 +1,29 @@
 """The kinds of helper: each defined once, in two places, with the tools its
 role needs and the rules every helper is told."""
 
+import contextlib
+import importlib.util
+import io
+import json
 import os
 import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+
+import store_testkit as K  # noqa: E402
+import test_text_store as S  # noqa: E402  (the module, never its classes: they would run here)
+from hypo import record  # noqa: E402
+from store import core, paths  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 PLUGIN = os.path.join(ROOT, "agents")
 PROJECT = os.path.join(ROOT, ".claude", "agents")
@@ -43,10 +58,10 @@ KINDS = {
                 "model": "haiku"},
     "import-fetcher": {"tools": READS, "disallowedTools": WRITES + ["Agent"],
                        "model": "haiku"},
-    "recorder": {"tools": docs("read", "guide", "update") + ["Read"],
+    "recorder": {"tools": docs("read", "guide", "update") + ["Read", "Bash"],
                  "disallowedTools": docs("batch", "create", "delete") + ["Agent"],
                  "model": "sonnet"},
-    "reviewer": {"tools": READS + ["Read"], "disallowedTools": WRITES + ["Agent"],
+    "reviewer": {"tools": READS + ["Read", "Bash"], "disallowedTools": WRITES + ["Agent"],
                  "model": "fable"},
     "checker": {"tools": ["Bash", "Read"], "disallowedTools": WRITES + ["Agent"],
                 "model": "haiku"},
@@ -58,10 +73,10 @@ KINDS = {
                     "disallowedTools": docs("delete"), "model": "fable"},
     "grader": {"tools": ["Read"], "disallowedTools": EVERY + ["Agent"],
                "model": "opus"},
-    "comparer": {"tools": docs("guide", "update") + ["Read"],
+    "comparer": {"tools": docs("guide", "update") + ["Read", "Bash"],
                  "disallowedTools": LIVE + docs("batch", "create", "delete") + ["Agent"],
                  "model": "fable"},
-    "ai-recorder": {"tools": docs("read", "guide", "update", "batch") + ["Read"],
+    "ai-recorder": {"tools": docs("read", "guide", "update", "batch") + ["Read", "Bash"],
                     "disallowedTools": docs("create", "delete") + ["Agent"],
                     "model": "sonnet"},
     "question-reader": {"tools": ["Read"], "disallowedTools": LIVE + WRITES + ["Agent"],
@@ -147,6 +162,38 @@ def flat(text):
 def prose(text):
     """Text without its code spans and code blocks."""
     return re.sub(r"`[^`]*`", "", re.sub(r"```.*?```", "", text, flags=re.S))
+
+
+def section(kind):
+    """The marked part of a definition, what a job under the store's line is done by; '' where there is none."""
+    with open(os.path.join(PLUGIN, kind + ".md"), encoding="utf-8") as fh:
+        parts, wrong = S.marked(fh.read())
+    if wrong or len(parts) > 1:
+        raise ValueError("%s: %s" % (kind, wrong or "more than one marked part"))
+    return parts[0][1] if parts else ""
+
+
+def shown(kind, text) -> list:
+    """(line, payload or None) of each whole `principal` line of a section, a bare name left out; the operations of a
+    block of their own go by the form of a payload in the call, which the section says they take."""
+    got = [(c.text, c.payload) for c in S._read_text(S.Text("agents/%s.md" % kind, kind, "C9b", text, 1))[0]
+           if c.block is not None or not S._is_name(c.text)]
+    form = next((line for line, payload in got if payload is not None), None)
+    return got + [(form, "\n".join(b.lines)) for b in S.pieces(text)[0] if form and b.lines[0].startswith('{"ops"')]
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location("shell_gate", os.path.join(ROOT, "hooks", "kind-bash-gate.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GATE = _gate()
+with open(os.path.join(ROOT, "hooks", "hooks.json"), encoding="utf-8") as _fh:
+    LIVE_HOOKS = json.load(_fh)["hooks"]["PreToolUse"]
+#: a made-up notebook's id
+NOTEBOOK = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 
 
 class CopiesTest(unittest.TestCase):
@@ -243,11 +290,13 @@ class FrontmatterTest(unittest.TestCase):
             self.assertEqual(agents, [spawns(*may)], kind)
             self.assertNotIn("Agent", tools, kind)
 
-    def test_only_the_checker_coordinator_and_interviewer_hold_the_shell(self):
-        # the shell gate (test_kind_bash_gate) refuses the rest every call
+    def test_only_the_kinds_that_run_a_command_hold_the_shell(self):
+        # the shell gate (test_kind_bash_gate) refuses the rest every call; the
+        # four writers hold it for the commands of the store
         for kind, (fields, _) in self.defs.items():
             holds = "Bash" in listed(dict(fields)["tools"])
-            self.assertEqual(holds, kind in ("checker", "coordinator", "interviewer"), kind)
+            self.assertEqual(holds, kind in ("checker", "coordinator", "interviewer", "recorder", "ai-recorder",
+                                            "comparer", "reviewer"), kind)
 
     def test_the_grader_reads_files_and_nothing_of_the_connector(self):
         got = dict(self.defs["grader"][0])
@@ -718,6 +767,348 @@ class SidedTest(unittest.TestCase):
         self.assertIn("`<n>/draws/draw-<i>.json`", self.bodies["ai-recorder"])
         self.assertIn("While that key is unset there is no tab of the AI's own record",
                       self.bodies["comparer"])
+
+
+class StoreSection(unittest.TestCase):
+    """P0g: the section of each of the six helpers, read out of its file: the condition it opens with, and each command
+    line it shows, asked of the shell gate and then run by the program, on a made-up home whose record is `files` and
+    then the store. The four writers' sections are C9a's: one not written is skipped by name."""
+
+    maxDiff = None
+    SESSION = "s1"
+    #: what each condition says, a rewrap aside
+    CONDITION = ("A job whose first line is this one, alone:", "is done by this section, in place of the rest of this file.",
+                 "If a command prints `record-files`, hand the job back failed with that word and try nothing else.",
+                 "Any other job: pass over this section; the rest of this file holds as it stands.")
+
+    def sections(self):
+        """(kind, its section) of each helper that has one; the rest skipped, each named."""
+        out, gone = [], []
+        for kind in S.JOB_AGENTS:
+            text = section(kind)
+            out.append((kind, text)) if text else gone.append(kind)
+        self.gone = gone
+        return out
+
+    def end(self):
+        if self.gone:
+            said = "no section yet: " + ", ".join(self.gone)
+            self.fail(said) if S.WHOLE else self.skipTest(said)
+
+    # ---- the text
+
+    def faults(self, kind, text):
+        """What is wrong with a section: its condition, its job line, a command line its shell gate refuses."""
+        out = ["does not say: " + w for w in self.CONDITION if w not in flat(text)]
+        blocks = S.pieces(text)[0]
+        if not blocks or blocks[0].lines != [S.JOB_LINE]:
+            out.append("the first block is not the job line")
+        if "What binds every helper" not in flat(text):
+            out.append("does not keep the rules above it")
+        for line, payload in shown(kind, text):
+            said = self.gate(kind, self.filled(kind, line, payload))
+            if said:
+                out.append("the gate refuses %s: %s" % (line, said))
+        return out
+
+    def test_each_opens_with_the_condition_and_shows_what_its_gate_admits(self):
+        self.place()
+        for kind, text in self.sections():
+            with self.subTest(kind=kind):
+                self.assertTrue(shown(kind, text))
+                self.assertEqual(self.faults(kind, text), [])
+        self.end()
+
+    def test_a_wrong_section_is_seen(self):
+        self.place()
+        good = section("checker")
+        self.assertEqual(self.faults("checker", good), [])
+        for old, new, want in (
+                ("principal check\n", "principal check --since x\n", "the gate refuses principal check --since x"),
+                (self.CONDITION[3].split(":")[0], "Every job", "does not say: Any other job"),
+                (S.JOB_LINE, S.JOB_LINE.replace("JOB", "WORK"), "the first block is not the job line")):
+            with self.subTest(new=new):
+                self.assertIn(old, good)
+                got = self.faults("checker", good.replace(old, new))
+                self.assertEqual(len(got), 1, got)
+                self.assertTrue(got[0].startswith(want), got)
+
+    def test_the_coordinator_hands_each_helper_the_line_and_the_kinds_left(self):
+        from hypo import board
+        text = section("coordinator")
+        self.assertIn("**What you hand it begins with the first line you were handed, `%s`, alone on its line, letter "
+                      "for letter, whatever the helper;**" % S.JOB_LINE, flat(text))
+        rows = dict(re.findall(r"^\s*\| `([a-z]+)`[^|]*\| ([a-z-]+) \|", text, re.M))
+        self.assertEqual(rows, {"record": "recorder", "check": "checker", "review": "reviewer", "compare": "comparer",
+                                "place": "ai-recorder", "fetch": "fetcher"})
+        self.assertEqual(set(rows) & set(board.RETIRED), {"fetch"})
+        for kind in set(board.RETIRED) - {"fetch"}:
+            self.assertIn("`%s`" % kind, text)
+        for row in re.findall(r"^\s*\| `.*$", text, re.M):
+            self.assertEqual("`notebook`" in row, "| fetcher |" in row, row)
+        forms = [json.loads(b.lines[0]) for b in S.pieces(text)[0] if b.lines[0].startswith("{")]
+        self.assertEqual([f.pop("payload") for f in forms], [{"projection": "outline"}, {"kind": "view", "sinceRev": 0}])
+        self.assertEqual(forms, [{"ref": {"object": "node", "id": "NODE"}, "engine": "prose",
+                                  "container": {"kind": "project", "id": "DOC"}}] * 2)
+        self.assertIn("more than 40 tabs, is failed as `refused`", flat(text))
+
+    def test_the_interviewer_puts_the_line_first_and_is_no_helper(self):
+        text = section("interviewer")
+        self.assertTrue(flat(text).startswith("This section holds once `parts/record.md`"))
+        self.assertEqual([b.lines for b in S.pieces(text)[0]], [[S.JOB_LINE]])
+        self.assertIn("Where record.md said anything but `store`, no launch has it.", flat(text))
+
+    # ---- the made-up place
+
+    def place(self):
+        """A made-up store with a line drawn, a project with its board and `$STATE`, a scratch the gates know."""
+        import test_store_draws as D
+        self.kit = kit = D.Base("setUp")
+        kit.setUp()
+        self.addCleanup(kit.doCleanups)
+        self.question, (self.turn, _) = kit.draws_of()
+        self.h = kit.h
+        kit.put(lambda t: t.put("line_round", {"owner": "principal", "line": "L1", "id": "made-up"},
+                                {"state": "closed", "body": "{}", "seq": t.seq}), "round")
+        # what a whole node of the AI's side has and the kit's rows lack, which a reading of the graph asks for
+        kit.put(lambda t: [t.put("node", {"owner": "principal", "id": n}, {
+            "extra": {"tab": n}, "body": n, "state": "in thread", "kind": "definitional", "pressure": "0", "seq": t.seq})
+            for n in ("ai-root", "ai-one", "ai-two")] + [t.put("thesis", {"node": kit.r[n], "ord": 0}, {
+                "state": "in thread"}) for n in ("ai-root", "ai-one", "ai-two")] + [
+            t.put("edge", {"src": kit.r["ai-root"], "thesis": 0, "kind": "term", "dst": kit.r[n], "relation": ""},
+                  {"title": n}) for n in ("ai-one", "ai-two")], "whole")
+        base = tempfile.mkdtemp(prefix="claude-", dir=os.path.realpath("/tmp"))
+        self.addCleanup(shutil.rmtree, base, True)
+        self.scratch = os.path.join(base, "made-up", "scratchpad", "sit")
+        self.project = os.path.join(os.path.dirname(self.h), "project")
+        self.state = os.path.join(os.path.dirname(self.h), "state")
+        for d in ("coordinator/results", "check/views", "lines/l1", "out"):
+            os.makedirs(os.path.join(self.scratch, d))
+        os.makedirs(self.state, mode=0o700)
+        self.write(os.path.join(self.project, ".principal", "notebook.json"), {"artifact": NOTEBOOK})
+        core.merge_state({"projects": {"notebook:%s#" % NOTEBOOK: self.state}, "sittings": {}}, self.h)
+        os.chmod(os.path.join(self.h, "state.json"), 0o600)
+        # where the gates and the board look for the project's `$STATE`, by HOME
+        os.makedirs(os.path.join(os.path.dirname(self.h), ".claude", "principal"))
+        shutil.copy2(os.path.join(self.h, "state.json"), os.path.join(os.path.dirname(self.h), ".claude", "principal"))
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("PRINCIPAL_", "CLAUDE"))}
+        self.env.update(HOME=os.path.dirname(self.h), PRINCIPAL_HOME=self.h, CLAUDE_PLUGIN_ROOT=ROOT,
+                        CLAUDE_CODE_SESSION_ID=self.SESSION, PYTHONDONTWRITEBYTECODE="1",
+                        PATH=os.path.join(ROOT, "bin") + os.pathsep + os.environ.get("PATH", ""))
+        self.helper = "a0b1c2d3e4f5a6b7c"
+        self.write(os.path.join(self.env["HOME"], ".claude", "projects", "-p", self.SESSION, "subagents",
+                                "agent-%s.jsonl" % self.helper),
+                   {"type": "user", "message": {"role": "user", "content": [
+                       {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "made up"}]}]}})
+        self.ops = self.write(os.path.join(self.scratch, "out", "ops.json"), {"ops": [
+            {"op": "edge", "src": "beta", "dst": "gamma", "kind": "term",
+             "if_seq": kit.q("SELECT seq FROM node WHERE id = 'beta'")[0][0]}]})
+        self.result = self.write(os.path.join(self.scratch, "coordinator", "results", "r.json"),
+                                 {"reply": os.path.join(self.scratch, "coordinator", "replies", "r"),
+                                  "fingerprint": "0" * 64, "helper": self.helper})
+        self.jobs, self.job, self.token = 0, "s1-b1-r0-record", "0" * 16
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data) + "\n")
+        return path
+
+    def filled(self, kind, line, payload=None):
+        """The call a line of a text stands for, its placeholders filled from the made-up place."""
+        rid = str(self.kit.r["ai-one"])
+        words = {"FILE": self.result if " board " in line else self.ops, "NODE": "alpha", "LINE": "L1",
+                 "TURN": self.question if kind == "comparer" else self.turn,
+                 "N": "1", "SEQ": "1", "ROUND": "made-up", "WORDS": "made-up", "RID": rid, "A": "ai-one", "B": "ai-two",
+                 "PROPOSAL": "p0a1b2c3d4e5f", "TOKEN": self.token, "AWAITED": self.job, "HELPER": self.helper,
+                 "ID": self.job if " board " in line else "c1" if " case " in line else "made-up"
+                 if " rows round " in line else self.helper}
+
+        def fill(text):
+            return re.sub(r"(?<!\w)[A-Z][A-Z0-9_]*(?!\w)", lambda m: words[m[0]], text)
+        if payload is None:
+            return fill(line)
+        return "\n".join([line, json.dumps(json.loads(fill(payload))), re.search(r"'(\w+)'", line)[1]])
+
+    def gate(self, kind, command):
+        """The shell gate's own refusal, or ''."""
+        got = GATE.decide({"agent_type": "principal:" + kind, "agent_id": "made-up", "tool_name": "Bash",
+                           "cwd": self.project, "tool_input": {"command": command}}, self.env, "principal")
+        return got.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+    def hooks(self, kind, tool, tool_input):
+        """(why a hook of hooks.json denies the call, or ''; the input as the hooks leave it), each hook run as the
+        harness runs it."""
+        call = {"hook_event_name": "PreToolUse", "session_id": self.SESSION, "cwd": self.project, "tool_name": tool,
+                "tool_use_id": "t1", "tool_input": tool_input, "agent_type": "principal:" + kind, "agent_id": "made-up"}
+        for entry in LIVE_HOOKS:
+            if not re.fullmatch(entry["matcher"], tool):
+                continue
+            for hook in entry["hooks"]:
+                done = subprocess.run(["/bin/sh", "-c", hook["command"]], input=json.dumps(call), text=True,
+                                      capture_output=True, env=self.env, cwd=self.project, timeout=60)
+                self.assertEqual(done.returncode, 0, (hook["command"], done.stderr))
+                got = json.loads(done.stdout or "{}").get("hookSpecificOutput", {})
+                if got.get("permissionDecision") == "deny":
+                    return got["permissionDecisionReason"], None
+                tool_input = got.get("updatedInput", tool_input)
+        return "", tool_input
+
+    def run_(self, kind, command):
+        """The command as a helper of `kind` runs it: every hook, then the shell. (exit, stdout, stderr)."""
+        denied, given = self.hooks(kind, "Bash", {"command": command})
+        self.assertEqual(denied, "", command)
+        done = subprocess.run(["/bin/sh", "-c", given["command"]], capture_output=True, text=True, env=self.env,
+                              cwd=self.project, stdin=subprocess.DEVNULL, timeout=60)
+        return done.returncode, done.stdout, done.stderr
+
+    def speaker(self, *words):
+        """A command of the speaking session's, by its call record."""
+        env = dict(self.env, PRINCIPAL_CALL=K.call(self.h, "sitting", session=self.SESSION)["PRINCIPAL_CALL"])
+        done = subprocess.run(["principal"] + list(words), capture_output=True, text=True, env=env, cwd=self.project,
+                              stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 0, (words, done.stdout, done.stderr))
+        return done.stdout
+
+    def add_job(self, kind):
+        self.jobs += 1
+        job = {"id": "s1-b1-r%d-%s" % (self.jobs, kind), "sitting": "s1", "batch": "b1", "row": "r%d" % self.jobs,
+               "kind": kind, "tier": "mid", "waits_on": [], "inputs": {}}
+        self.speaker("board", "add", "--jobs", self.write(os.path.join(self.scratch, "out", "jobs.json"), [job]))
+        return job["id"]
+
+    def on_board(self, line):
+        """One line of the board, over a job and a lease made for it: claimed first where the line marks one."""
+        self.job = self.add_job("compare" if "HELPER" in line else "record")
+        self.token = self.speaker("board", "lease", "take", "--by", "s1", "--for", "coordinator").split()[-1]
+        if line.split()[2] in ("done", "fail"):
+            claim = "principal board claim ID --by coordinator --lease TOKEN"
+            self.assertEqual(self.run_("coordinator", self.filled("coordinator", claim))[0], 0)
+        got = self.run_("coordinator", self.filled("coordinator", line))
+        if line.split()[2] != "lease":
+            self.assertEqual(self.run_("coordinator", self.filled(
+                "coordinator", "principal board lease drop --by coordinator --lease TOKEN"))[0], 0)
+        return got
+
+    # ---- the commands
+
+    def ran(self):
+        """(kind, line, exit, stdout, stderr) of every line shown but `switch revs late`, which has its own test."""
+        for kind, text in self.sections():
+            for line, payload in shown(kind, text):
+                if " switch revs late " in line:
+                    continue
+                got = self.on_board(line) if " board " in line else self.run_(kind, self.filled(kind, line, payload))
+                yield (kind, line) + got
+
+    def test_at_files_each_is_refused_and_the_board_serves(self):
+        self.place()
+        record.set_made_up(self.h, "files")
+        self.speaker("board", "init", "--notebook", NOTEBOOK)
+        n = K.txn_count(self.h)
+        for kind, line, code, out, err in self.ran():
+            with self.subTest(kind=kind, line=line):
+                if " board " in line:
+                    self.assertEqual((code, "record-files" in out + err), (0, False), out + err)
+                else:
+                    self.assertEqual(code, 4, out + err)
+                    self.assertIn("record-files: ", err)
+        for kind in ("coordinator", "checker"):
+            self.assertEqual(self.run_(kind, "principal inhand list " + self.state)[0], 0)
+        code, _, err = self.run_("reviewer", "principal switch revs late --helper %s --node alpha --from 1" % self.helper)
+        self.assertEqual(code, 4)
+        self.assertIn("not-frozen", err)
+        self.assertEqual(K.txn_count(self.h), n)
+        self.end()
+
+    def test_at_the_store_each_lands(self):
+        self.place()
+        self.speaker("board", "init", "--notebook", NOTEBOOK)
+        for kind, line, code, out, err in self.ran():
+            with self.subTest(kind=kind, line=line):
+                if kind == "checker":           # 1 is findings: the object says the same
+                    self.assertIn(code, (0, 1), out + err)
+                    got = json.loads(out)
+                    self.assertEqual((got["exit"], got["ok"]), (code, code == 0))
+                    self.assertLessEqual({"errors", "warnings", "text", "side_ai"}, set(got))
+                    continue
+                self.assertEqual(code, 0, out + err)
+                if " write " in line:
+                    got = json.loads(out)
+                    self.assertTrue(got["ok"] and got["seq"], got)
+        for kind in ("coordinator", "checker"):
+            self.assertEqual(self.run_(kind, "principal inhand list " + self.state)[0], 0)
+        self.end()
+
+    def test_a_retired_kind_is_not_the_board_s_at_the_store_and_at_files_is_claimed_and_failed(self):
+        """What the coordinator's third step says of `seal`: under a line wrongly given at `files` its claim lands."""
+        self.place()
+        self.speaker("board", "init", "--notebook", NOTEBOOK)
+        with self.assertRaises(AssertionError) as e:
+            self.add_job("seal")
+        self.assertIn("retired-kind: seal, use principal seal-turn", str(e.exception))
+        record.set_made_up(self.h, "files")
+        self.speaker("board", "init", "--notebook", NOTEBOOK)
+        self.job = self.add_job("seal")
+        self.token = self.speaker("board", "lease", "take", "--by", "s1", "--for", "coordinator").split()[-1]
+        for line in ("principal board claim ID --by coordinator --lease TOKEN",
+                     "principal board fail ID --by coordinator --reason refused --lease TOKEN"):
+            self.assertIn(line, section("coordinator"))
+            self.assertEqual(self.run_("coordinator", self.filled("coordinator", line))[0], 0)
+
+    def test_the_reviewer_s_late_read_runs_at_the_store(self):
+        lines = [x for x, _ in shown("reviewer", section("reviewer") or "") if " switch revs late " in x]
+        if not lines:
+            self.gone = ["reviewer"]
+            return self.end()
+        import test_store_frozen as F
+        from store import cli
+        kit = F.Late("test_to_a_file")
+        kit.setUp()
+        self.addCleanup(kit.doCleanups)
+        core.merge_state({"record": "store"}, kit.h)         # both places, by hand: `set_made_up` takes no imported store
+        with contextlib.closing(sqlite3.connect(paths.db(kit.h))) as c, c:
+            c.execute("INSERT OR REPLACE INTO meta(k, v) VALUES('record', 'store')")
+        self.assertTrue(record.at_store(kit.h))
+        kit.put("f1", kit.script().view("ai-one", 3, F.BODY))
+        for line in lines:
+            words = shlex.split(line.replace(" ID ", " f1 ").replace(" NODE ", " ai-one "))[1:]
+            env = K.call(kit.h, "reviewer", session=F.SESSION, agent_id="made-up")
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(words)
+            self.assertEqual(code, 0, err.getvalue())
+            got = json.loads(out.getvalue())
+            self.assertEqual((got["node"], got["next"]), ("ai-one", 2))
+
+    # ---- a job without the line
+
+    def test_a_job_without_the_line_is_done_the_old_way_at_files(self):
+        """The first act the rest of each file gives, through every hook of the plugin, on a home at `files`."""
+        self.place()
+        record.set_made_up(self.h, "files")
+        self.speaker("board", "init", "--notebook", NOTEBOOK)
+        rows = self.write(os.path.join(self.scratch, "out", "rows.json"), [])
+        index = self.write(os.path.join(self.scratch, "lines", "l1", "index"), "")
+        views = os.path.join(self.scratch, "check", "views")
+        self.write(os.path.join(views, "beds.json"), {})
+        read, update = PREFIXES[0] + "read", PREFIXES[0] + "update"
+        node = {"ref": {"object": "node", "id": "n1"}, "container": {"kind": "project", "id": NOTEBOOK}}
+        olds = {
+            "recorder": [("Read", {"file_path": rows}),
+                         (update, dict(node, opId="o1", payload={"ops": [{"op": "insert", "markdown": "made up"}]}))],
+            "ai-recorder": [("Read", {"file_path": rows})],
+            "comparer": [("Read", {"file_path": index})],
+            "reviewer": [("Read", {"file_path": rows}), (read, dict(node, payload={"kind": "view", "sinceRev": 0}))],
+            "coordinator": [("Bash", {"command": "%s/board.py next --for %s" % (HERE, self.job)})],
+            "checker": [("Bash", {"command": "%s/page.py %s/*.json -o %s/check/tabs" % (HERE, views, self.scratch)})]}
+        self.assertEqual(set(olds), set(S.JOB_AGENTS))
+        for kind, acts in olds.items():
+            for tool, given in acts:
+                with self.subTest(kind=kind, tool=tool):
+                    self.assertEqual(self.hooks(kind, tool, given)[0], "")
+        self.assertNotEqual(self.hooks("reviewer", *olds["recorder"][1])[0], "")        # the hooks were asked
+        self.assertNotEqual(self.hooks("comparer", "Read", {"file_path": rows})[0], "")
 
 
 class ParseTest(unittest.TestCase):
