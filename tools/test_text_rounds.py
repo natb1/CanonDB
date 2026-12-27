@@ -245,7 +245,8 @@ class Run(unittest.TestCase):
             "PRINCIPAL_CALL"]                                                     # K.home puts it back
         o, e = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
-            code = cli.main(words[1:], runner=reply and K.Stub((reply,)))
+            # an empty reply is a reply: a falsy runner would start the real program
+            code = cli.main(words[1:], runner=None if reply is None else K.Stub((reply,)))
         return code, o.getvalue(), e.getvalue()
 
     def good(self, *args, **kw):
