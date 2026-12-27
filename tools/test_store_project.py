@@ -453,8 +453,8 @@ class T2Refusals(Base):
 
 
 def access_read(test):
-    """As if the page's access had been read as the user alone: no reading exists, so the gate itself is replaced."""
-    p = mock.patch.object(project, "require_owner_alone", lambda access: None)
+    """The access gate replaced, for the tests of the data alone; T3bAccess tests the gate."""
+    p = mock.patch.object(project, "require_owner_alone", lambda access, home=None: "2030-01-02")
     p.start()
     test.addCleanup(p.stop)
 
@@ -507,8 +507,27 @@ class T3Explore(Base):
         self.assertFalse(os.path.exists(os.path.join(self.d, "explore.json")))
 
 
+TERMINAL = Actor(kind="principal", session="terminal", terminal=True)
+PAGE_A = "https://example.invalid/a-made-up-page"
+PAGE_B = "https://example.invalid/another"
+
+
 class T3bAccess(Base):
-    """Item 50: no reading of a page's access is known, so the exploring page's data is never given out."""
+    """Items 50 and 51: the exploring page's data is given out on the user's word for that page, and on nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        kit.seed_view(self.h)
+        self.where = tmpdir(self)
+
+    def file(self, words):
+        p = os.path.join(self.where, "access")
+        with open(p, "w") as fh:
+            fh.write(words)
+        return p
+
+    def word(self, act, address, actor=TERMINAL):
+        return project.page_word(actor, act, address, home=self.h)
 
     def refused(self, access, word):
         n = kit.txn_count(self.h)
@@ -523,21 +542,78 @@ class T3bAccess(Base):
         self.assertNotIn("explore", self.projection())
 
     def test_no_file_refused(self):
-        kit.seed_view(self.h)
-        self.refused(None, "access-unread")
+        self.word("give", PAGE_A)
+        self.refused(None, "access-unread:")
 
-    def test_whatever_the_file_says_refused(self):
-        kit.seed_view(self.h)
-        where = tmpdir(self)
-        for i, words in enumerate(("https://example.invalid/a-made-up-page\n",
-                                   "https://example.invalid/another\n", "shared", "",
-                                   '{"access": "owner alone", "at": "2030-01-02T03:04:05Z"}',
-                                   "https://example.invalid/a-made-up-page is private to the user alone")):
-            p = os.path.join(where, str(i))
-            with open(p, "w") as fh:
-                fh.write(words)
-            self.refused(p, "access-unreadable")
-        self.refused(os.path.join(where, "none"), "access-unreadable")
+    def test_whatever_else_the_file_says_refused(self):
+        self.word("give", PAGE_A)
+        for words in ("shared", "", '{"access": "owner alone", "at": "2030-01-02T03:04:05Z"}',
+                      PAGE_A + " is private to the user alone", PAGE_A + "\n" + PAGE_B):
+            self.refused(self.file(words), "access-unreadable")
+        self.refused(os.path.join(self.where, "none"), "access-unreadable")
+        self.refused(self.where, "access-unreadable")
+
+    def test_no_word_refused(self):
+        self.refused(self.file(PAGE_A), "access-no-word")
+
+    def test_another_page_s_word_refused(self):
+        self.word("give", PAGE_B)
+        for near in (PAGE_A, PAGE_B + "/", PAGE_B[:-1]):
+            self.refused(self.file(near), "access-no-word")
+
+    def test_withdrawn_refused(self):
+        self.word("give", PAGE_A)
+        self.word("give", PAGE_B)
+        self.assertEqual(self.word("withdraw", PAGE_A)["standing"], 1)
+        self.refused(self.file(PAGE_A), "access-no-word")
+        project.project_explore(SITTING, self.d, home=self.h, access=self.file(PAGE_B))      # the other word stands
+
+    def test_accepted_with_a_word_and_says_what_it_rests_on(self):
+        with mock.patch.object(project.datetime, "date", mock.Mock(**{"today.return_value": datetime.date(2030, 1, 2)})):
+            self.word("give", PAGE_A)
+        r = project.project_explore(SITTING, self.d, home=self.h, access=self.file(PAGE_A + "\n"))
+        self.assertEqual(listing(self.d), ["explore.json"])
+        self.assertIn("the user's word of 2030-01-02", r["access"])
+        self.assertIn("not on a reading", r["access"])
+        self.assertNotIn("example.invalid", json.dumps(r) + text(r["path"]))
+
+    def test_the_record_holds_address_and_date_and_the_first_date_stands(self):
+        first = self.word("give", PAGE_A)
+        with mock.patch.object(project.datetime, "date", mock.Mock(**{"today.return_value": datetime.date(2031, 1, 2)})):
+            again = self.word("give", PAGE_A)
+        self.assertEqual((first["already"], again["already"], again["date"]), (False, True, first["date"]))
+        p = project._word_file(self.h)
+        self.assertEqual(json.loads(text(p)), [{"address": PAGE_A, "date": first["date"]}])
+        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+
+    def test_no_session_gives_or_withdraws_it(self):
+        self.word("give", PAGE_B)
+        before = text(project._word_file(self.h))
+        for a in (SITTING, KINDLESS, Actor(kind="principal", session="s1", call="c1"),
+                  Actor(kind="sitting", session="s1", terminal=True)):
+            for act, page in (("give", PAGE_A), ("withdraw", PAGE_B)):
+                with self.assertRaises(Refused) as cm:
+                    self.word(act, page, a)
+                self.assertEqual(str(cm.exception), "the principal's own shell only")
+        self.assertEqual(text(project._word_file(self.h)), before)
+
+    def test_withdraw_with_none_standing_and_a_bad_address_are_said(self):
+        for act, page, word in (("withdraw", PAGE_A, "no-word"), ("give", "example.invalid/x", "one page address"),
+                                ("give", PAGE_A + " x", "one page address")):
+            with self.assertRaises(Refused) as cm:
+                self.word(act, page)
+            self.assertIn(word, str(cm.exception))
+            self.assertNotIn("example.invalid", str(cm.exception))
+        self.assertFalse(os.path.exists(project._word_file(self.h)))
+
+    def test_a_record_not_to_be_read_gives_nothing_and_is_not_written_over(self):
+        for bad in ("{", "{}", json.dumps([{"address": PAGE_A}]), json.dumps([{"address": PAGE_A, "date": "soon"}])):
+            with open(project._word_file(self.h), "w") as fh:
+                fh.write(bad)
+            self.refused(self.file(PAGE_A), "access-word-unreadable")
+            with self.assertRaises(Refused):
+                self.word("give", PAGE_A)
+            self.assertEqual(text(project._word_file(self.h)), bad)
 
 
 class T4Page(unittest.TestCase):

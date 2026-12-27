@@ -346,6 +346,22 @@ class T5Journal(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.cli("show", "alpha", call=self.call("sitting")).returncode, 0)
 
+    def test_page_word_at_the_terminal_only(self):
+        page = "https://example.invalid/p"
+        for c in (self.call("sitting"), self.call("principal"), None):
+            for act in ("give", "withdraw"):
+                r = self.cli("page-word", act, page, call=c)
+                self.assertEqual(r.returncode, 4, r.stderr)
+                self.assertIn(b"own shell only", r.stderr)
+        for act, key in (("give", "already"), ("withdraw", "withdrawn")):
+            r = self.cli("page-word", act, page, tty=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(key, self.js(r))
+        for words in ((), ("give",), (page,), ("give", page, page), (page, "give")):
+            r = self.cli("page-word", *words, tty=True)
+            self.assertEqual(r.returncode, 64, r.stderr)
+            self.assertNotIn(b"example.invalid", r.stdout + r.stderr)
+
 
 class T6Turn(Base):
     def test_turn_refused(self):

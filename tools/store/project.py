@@ -1,6 +1,7 @@
 """Projection of the store to the page's data, the exploring page's data, and the page's inbox (DESIGN §7, B5).
 
-Every function writes files only under the DIR its caller names; nothing is published and nothing is sent (item 30:
+Every function writes files only under the DIR its caller names (`page_word` alone writes the store's own
+`page-word.json`); nothing is published and nothing is sent (item 30:
 neither graph published unless explicitly permitted). The inbox holds acts only, never the user's words (item 25).
 One store write per call: `projection` rows (kind `project`) or one `inbox` row (kind `inbox`)."""
 from __future__ import annotations
@@ -12,12 +13,12 @@ import os
 import re
 import time
 
-from hypo import record                      # tools/ is on the path wherever store is
+from hypo import record, regular                      # tools/ is on the path wherever store is
 
-from . import core, journal
+from . import core, journal, paths
 from .roles import Actor, Refused, require_command, require_read
 
-__all__ = ["project_ordo", "project_explore", "inbox_add", "ack", "ORDO_DOCS"]
+__all__ = ["project_ordo", "project_explore", "page_word", "inbox_add", "ack", "ORDO_DOCS"]
 
 ORDO_DOCS = ("current", "rule", "agenda", "session")          # plus every `ticks-<day>`
 PAGE_NOW_S = 900                                   # the page's documents "read just now": 15 minutes, as the import's
@@ -334,27 +335,93 @@ def explore_data(conn) -> tuple[list, int]:
     return out, top
 
 
-def require_owner_alone(access) -> None:
-    """The exploring page's data is given out only against a reading, of this publish, that the user alone can open
-    the page (item 50). THERE IS NO SUCH READING: no tool description known here names one. A read says whether the
-    caller may edit ("writer"), a listing whether a page is the caller's own or shared WITH them; neither says who
-    else can open it. Private when first published is a default, not a reading. So this refuses whatever FILE holds,
-    a statement of the session's in it included, and opens no FILE. A mend lifts the reading from the call's own
-    transcript, by the page's address, at most 15 minutes old, once its shape has been seen."""
+def _address(text) -> str | None:
+    """The one page address `text` holds, the space around it left out; None where it holds anything else."""
+    got = text.strip() if isinstance(text, str) else ""
+    return got if len(got) <= 2048 and re.fullmatch(r"https://[!-~]+", got) else None
+
+
+def _word_file(home=None) -> str:
+    """Under H/store/, where the hook lets no session's tool call reach (rule 5)."""
+    return os.path.join(paths.store_dir(home), "page-word.json")
+
+
+def _words(home=None) -> list:
+    """The standing words, [{address, date}]; refused where the file is there and is not that."""
+    try:
+        got = regular.read_text(_word_file(home))
+        rows = [] if got is None else json.loads(got)
+    except (OSError, ValueError):
+        rows = None
+    if not isinstance(rows, list) or not all(
+            isinstance(r, dict) and set(r) == {"address", "date"} and isinstance(r["address"], str)
+            and isinstance(r["date"], str) and re.fullmatch(r"\d{4}-\d\d-\d\d", r["date"]) for r in rows):
+        raise Refused("access-word-unreadable: the record of the user's word on pages cannot be read; nothing done")
+    return rows
+
+
+def page_word(actor: Actor, act, address, home=None) -> dict:
+    """`principal page-word give|withdraw ADDRESS`, the user's own terminal alone (item 51): the user's word that the
+    share list of the page at ADDRESS is unchanged, so that the user alone can open it, and the taking back of it. It
+    stands until withdrawn; given again, it keeps its first date. No session may give it: a session cannot see a share
+    list, and its own claim is not the user's word. The address is never printed. Returns {ok, date, standing} and
+    `already` (give) or `withdrawn`."""
+    if not (actor.terminal and actor.kind == "principal"):
+        raise Refused("the principal's own shell only")
+    if act not in ("give", "withdraw"):
+        raise ValueError(act)
+    want = _address(address)
+    if want is None:
+        raise Refused("page-word takes one page address, beginning https://")
+    with core.state_lock(home):
+        rows = _words(home)
+        old = next((r for r in rows if r["address"] == want), None)
+        if act == "give":
+            if old is not None:
+                return {"ok": True, "date": old["date"], "already": True, "standing": len(rows)}
+            old = {"address": want, "date": datetime.date.today().isoformat()}
+            rows = rows + [old]
+            said = {"already": False}
+        else:
+            if old is None:
+                raise Refused(f"no-word: no word stands for that page address; nothing withdrawn ({len(rows)} for "
+                              "other addresses)")
+            rows = [r for r in rows if r is not old]
+            said = {"withdrawn": True}
+        final = _word_file(home)
+        tmp = _write_tmp(final, _dump(rows))
+        os.replace(tmp, final)
+        core._fsync_dir(os.path.dirname(final))
+    return {"ok": True, "date": old["date"], "standing": len(rows), **said}
+
+
+def require_owner_alone(access, home=None) -> str:
+    """The exploring page's data is given out only on the user's word, standing for exactly the address FILE holds,
+    that the user alone can open the page (items 50, 51). No tool gives a reading of who can open a page, so none is
+    claimed: what FILE says beside the address is refused, never believed. Returns the date of the word."""
     if not access:
         raise Refused("access-unread: the exploring page's data needs --access FILE, the page's address; no data "
                       "given out")
-    raise Refused("access-unreadable: the page service gives no known reading of who can open a page, so it cannot be "
-                  "read as the user alone; no data given out")
+    try:
+        want = _address(regular.read_text(access))
+    except (OSError, ValueError):
+        want = None
+    if want is None:
+        raise Refused("access-unreadable: --access FILE holds the page's address alone; no data given out")
+    for r in _words(home):
+        if r["address"] == want:
+            return r["date"]
+    raise Refused("access-no-word: the user's word that they alone can open this page does not stand; only the user "
+                  "gives it, at their own terminal (principal page-word give ADDRESS); no data given out")
 
 
 def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
     """`principal project explore DIR --access FILE`: DIR/explore.json for web/explore.html, behind
-    `require_owner_alone`, which today refuses always. Returns {ok, seq, path, sha256, nodes}."""
+    `require_owner_alone`. Returns {ok, seq, path, sha256, nodes, access}, `access` saying what the access rests on."""
     require_command(actor, "project")
     require_read(actor, ("user", "tradition"))
     d = check_dir(dirpath)
-    require_owner_alone(access)
+    word = require_owner_alone(access, home)
     c = core.open_store(home, "ro")
     try:
         nodes, _ = explore_data(c)
@@ -366,7 +433,8 @@ def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
     ack = _land({"explore.json": data}, d, {"explore": (top, at)},
                 {"_actor": actor, "project": "explore", "at": at}, home)
     return {"ok": True, "seq": ack["seq"], "path": os.path.join(d, "explore.json"),
-            "sha256": hashlib.sha256(data).hexdigest(), "nodes": len(nodes)}
+            "sha256": hashlib.sha256(data).hexdigest(), "nodes": len(nodes),
+            "access": f"on the user's word of {word} that they alone can open the page; not on a reading"}
 
 
 # ---------------------------------------------------------------- the inbox: acts only (item 25)

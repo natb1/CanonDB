@@ -137,7 +137,7 @@ STATE_TOOLS = frozenset({"board", "inhand", "progress", "reach", "smoke"})
 JOURNALED = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns", "draft-question",
                        "answer", "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade",
                        "open-seal"})
-ALONE = STATE_TOOLS | {"init", "backup"}
+ALONE = STATE_TOOLS | {"init", "backup", "page-word"}
 PLAIN = frozenset({"init-check", "health", "failed", "show", "find", "near", "names", "lines", "owed", "view", "export",
                    "compare", "measure", "check", "ops", "hook"})
 

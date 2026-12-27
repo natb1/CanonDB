@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -115,14 +114,18 @@ class T1Project(Base):
         self.assertIn("projected_at", d)
         self.other_keys_kept()
 
-    def test_explore_refused_while_who_can_open_the_page_is_unread(self):
+    def test_explore_refused_with_no_word_of_the_user(self):
         self.refused(["project", "explore", self.tmp], "sitting", "access-unread")
+        page = self.file("page", "https://example.invalid/p")
+        self.refused(["project", "explore", self.tmp, "--access", page], "sitting", "access-no-word")
+        os.remove(page)
         self.assertEqual(os.listdir(self.tmp), [])
 
     def test_explore_into_temp_dir_prints_no_text(self):
         from store import project
-        with mock.patch.object(project, "require_owner_alone"):
-            code, out, err = self.main(["project", "explore", self.tmp], "principal")
+        page = "https://example.invalid/p"
+        project.page_word(Actor(kind="principal", session="terminal", terminal=True), "give", page)
+        code, out, err = self.main(["project", "explore", self.tmp, "--access", self.file("page", page)], "principal")
         self.assertEqual(code, 0, err)
         d = self.one(out)
         self.assertEqual(d["nodes"], 16)                    # 14 user nodes and two traditions; no AI node

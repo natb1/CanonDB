@@ -59,7 +59,8 @@ FILLED = [
 ]
 TERMINAL_ONLY = (["restore", "f"], ["export", "--out", "f"], ["import", "g"], ["import-turns", "d"],
                  ["compare", "a", "b"], ["switch", "discard", "--with-written"], ["switch", "discard", "--account", "f"],
-                 ["switch", "machine", "--way", "off"])
+                 ["switch", "machine", "--way", "off"], ["page-word", "give", "https://example.invalid/p"],
+                 ["page-word", "withdraw", "https://example.invalid/p"])
 
 
 class Base(unittest.TestCase):
@@ -458,7 +459,7 @@ class Rights(Base):
         for cmd in ("write", "withdraw", "undo", "role", "restore", "import", "import-turns", "draft-question", "answer",
                     "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade"):
             self.assertEqual(roles.write_act([cmd, "x"]), "journaled", cmd)
-        for cmd in ("init", "backup", "board", "inhand", "progress", "reach", "smoke", "switch"):
+        for cmd in ("init", "backup", "page-word", "board", "inhand", "progress", "reach", "smoke", "switch"):
             self.assertEqual(roles.write_act([cmd]), "alone", cmd)
         for act in ("freeze", "unfreeze", "machine", "flip", "flip-back", "discard", "put-back", "carry", "line", "revs"):
             self.assertEqual(roles.write_act(["switch", act]), "alone", act)

@@ -28,7 +28,7 @@ OPS = ('inplace', 'application', 'relink', 'lines')
 # Every other command, one added later too, is refused to all but `principal`; and where the record cannot be told, it
 # stops for everybody and these go on.
 AT_FILES = frozenset({'init', 'init-check', 'health', 'failed', 'withdraw', 'backup', 'restore', 'export', 'compare',
-                      'role', 'hook', 'first-import', 'switch', 'check', 'ops', 'project explore'}) | roles.STATE_TOOLS
+                      'role', 'hook', 'first-import', 'switch', 'check', 'ops', 'project explore', 'page-word'}) | roles.STATE_TOOLS
 
 
 class Usage(Exception):
@@ -312,6 +312,8 @@ def parser():
     s = sub.add_parser('project', allow_abbrev=False)
     s.add_argument('what', choices=['ordo', 'explore']); s.add_argument('dir')
     s.add_argument('--page-now', metavar='DIR2'); s.add_argument('--access', metavar='FILE')
+    # no `choices`, and every word taken: a usage error would print the address
+    sub.add_parser('page-word', allow_abbrev=False).add_argument('words', nargs='*', metavar='give|withdraw ADDRESS')
     s = sub.add_parser('inbox'); s.add_argument('act', choices=['add']); s.add_argument('file')
     sub.add_parser('measure')
     s = sub.add_parser('intend'); s.add_argument('what')
@@ -505,6 +507,12 @@ def run(args, runner=None):
         if args.page_now is not None:
             raise Usage('project explore DIR [--access FILE]')
         return given(project.project_explore, 'project explore --access', a, args.dir, access=args.access)
+    if c == 'page-word':
+        terminal_only(a)
+        if len(args.words) != 2 or args.words[0] not in ('give', 'withdraw'):
+            raise Usage('page-word give|withdraw ADDRESS')
+        from store import project
+        return project.page_word(a, *args.words)
     if c == 'inbox':
         from store import project
         return project.inbox_add(a, args.file)
