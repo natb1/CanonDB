@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from . import journal
+from . import journal, paths, session as sessions
 
 
 class StoreFail(Exception):
@@ -44,6 +44,7 @@ class Actor:
     call: str | None = None
     agent_id: str | None = None
     terminal: bool = False
+    why: str | None = None      # with no kind and no call record: what kept it from being the terminal
 
 
 SIDES = frozenset({"user", "ai", "tradition"})
@@ -143,6 +144,10 @@ PLAIN = frozenset({"init-check", "health", "failed", "show", "find", "near", "na
                    "compare", "measure", "check", "ops", "hook", "opened-seal"})
 
 
+# every command's word that may stand in the call record
+COMMAND_WORDS = JOURNALED | ALONE | PLAIN | {"first-import", "switch"}
+
+
 def write_act(words) -> str | None:
     """By the words after `principal`: "journaled", the first command of its line, alone, which must leave a journal
     line; "alone", first and alone too, never judged "never started"; None, neither."""
@@ -173,13 +178,18 @@ def _who(actor):
     return f"kind {actor.kind!r}" if actor and actor.kind else "an actor with no kind"
 
 
+def _because(actor):
+    """The end of a refusal: why the actor is not the terminal, where that is what it lacks."""
+    return f"; {actor.why}" if actor and not actor.kind and actor.why else ""
+
+
 def require_command(actor: Actor, name: str):
     """Refused naming the kind (an actor with no kind too) unless the kind may run command `name`."""
     allowed = COMMANDS.get(name)
     if allowed is None:
         raise Refused(f"no command {name!r}")
     if not (actor and actor.kind and actor.kind in allowed):
-        raise Refused(f"{_who(actor)} may not run {name} (only {', '.join(sorted(allowed))})")
+        raise Refused(f"{_who(actor)} may not run {name} (only {', '.join(sorted(allowed))}){_because(actor)}")
 
 
 def require_read(actor: Actor, sides):
@@ -187,22 +197,34 @@ def require_read(actor: Actor, sides):
         sides = (sides,)
     for s in sides:
         if not may_read(actor, s):
-            raise Refused(f"{_who(actor)} may not read {s}")
+            raise Refused(f"{_who(actor)} may not read {s}{_because(actor)}")
 
 
 def require_write(actor: Actor, side: str):
     if not may_write(actor, side):
-        raise Refused(f"{_who(actor)} may not write {side}")
+        raise Refused(f"{_who(actor)} may not write {side}{_because(actor)}")
 
 
 def require_any_write(actor: Actor, sides):
     if not any(may_write(actor, s) for s in sides):
-        raise Refused(f"{_who(actor)} may not write {' or '.join(sides)}")
+        raise Refused(f"{_who(actor)} may not write {' or '.join(sides)}{_because(actor)}")
 
 
-def resolve_actor(env=None, stdin_tty=None, home=None) -> Actor:
-    """By PRINCIPAL_CALL's record: its kind, session, agent. A record with no kind: kind None (refused everything).
-    No record at all: `principal` only with a tty on stdin, else kind None."""
+NO_TERMINAL = "no call record and no terminal: run `principal ...` plainly, as the command itself"
+
+
+def _tty():
+    try:
+        return os.isatty(0)
+    except OSError:
+        return False
+
+
+def resolve_actor(env=None, stdin_tty=None, home=None, read=None) -> Actor:
+    """By PRINCIPAL_CALL's record: its kind, session, agent. A record with no kind, or a call id that names no record:
+    kind None (refused everything), a terminal on stdin or not. No call id at all: `principal`, the owner's own shell,
+    only with a tty on stdin and no Claude session around it (`session.why`), else kind None. `read`: a reader of the
+    process tree other than this machine's own."""
     env = os.environ if env is None else env
     call = env.get("PRINCIPAL_CALL") or None
     try:
@@ -215,11 +237,28 @@ def resolve_actor(env=None, stdin_tty=None, home=None) -> Actor:
             kind = None
         return Actor(kind=kind, session=rec.get("session") or "unknown", call=call,
                      agent_id=rec.get("agent_id"), terminal=False)
-    if stdin_tty is None:
-        try:
-            stdin_tty = os.isatty(0)
-        except OSError:
-            stdin_tty = False
-    if stdin_tty:
-        return Actor(kind="principal", session="terminal", call=call, agent_id=None, terminal=True)
-    return Actor(kind=None, session="unknown", call=call, agent_id=None, terminal=False)
+    if call:
+        return Actor(kind=None, session="unknown", call=call)
+    if not (_tty() if stdin_tty is None else stdin_tty):
+        return Actor(kind=None, session="unknown", why=NO_TERMINAL)
+    if sessions.guarded(paths.home(home, env), env):
+        why = sessions.why(env, read)
+        if why:
+            return Actor(kind=None, session="unknown", why=sessions.words(why))
+    return Actor(kind="principal", session="terminal", terminal=True)
+
+
+def told_apart(env=None, stdin_tty=None, home=None, read=None) -> str:
+    """`principal health`'s `actor`: `terminal`, `session (why)` or `none (why)`. It reads the process tree whatever the
+    home and the terminal, says what it found, and gives no right."""
+    env = os.environ if env is None else env
+    a = resolve_actor(env, stdin_tty, home, read)
+    found = ["call %s, %s" % (a.call, "kind " + a.kind if a.kind else "no kind")] if a.call and a.session != "unknown" else []
+    why = sessions.why(env, read)
+    found += [why] if why else []
+    note = "" if sessions.guarded(paths.home(home, env), env) else "; " + sessions.ELSEWHERE
+    if found:
+        return "session (%s)%s" % ("; ".join(found), note)
+    if a.terminal:
+        return "terminal" + note
+    return "none (%s)" % ("the call id names no record" if a.call else "no terminal on stdin")

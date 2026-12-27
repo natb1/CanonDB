@@ -223,8 +223,15 @@ class T2StorePaths(Base):
                               ("Bash", {"command": "strings $PRINCIPAL_HOME/calls.bin"})):
                 out = self.ev("pre", tool_name=tool, tool_input=tin, agent_id=agent, agent_type="recorder", cwd=self.h)
                 self.assertTrue(self.deny(out), (agent, tool, tin))
-        self.assertTrue(self.deny(self.ev("pre", tool_name="Bash", tool_input={"command": "od -c calls.bin"},
-                                          agent_id="ag1", agent_type="recorder", cwd=self.work)))
+        # the bare name: in a project that uses the plugin, or for a kind of the plugin's by its full name (F7)
+        used = os.path.join(self.tmp, "used")
+        os.makedirs(os.path.join(used, ".principal"))
+        with open(os.path.join(used, ".principal", "notebook.json"), "w") as fh:
+            fh.write("{}")
+        for cwd, kind, want in ((used, "general-purpose", True), (used, "recorder", True), (None, "general-purpose", True),
+                                (self.work, "principal:recorder", True), (self.work, "general-purpose", False)):
+            out = self.ev("pre", tool_name="Bash", tool_input={"command": "od -c calls.bin"}, agent_id="ag1", agent_type=kind, cwd=cwd)
+            self.assertEqual(self.deny(out), want, (cwd, kind))
 
 
 class T2bNoCallerHook(Base):

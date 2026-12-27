@@ -165,6 +165,24 @@ class Slots:
         finally:
             os.close(fd)
 
+    def each(self, field, change):
+        """`field` of each line that holds a text there, put through `change`; every other field, and a line it leaves as
+        it was, untouched. Under the one lock, so no line another process sets meanwhile is lost."""
+        fd = self._open(fcntl.LOCK_EX)
+        try:
+            n = 0
+            for i, r in enumerate(self._read(fd)):
+                if r and r.get(self.key) and isinstance(r.get(field), str):
+                    new = change(r[field])
+                    if new != r[field]:
+                        os.pwrite(fd, encode({**r, field: new}), i * SLOT)
+                        n += 1
+            if n:
+                os.fsync(fd)
+            return n
+        finally:
+            os.close(fd)
+
     def find(self, value):
         """(index, line) of the line whose key is `value`, or (None, None)."""
         for i, r in enumerate(self.read()):
