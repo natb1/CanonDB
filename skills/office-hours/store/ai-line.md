@@ -11,8 +11,9 @@ session ids and fingerprints.
 **The speaker never holds the AI's side.** It reads no answer, asks no helper for the words of one, and
 takes none from a reply that holds one: a reply that does is said to be at fault and not used. What it
 knows of that side comes by a report, which is a kind and numbers, and by the ids the commands print. A
-`rid` is a node's number in the store: `principal show ID` prints it for a node of the user's side; for
-one of the AI's it comes in a report, or in the reply of a `place` job.
+`rid` is a node's number in the store: `principal show ID` prints it for a node of the user's side, and takes
+it in place of the id; for one of the AI's it comes in a report, in the reply of a `place` job, or, for the
+root of that side, from `principal rows ai-root`. `principal show` says `no node` of a number of the AI's.
 
 LINE below is the id of a line of the store, the open line the question serves (`open-lines.md`); where
 none stands, one is opened first. RID is a `rid`, TURN a turn's id, SHA a question's whole fingerprint, as
@@ -23,7 +24,14 @@ and not its SHA.
 ## One question, in order
 
 **1. Draft it.** The aim says what the question is to be about. For an answer that is to be placed, the
-aim names a node of the AI's, the one the answer is to stand under:
+aim names a node of the AI's, the one the answer is to stand under. Where no report and no reply has given
+the number of one yet, the AI's root is that node:
+
+```
+principal rows ai-root
+```
+
+It prints the `rid` of each root of the AI's side, and nothing else of it. The aim is then
 
 ```
 principal draft-question LINE node:RID,RID:unsettled
@@ -126,10 +134,11 @@ principal grade CASE_ID --by-draw
 
 **4. Have it compared.** A `compare` job for LINE, added as `board.md` says. The comparing run alone reads
 both records and every draw. It writes its findings as reports and proposals, and its reply is ids and
-counts: after `redraw:` the turn of each question whose answer diverges or whose draws part, and after
-`leak:` the turn of each question whose words carry the user's position or a fact of the user's life.
-A leak is rule 4's, and the rest goes by the reports. Read them then, and at each turn on which the hook
-shows one:
+counts: after `redraw:` the turn of each question whose answer diverges or whose draws part; after `leak:`
+the turn of each question whose words carry the user's position or a fact of the user's life, and beside it
+`marked`, or the word `users-word`; after `idea:` the turn of each question an answer of which holds something the
+user's record has no word of. A leak is rule 4's, an idea is rule 11's, and the rest goes by the reports. Read
+them then, and at each turn on which the hook shows one:
 
 ```
 principal owed
@@ -143,7 +152,7 @@ record's `id`, for a place job:
 {"ops": [{"op": "place", "turn": "TURN"}]}
 ```
 
-One placing a file. The store copies the question and the answer itself. The reply gives the new node's
+One placing a file; a `place` job's file holds this op or that of rule 9, `unplace`, and no other. The store copies the question and the answer itself. The reply gives the new node's
 `rid`, under which the next question of the line is drawn. Rule 9 gives the refusals.
 
 ## What a report asks
@@ -164,9 +173,9 @@ unless the row says otherwise; `n` is a count.
 | `attenuation` | news of a principle of the user's set in the AI's record | one line in the action context; close it. A question on it is put to the user only where the user raises it |
 | `late` | the frozen notebook was written after the change | `opening.md`, late writes |
 
-*A case.* The comparing run asks and never writes one. The speaker reads the nodes named. No command takes a
-`rid`: a node is found by `principal find WORDS`, with words of the requirement, and known by the `rid` that
-`principal show` prints; one not found is said, and no case is written on a guess. The speaker words the
+*A case.* The comparing run asks and never writes one. The speaker reads the nodes named, each by
+`principal show RID`, RID its number; one it answers `no node` for is said, and no case is written on a guess.
+The speaker words the
 situation in general terms from the nodes, with no verdict, and writes it, a `case_node` for each RID:
 
 ```json
@@ -213,17 +222,19 @@ of an answer, a case, a principle or a requirement, it is no arrangement: it is 
 `review`. How the ops of a move are made, and the check after them, is `batch-point.md`'s. A proposal refused by
 its reader, or doubtful, leaves the old arrangement.
 
-`state` is `open`, `made`, `refused`, `undone` or `withdrawn`. The speaker has no right to the row, and no
-helper is told to move it: the user does. At a batch point the speaker writes one file under `$SCRATCH`
-with an op for each proposal done or refused, SEQ the `seq` its row shows, sent by the owner, in the terminal:
+`state` is `open`, `made`, `refused`, `undone` or `withdrawn`. The speaker moves it, by a write of its own and
+no job, in the same round in which the arrangement was made, refused or taken back: to `made`, `refused`,
+`undone`, or `open` again. `withdrawn` is its maker's alone. One file, an op for each, ID the row's `id` and SEQ
+the `seq` it shows:
 
 ```json
 {"ops": [{"op": "row", "table": "proposal", "key": {"id": "ID"}, "if_seq": SEQ, "fields": {"state": "made"}}]}
 ```
 
-and says what it does, marks those proposals as done, and what to give back: owner, in the terminal:
-`principal write --from FILE`, which prints `"ok": true` and a `seq`. Until then the proposal still reads
-`open`: a made one is on the hand-over, so that it is not made twice.
+It is sent by `principal write --from FILE`, alone in its call, FILE the file's path. The state is the one field the
+speaker may write there: `proposal-state` says that another stood in the file, or another word; `STALE`, that the
+row was written since: read it again. `no-proposal` and `proposal-withdrawn` say that there is nothing to move:
+leave it.
 
 ## The rules of the line
 
@@ -289,8 +300,8 @@ and says what it does, marks those proposals as done, and what to give back: own
    answer, to name nothing of the user's, and to word it so that it could be anyone's; the judge holds it
    for a private fact in the wording and for nothing else, whatever its source. Whether it leads the answerer
    is judged by neither, and shared words are no sign of it: stating a problem and the ends to be served is
-   not leading. So the comparing run is where a leading question is noticed, and the user's word is what
-   takes one back (rule 4). A verdict or a reason of a case stays on the user's side. A question the AI's
+   not leading. So the comparing run is where a leading question is noticed, and it takes back one that leaked, all but
+   those the user approved, which only the user's word takes back (rule 4). A verdict or a reason of a case stays on the user's side. A question the AI's
    answers raise is only a candidate: it reaches the line by an aim, like any other.
 4. **Draws.** Each question is drawn several times, three unless the user says otherwise. All are kept,
    none is chosen by what it says, and the first kept is the answer of record, the one every later question
@@ -306,19 +317,26 @@ and says what it does, marks those proposals as done, and what to give back: own
    the finding, and the question is drawn higher.
 
    *A question that led, or leaked, all the same,* cuts the line there: nothing more is drawn or placed on
-   it. Where the comparing run named it after `leak:`, the speaker puts it to the user as a `review`, with no
-   recommendation. It takes the user's word, and an act on the page cannot give this one: the recorder writes
-   the user's sentence that says so, in the user's voice, and the row is named `thesis:RID:ORD`, ORD its number
-   at that node:
+   it. Where the comparing run gave it after `leak:` with `marked`, the store has the mark: `principal rows round
+   --line LINE` shows that question's state as `leak`. The user is asked nothing: one line in the action context
+   says that a question leaked and was taken back.
+
+   Where it gave `users-word`, the user approved that question, and nothing is marked: the speaker puts it to the user as
+   a `review`, with no recommendation, and so too a question the speaker itself reads as leaked, a `sample` or a
+   `recheck` among them. It takes the user's word, and an act on the page cannot give this one: the recorder
+   writes the user's sentence that says so, in the user's voice, and the row is named `thesis:RID:ORD`, ORD its
+   number at that node:
 
    ```
    principal verdict SHA leak --by thesis:RID:ORD
    ```
 
    It prints `cleared`, how many answers no longer count as blind, and `reported`, the questions to look at
-   again. The question and every answer drawn over it leave what later questions are answered over. The line
-   goes on with a question drafted anew; one that stood after it is drawn again. An answer of it already
-   placed stays on its node, read by no later question, until it is withdrawn (rule 9). Where the user wants
+   again.
+
+   By either mark the question and every answer drawn over it leave what later questions are answered over. The
+   line goes on with a question drafted anew; one that stood after it is drawn again. An answer of it already
+   placed stays on its node, read by no later question, until it is set aside, with the reason `leaked` (rule 9). Where the user wants
    to read the questions and draws of a line to say so, owner, in the terminal: `principal drawn --line LINE`,
    which prints them all, the user's to read there and not to be pasted here.
 5. **On a divergence.** The report names the nodes under which it sits. The speaker draws again higher
@@ -368,31 +386,68 @@ and says what it does, marks those proposals as done, and what to give back: own
    an error. `principal check`, alone in its call, is run before a `place` job and after it, and `errors` under
    `side_ai` is compared: the count alone is the speaker's. Where it rose, no later `place` job of the line is
    added and the question does not count as placed; it is mended in the same round, with no question put to
-   the user for it: the node is withdrawn and the question drafted and drawn again. The store undoes no
-   placing, no helper is told to withdraw one, and the speaker is told the node's `rid` and not the id a
-   withdrawal names. So the user finds it: owner, in the terminal: `principal find WORDS`, WORDS a few of the
-   question's, which prints the node's `id` and its `seq`. The speaker writes both in a file, sent by the
-   owner, in the terminal:
+   the user for it: the node is set aside, and the question drafted and drawn again.
+
+   **A placed node set aside.** It is the AI's act on its own graph, and needs no word of the user's. It is a `place` job
+   of its own, RID the number that the reply of its placing gave, whose file holds this and nothing else, for a place job:
 
    ```json
-   {"ops": [{"op": "withdraw_node", "node": "NODE", "if_seq": SEQ, "reason": "REASON"}]}
+   {"ops": [{"op": "unplace", "rid": RID, "reason": "check-error"}]}
    ```
 
-   as a proposal's is. Until the user says that it landed, the undoing is said on the page and carried as an
-   open line.
+   The reason is one of three words, and no other is taken: `check-error`, the check rose; `leaked`, its question is
+   marked as leaked; `drawn-again`, its question was drawn anew and that answer is to stand in its place. The node goes
+   from every view with its raiser's term, in one write, and its row is kept. It is said in the action context, and the check is
+   run after it as after a placing. To **put it back**, the job of step 5 with the same turn: the node it makes has a
+   new `rid`, and the old one is used no more. A setting aside refused writes nothing:
+
+   | the refusal | what follows |
+   |---|---|
+   | `raises` | a node that stands is under it: that one is set aside first, or the node stays |
+   | `cited` | a case, a proposal, another node, or an answer drawn under it and kept rests on it: it stays, and the matter is carried as an open line |
+   | `not-leaked` | its question has no mark: rule 4 first |
+   | `not-placed` | no `place` job made it, or its words were changed since: it is the user's to withdraw, below |
+   | `withdrawn` | it is set aside already: nothing is owed |
+   | `no-node` | no node of the AI's has that number: look at the report or the reply again |
+   | `reason` | another word than the three: the file is made again |
+
+   **What stays the user's**: a node no `place` job made, one a refusal above holds while the check stays risen, and
+   any node the user wants gone, since the user's own word is no reason that job takes. The user finds its `id` and
+   `seq` by its words, then under `in` each node that leads to it, with its `thesis`, then that node's own `seq`:
+   owner, in the terminal: `principal find WORDS`, then `principal near NODE`, then `principal show RAISER`. The speaker
+   writes them in a file, sent by the owner, in the terminal:
+
+   ```json
+   {"ops": [{"op": "withdraw_node", "node": "NODE", "if_seq": SEQ, "reason": "REASON"},
+            {"op": "unedge", "src": "RAISER", "if_seq": SEQ, "dst": "NODE", "kind": "term", "thesis": N}]}
+   ```
+
+   and says what it does and what to give back: owner, in the terminal: `principal write --from FILE`, which prints
+   `"ok": true` and a `seq`. An `unedge` for each node that leads to it, else it is refused, `withdrawn-raised`. Until the
+   user says that it landed, the undoing is said on the page and carried as an open line.
+
+   *An id that is also a word.* The packet of a clean process is refused, `packet-leak`, where the user's own words hold an
+   id of the AI's, which an older node of the AI's may have for a plain word of prose. `round.md` says what is done for the
+   question in hand, by another packet or by none. The speaker changes no word of the user's for it unasked, and neither
+   seeks nor says the id: the refusal names the user's node alone. Where every packet is refused for that node, no
+   question waits on it: each is put unsealed, and that is said. The mend is one action, a `review`: the user's node, that a
+   word in it is by chance the name of a node of the AI's, and whether the sentence is worded otherwise. Where
+   the user keeps the sentence, it stands, and the matter is carried as an open line.
 10. **Every presupposition is a hinge.** What an answer presupposes is kept with it at the placing,
    unjustified, and is justified only by a later answer of the AI's own that it is linked to. The list of the
    unjustified is not the speaker's to read; how many there are the comparing run's report gives. Which question
    the AI's record should ask next is told by no command either: that is owed, an open requirement, and the
    speaker neither computes it nor guesses it.
 11. **New ideas in the draws come back to the user.** The speaker holds no draw, so it reads none for ideas, and
-   the comparing run hands over no words. An idea reaches the user in one of two ways: a `case` report, which
-   names the user's nodes that a situation nobody has decided bears on; or the user's own reading, for which
-   the speaker gives the terminal line of rule 4 once, when the line rests, saying that an idea no report names
-   is seen in no other way. Each idea new to the user's record opens an open line of origin "ai-draw"
-   (`open-lines.md`) in the same round: a `review`, put with no recommendation, since it states no position of
-   the user's. The speaker makes no judgment of which are worth following, and the user drops what is not
-   wanted. It is named in the action context as an idea from a draw of the AI's record, citing the line and the
+   the comparing run hands over no words. It tells of one in two ways: a `case` report, which names the user's
+   nodes that a situation nobody has decided bears on; and in its reply `idea:` with the turn of a question, an
+   answer of which holds something the user's record has no word of. Each such turn opens an open line of
+   origin "ai-draw" (`open-lines.md`) in the same round, that names the turn, the line and the round and nothing of
+   what the idea is, which the speaker does not know: a `review`, put with no recommendation, since it states no
+   position of the user's. The user reads it there: owner, in the terminal: `principal drawn TURN`, TURN that turn, which prints
+   the question and its answers, the user's to read and not to be pasted here. A build is not
+   read for ideas by that run, nor checked by it: the speaker checks it (rule 1). The speaker makes no judgment of
+   which are worth following, and the user drops what is not wanted. It is named in the action context as an idea from a draw of the AI's record, citing the line and the
    round, and the user may read the draw itself by the terminal line of rule 4. While a question or review of
    principle is put on the page, or is the next to be put and the idea bears on it, the naming is held, kept in
    the work in hand, and given after its answer. Where a comparing run reported none, the action context says

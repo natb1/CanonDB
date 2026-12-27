@@ -56,7 +56,8 @@ BOARD = OH + "store/board.md"
 ENTRIES = {"office-hours": "sitting", "dictate": "dictate", "anticipate": "anticipate", "consult": "consult",
            "bootstrap": "bootstrap", "interview": "interview"}
 OVERRIDES = {"office-hours": ("After a compaction", "Before anything", "On every turn"),
-             "dictate": ("Procedure", "The line", "Several sessions", "Carrying", "Attenuation", "Drafting a line"),
+             "dictate": ("Ground rules", "Procedure", "The line", "Several sessions", "Carrying", "Attenuation",
+                         "Drafting a line"),
              "anticipate": ("Procedure", "Attenuation"), "consult": ("Procedure", "Attenuation"),
              "bootstrap": ("Procedure", "Attenuation", "Ground rules", "Supersession"),
              "interview": ("Before anything", "Procedure, the draw", "The comparing run")}
@@ -694,6 +695,9 @@ def check_ops(ops, kind) -> list:
             if op.get("table") not in roles.ROW_TABLES:
                 out.append("row: no table %r" % op.get("table"))
                 continue
+            if (op.get("table") == "proposal" and kind == "sitting" and isinstance(fields, dict)
+                    and set(fields) == {"state"} and fields["state"] in core.PROPOSAL_SET):
+                continue        # a sitting moves a proposal's state and writes nothing else of it
         elif name == "place":
             need = {"ai"}
         elif name == "owed":

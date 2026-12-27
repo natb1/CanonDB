@@ -36,9 +36,13 @@ class Base(C.Base):
     def setUp(self):
         super().setUp()
         k = roles.KINDS["sitting"]
-        p = mock.patch.dict(roles.KINDS, {"sitting": {**k, "write": k["write"] - {"user"}}})
-        p.start()
-        self.addCleanup(p.stop)
+        # What is tested is whose line is sent again, on one op for all: `set`. So the comparer, the reviewer and the
+        # ai-recorder may write it here; that none of them may is test_store_rights'.
+        ai = {n: {**roles.KINDS[n], "write": roles.KINDS[n]["write"] | {"ai"}} for n in ("comparer", "reviewer")}
+        for p in (mock.patch.dict(roles.KINDS, {"sitting": {**k, "write": k["write"] - {"user"}}, **ai}),
+                  mock.patch.object(core, "_held_to_its_ops", lambda k, op, actor: None)):
+            p.start()
+            self.addCleanup(p.stop)
         self.seeded()
         core.write([{"op": "node", "id": PLANT, "raiser": "omega", "fields": {"question": "o?"}}], C.IMPORT)
 
@@ -313,10 +317,11 @@ class TResend(Base):
                     self.clear(aid, SITTING)
 
     def test_a_landed_one_of_another_kind_is_cleared_by_withdraw(self):
-        aid = self.killed("comparer", self.ops("landed", "omega"), fault="kill_after_commit")
+        landed = [{"op": "row", "table": "proposal", "key": {"id": "p0123456789ab"}, "fields": {"state": "open"}}]
+        aid = self.killed("comparer", landed, fault="kill_after_commit")
         self.assertIn(f"withdraw {aid}", self.refused_whole("resend-not-yours", aid, SITTING))
         self.assertTrue(core.withdraw(aid, "given up", SITTING)["landed"])
-        self.assertEqual((self.line(aid)["state"], self.body("omega")), ("struck", "landed"))
+        self.assertEqual((self.line(aid)["state"], self.q("SELECT state FROM proposal")), ("struck", [("open",)]))
 
     def n_lines(self):
         return len([r for r in journal.journal(self.home).read() if r])

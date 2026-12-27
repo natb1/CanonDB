@@ -145,6 +145,27 @@ def _incoming_terms(Q):
     return raised
 
 
+def _roots(G, sides):
+    """The ids `node.root` is 1 for, or None where hypo's reader has a problem with the file: `sides` is id -> side. Of
+    the user's, what the files' rule gives (hypo/project.py `roots`: a project's entry that nothing raises) over the file
+    without the AI's questions, the traditions left out: hypo/share.py gives one to the same. Of the AI's, its questions
+    of kind `root` that none of its side raises. The kind alone makes no root: an entry raised from an earlier project
+    is of kind `root` too, and no op sets `root` after the import."""
+    import dataclasses
+
+    from hypo import model, project
+    r = model._Reader()
+    whole = model.Graph.read(r, G)
+    if r.problems:
+        return None
+    ai = [q for q in whole.questions if sides[q.id] == "ai"]
+    rest = dataclasses.replace(whole, questions=[q for q in whole.questions if sides[q.id] != "ai"])
+    party = {q.id for q in rest.questions if q.tradition or sides[q.id] == "tradition"}
+    raised = {term.to for q in ai for term in q.terms()}
+    return ({i for i in project.roots(rest) if i not in party}
+            | {q.id for q in ai if q.kind == "root" and q.id not in raised})
+
+
 class Classed(Refused):
     """build7 F3: a refusal whose message is a class word alone; the words that name ids stand in `detail`, which
     the journal never holds."""
@@ -162,7 +183,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
     build7: the AI's tab ids mapped from the notebook's key (`ai_tabs`, never a path, F1), the count of questions it
     computed on those tabs apart from this function (`expect_ai`: any other count on side `ai` rolls back), and
     `classify(msg) -> word`, which makes every refusal of apply a `Classed` one (F3). build8: `then(t)`, run last in
-    the same transaction, puts the first import's local records and past rounds (s1local.apply_into)."""
+    the same transaction, puts the first import's local records and past rounds (s1local.apply_into).
+    `roots` of the ack: how many nodes carry `root` (`_roots`), None where hypo's reader could not read the file."""
     if payload is None:
         with open(graph, "rb") as fh:
             payload = fh.read()
@@ -176,6 +198,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
     if actor.kind != "import":
         raise Refused("an import runs as actor kind import")
     raised = _incoming_terms(Q)
+    well = all(isinstance(q, dict) and isinstance(q.get("id"), str) for q in Q)     # else the import is refused below
+    roots = _roots(G, {q["id"]: side_of(q, ai_nodes, ai_tabs) for q in Q}) if well else None
     out = {"nodes": 0, "edges": collections.Counter(), "applications": 0, "items": 0, "loose": [],
            "sides": collections.Counter()}
 
@@ -207,7 +231,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
             side = side_of(q, ai_nodes, ai_tabs)
             vals = _node_vals(q, o, side)
             loose = 1 if q.get("kind") != "root" and q["id"] not in raised else 0
-            t.put("node", {"owner": OWNER, "id": q["id"]}, {**vals, "seq": t.seq, "loose": loose})
+            t.put("node", {"owner": OWNER, "id": q["id"]}, {**vals, "seq": t.seq, "loose": loose,
+                                                               "root": 1 if q["id"] in (roots or ()) else 0})
             rid[q["id"]] = t.node(OWNER, q["id"])["rid"]
             out["nodes"] += 1
             out["sides"][side] += 1
@@ -262,7 +287,8 @@ def import_graph(graph, ai_root=None, actor: Actor | None = None, home=None, gua
 
     ack = core.attempt("import", actor, payload, apply, home=home, client_id=client_id)
     return {**ack, "nodes": out["nodes"], "sides": dict(out["sides"]), "edges": dict(out["edges"]),
-            "applications": out["applications"], "items": out["items"], "loose": out["loose"]}
+            "applications": out["applications"], "items": out["items"], "loose": out["loose"],
+            "roots": None if roots is None else len(roots)}
 
 
 # ---------------------------------------------------------------- export

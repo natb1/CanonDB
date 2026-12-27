@@ -106,7 +106,7 @@ class Base(unittest.TestCase):
 
     def thesis_op(self, nid, text, ord_=5):
         return {"op": "thesis", "node": nid, "ord": ord_, "if_seq": self.node_seq(nid),
-                "fields": {"title": "a made-up title", "text": text, "voice": "user"}}
+                "fields": {"title": "a made-up title", "text": text, "voice": "user", "state": "held", "assent": "none"}}
 
 
 class T1Version(Base):
@@ -215,7 +215,7 @@ class T3Log(Base):
         core.write([{"op": "row", "table": "alias", "key": {"old": "old-gamma"}, "fields": {"new": "gamma"}}],
                    kit.actor("principal"), home=self.h)
         core.write([{"op": "item", "node": "alpha", "kind": "note", "if_seq": self.node_seq("alpha"),
-                     "fields": {"lead": "of [old-gamma]", "body": {"x": "and [beta]"}}}], SPEAKER, home=self.h)
+                     "fields": {"lead": "of [old-gamma]", "body": {"section": "thesis", "body": "and [beta]"}}}], SPEAKER, home=self.h)
         acts = {(n, a) for s, n, a, *_ in kit.log_rows(self.h) if s == subj}
         self.assertIn((self.r["gamma"], "cited"), acts)
         self.assertIn((self.r["beta"], "cited"), acts)
@@ -309,10 +309,12 @@ class TUserSide(Base):
         yield {"op": "node", "id": "eps", "root": True, "side": "user", "fields": {"question": "is eps so?"}}
         yield at("set", "beta", fields={"body": "reworded"})
         yield self.thesis_op("beta", "made-up words")
-        yield {"op": "edge", "src": "beta", "if_seq": self.node_seq("beta"), "kind": "mention", "dst": "gamma"}
+        yield {"op": "edge", "src": "beta", "if_seq": self.node_seq("beta"), "kind": "mention", "dst": "gamma",
+               "fields": {"title": "a title"}}
         yield {"op": "unedge", "src": "beta", "if_seq": self.node_seq("beta"), "kind": "mention", "dst": "gamma"}
-        yield at("item", "beta", kind="note", fields={"lead": "a note", "body": {"x": "y"}})
-        yield at("application", "beta", fields={"name": "one", "what": "a made-up file"})
+        yield at("item", "beta", kind="note", fields={"lead": "a note", "body": {"section": "thesis", "body": "y"}})
+        yield at("application", "beta", fields={"name": "one", "what": "a made-up file", "standing": "derived"})
+        yield {"op": "unedge", "src": "alpha", "if_seq": self.node_seq("alpha"), "kind": "term", "dst": "delta"}
         yield at("withdraw_node", "delta", reason="made up")
 
     def stands(self):
@@ -355,7 +357,7 @@ class TUserSide(Base):
                 self.assertIn(WHO_NOW % side, str(cm.exception))
                 self.assertEqual(self.stands(), was)
             self.assertTrue(core.write([op], RECORDER, home=self.h)["ok"])
-        self.assertEqual(seen, set(core.OPS) - {"row", "owed", "close_owed", "place"})
+        self.assertEqual(seen, set(core.OPS) - {"row", "owed", "close_owed", "place", "unplace"})
 
     def test_beside_a_row_of_its_own_nothing_lands(self):
         was = self.stands()

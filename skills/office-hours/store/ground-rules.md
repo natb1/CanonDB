@@ -88,8 +88,8 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    never the answer it was given after, the question or its case; and a failed prediction, on the
    node whose answer it predicted, which names who predicted, the kind of action, the grade and the
    direction, and never the answer or the case, and carries the sealed text only marked as Claude's
-   prediction and never as the user's position (`predictions.md`); nothing cuts that part from what a
-   comparer reads, nor from a packet made `whole` for a reader. A move, a change of where a node
+   prediction and never as the user's position (`predictions.md`); that part is cut from
+   every packet a clean reader is given (`round.md`), and from nothing a comparer reads. A move, a change of where a node
    stands or where a link leads and of no word of it, is written at the round too, with no review,
    and reported in the action context (`batch-point.md`).
 9. **What the user reports of the user's own life is sensitive, and goes nowhere a

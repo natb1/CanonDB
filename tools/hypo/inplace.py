@@ -1445,8 +1445,9 @@ def _store_thesis(node: Stored, words: List[str], new: str, markdown: bool,
 
 
 def _set_extra(node: Stored, **values) -> dict:
-    """A ``set`` of the node's ``extra`` with these keys put, an empty one taken off."""
-    extra = {k: v for k, v in dict(node.extra, **values).items() if k not in values or v}
+    """A ``set`` of the node's ``extra`` with these keys put, an empty one taken off: given as null, since the store
+    refuses a key that is only left out."""
+    extra = {k: v if k not in values or v else None for k, v in dict(node.extra, **values).items()}
     return node.op("set", fields={"extra": extra})
 
 

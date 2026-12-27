@@ -70,8 +70,6 @@ What a session may remember of this skill from before the record was the store, 
   word is still asked for where the store holds a question back.
 - A sealed text is a row that nothing deletes, opened once. No directory of sealed texts stands, and
   none is removed at the close.
-- The reader always predicts a verdict, and says in its reason where the graph does not reach the
-  question, where before it was told to predict that the user declines to pick.
 - An op carries no id of the session's making. A write is known by the seq the store gave, and one
   that did not end is settled as `parts/record.md` says.
 - The page is sent from what `principal project ordo DIR` made, and no body is written by hand. The
@@ -96,8 +94,8 @@ These hold as they did:
 - A different choice is an override too, an observation and never a verdict, not a failed prediction
   alone.
 - The ops of a batch point are put as reviews, one at a time on the page as a question is; a move, a
-  change of where a node stands or a link leads and of no word of it, is the one exception, written
-  through the recorder and reported in the action context.
+  change of where a node stands or a link leads and of no word of it, is the one exception, a node
+  added above counted with it, written through the recorder and reported in the action context.
 - Every ask of the user is an action on the page, the pending ones a queue the user sees, and not put
   in the session's text; what `parts/record.md` has asked in the chat is the one exception.
 - An office item the Rule gives the session to run is run by the speaker itself, by no helper, and is

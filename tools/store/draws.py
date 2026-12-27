@@ -1,10 +1,13 @@
-"""The draws read, and one of them placed (CODE-C-DESIGN §2).
+"""The draws read, one of them placed, and a placed one set aside (CODE-C-DESIGN §2; MENDS-C-DESIGN §3 M3).
 
 - `drawn`: the questions drafted on a line, or one of them, each with the answers kept. It writes nothing. For the kinds
   that hold both records; the speaking session is refused it.
 - `place`: the write op that makes a node of the AI's side of one answer of record. The rows file gives the turn's id and
   nothing else; the store copies the words. No word of the question or the answer is in the ack, the payload or a refusal:
-  a refusal opens with its one word."""
+  a refusal opens with its one word.
+- `unplace`: the write op that sets such a node aside, for the ai-recorder and the terminal. The rows file gives the
+  node's `rid` and a word of `REASONS`. The node is withdrawn and never deleted; `place` of the same turn puts the answer
+  back, on a new node. No id, no word of a node and no reason that was given is in a refusal."""
 from __future__ import annotations
 
 import json
@@ -22,6 +25,10 @@ ROUND = re.compile(r"r?([1-9][0-9]*)")
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
 KIND = "definitional"
 IN_THREAD = hinges.IN_THREAD
+UNPLACERS = ("ai-recorder", "principal")          # by kind: others hold the side `ai` too
+#: why a placed node is set aside. None says the user's word: the user withdraws a node in the terminal
+REASONS = ("check-error", "leaked", "drawn-again")
+#: the note `place` puts on its edge, and by which `_placed` finds, in `change`, the write that made a node: never reworded
 EDGE_NOTE = "The anchor and the title were set by the store when the answer was placed; no reader chose the sentence."
 
 
@@ -68,7 +75,7 @@ def _question(conn, draft, parents) -> dict:
         answers.append({"turn": aid, "draw_index": index, "blind": blind, "of_record": aid == record[node],
                         "text": bound.get_text(conn, out)})
     return {"turn": tid, "line": m.get("line"), "aim": m.get("aim"), "question": bound.get_text(conn, qsha),
-            "verdict": v and v["state"], "answers": answers, "unkept": unkept}
+            "question_sha": qsha, "verdict": v and v["state"], "answers": answers, "unkept": unkept}
 
 
 def _size(out) -> int:
@@ -102,8 +109,8 @@ def _page(out, start) -> dict:
 
 
 def drawn(actor, turn=None, line=None, start=1, home=None) -> dict:
-    """`principal drawn TURN | --line LINE [--from N]` -> {ok, questions: [{turn, line, aim, question, verdict, answers:
-    [{turn, draw_index, blind, of_record, text}], unkept}], next?, imported?, of?}. `imported`: the answers of the line that
+    """`principal drawn TURN | --line LINE [--from N]` -> {ok, questions: [{turn, line, aim, question, question_sha,
+    verdict, answers: [{turn, draw_index, blind, of_record, text}], unkept}], next?, imported?, of?}. `imported`: the answers of the line that
     the first import brought, which have no draft here and are not shown. `of`: the store is behind; it is counted in a page."""
     roles.require_command(actor, "drawn")
     if (turn is None) == (line is None):
@@ -284,3 +291,133 @@ def _make(t, parent, question, answer, title, hinge) -> dict:
            "anchor": None if anchor is None else transfer.enc(anchor), "note": EDGE_NOTE})
     t.touch(owner, parent["id"])
     return {"rid": node["rid"], "thesis_sha": bound.sha_text(t.row("thesis", where)["text"])}
+
+
+# ---------------------------------------------------------------- unplace
+
+LIVE = "(n.state IS NULL OR n.state <> 'withdrawn')"
+
+
+def _placed(conn, node) -> bool:
+    """Whether the record tells `node` as a placed one: a kept answer turn that `place` takes (drawn here on a draft, no
+    imported one) holds the node's question and its thesis 0, letter for letter, and the write that made the node made
+    `place`'s edge to it, so that one made by hand of the same words is none. No field of the node is asked: `fenced` and
+    `tab` can be written by hand."""
+    first = conn.execute("SELECT text FROM thesis WHERE node=? AND ord=0", (node["rid"],)).fetchone()
+    if first is None or not first[0] or not node["question"]:
+        return False
+    if conn.execute("SELECT 1 FROM change n JOIN change e ON e.seq=n.seq WHERE n.tbl='node' AND n.op='ins'"
+                    " AND json_extract(n.new, '$.rid')=? AND e.tbl='edge' AND e.op='ins'"
+                    " AND json_extract(e.new, '$.dst')=? AND json_extract(e.new, '$.note')=? LIMIT 1",
+                    (node["rid"], node["rid"], EDGE_NOTE)).fetchone() is None:
+        return False
+    return any(m.get("draft") and m.get("origin") != "imported" for m in (_meta(text) for text, in conn.execute(
+        "SELECT meta FROM turn WHERE kind='answer' AND kept=1 AND question_sha=? AND output_sha=?",
+        (bound.sha_text(node["question"].strip()), bound.sha_text(first[0])))))
+
+
+def _justified_by(value) -> list:
+    """Every word under a key `justified_by`, however deep in a node's `extra`."""
+    if isinstance(value, dict):
+        out = []
+        for k, v in value.items():
+            if k == "justified_by":
+                out += [w for w in (v if isinstance(v, list) else [v]) if isinstance(w, str)]
+            out += _justified_by(v)
+        return out
+    return [w for v in value for w in _justified_by(v)] if isinstance(value, list) else []
+
+
+def _pointers(conn, rid):
+    """The ids that the other live nodes name beside their edges: what a hinge is justified by, what a definition points
+    at."""
+    for extra, in conn.execute(f"SELECT n.extra FROM node n WHERE n.rid<>? AND {LIVE}", (rid,)):
+        extra = _meta(extra)
+        yield from _justified_by(extra)
+        hinge = extra.get("hinge")
+        text = hinge.get("question") if isinstance(hinge, dict) else None
+        if isinstance(text, str):
+            q = model.Question(id="x", tab="", body="", question="", state=IN_THREAD, kind=KIND, pressure=0,
+                               fenced=bool(extra.get("fenced")), hinge=model.Hinge(question=text, thesis=""))
+            yield from (h.justified_by for h in hinges.read(q) if h.justified_by)
+    for body, in conn.execute("SELECT i.body FROM item i JOIN node n ON n.rid=i.node WHERE i.kind='definition'"
+                              f" AND n.rid<>? AND {LIVE}", (rid,)):
+        d = _meta(body)
+        lent = d.get("tradition")
+        yield from (w for w in (d.get("question"), lent.get("to") if isinstance(lent, dict) else None)
+                    if isinstance(w, str))
+
+
+def _cited(t, node, raisers) -> bool:
+    """Whether anything but its raiser's one term stands on `node`. `raisers`: the live edges in. A withdrawn node's rows
+    cite nothing; a case, a proposal in any state and a kept answer do whatever became of them."""
+    rid, owner, c = node["rid"], node["owner"], t.c
+    if len(raisers) > 1 or any((e["kind"], e["side"]) != ("term", "ai") for e in raisers):
+        return True
+    if c.execute(f"SELECT 1 FROM application a JOIN node n ON n.rid=a.node WHERE a.target=? AND n.rid<>? AND {LIVE}",
+                 (rid, rid)).fetchone() or c.execute("SELECT 1 FROM case_node WHERE node=?", (rid,)).fetchone():
+        return True
+    own = bound.sha_text(node["question"].strip())
+    for qsha, in c.execute("SELECT DISTINCT question_sha FROM turn WHERE kind='answer' AND kept=1 AND node=?",
+                           (rid,)).fetchall():
+        if qsha != own and _standing(c, rid, qsha) is None:
+            return True                                  # set aside, the node would bar that answer from being placed
+    named = set(_pointers(c, rid))
+    named |= {w for ends in c.execute("SELECT a, b FROM proposal") for w in ends if isinstance(w, str)}
+    for w in named:                                      # an id left behind by a rename still names its node
+        n = core._cited_node(t, owner, w)
+        if n is not None and n["rid"] == rid:
+            return True
+    return False
+
+
+def unplace(t: core.Txn, op, actor) -> dict:
+    """The op `{"op": "unplace", "rid": N, "reason": WORD}`, inside the caller's write -> {rid, unplaced: true}."""
+    rid = op.get("rid")
+    if set(op) != {"op", "rid", "reason"} or not isinstance(rid, int) or isinstance(rid, bool) or not 0 <= rid < 2 ** 63:
+        raise Refused("unplace takes the number of one node, `rid`, and a `reason`, and no other field")
+    if actor is None or actor.kind not in UNPLACERS:
+        raise Refused(f"kind {actor.kind if actor else None!r} may not unplace (only {', '.join(UNPLACERS)})")
+    if op["reason"] not in REASONS:
+        raise Refused(f"reason: one of {', '.join(REASONS)}, and no other word")
+    n = t.row("node", {"rid": rid})
+    if n is None or n["side"] != "ai":
+        raise Refused("no-node: no node of the AI's side has that number")
+    if not _placed(t.c, n):
+        raise Refused("not-placed: that node was not made by `place`, or its words were changed since")
+    if n["state"] == "withdrawn":
+        raise Refused("withdrawn: that node is withdrawn already")
+    v = bound.verdict_of(t.c, bound.sha_text(n["question"].strip()))
+    if op["reason"] == "leaked" and (v is None or v["state"] != "leak"):
+        raise Refused("not-leaked: the question of that node is not marked leak")
+    if t.c.execute(f"SELECT 1 FROM edge e JOIN node n ON n.rid=e.dst WHERE e.src=? AND {LIVE}", (rid,)).fetchone():
+        raise Refused("raises: that node has an edge to a node that stands; that one goes first")
+    raisers = [dict(zip(("src", "thesis", "kind", "relation", "ord", "side"), r)) for r in t.c.execute(
+        f"SELECT e.src, e.thesis, e.kind, e.relation, e.ord, n.side FROM edge e JOIN node n ON n.rid=e.src"
+        f" WHERE e.dst=? AND {LIVE}", (rid,))]
+    if _cited(t, n, raisers):
+        raise Refused("cited: something besides its raiser's term stands on that node")
+    for e in raisers:
+        _drop_term(t, rid, e)
+    # A withdrawn raiser's term goes too, or its withdrawal undone would leave it leading to a withdrawn node. Its row is
+    # left alone: touched, that undo would be refused.
+    for src, th, rel in t.c.execute("SELECT e.src, e.thesis, e.relation FROM edge e JOIN node n ON n.rid=e.src WHERE"
+                                    " e.dst=? AND e.kind='term' AND n.side='ai' AND n.state='withdrawn'", (rid,)).fetchall():
+        t.drop("edge", {"src": src, "thesis": th, "kind": "term", "dst": rid, "relation": rel})
+    extra = _meta(n["extra"])                            # as core.py `_op_withdraw_node`
+    extra["withdrawn"] = {"reason": op["reason"], "from": n["state"]}
+    t.put("node", {"owner": n["owner"], "id": n["id"]}, {"state": "withdrawn", "extra": extra, "seq": t.seq})
+    t.touched.add((n["owner"], n["id"]))
+    return {"rid": rid, "unplaced": True}
+
+
+def _drop_term(t, rid, e):
+    """The raiser's term out, with what stood beside its columns, as core.py `_op_unedge`."""
+    src = t.row("node", {"rid": e["src"]})
+    at = (e["src"], e["thesis"], "term", e["ord"])
+    first = t.c.execute("SELECT dst, relation FROM edge WHERE src=? AND thesis=? AND kind=? AND ord=? ORDER BY rowid",
+                        at).fetchone()                   # of two at one ord the fields are the first's
+    t.drop("edge", {"src": e["src"], "thesis": e["thesis"], "kind": "term", "dst": rid, "relation": e["relation"]})
+    if first == (rid, e["relation"]):
+        core._drop_fields(t, src, *at[1:])
+    t.touch(src["owner"], src["id"])

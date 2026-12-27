@@ -338,7 +338,7 @@ class Application(AtStore):
 
     def land_thesis(self):
         core.write([{"op": "thesis", "node": "ti-esti", "ord": 1, "if_seq": self.show("ti-esti")["node"]["seq"],
-                     "fields": {"title": "Another", "text": "Other words.", "state": "held"}}], RECORDER)
+                     "fields": {"title": "Another", "text": "Other words.", "state": "held", "assent": "none"}}], RECORDER)
 
     def test_replace(self):
         self.land("application", "replace", "-", "--block", "application:0:1", "--note", "n", "--what", "7",

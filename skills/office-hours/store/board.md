@@ -13,21 +13,17 @@ of the work in hand and no launch's description goes on it: a launch is describe
 | `review` | `full` | `reviewer` | `rows`: the ops file, `owed`: a file of what the ops were to carry; for a late write to the AI's side of the frozen notebook, in their place `purpose` `late`, `helper`: the id of the fetcher that read the tab, `node`: the tab's node | `reply`: the findings, `fingerprint` |
 | `check` | `small` | `checker` | none | `reply`: what the check printed, `fingerprint` |
 | `compare` | `full` | `comparer` | `line`: the line's id | `reply`: the counts and the ids of what it wrote, `fingerprint` |
-| `place` | `mid` | `ai-recorder` | `rows`: a file of `place` ops, naming turns and no words | `reply`: the seqs, `fingerprint` |
-| `fetch` | `small` | `fetcher` | `purpose`: `revs` or `late`, and no other; `notebook`: the frozen notebook's address; `tabs`: a file with one tab a line, at most 40 | `reply`: what was read, `fingerprint`, `helper`: the fetcher's id |
+| `place` | `mid` | `ai-recorder` | `rows`: a file of `place` and `unplace` ops and no other, naming turns and nodes' numbers and no words | `reply`: the seqs, `fingerprint` |
+| `fetch` | `small` | `fetcher` | `purpose`: `revs` or `late`, and no other; `notebook`: the frozen notebook's address; `tabs`: a file of node ids, one a line, at most 40 | `reply`: what was read, `fingerprint`, `helper`: the fetcher's id |
 
-Each line of a `tabs` file names a tab by its node id and then the form to read it in, both, on every line.
-For purpose `revs`, an outline, NODE the tab's id:
-
-```
-NODE engine "prose" payload {"projection":"outline"}
-```
-
-For purpose `late`, the whole tab, NODE the same:
+Each line of a `tabs` file is one tab's node id and nothing more, no name and no form, for either purpose:
 
 ```
-NODE engine "prose" payload {"kind":"view","sinceRev":0}
+NODE
 ```
+
+How each is read goes by the `purpose`, and the coordinator alone writes it out for the fetcher: the outline
+for `revs`, the whole tab to its end for `late`.
 
 A fetch is for those two purposes alone: the record is read with `principal view`, `principal show`,
 `principal find`, never by a helper. What the reads are then used for stands in `opening.md`.

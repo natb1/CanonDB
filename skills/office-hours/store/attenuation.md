@@ -16,9 +16,11 @@ A gate is a hook of the installed plugin. It holds only where the plugin is load
   speaker's shell is not confined, so a line that starts a session of its own, or a script that opens the
   store's files without naming them, is stopped by nothing.
 - **The two sides are held by the row.** Each kind writes only the sides its right names, so an answer of
-  the AI's cannot land on a user's node through a recorder of the AI's. What slips by: the right of an
-  `ai-recorder`, a `comparer` and a `reviewer` covers the AI's whole side. That they send there only what
-  their job asks, and never words of their own as an answer, is their definitions' alone.
+  the AI's cannot land on a user's node through a recorder of the AI's. On the AI's side an `ai-recorder`
+  may place a kept answer, set aside one so placed and leave a report, `ai-recorder-op` for anything else; a
+  `comparer` and a `reviewer`, which read both sides, write nothing there. On a tradition's node the `recorder`
+  may add a note and nothing else. What slips by: that the answer placed is the one its job names, that
+  setting one aside was called for, and that a note there is a reading of that party, is read.
 - **The frozen notebook takes no write.** `hooks/docs-write-gate.py` refuses it to every session and
   helper, in every project. What slips by: a program run in a shell, a page published with no address of
   its own given, and a reference that leads out of another document, which is unchecked against the live
@@ -38,15 +40,17 @@ A gate is a hook of the installed plugin. It holds only where the plugin is load
   the open way the speaker may start any other helper: its brief, and the review of its work by the full
   tier, hold that one to the work.
 - **A clean reader holds what the store packed for it.** `principal seal-turn` builds the packet inside
-  the call, from the user's and the tradition's sides alone, and the reader holds no tool. What
-  slips by: the question's file is the speaker's own words, and nothing looks in it for the answer, the
-  sitting or a hint.
+  the call, from the user's and the tradition's sides alone, and the reader holds no tool. An answer of the
+  AI's and an ask on a user's node are left out, and an id of the AI's or a sealed prediction's mark in the
+  packet or in the question is refused, `packet-leak`. What slips by: the question's file is the speaker's
+  own words, and nothing looks in it for the answer, the sitting or a hint; words of the AI's copied into
+  the user's with no id beside them; and an ask that was never marked as one.
 - **A closed seal is not read.** Its words come out only of the call that opens it, once an answer is given;
-  before, `is not open`; opened again, `is open already`; given up, `given-up`. What slips by is a failed
-  prediction's note, which may carry the sealed text marked as Claude's and stands on the user's side. The
-  packets `view` and `walk` hold no note. The packet `whole` holds every note uncut, and a comparer or a
-  reviewer reads them too: so `whole` is for a record with no such note, and the store does not refuse
-  it on another: `round.md` says when it may be used, and only the speaker keeps that.
+  before, `is not open`; opened again, `is open already`; given up, `given-up`. A failed prediction's
+  note may carry the sealed text, marked as Claude's, on the user's side: every packet is cut at that mark, and
+  a comparer or a reviewer reads the note uncut. What slips by: sealed words copied without the mark, and
+  sealed words in a later field of the same note, reach a clean reader. The note is written as
+  `predictions.md` prints it, and never retyped, so that the mark stands where the cut looks for it.
 - **A sealed text lives in the store.** None stands in `$SCRATCH` but the speaker's own two files, removed
   once sealed: that removal is held by reading. A seal whose question falls away is given up in words,
   never left, and is counted as given up, never as right or wrong.

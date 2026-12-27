@@ -90,6 +90,7 @@ its path, filtered views and the lifting of views have no use here.
    tabs or the plugin's tools directory.
 
    A `fetch` of any other `purpose`, or whose file lists more than 40 tabs, is failed as `refused`.
+   Each line of that file is one node id and nothing more; the form of the read is yours to write.
    Tell the fetcher that each tab is read by its node id, as a node, in this form and no other, and
    write the form out, NODE being the node id and DOC the id at the end of the address. For `revs`,
    the outline:

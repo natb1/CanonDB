@@ -35,6 +35,23 @@ The record is the store. `ok` true: **The role**, then the store file the block 
 all that stands below the block. `ok` false: stop, and give the user the words of `error`; once
 they say it is mended, run `principal health` again.
 
+After a compaction, a `/clear` or a resume, a sitting's first act here is to read its work in hand, before
+that role and that file; after a `/clear`, which ends the role, the role is taken first. STATE is the
+directory the first line prints, each line alone in its call:
+
+```
+python3 ${CLAUDE_PLUGIN_ROOT}/tools/state.py where
+```
+
+in a session of role sitting:
+
+```
+principal inhand list STATE
+```
+
+Where an entry says that the switch night is under way, the night is not over: read `store/switch.md`, in
+`${CLAUDE_PLUGIN_ROOT}/skills/office-hours/`, whole, before `store/core.md`, and go on by it.
+
 ### `moving`
 
 The notebook is frozen and the record is not yet the store: this is the night of the switch. Ask the
@@ -199,8 +216,7 @@ Give up, the reason in a file of the scratch directory:
 principal withdraw ID --from FILE
 ```
 
-`landed: true` from a withdrawal means that the write stands: take its `seq`, and give no new job. The
-hook may then call the withdrawal itself `never started`: pass over that.
+`landed: true` from a withdrawal means that the write stands: take its `seq`, and give no new job.
 
 Who may send what again:
 

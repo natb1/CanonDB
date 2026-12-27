@@ -72,14 +72,15 @@ class Base(unittest.TestCase):
         s = self.w({"op": "node", "id": "alpha", "root": True, "side": "user",
                     "fields": {"project": "p1", "question": "what does alpha hold"}})
         self.w({"op": "thesis", "node": "alpha", "if_seq": s, "ord": 0,
-                "fields": {"title": "alpha holds firmly", "text": "plain words of alpha", "voice": "user"}})
+                "fields": {"title": "alpha holds firmly", "text": "plain words of alpha", "voice": "user", "state": "held",
+                           "assent": "none"}})
         self.w({"op": "node", "id": "beta", "raiser": "alpha", "fields": {"project": "p1", "question": "is beta near"}})
         self.w({"op": "node", "id": "trad", "root": True, "side": "tradition",
                 "fields": {"project": "p1", "question": "an old reading"}})
         s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai",
                     "fields": {"project": "p1", "question": "zeta machine question"}})
         self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0,
-                "fields": {"title": "zeta machine answer", "voice": "draft"}})
+                "fields": {"title": "zeta machine answer", "text": "", "voice": "draft", "state": "held", "assent": "none"}})
         self.w({"op": "node", "id": "delta", "raiser": "gamma", "fields": {"project": "p1", "question": "zeta two"}})
 
     def node_seq(self, nid):
@@ -128,7 +129,7 @@ class T2Write(Base):
         self.assertIn("seq", ack)
         f = os.path.join(self.tmp, "ops.json")
         with open(f, "w") as fh:
-            json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha"}]}, fh)
+            json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha", "fields": {"question": "zed"}}]}, fh)
         r = self.cli("write", "--from", f, call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -378,7 +379,8 @@ class T5Journal(Base):
         c, rec = self.call("sitting"), self.call("recorder", agent_id="a1")
         s = self.node_seq("beta")
         r = self.cli("write", stdin=json.dumps({"ops": [{"op": "thesis", "node": "beta", "if_seq": s, "ord": 3,
-                                                         "fields": {"title": "beta later"}}]}).encode(), call=rec)
+                                                         "fields": {"title": "beta later", "text": "",
+                                                                    "state": "held", "assent": "none"}}]}).encode(), call=rec)
         seq = self.js(r)["seq"]
         r = self.cli("undo", str(seq), call=self.call("sitting", agent_id="a2"))
         self.assertEqual(r.returncode, 4, r.stderr)
@@ -432,7 +434,8 @@ class T6Turn(Base):
             r = self.cli("write", stdin=json.dumps({"ops": [op]}).encode(), call=c)
             self.assertEqual(r.returncode, 4, r.stderr)
         for kind, code in (("sitting", 4), ("recorder", 0)):                    # and of the user's side, a recorder's alone
-            r = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=self.call(kind))
+            r = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha",'
+                                        b'"fields":{"question":"eps"}}]}', call=self.call(kind))
             self.assertEqual(r.returncode, code, (kind, r.stderr))
 
 

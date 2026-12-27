@@ -12,19 +12,29 @@ A third is no candidate for U but the measure of what a view misses (RELEVANCE Â
 - whole_packet: every live node of the two sides, whole, by rid; no size cap, its size given as a number.
 
 All read the user's and the tradition's sides only, each sentence under its voice label (item 21); no seal body,
-turn text, verdict, case situation, owed or report text is read. A stored text holding a packet boundary is refused.
+turn text, verdict, case situation, owed or report text is read. What a packet says of a node is made in one place
+(`said`, `_ended`, `_item`), for all three: no thesis of another side, no ask (`extra.dictated`), no word from a sealed
+prediction's mark on, no definition's pointer to a node of the other side. `_packet` then refuses a text in which a
+packet's boundary, that mark or an id of the other side still stands.
 `mask` drops, for a replay, every sentence that would give the answer or its reason away.
 
 Reads only: every function takes a connection and writes nothing."""
 from __future__ import annotations
 
+import html
+import json
 import re
+import unicodedata
+
+from hypo import views
 
 from . import packets, rank, view
+from .ask import DICTATED
 from .roles import Refused
+from .transfer import dec
 
 KINDS = ("view", "walk", "whole")
-#: the sides a U packet reads; no query here names any other
+#: the sides a U packet reads; `_barred` alone names the other, to keep its ids out
 READ_SIDES = ("user", "tradition")
 #: mask: a sentence sharing this many distinct tokens with the answer is dropped
 ANSWER_TOKENS = 4
@@ -33,11 +43,222 @@ REASON_SHARE = 0.5
 _SENT = re.compile(r"[^.!?]+(?:[.!?]+[\"')\]]*|$)")
 
 
-def _packet(text, ids) -> packets.Packet:
+# ---------------------------------------------------------------- what may reach a packet
+
+def _barred(conn) -> set:
+    """Every id, every tab's address and every alias of a node of the other side; no address a node read here has."""
+    out, tabs = set(), set()
+    for nid, tab in conn.execute("SELECT id, json_extract(extra, '$.tab') FROM node WHERE side='ai'"):
+        out.add(nid)
+        tabs.add(tab)
+    for r in conn.execute("SELECT id, json_extract(extra, '$.tab') FROM node WHERE side IN (%s)"
+                          % ",".join("?" * len(READ_SIDES)), READ_SIDES):
+        tabs -= set(r)
+    out |= {t for t in tabs if isinstance(t, str) and t.strip()}
+    old = conn.execute("SELECT old, new FROM alias").fetchall()
+    more = True
+    while more:                                          # an alias of an alias
+        more = {o for o, n in old if n in out} - out
+        out |= more
+    return out
+
+
+def _unescaped(text) -> str:
+    """The text with JSON's escapes read: an item is printed as it is stored, a letter past ASCII as `\\uXXXX`."""
+    text = re.sub(r"(?:\\u[0-9a-fA-F]{4})+", lambda m: json.loads(f'"{m.group(0)}"'), text)
+    return re.sub(r"\\[nrtbf]", " ", text)
+
+
+def _bare(text) -> str:
+    """The text as it reads: escapes, entities, tags and the signs of emphasis taken out."""
+    return re.sub(r"[\\*_`~]", "", html.unescape(re.sub(r"</?[A-Za-z][^<>]*>", "", _unescaped(text))))
+
+
+def _marked(text) -> bool:
+    """`views.marked`, and where markup breaks the mark."""
+    return views.marked(text) or views.marked(_bare(text))
+
+
+def _mark_at(raw) -> int:
+    """Where in `raw` the first mark begins (`views._cut_at`, by `_marked`)."""
+    lo, end = 1, len(raw)
+    while lo < end:
+        mid = (lo + end) // 2
+        lo, end = (lo, mid) if _marked(raw[:mid]) else (mid + 1, end)
+    start = end - 1
+    while start > 0 and not _marked(raw[start:end]):
+        start -= 1
+    return start
+
+
+def _names(text, barred) -> bool:
+    """Whether an id of `barred` stands in the text as a whole word. An id that is one plain lower-case word is also a
+    word of anyone's prose: it is sought as `[ID]` and as a pointer's whole value alone."""
+    plain = {i for i in barred if i.isalpha() and i == i.lower()}
+
+    def any_of(ids):
+        return "(?:%s)" % "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
+    if barred - plain and re.search(r"(?<![\w-])" + any_of(barred - plain) + r"(?![\w-])", text):
+        return True
+    return bool(plain and re.search(r'\[%s\]|"(?:question|to)"\s*:\s*"%s"' % (any_of(plain), any_of(plain)), text))
+
+
+#: read as the hyphen of an id; the long dash is not, since prose joins two words by it
+_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2043\u2212"), "-")
+#: signs with no width that are no format character: the joiner of marks, and the choosers of a letter's shape
+_NO_WIDTH = re.compile("[\u034f\ufe00-\ufe0f]")
+
+_TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+#: the tags that part no word from the next
+_INLINE = re.compile(r"</?(?:a|b|code|del|em|font|i|ins|mark|s|small|span|strong|sub|sup|u)(?:\s[^<>]*)?/?>", re.I)
+
+
+def _plainly(text) -> str:
+    """The text in plain letters: a wide or a joined one as the letters it stands for, what has no width out, one hyphen."""
+    text = unicodedata.normalize("NFKC", _NO_WIDTH.sub("", text)).translate(_DASHES)
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def _readings(text) -> set:
+    """The text as it may be read where an id is disguised in it: escapes and entities read, plain letters; the tags as
+    they stand, out, or out within a line and a blank where they end one; the signs of emphasis as they stand or out."""
+    text = _unescaped(text)
+    for _ in range(3):                                   # an entity in an entity
+        text = html.unescape(text)
+    text = _plainly(text)
+    tagged = {text, _TAG.sub("", text), _TAG.sub(" ", _INLINE.sub("", text))}
+    return tagged | {re.sub(r"[\\*_`~]", "", t) for t in tagged}
+
+
+def _disguised(conn, barred) -> tuple:
+    """(exact, any): the ids of `barred` in plain letters, to be sought in a text's `_readings`. An id of letters alone is
+    also a word: with a capital it is sought as it is written (`exact`), and, as `_names` seeks a plain word, in brackets.
+    All are sought in any capitals (`any`), but for one that is so read in an id or an address of a node read here, which
+    every packet may print."""
+    own = [x for r in conn.execute("SELECT id, json_extract(extra, '$.tab') FROM node WHERE side IN (%s)"
+                                   % ",".join("?" * len(READ_SIDES)), READ_SIDES) for x in r if isinstance(x, str)]
+    own = "\n".join(_plainly(x).casefold() for x in own)
+    ids = {_plainly(i) for i in barred} - {""}
+    exact = {i for i in ids if i.isalpha() and i != i.lower()}
+    return exact, {f for f in (i.casefold() for i in ids)
+                   if not re.search(r"(?<![\w-])" + re.escape(f) + r"(?![\w-])", own)}
+
+
+def _held(text, barred, disguised) -> bool:
+    """Whether an id of the other side's stands in the text, as it is written or in a disguise."""
+    if _names(text, barred) or _names(_unescaped(text), barred):
+        return True
+    exact, folded = disguised
+    return any(_names(t, exact) or _names(t.casefold(), folded) for t in _readings(text))
+
+
+def _packet(conn, text, ids) -> packets.Packet:
     mark = packets.forged(text)
     if mark:
         raise Refused(f"a stored text in the packet holds {mark!r}, which marks a packet's parts: not carried")
+    barred = _barred(conn)
+    disguised = _disguised(conn, barred)
+    if _marked(text):
+        raise Refused("packet-leak: the mark of a sealed prediction stands in the packet%s: not carried"
+                      % _place(conn, text, ids, _marked))
+    if _held(text, barred, disguised):
+        raise Refused("packet-leak: an id of the other side's stands in the packet%s: not carried"
+                      % _place(conn, text, ids, lambda ln: _held(ln, barred, disguised)))
     return packets.Packet(text, ids, packets._sha(text))
+
+
+def _place(conn, text, ids, hit) -> str:
+    """Whose words the first line that `hit` finds is, for a refusal: a node of the packet's own by its id, no word of
+    the text; '' where no one line holds what was found."""
+    own = {r[0] for i in ids for r in conn.execute("SELECT id FROM node WHERE rid=?", (i,))}
+    at = ""
+    for ln in text.split("\n"):
+        head = re.match(r"(?:\s*|(?:anchor|raiser \d+|sibling|raises|node|tradition) )\[([^\]]+)\]", ln)
+        if head and head.group(1) in own:
+            at = f", in what it says of [{head.group(1)}]"
+        if hit(ln):
+            return at
+    return ""
+
+
+def _cut(v) -> tuple:
+    """(value, whether it was cut): each string ended before a sealed prediction's mark; of a list, nothing after it."""
+    if isinstance(v, str):
+        return (v[:_mark_at(v)], True) if _marked(v) else (v, False)
+    if isinstance(v, list):
+        out = []
+        for x in v:
+            x, hit = _cut(x)
+            out.append(x)
+            if hit:
+                return out, True
+        return out, False
+    if isinstance(v, dict):
+        got = {k: _cut(x) for k, x in v.items()}
+        return {k: x for k, (x, _) in got.items()}, any(hit for _, hit in got.values())
+    return v, False
+
+
+def _strings(v) -> list:
+    """Every string of a value, in its order."""
+    if isinstance(v, str):
+        return [v]
+    return [s for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()) for s in _strings(x)]
+
+
+def _short(v, left):
+    """The value with its strings, read one after the other a space apart, ended after `left[0]` characters."""
+    if isinstance(v, str):
+        n = max(left[0], 0)
+        left[0] -= len(v) + 1
+        return v[:n]
+    if isinstance(v, list):
+        return [_short(x, left) for x in v]
+    return {k: _short(x, left) for k, x in v.items()} if isinstance(v, dict) else v
+
+
+def _ended(*stored) -> list:
+    """Stored texts read one after the other, ended before the first mark, one that runs from string to string among
+    them; one that holds none is as it is stored."""
+    vals, hit = [], False
+    for s in stored:
+        v, now = (None, True) if hit else _cut(dec(s))
+        vals.append(v)
+        hit = hit or now
+    words = " ".join(_strings(vals))
+    if _marked(words):
+        vals = _short(vals, [_mark_at(words)])
+    return [s if v == dec(s) else v if v is None or dec(s) == s else json.dumps(v, ensure_ascii=False)
+            for s, v in zip(stored, vals)]
+
+
+def said(conn, rid) -> list:
+    """[(title, text, voice)] in `ord`: the node's theses a packet may hold. None of a side not read, and no ask: a
+    thesis whose `ord` is a key of the node's `extra.dictated` is a question put to a line, not an answer."""
+    r = conn.execute("SELECT extra FROM node WHERE rid=?", (rid,)).fetchone()
+    extra = json.loads(r[0]) if r else {}
+    asks = extra.get(DICTATED) if isinstance(extra, dict) else None
+    asks = asks if isinstance(asks, dict) else {}
+    marks = ",".join("?" * len(READ_SIDES))
+    return [(*_ended(title, text), voice) for o, title, text, voice in conn.execute(
+        f"SELECT ord, title, text, voice FROM thesis WHERE node=? AND (side IS NULL OR side IN ({marks})) ORDER BY ord",
+        (rid, *READ_SIDES)).fetchall() if str(o) not in asks]
+
+
+def _item(kind, lead, body, barred) -> str:
+    """An item's words; '' where nothing is left. A definition loses a pointer to the other side, and one that has
+    neither a body nor another pointer goes whole (as transfer.py `_unpointed`)."""
+    d = dec(body) if kind == "definition" else None
+    if isinstance(d, dict):
+        lent = d.get("tradition")
+        gone = [k for k, to in (("question", d.get("question")), ("tradition", lent.get("to") if isinstance(lent, dict)
+                                                                 else lent)) if isinstance(to, str) and to in barred]
+        if gone:
+            d = {k: v for k, v in d.items() if k not in gone}
+            if not (str(d.get("body") or "").strip() or d.get("question") or d.get("tradition")):
+                return ""
+            body = json.dumps(d, ensure_ascii=False)
+    return " ".join(x for x in map(view._fold, _ended(lead, body)) if x)
 
 
 def _rids_of(keys) -> list:
@@ -57,27 +278,21 @@ def view_packet(conn, question) -> packets.Packet:
     `rank_leads(conn, ('user',), question)` up to view.C_MAX), as view.py renders them; each line's voice kept."""
     if not isinstance(question, str) or not question.strip():
         raise Refused("a view packet needs the question's words")
-    b = view._b_lines(conn, "all", fold=False)
+    b = view._b_lines(conn, "all", fold=False, said=said)
     if sum(len(ln) + 1 for _, ln in b) > view.B_FOLD:
-        b = view._b_lines(conn, "all", fold=True)
+        b = view._b_lines(conn, "all", fold=True, said=said)
     keys = []
     for k, _ln in b:
         keys += k if isinstance(k, list) else ([k] if k else [])
-    c = view._c_part(conn, "all", question, view._seq(conn))
+    c = view._c_part(conn, "all", question, view._seq(conn), said=said)
     text = "\n".join(["[names]"] + [ln for _, ln in b] + [c["text"]])
-    return _packet(text, _rids_of(keys + c["keys"]))
+    return _packet(conn, text, _rids_of(keys + c["keys"]))
 
 
 # ---------------------------------------------------------------- the walk
 
 def _node(conn, rid):
     return conn.execute("SELECT rid, id, side, state, question FROM node WHERE rid=?", (rid,)).fetchone()
-
-
-def _theses(conn, rid, first_only=False):
-    q = "SELECT th.title, th.text, th.voice FROM thesis th WHERE th.node=? ORDER BY th.ord"   # every thesis (R5)
-    rows = conn.execute(q + (" LIMIT 1" if first_only else ""), (rid,)).fetchall()
-    return rows
 
 
 def _first_raiser(conn, rid):
@@ -94,7 +309,7 @@ def _children(conn, rid) -> list:
 def _render(conn, rid, label, whole=False) -> str:
     n = _node(conn, rid)
     lines = [f"{label} [{n[1]}] {view._fold(n[4])}"]
-    for title, text, voice in _theses(conn, rid, first_only=not whole):
+    for title, text, voice in said(conn, rid)[:None if whole else 1]:
         body = " ".join(x for x in (view._fold(title), view._fold(text)) if x)
         if body:
             lines.append(f"  voice {voice or 'unmarked'}: {body}")
@@ -144,21 +359,21 @@ def walk_packet(conn, anchor_rid) -> packets.Packet:
         "SELECT DISTINCT d.rid, d.id FROM edge e JOIN node d ON d.rid=e.dst WHERE e.src IN (" + marks + ")"
         " AND e.kind='tradition' AND d.side='tradition' AND " + view._live("d") + " ORDER BY d.id", shown).fetchall()
     for rid, nid in trads:
-        th = _theses(conn, rid, first_only=True)
+        th = said(conn, rid)
         title = view._fold(th[0][0]) if th and th[0][0] else view._fold(_node(conn, rid)[4])
         out.append(f"tradition [{nid}] {title}")
         shown.append(rid)
-    return _packet("\n".join(out), shown)
+    return _packet(conn, "\n".join(out), shown)
 
 
 # ---------------------------------------------------------------- the whole side
 
 def whole_text(conn) -> tuple:
     """(text, rids): every node of READ_SIDES not withdrawn, by rid: its id, what raises it, its question and body, the
-    theses of those sides with their voice, its items. A thesis of another side on a user's node is left out, and so
-    is the id of a raiser of another side. No check of its words: `whole_packet` makes it."""
+    theses with their voice (`said`), its items (`_item`), each text ended before a sealed prediction's mark. The id of
+    a raiser of another side is left out. No check of its words: `whole_packet` makes it."""
     sides = ",".join("?" * len(READ_SIDES))
-    ups: dict = {}
+    ups, barred = {}, _barred(conn)
     for dst, nid in conn.execute(
             "SELECT DISTINCT e.dst, s.id FROM edge e JOIN node s ON s.rid=e.src WHERE e.kind IN ('term', 'tradition')"
             f" AND s.side IN ({sides}) AND " + view._live("s") + " ORDER BY e.dst, s.rid", READ_SIDES):
@@ -169,17 +384,16 @@ def whole_text(conn) -> tuple:
             + " ORDER BY rid", READ_SIDES).fetchall():
         under = " under " + " ".join(f"[{u}]" for u in ups[rid]) if rid in ups else ""
         out.append(f"{'tradition' if side == 'tradition' else 'node'} [{nid}]{under} {view._fold(question)}".rstrip())
-        if view._fold(body):
-            out.append("  body: " + view._fold(body))
-        for title, text, voice in conn.execute(
-                f"SELECT title, text, voice FROM thesis WHERE node=? AND (side IS NULL OR side IN ({sides}))"
-                " ORDER BY ord", (rid, *READ_SIDES)):
+        body = view._fold(_ended(body)[0])
+        if body:
+            out.append("  body: " + body)
+        for title, text, voice in said(conn, rid):
             words = " ".join(x for x in (view._fold(title), view._fold(text)) if x)
             if words:
                 out.append(f"  voice {voice or 'unmarked'}: {words}")
         for kind, lead, words in conn.execute("SELECT kind, lead, body FROM item WHERE node=? ORDER BY kind, ord",
                                               (rid,)):
-            words = " ".join(x for x in (view._fold(lead), view._fold(words)) if x)
+            words = _item(kind, lead, words, barred)
             if words:
                 out.append(f"  {kind}: {words}")
         rids.append(rid)
@@ -190,7 +404,7 @@ def whole_packet(conn) -> packets.Packet:
     text, rids = whole_text(conn)
     if not rids:
         raise Refused("the user's side holds no node: there is no whole side to give")
-    return _packet(text, rids)
+    return _packet(conn, text, rids)
 
 
 def build(conn, kind, question, anchor_rid=None) -> packets.Packet:

@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -389,6 +390,75 @@ class T5Owed(Base):
         p, out = self.run_call("principal withdraw %s 'given up'" % aid)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(self.ev("stop", stop_hook_active=False), {})
+
+    def landed(self):
+        """A failed line whose write is in the store all the same: a withdrawal finds it landed."""
+        p, _ = self.run_call("principal write --from %s" % self.own_payload())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        c = core.open_store(self.h, "ro")
+        aid = c.execute("SELECT client_id FROM txn ORDER BY seq DESC LIMIT 1").fetchone()[0]
+        c.close()
+        J = journal.journal(self.h)
+        J.set(J.find(aid)[0], state="failed", told=1, by=None, pid=None)
+        return aid
+
+    def test_a_withdrawal_that_found_its_line_landed(self):
+        aid = self.landed()
+        p, _ = self.run_call("principal withdraw %s 'given up'" % aid, post=False)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(journal.journal(self.h).find(aid)[1]["by"], "withdraw found it landed")
+        self.assertEqual(self.ev("stop", stop_hook_active=False), {})
+
+    def test_a_withdrawal_that_never_ran(self):
+        aid = self.landed()
+        tin = {"command": "principal withdraw %s 'given up'" % aid}
+        J = journal.journal(self.h)
+        i = J.find(aid)[0]
+        for n, kw in enumerate((
+                {}, {"state": "struck", "by": "retry found it landed", "at": "2999-01-01T00:00:00.000Z"},
+                {"state": "struck", "by": "withdraw found it landed", "at": "2000-01-01T00:00:00.000Z"},
+                {"state": "struck", "by": "withdraw found it landed", "at": "2999-01-01T00:00:00.000Z", "session": "s-other"})):
+            self.ev("pre", tool_name="Bash", tool_input=tin, tool_use_id="tw%d" % n, cwd=self.work)
+            J.set(i, **kw)
+            with self.subTest(kw=kw):
+                self.assertIn("never started", self.words(self.ev("stop", stop_hook_active=False)))
+
+    def test_two_withdrawals_one_of_which_never_ran(self):
+        """One struck line answers for one withdrawal: for the one that struck it, before or after the other."""
+        for first in (True, False):
+            with self.subTest(never_ran_first=first):
+                aid, tuid = self.landed(), "never-%s" % first
+                never = lambda: self.ev("pre", tool_name="Bash", tool_input={  # noqa: E731
+                    "command": "principal withdraw %s 'given up'" % aid}, tool_use_id=tuid, cwd=self.work)
+                if first:
+                    never()
+                    time.sleep(0.005)
+                p, _ = self.run_call("principal withdraw %s 'given up'" % aid, post=False)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                if not first:
+                    time.sleep(0.005)
+                    never()
+                said = self.words(self.ev("stop", stop_hook_active=False))
+                self.assertEqual(said.count("never started"), 1, said)
+                mine = [c for c in journal.calls(self.h).read() if c and c.get("command") == "principal withdraw %s" % aid][-2:]
+                self.assertIn("call %s " % mine[0 if first else 1]["call"], said)
+
+    def test_two_withdrawals_that_both_landed(self):
+        ck = object.__new__(hook.Check)
+        w = [{"call": "c%d" % n, "session": S, "at": str(n), "command": "principal withdraw"} for n in range(1, 5)]
+        ck.calls = w
+        struck = lambda at: {"id": "a" + at, "session": S, "call": "old", "state": "struck", "at": at,  # noqa: E731
+                             "by": "withdraw found it landed"}
+        ck.lines = [struck("6"), struck("5"), {"id": "b", "session": S, "call": "c4", "state": "withdrawn", "at": "7"}]
+        self.assertEqual([ck.started(c) for c in w], [False, True, True, True])
+
+    def test_a_struck_line_answers_for_its_own_withdrawal_alone(self):
+        ck = object.__new__(hook.Check)
+        ck.calls = None
+        ck.lines = [{"id": "a1", "session": S, "call": "c0", "state": "struck", "by": "withdraw found it landed", "at": "2"}]
+        for command, want in (("principal withdraw", True), ("principal withdraw a1", True), ("principal withdraw a2", False),
+                              ("principal write", False), ("principal show; principal withdraw", True)):
+            self.assertEqual(ck.started({"call": "c1", "session": S, "at": "1", "command": command}), want, command)
 
 
 class T5bWhoseLine(Base):

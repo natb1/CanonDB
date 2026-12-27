@@ -142,7 +142,8 @@ class Guard2(Base):
 
     def test_the_refused_line_is_withdrawn_cleanly(self):
         record.set_made_up(self.h, "files")
-        aid = self.refused(core.write, [{"op": "node", "id": "alpha", "root": True, "side": "user"}], TERMINAL, home=self.h)
+        aid = self.refused(core.write, [{"op": "node", "id": "alpha", "root": True, "side": "user",
+                                         "fields": {"question": "A made-up question?"}}], TERMINAL, home=self.h)
         with mock.patch.object(journal, "alive", return_value=False):      # its writer is this very process
             core.withdraw(aid, "its words go to the notebook", TERMINAL, home=self.h)
         self.assertEqual(journal.journal(self.h).find(aid)[1]["state"], "withdrawn")

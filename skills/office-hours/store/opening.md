@@ -236,14 +236,14 @@ adds nothing. The day of the last one is in the name of the newest `revs-compare
 ls "${PRINCIPAL_HOME:-$HOME/.claude/principal}/switch/"
 ```
 
-**The files of tabs.** One command writes them from the revisions saved, at most 40 tabs a file, in the form
-`board.md` gives for `revs`; DIR is `$SCRATCH/speaker`:
+**The files of tabs.** One command writes them from the revisions saved, at most 40 tabs a file, one node id a line
+and nothing more, as `board.md` has it; DIR is `$SCRATCH/speaker`:
 
 ```
-python3 -c 'import json,sys; t=sorted(json.load(open(sys.argv[1]))["tabs"]); [open("%s/revs-%d.txt" % (sys.argv[2], i//40+1), "w").write("".join(n+" engine \"prose\" payload {\"projection\":\"outline\"}\n" for n in t[i:i+40])) for i in range(0, len(t), 40)]' "${PRINCIPAL_HOME:-$HOME/.claude/principal}/switch/revs.json" DIR
+python3 -c 'import json,sys; t=sorted(json.load(open(sys.argv[1]))["tabs"]); [open("%s/revs-%d.txt" % (sys.argv[2], i//40+1), "w").write("".join(n+"\n" for n in t[i:i+40])) for i in range(0, len(t), 40)]' "${PRINCIPAL_HOME:-$HOME/.claude/principal}/switch/revs.json" DIR
 ```
 
-A tab an earlier comparison gave under `new` is added to a file as a line of the same form; one it gave under
+A tab an earlier comparison gave under `new` is added to a file, its `node` a line of its own; one it gave under
 `gone` has its line taken out.
 
 **The jobs.** For each file one `fetch` job, its inputs `purpose` `revs`, `notebook`, the address in
@@ -265,7 +265,7 @@ refuse:
 |---|---|
 | `revs-reread` | the last read of the tabs in `reread_tabs` gave no revision: read those tabs again by one more job, and compare again with its helper's id added. The file this one wrote is not used |
 | `revs-old` | a read is older than an hour, or than the revisions saved: all the reads are made again |
-| `revs-missing` | tabs of the list were not read. A job left out: read its tabs. Every line of the files was read: a tab was added since, and no command here names it; tell the user the numbers it printed, and mark the step `tab-list` blocked with them |
+| `revs-missing` | tabs of the list were not read, a tab added since among them, or their read says no revision. It names them by node id, 40 at the most, and says how many more there are: write those ids, one a line, to the new `tabs` file of one more job, and compare again with its helper's id added. Where it counts more tabs than it names and says no `and N more`, one has no id to read: tell the user the numbers, and mark the step `tab-list` blocked with them |
 | `revs-no-transcript` | a helper's id is wrong, or its reads cannot be found: the ids are looked at once more, then those jobs are run again |
 | `revs-not-whole`, `revs-other-document` | the list of tabs was not read to its end, or is another document's: that job again, the address looked at |
 | `revs-other-form` | the revisions saved were not saved from a helper's reads, so nothing can be compared: tell the user |
@@ -293,8 +293,8 @@ older than the lines; compare again.
 
 **What was written there** is read by the side the row names:
 
-- **`user` or `tradition`, changed.** One `fetch` job of `purpose` `late` for these tabs, in the form `board.md` gives
-  for it. Then for each, ID the fetcher, NODE the row's `node`, FILE a new file of `$SCRATCH/speaker`:
+- **`user` or `tradition`, changed.** One `fetch` job of `purpose` `late` for these tabs, its `tabs` file each
+  row's `node`, one a line. Then for each, ID the fetcher, NODE the row's `node`, FILE a new file of `$SCRATCH/speaker`:
 
 ```
 principal switch revs late --helper ID --node NODE --out FILE

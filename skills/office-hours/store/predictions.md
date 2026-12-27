@@ -9,8 +9,9 @@ session's memory, and no sealed text stands anywhere but in its seal and, marked
 
 Two predict. A clean process predicts the answer to a question (`round.md`, **The order of a seal**). The speaker
 predicts the answer to a review, itself, as below. Learning from what failed is what the user asked for, and the
-speaker is not guarded from it; the clean process is handed neither the tally nor a lesson, and nothing of either
-goes in a question's file.
+speaker is not guarded from it; the clean process is handed neither the tally nor a lesson by the speaker, and
+nothing of either goes in a question's file. A lesson reaches it only as a note of the user's side, in the packet
+`whole` (`round.md`), the sealed text cut.
 
 ## Before each review: the speaker's own prediction
 
@@ -53,7 +54,8 @@ the page, in a job, or in what the session prints. Nothing is ever put in `$SCRA
 **3. Put the review**, and go on as `round.md` says from its third step: the answer restated and standing, the seal
 opened once, the case, the grade. One thing is the speaker's own here: a second review cannot be sealed while the
 first one's seal is unopened. So where the next action is a review too, it waits until the last answer stands, by the
-user's word.
+user's word. An evening's seal not yet opened (`bells.md`) bars a review's seal in the same way: it is opened once
+the user has reported that office, or given up, and the review waits for it.
 
 **A review that falls away**, dropped, reworded or never answered, has its seal given up, before another is made. A
 seal an earlier session left is given up the same way, where its review will not be answered:

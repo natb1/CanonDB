@@ -126,9 +126,11 @@ A move changes where a part stands or where a term leads, and no word of the use
 case, a principle, a requirement, a definition, a hinge, a note or a headline. It is not put to the user as
 a review. It is made with a `record` job at the round it is seen, and reported in the action context: what
 moved, from where to where, and why. That it changed no word is held by the `review` job at the next batch
-point, whose file of what was owed names the move. A row that changes any word is put as a review, even
-one that also moves something; so is a term added or taken away with nothing in its place, a citation of a
-tradition among them, since it changes what the record claims.
+point, whose file of what was owed names the move. A node added above another, with no answer of its own, is
+structure too: what any part of this skill says of a move holds of it, and its question is told in the action
+context with the rest. A row that changes any word is put as a review, even one that also moves something; so
+is a term added or taken away with nothing in its place, a node withdrawn and a citation of a tradition among
+them, since it changes what the record claims.
 
 No op `thesis` is ever used for structure: the user's words are never sent again to move something.
 
@@ -154,49 +156,29 @@ principal reading shares
 ]}
 ```
 
-- **A node added above** CHILD, under OLD, carries a new question and a new hinge, which are words: they are
-  put as a review first. Then three writes, each made from what the one before gave. The first makes the
-  node; `project` is added to its fields, as OLD has it, where OLD has one. ROW is the id of the line the
-  node comes from. Every field shown is needed: without one, the check can read nothing of the record. The
-  file, for a record job:
+- **A node added above** CHILD, under OLD, is two writes. The first makes the node and OLD's term to it, with
+  the term's title and its anchor, a run of OLD's answer that holds none of another term's and stands in none.
+  `project` is added to its fields, as OLD has it, where OLD has one; `kind` and `state` are left to the store,
+  `definitional` and `held`. The file, for a record job:
 
 ```
 {"ops": [
-  {"op": "node", "id": "NEW", "raiser": "OLD",
-   "fields": {"question": "QUESTION", "kind": "definitional", "state": "held", "answerer": "principal",
-              "pressure": 0, "pressure_by": "ROW", "body": "NEW",
-              "extra": {"tab": "NEW", "hinge": {"question": "PRESUPPOSED", "thesis": "model: MODEL · harness: HARNESS · canon: CANON"}}}}
+  {"op": "node", "id": "NEW", "raiser": "OLD", "thesis": 0, "title": "TITLE", "anchor": ["ANCHOR"],
+   "fields": {"question": "QUESTION", "answerer": "principal",
+              "extra": {"hinge": {"question": "PRESUPPOSED", "thesis": "model: MODEL · harness: HARNESS · canon: CANON"}}}}
 ]}
 ```
 
-  The second, at once, gives OLD's new term its title and its anchor, SEQ the one the first write gave. The
-  anchor holds none of another term's and stands in none. Until it lands the check says only that a title is
-  missing, and is not run. The file, for a record job:
-
-```
-{"ops": [
-  {"op": "edge", "src": "OLD", "dst": "NEW", "kind": "term", "thesis": 0, "if_seq": SEQ,
-   "fields": {"title": "TITLE", "anchor": ["ANCHOR"]}}
-]}
-```
-
-  The third is the move shown above, CHILD from OLD to NEW. It waits until NEW has its answer, which is the
-  user's and goes by `/principal:dictate`: a term of a node with no answer raises nothing, and CHILD would
-  stand without a raiser. Until then CHILD stays under OLD, and the move owed is an open line of kind `work`.
-- **A node withdrawn**, or a term deleted that was a node's only raiser: every node it alone raised gets
-  another raiser in the same write. The file, for a record job:
-
-```
-{"ops": [
-  {"op": "edge", "src": "OTHER", "dst": "CHILD", "kind": "term", "thesis": 0, "if_seq": SEQ,
-   "fields": {"title": "TITLE", "anchor": ["ANCHOR"]}},
-  {"op": "withdraw_node", "node": "NODE", "reason": "REASON", "if_seq": SEQ}
-]}
-```
-
-  The check then names NODE under `vocabulary`, its state being no state of an answer. No op mends that: it
-  is said on the page as it stands, once, and it is why a node is mended rather than withdrawn where it
-  can be.
+  It lands with no answer, and none is supplied: its question is put to the user as any question is
+  (`round.md`), and the answer is written by `/principal:dictate`. The second write is the move shown above,
+  CHILD from OLD to NEW, and it waits for that answer: a term of a node with no answer raises nothing, and CHILD
+  would stand without a raiser. Until then CHILD stays under OLD, and the move owed is an open line of kind
+  `work`.
+- **A term taken off** that was a node's only raiser: that node gets another raiser in the same write, by the
+  move above.
+- **A node withdrawn** is the recipe of `${CLAUDE_PLUGIN_ROOT}/skills/dictate/store.md`, **A node withdrawn**:
+  that paragraph is read, and its files are made as it gives them, each sent by a `record` job of its own where
+  it says one write, the next made once the one before has landed.
 
 **A WARN that a project has more than one entry** (`the first is taken as its root, and the shares stand on
 it`) is given to the user as it stands. A node has lost its raiser: the shares rank nothing until it has one

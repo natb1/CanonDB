@@ -17,6 +17,7 @@ sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
 import test_text_store as S  # noqa: E402
+from store import core  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 KINDS = ("anticipate", "consult", "bootstrap", "interview")
@@ -86,7 +87,8 @@ class Rig(unittest.TestCase):
 
     def line(self, kind, start):
         """The one line of the text that begins so."""
-        got = [c for c in lines(kind) if c.startswith("principal " + start)]
+        whole = "principal " + start
+        got = [c for c in lines(kind) if c == whole] or [c for c in lines(kind) if c.startswith(whole)]
         self.assertEqual(len(got), 1, (kind, start, got))
         return got[0]
 
@@ -99,11 +101,31 @@ class EveryLine(Rig):
             self.ok(kind, self.line(kind, start), **given)
         return {self.line(kind, s) for s, _ in starts}
 
-    READS = (("role", {}), ("find", {"WORDS": "made-up words"}), ("names", {"PROJECT": "p1"}), ("near", {"NODE": "beta"}),
-             ("show", {"NODE": "alpha"}), ("rows case --all", {}), ("rows case ID", {"ID": "c1"}))
+    READS = (("role", {}), ("find", {"WORDS": "made-up words"}), ("names", {}), ("names PROJECT", {"PROJECT": "p1"}),
+             ("near", {"NODE": "beta"}), ("show", {"NODE": "alpha"}), ("rows case --all", {}), ("rows case ID", {"ID": "c1"}))
 
     def test_consult(self):
         self.assertEqual(self.reads("consult", self.READS), set(lines("consult")))
+
+    def test_the_projects_in_their_order_and_a_node_by_a_word_of_its_note(self):
+        core.attempt("import", kit.IMPORTER, b"{}", lambda t: [
+            t.put("project", {"owner": core.DEFAULT_OWNER, "id": n}, {"ord": o}) for n, o in (("p1", 2), ("early", 1))],
+            home=self.h)
+        core.write([{"op": "item", "node": "beta", "kind": "note", "if_seq": 1, "fields": {
+            "body": {"section": "thesis", "body": "a made-up zyzzyva"}}},
+            {"op": "node", "id": "zeta", "raiser": "gamma", "fields": {"question": "what is zeta", "project": "early"}}],
+            kit.actor("principal"), home=self.h)
+        for kind in ("consult", "anticipate"):
+            with self.subTest(kind):
+                self.assertEqual(json.loads(self.ok(kind, self.line(kind, "names")))["projects"], ["early", "p1"])
+                got = json.loads(self.ok(kind, self.line(kind, "find"), WORDS="zyzzyva"))["nodes"]
+                self.assertEqual([n["id"] for n in got], ["beta"])
+                self.has(kind, "The projects, in their order, the earliest first:",
+                         "in its question, its answers, its notes, its works or its definitions")
+
+    def has(self, kind, *phrases):
+        for phrase in phrases:
+            self.assertIn(phrase, flat(kind), kind)
 
     def test_the_case_a_consult_reads_is_whole(self):
         row = json.loads(self.ok("consult", self.line("consult", "rows case ID"), ID="c1"))["row"]

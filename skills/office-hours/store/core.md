@@ -11,6 +11,10 @@ The notebook is frozen. It is read for nothing here, and written by nobody.
 
 ## After a compaction
 
+The first act is `principal inhand list STATE`, alone in its call, as `parts/record.md` gives it under `store`. Where
+an entry says that the switch night is under way, `store/switch.md` is read, whole, before this file, and the
+night goes on by it; nothing below is done until its step 15 is.
+
 Nothing is done from what the summary keeps. Before the next write, ask or seal, in this order:
 
 1. `${CLAUDE_PLUGIN_ROOT}/skills/office-hours/parts/record.md`, whole, and what it says: the record is

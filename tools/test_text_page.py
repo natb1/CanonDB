@@ -302,6 +302,36 @@ class ThePage(Rig):
         self.assertIn("on the user's word", self.good("page", "project explore", DIR=d, FILE=address))
         self.assertEqual(os.listdir(d), ["explore.json"])
 
+    def test_who_may_open_the_page_is_the_user_s_word(self):
+        """No document is set, read or deleted to test it, and no reading of it is claimed."""
+        said = flat("page")
+        for gone in ("probe", "as_level", "owner-only rule holds"):
+            self.assertNotIn(gone, said)
+        part = text("page").split("## Before the first write of a sitting")[1].split("\n## ")[0]
+        self.assertNotIn("ArtifactData", part)
+        flat_ = " ".join(part.split())
+        for words in ("rests on the user's word", "so nothing is read, set or deleted on it as a test, and the session never says "
+                      "that it has read who can", "owner, in the terminal: `principal page-word give ADDRESS`"):
+            self.assertIn(words, flat_)
+        got = project.page_word(TERMINAL, "give", "https://example.invalid/the-page", home=self.h)
+        self.assertEqual((got["ok"], got["already"]), (True, False))
+        code, out, err = self.run_(["page-word", "give", "https://example.invalid/the-page"])
+        self.assertNotEqual(code, 0, out)
+
+    def test_every_file_of_the_page_s_data_is_under_the_speaker_s_directory(self):
+        """Where the gate lets the confined session send from, and nowhere else: each DIR the text makes stands there."""
+        said = flat("page")
+        for words in ("a new, empty directory DIR under `$SCRATCH/speaker/`", "`out_dir` a directory of `$SCRATCH/speaker/` that is "
+                      "not DIR", "`out_dir` a new directory DIR2 of `$SCRATCH/speaker/`", "to a file of `$SCRATCH/speaker/` with the "
+                      "Write tool, make a new directory DIR there"):
+            self.assertIn(words, said)
+        self.assertNotRegex(said, r"\$SCRATCH(?!/speaker/)")
+
+    def test_the_line_shown_is_set_to_put(self):
+        self.assertIn("the line it shows is set to `put`, as `open-lines.md` gives it under **A field no act writes**", flat("page"))
+        self.assertIn("\n## A field no act writes\n", text("open-lines"))
+        self.assertIn('{"state": "put"}', text("open-lines"))
+
     def test_what_the_page_part_keeps(self):
         said = flat("page")
         for words in ("Anything that needs the user's attention is presented here, in the next action, the action context or its "
@@ -418,6 +448,11 @@ class TheBoard(Rig):
                       "holds addresses, counts and fingerprints and never words",
                       "It is run only when every job it would catch has a claimant read as gone; otherwise wait."):
             self.assertIn(words, said)
+        self.assertIn("a file of `place` and `unplace` ops and no other", said)
+        part = said[said.index("Each line of a `tabs` file"):said.index("A fetch is for those two purposes alone")]
+        self.assertIn("is one tab's node id and nothing more, no name and no form, for either purpose: ``` NODE ```", part)
+        self.assertIn("the coordinator alone writes it out", part)
+        self.assertNotIn("engine", said)                       # the form is the coordinator's, and stands there alone
         self.assertNotIn("board.py", said)
         for gone in ("filtered", "reconcile", "import-fetcher", "clean-reader", "question-reader"):
             self.assertNotIn(gone, said)
@@ -434,9 +469,13 @@ class TheBells(Rig):
         said = flat("bells")
         self.assertIn("`is already in the inbox`, and the act was taken", said)
         self.assertIn("no sentence of the user's", said)
-        self.assertIn("No string is longer than %d characters" % project.MAX_STR, said)
+        self.assertIn("No string is longer than %d characters but a tick's `key`, which may have %d: the key of every mark "
+                      "fits, and is given as it stands." % (project.MAX_STR, project.MAX_KEY), said)
+        self.assertNotIn("the mark is written without the act", said)
         tick = next(a for a in acts if a["kind"] == "tick")
-        for k, v in (("v", "taken 2030-01-02T21:12:00Z"), ("key", "bell-0800-" + "a" * 60)):
+        long = dict(tick, artifact_id="tick-long", body=dict(tick["body"], key="bell-0800-" + "a" * 60))
+        self.good("bells", "inbox add", FILE=self.file("act.json", long))
+        for k, v in (("v", "taken 2030-01-02T21:12:00Z"), ("key", "bell-0800-" + "a" * 71)):
             wrong = dict(tick, artifact_id="tick-x", body=dict(tick["body"], **{k: v}))
             self.refused("the inbox takes acts, never words", "bells", "inbox add", FILE=self.file("act.json", wrong))
         for n, word in enumerate(("done", "taken", "overruled", "notdue", None)):

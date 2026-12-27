@@ -28,7 +28,7 @@ WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 5: 'CLEAN-FAIL', 64: 'USAGE'}
 TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPS = ('inplace', 'application', 'relink', 'lines')
 READINGS = ('shares', 'residue', 'divergence', 'crossing', 'digest', 'predictions', 'gaps', 'hinges', 'again')
-TABLES = ('page', 'doc', 'case', 'seal', 'intent', 'proposal', 'round')
+TABLES = ('page', 'doc', 'case', 'seal', 'intent', 'proposal', 'round', 'ai-root')
 # the options of each tool that take their words from a file too, `--NAME-file FILE` (`by_file`)
 FILED = {'inplace': ('text', 'body', 'situation', 'verdict', 'reason', 'question', 'title', 'anchor'),
          'lines': ('sentence', 'ground', 'evidence', 'by-user-word'),
@@ -456,7 +456,7 @@ def parser():
     s = sub.add_parser('show'); s.add_argument('id'); s.add_argument('--whole', action='store_true')
     s = sub.add_parser('find'); s.add_argument('words', nargs='+')
     s = sub.add_parser('near'); s.add_argument('id')
-    s = sub.add_parser('names'); s.add_argument('project')
+    s = sub.add_parser('names'); s.add_argument('project', nargs='?')
     sub.add_parser('lines')
     sub.add_parser('owed')
     s = sub.add_parser('write'); s.add_argument('--from', dest='src'); s.add_argument('--retry')

@@ -15,6 +15,8 @@ from .roles import Refused
 OWNER = "principal"
 #: R9 (build8 S1REST §4): the kinds that read a line's body
 BODY_KINDS = ("sitting", "principal")
+#: a longer number is no `rid` (SQLite's integers end at 19 digits)
+RID_DIGITS = 18
 
 
 def _rows(conn, sql, args=()):
@@ -32,13 +34,17 @@ def readable(actor) -> list:
     return sides
 
 
-def _node(conn, nid, owner=OWNER):
+def _node(conn, nid, sides, owner=OWNER):
+    """The node a word names: an id, then an alias, then, where the word is digits alone, a `rid`. A node of the AI's
+    side is refused to a kind that does not read it in the words of a node that is not there, with the word as given."""
     r = _rows(conn, "SELECT * FROM node WHERE owner=? AND id=?", (owner, nid))
     if not r:                                      # an alias is followed (DESIGN §3 Structure)
         a = conn.execute("SELECT new FROM alias WHERE owner=? AND old=?", (owner, nid)).fetchone()
         if a:
             r = _rows(conn, "SELECT * FROM node WHERE owner=? AND id=?", (owner, a[0]))
-    if not r:
+        elif nid.isascii() and nid.isdigit() and len(nid) <= RID_DIGITS:
+            r = _rows(conn, "SELECT * FROM node WHERE owner=? AND rid=?", (owner, int(nid)))
+    if not r or (r[0]["side"] == "ai" and "ai" not in sides):
         raise Refused(f"no node {nid}")
     return r[0]
 
@@ -94,7 +100,7 @@ def show(conn, actor, nid, whole=False, home=None) -> dict:
 
 def _show(conn, actor, nid, whole) -> dict:
     sides = readable(actor)
-    n = _node(conn, nid)
+    n = _node(conn, nid, sides)
     roles.require_read(actor, n["side"])
     rid = n["rid"]
     if not whole and _held(conn, actor, n):
@@ -119,9 +125,35 @@ def _show(conn, actor, nid, whole) -> dict:
     return out
 
 
+def _strings(v):
+    """Every string of a decoded value but its keys and a note's `section`, which names a place and says nothing."""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            if k != "section":
+                yield from _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x)
+
+
+def _item_words(kind, lead, body) -> str:
+    """The words of an item, decoded. Of a definition its word, its body and its borrowing's note alone: what it points
+    to can be an id of the AI's side, and no asker may learn one by trying."""
+    v = json.loads(body) if body is not None else None
+    if kind == "definition" and isinstance(v, dict):
+        lent = v.get("tradition")
+        v = [v.get("word"), v.get("body"), lent.get("note") if isinstance(lent, dict) else None]
+    said = "\n".join([*_strings(lead), *_strings(v)])
+    return said.encode("utf-8", "replace").decode("utf-8")      # half a surrogate pair would stop the whole search
+
+
 def find(conn, actor, words) -> dict:
-    """LIKE over question and thesis text, within the sides the kind reads; every word must match."""
+    """LIKE over question, thesis text and the decoded words of the items, within the sides the kind reads; every word
+    must match, each where it will. No word of an item is in the answer."""
     sides = readable(actor)
+    conn.create_function("item_words", 3, _item_words, deterministic=True)
     if isinstance(words, str):
         words = words.split()
     words = [w for w in words if w]
@@ -133,8 +165,9 @@ def find(conn, actor, words) -> dict:
     for w in words:
         pat = "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         q += (" AND (n.question LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM thesis t WHERE t.node=n.rid AND"
-              " (t.title LIKE ? ESCAPE '\\' OR t.text LIKE ? ESCAPE '\\')))")
-        args += [pat, pat, pat]
+              " (t.title LIKE ? ESCAPE '\\' OR t.text LIKE ? ESCAPE '\\')) OR EXISTS (SELECT 1 FROM item i WHERE"
+              " i.node=n.rid AND item_words(i.kind, i.lead, i.body) LIKE ? ESCAPE '\\'))")
+        args += [pat, pat, pat, pat]
     q += " ORDER BY n.id"
     return {"ok": True, "nodes": _rows(conn, q, args)}
 
@@ -142,7 +175,7 @@ def find(conn, actor, words) -> dict:
 def near(conn, actor, nid) -> dict:
     """Neighbours both ways; edges in by scan (DESIGN §6 dropped the (dst,kind) index)."""
     sides = readable(actor)
-    n = _node(conn, nid)
+    n = _node(conn, nid, sides)
     roles.require_read(actor, n["side"])
     out_ = _rows(conn, "SELECT e.kind, e.relation, e.thesis, d.id, d.side, d.question FROM edge e"
                        " JOIN node d ON d.rid=e.dst WHERE e.src=? ORDER BY e.thesis, e.ord", (n["rid"],))
@@ -156,8 +189,16 @@ def near(conn, actor, nid) -> dict:
     return res
 
 
-def names(conn, actor, project) -> dict:
+def names(conn, actor, project=None) -> dict:
+    """The nodes of a project; with none named, the projects: those with a node not withdrawn of a side the kind reads,
+    in the order of the table `project`, then those only a node names, by id."""
     sides = readable(actor)
+    if project is None:
+        q = ("SELECT n.project FROM node n LEFT JOIN project p ON p.owner=n.owner AND p.id=n.project"
+             " WHERE n.project IS NOT NULL AND n.side IN (%s) AND (n.state IS NULL OR n.state <> 'withdrawn')"
+             " GROUP BY n.project ORDER BY max(p.id IS NOT NULL) DESC, min(p.ord) IS NULL, min(p.ord), n.project"
+             % ",".join("?" * len(sides)))
+        return {"ok": True, "projects": [r[0] for r in conn.execute(q, sides)]}
     q = ("SELECT id, question FROM node WHERE project IS ? AND side IN (%s) ORDER BY ord, id"
          % ",".join("?" * len(sides)))
     return {"ok": True, "project": project, "nodes": _rows(conn, q, [project, *sides])}

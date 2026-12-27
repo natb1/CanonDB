@@ -26,7 +26,8 @@ page is never the notebook.
 
 The single opening: `principal switch line open` writes `<home>/switch/line-open.json` {session, doc, at}. The gate takes
 it (renamed `.used`) and lets one `update` of that document by that session pass, within ten minutes, unless the line of
-this freeze is done. Refusals name no id, address or path."""
+this freeze is done. It takes it only for a call that the notebook's own gate lets by (`line_let_by`), so that a refused
+one leaves the opening as it stands. Refusals name no id, address or path."""
 from __future__ import annotations
 
 import datetime
@@ -301,6 +302,16 @@ def decide_page(call, env) -> dict:
 
 # ---------------------------------------------------------------- the single opening
 
+def line_let_by(call, env) -> bool:
+    """Whether hooks/notebook-gate.py, run beside this gate, has nothing against the call: asked before the opening is
+    taken. Under a server's name that gate is not started for, or where it does not load, no."""
+    try:
+        G = _load("principal_notebook_gate", NOTEBOOK_GATE)
+        return call.get("tool_name") in G.UPDATES and G.decide(call, env) == {}
+    except Exception:
+        return False
+
+
 def opened(call, flag, env) -> bool:
     """Take the opening, where one stands for this session and the flag's document: it lets one call pass."""
     d = os.path.join(home_of(env), "switch")
@@ -350,7 +361,7 @@ def decide(call, env=None) -> dict:
     if what == "unclear":
         return deny(FAULT if fault else UNCLEAR)
     if verb == "update" and named and flag is not None and flag.frozen and named == {doc_id(flag.frozen)} \
-            and opened(call, flag, env):
+            and line_let_by(call, env) and opened(call, flag, env):
         return {}
     return deny(FAULT if fault else FROZEN)
 

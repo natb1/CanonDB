@@ -20,6 +20,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
+import test_docs_gate as gates  # noqa: E402
 import test_progress  # noqa: E402  (the modules, not their classes: their tests are not this file's)
 import test_store_frozen as made  # noqa: E402
 import test_text_store as S  # noqa: E402
@@ -30,6 +31,7 @@ PATH = S.OH + "store/opening.md"
 with open(os.path.join(S.ROOT, PATH), encoding="utf-8") as _fh:
     TEXT = _fh.read()
 SID = test_progress.SID
+SWITCH, RECORD, CORE = (S._read(S.ROOT, p) for p in (S.SWITCH, S.RECORD, S.CORE))
 
 #: what must stand, in this order
 ORDER = ("tools/state.py scratch", "\nprincipal progress status", "\nprincipal board status", "\nprincipal inhand list STATE",
@@ -115,6 +117,96 @@ class Words(unittest.TestCase):
         table = TEXT.index("| what is found | what is done |")
         for later in ("## 2. ", "## 3. ", "## 4. ", "## 5. ", "Then the first action is put"):
             self.assertLess(table, TEXT.index(later), later)
+
+
+class TheNight(gates.LineBase):
+    """Step 14 of the switch night by its own words, through both gates (test_docs_gate.py's made-up home); and the way back
+    to it after a compaction."""
+
+    hooks, deniers = gates.Line.hooks, gates.Line.deniers
+
+    def step(self):
+        return flat(SWITCH[SWITCH.index("## 14. "):SWITCH.index("## 15. ")])
+
+    def test_the_words_of_step_14(self):
+        said = self.step()
+        for words in ("this session makes the one edit itself, and no recorder or other helper",
+                      "nothing was sent, and the opening still stands", "the opening is spent. Read the tab again",
+                      "open again, by 2, and one more update", "the plugin loaded is older than this text",
+                      "one id, the lease tab's. More than one is a stop",
+                      "A second tab of the lease's name, or a tab under it, is listed here, and is a stop as any other",
+                      "write those ids, one a line, to the new `tabs` file of one more job"):
+            self.assertIn(words, said)
+        self.assertNotIn("an older gate stands in the way", said)
+        self.assertLess(said.index("**Three checks**"), said.index("principal switch line open"))
+        for key in ("changed", "gone", "new", "left_out", "no_rev"):
+            self.assertIn("- `%s`:" % key, said)
+        for prefix in gates.SERVERS[:2]:
+            self.assertIn("`%s`" % prefix, said)
+
+    def test_a_refused_edit_keeps_the_opening_and_a_sent_one_spends_it(self):
+        other = gates.edit(payload={"name": "Another name"})
+        self.open()
+        self.assertTrue(self.alone(other).startswith("only the recorder writes the notebook"))
+        self.assertIn("notebook-gate", self.deniers(other))
+        self.assertTrue(os.path.exists(self.path))
+        self.key(gates.OTHER, frozen=True)                             # the first of the three checks
+        self.assertIn("notebook-gate", self.deniers())
+        self.key(gates.DOC, frozen=True, ai_root=[gates.AI_TAB])
+        # the second: under another server's name the notebook's own gate is not started, and the other lets nothing by
+        self.assertTrue(self.g.decide(self.call(tool=gates.SERVERS[2] + "update"), self.env))
+        self.assertEqual(self.deniers(), set())
+        self.assertFalse(os.path.exists(self.path))                    # spent, whatever the service then said
+        self.open()
+        self.assertEqual(self.deniers(), set())
+
+    def test_the_sentence_through_the_convention_gate(self):
+        line = [ln for ln in SWITCH.split("\n") if ln.startswith("python3 ") and "convention-gate.py" in ln]
+        self.assertEqual(len(line), 1)
+
+        def gate(content):
+            ti = gates.step14()
+            ti["payload"]["ops"][0]["source"]["from"]["content"] = content or ti["payload"]["ops"][0]["source"]["from"]["content"]
+            call = os.path.join(self.p, "call.json")
+            with open(call, "w", encoding="utf-8") as fh:
+                json.dump({"tool_name": gates.SERVERS[0] + "update", "cwd": self.p, "tool_input": ti}, fh)
+            done = subprocess.run(["/bin/sh", "-c", re.sub(r"\bCALL\b", call, line[0])], env=self.env, cwd=self.p,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+        self.assertEqual(gate(None), "{}")
+        self.assertIn("deny", gate("# Ask the human whether the made-up lamp is lit."))
+
+    def test_the_trial_write_of_step_4(self):
+        """Either sentence, from an ordinary session too: what the text rests the freeze on where one alone is shown."""
+        trial = {"ref": {"object": "node", "id": gates.BODY}, "container": {"kind": "project", "id": gates.DOC},
+                 "engine": "prose", "payload": {"ifRev": "0", "ops": []}}
+        for agent in (gates.INTERVIEWER, None):
+            self.assertLessEqual({"notebook-gate", "docs-write-gate"}, self.deniers(trial, agent=agent))
+        self.key(gates.DOC)
+        gates.record.set_flag(gates.USER, frozen="", home=self.h)
+        self.assertEqual(self.deniers(trial, agent=None), set())
+        self.assertIn("it must be denied too, by either sentence, since with nothing frozen no gate denies it there", flat(SWITCH))
+
+    def test_the_directories_of_the_page_s_data(self):
+        self.assertIn("DIR_OLD, DIR_COPY, DIR_NOW and the DIR of step 13, are each a new one under `$SCRATCH/speaker/`",
+                      flat(SWITCH))
+
+    def test_after_a_compaction_the_night_is_gone_back_to(self):
+        row = RECORD[RECORD.index("### `store`"):RECORD.index("### `moving`")]
+        self.assertIn("\nprincipal inhand list STATE\n", row)
+        for words in ("a sitting's first act here is to read its work in hand, before that role and that file",
+                      "Where an entry says that the switch night is under way, the night is not over: read `store/switch.md`"):
+            self.assertIn(words, flat(row))
+        after = flat(CORE[CORE.index("## After a compaction"):CORE.index("## Before anything")])
+        first = after.index("The first act is `principal inhand list STATE`, alone in its call")
+        self.assertLess(after.index("`store/switch.md` is read, whole, before this file"), after.index("Nothing is done from"))
+        self.assertLess(first, after.index("1. `${CLAUDE_PLUGIN_ROOT}"))
+        self.assertIn("a sentence saying that the switch night is under way", flat(SWITCH))
+
+    def test_what_the_hook_no_longer_says_of_a_withdrawal(self):
+        self.assertIn("take its `seq`, and give no new job.", flat(RECORD))
+        self.assertNotIn("may then call the withdrawal itself", flat(RECORD))
 
 
 class Run(test_progress.Base):
@@ -277,7 +369,7 @@ class Run(test_progress.Base):
         del now[gone]
         self.put("one", self.script().every(now, skip=("b-new",)))
         self.assertIn("revs-no-transcript", look("one", "nobody", 4).stderr)
-        self.assertIn("revs-missing", look("one", "one", 4).stderr)
+        self.assertRegex(look("one", "one", 4).stderr, r"revs-missing: 1 of \d+ tabs .*: b-new\b")    # named, as the text says
         self.put("two", self.script().list(now).outline("b-new", 1).errored("b-new"))
         again = look("one", "two", 4)
         self.assertIn("revs-reread", again.stderr)
@@ -307,7 +399,8 @@ class Run(test_progress.Base):
         go("principal show ID --whole", ID="ti-esti")
 
     def test_the_files_of_tabs(self):
-        """The text's own line writes every tab saved once, at most 40 a file, in the form of a `revs` read."""
+        """The text's own line writes every tab saved once, at most 40 a file, its node id alone on a line; the night's
+        line does the same from the list of tabs, and the coordinator's text reads both."""
         line = re.search(r"(?m)^python3 -c .*$", TEXT)[0]
         os.makedirs(os.path.join(self.h, "switch"), exist_ok=True)
         nodes = ["b-%03d" % i for i in range(95)]
@@ -315,16 +408,32 @@ class Run(test_progress.Base):
             json.dump({"tabs": {n: ["1", None] for n in nodes}}, fh)
         with tempfile.TemporaryDirectory() as d:
             for env in (self.env, {k: v for k, v in self.env.items() if k != "PRINCIPAL_HOME"}):
-                done = subprocess.run(["bash", "-c", re.sub(r"\bDIR$", d, line)], env=env, capture_output=True, text=True)
+                done = subprocess.run(["/bin/sh", "-c", re.sub(r"\bDIR$", d, line)], env=env, capture_output=True, text=True)
                 self.assertEqual(done.returncode, 0, done.stderr)
             got = []
             for name in sorted(os.listdir(d)):
                 with open(os.path.join(d, name), encoding="utf-8") as fh:
                     got.append(fh.read().splitlines())
         self.assertEqual([len(x) for x in got], [40, 40, 15])
-        form = re.search(r'(?m)^NODE( engine "prose" payload .*)$', S._read(S.ROOT, S.BOARD) or "")
-        for n, row in zip(nodes, [r for x in got for r in x]):
-            self.assertEqual(row, n + (form[1] if form else ' engine "prose" payload {"projection":"outline"}'))
+        self.assertEqual([r for x in got for r in x], nodes)
+        night = [ln for ln in SWITCH.split("\n") if ln.startswith("python3 -c ") and "revs-" in ln]
+        self.assertEqual(len(night), 1)
+        with tempfile.TemporaryDirectory() as d:
+            made_list, out = os.path.join(d, "list.json"), os.path.join(d, "out")
+            os.makedirs(out)
+            with open(made_list, "w") as fh:
+                json.dump({"files": [{"id": "t" + n, "content": {"id": n}} for n in nodes]}, fh)
+            line = re.sub(r"\bLISTFILE DIR$", "%s %s" % (made_list, out), night[0])
+            done = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "95"), done.stderr)
+            got = []
+            for name in sorted(os.listdir(out)):
+                with open(os.path.join(out, name), encoding="utf-8") as fh:
+                    got += fh.read().splitlines()
+        self.assertEqual(got, nodes)
+        for part in ("agents/coordinator.md", ".claude/agents/coordinator.md"):
+            self.assertIn("Each line of that file is one node id and nothing more; the form of the read is yours to write.",
+                          flat(S._read(S.ROOT, part)))
 
     def test_the_jobs_of_a_look_are_taken(self):
         """A fetch of the two purposes, and the review of a late write, as the text gives their inputs."""

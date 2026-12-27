@@ -35,7 +35,9 @@ page changes only as `page.md` says: "on the page" below means its row written a
    line, of 2000 characters at most, and the words put on the page are the same. What the user admits
    is recorded in the line's rounds, restated and never word for word, and reaches the user's side
    through the recorder at the batch point. A prediction that the user would decline to pick, and
-   say what is missing, is a prediction like any other.
+   say what is missing, is a prediction like any other: the clean process is told so, and where the
+   principles cannot decide the question it predicts that the user declines to pick, and says in the
+   reason what is missing.
 4. **After the answer, in this order on the page.** First the answer as the speaker read it, a
    restatement and never word for word; then tradition for and against the answer that was given,
    each party with its registry status; then, once the answer stands, the predicted result, in three
@@ -79,8 +81,8 @@ page changes only as `page.md` says: "on the page" below means its row written a
    - A prediction is sealed before every review as well, by the speaker itself and not by a clean
      process, with the record of predictions read first (`predictions.md`).
 
-   The grants and the ops of a batch point are put as reviews, save a move, which is sent without one
-   and reported in the action context (`batch-point.md`). There are no checklists. An act of another
+   The grants and the ops of a batch point are put as reviews, save a move or a node added above, which
+   is sent without one and reported in the action context (`batch-point.md`). There are no checklists. An act of another
    kind than a question or a review is put with what it serves, sealed the same way as a question, and
    the user's choice is graded against the sealed one; a failed prediction of it is recorded as any
    other. What is chosen is then carried as its kind asks: an act to observe is done by the speaker
@@ -258,14 +260,25 @@ is what the clean process is given of the user's side:
 principal seal-turn reader --question FILE --packet walk --anchor NODE
 ```
 
-- `whole`: every node of the user's and the tradition's side, whole, with its notes. A failed
-  prediction's note carries an earlier sealed text, which no clean process may read: so `whole` is used
-  only where the question rests on more than either of the others gives, and `failed`, under `notes` in
-  what `principal reading predictions` prints, is 0.
+- `whole`: every node of the user's and the tradition's side, whole, with its notes. For a question that
+  rests on more than either of the others gives.
 
-`REFUSED` names what is wrong with the question's file: mend it, and seal again. `CLEAN-FAIL`: nothing was
-sealed; run it once more. Where it fails again the question goes out unsealed, and the action context says
-that no prediction was sealed for it: it gets its case and no grade.
+An earlier sealed text is cut from every packet, at the mark that stands before it, so a failed
+prediction's note bars none of the three. Its lesson stays, and reaches a clean process by `whole` alone,
+since `view` and `walk` hold no note.
+
+`REFUSED` names what is wrong with the question's file: mend it, and seal again. `packet-leak` is a refusal
+too, and nothing was sealed:
+
+- *the question holds* a sealed prediction's mark or an id of the other side's: word it anew without it.
+- one *stands in the packet*, the refusal naming, where it can, the user's node whose words hold it: an id of
+  the AI's, which may be a plain word that is an id by chance, or the mark in a node's question. Seal with
+  another packet that does not hold those words, `walk` from another node it rests on. They are then
+  mended, which changes words of the user's and so is put as a review at the batch point. Where no packet passes,
+  the question goes out unsealed, as below, and the mend is on the page as the next thing owed.
+
+`CLEAN-FAIL`: nothing was sealed; run it once more. Where it fails again the question goes out unsealed, and
+the action context says that no prediction was sealed for it: it gets its case and no grade.
 
 **3. The question is put on the page**, `page.md`, in the words that were sealed. A question reworded after
 its seal is another question: seal it anew, and give the first seal up (step 8).
@@ -372,7 +385,7 @@ a batch point, and none is first put as a review:
 - **A failed prediction**, as `predictions.md` says.
 - **A move**, which changes where a node stands or where a link leads and no word of the record: at the
   round it is drawn, as `batch-point.md` makes it, and reported in the action context with what moved and
-  why.
+  why. A node added above another is made and reported the same way.
 
 Each is ops for the recorder, never this session's own write. For a note: read the node, save what is
 printed to the file READ as it stands, and make the ops.
@@ -403,12 +416,32 @@ before the next action is put: one note a reading, opening with the word *pendin
 marked verified, stating the party's position and never the answer it was given after, the question or its
 case. An invented one:
 
+> pending: a tradition reading given in the sitting of 2030-01-02, a lead, not verified against the source:
+> what lives is tended before what is owed.
+
+**The note goes on the party's own node**, the one that `principal names tradition` lists for it, since a
+party's node is of the project and the side `tradition`. READ is that node's, the ops are made by the command
+above, PART `thesis:0`, or `hinge:question` where the node has no answer, and they go in a `record` job. The
+recorder may add a note there and nothing else: it edits and takes off none, writes no other part of a party's
+node and makes no such node, `may not write` being the refusal. Readings of several parties go in one file, one
+op a node (`batch-point.md`, **The ops file**); two on one node are two jobs, the second made from a READ taken
+after the first has landed.
+
+**Where the party has no node**, the note goes on the user's node `dictate`, after `hinge:question`, or, where
+that node has no hinge, after its last answer, and says whose reading it is:
+
 > pending: a tradition reading given in the sitting of 2030-01-02, a lead, not verified against the source and
 > owed to a node of its party: One party: what lives is tended before what is owed.
 
-A party's own node is of the side `tradition`, which neither this session nor the recorder may write. So the
-note goes on the user's side, on the node `dictate`, after `hinge:question`, or, where that node has no hinge,
-after its last answer. No op is made for a party's own node.
+**A reading recorded wrongly** is taken back by the speaker, from the main thread, SEQ the one the recorder's
+write gave, and the right one is then recorded as above:
+
+```
+principal undo SEQ
+```
+
+It takes back a write that holds such notes and nothing else, and only while no later write has touched the
+node.
 
 While the job runs the answered action stays `next`. The speaker writes the action context with the readings,
 adds the `record` job, and once it is done appends to the context, in `context.log`, that the readings were
@@ -416,5 +449,5 @@ recorded, and only then puts the next action. The items of an office, and an act
 held by this: what waits is the speaker's own next action. Where the job fails or its ops cannot be made, the
 speaker says so in `context.log`, removes the cause, and queues it again, the ops made anew. At the board's
 limit of attempts, or once a second set of ops for the same readings has failed or could not be made, or where
-the store has no node `dictate`, the readings are carried as an open line of kind `work`, the action context
-says that they are not recorded, and the next action is then put.
+the store has neither a node of the party nor the node `dictate`, the readings are carried as an open line of
+kind `work`, the action context says that they are not recorded, and the next action is then put.

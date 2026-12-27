@@ -78,7 +78,8 @@ principal near NODE
 principal owed
 ```
 
-Then read each node the dictation bears on, whole:
+`find` reads the questions, the answers, the notes, the works and the definitions, so a pending note that
+waits for this dictation is found by its words. Then read each node the dictation bears on, whole:
 
 ```
 principal show NODE --whole
@@ -249,10 +250,12 @@ A hinge, or a part of it, that does not stand yet is a raw `set` of the node's `
           "fields": {"extra": {"tab": "TAB", "hinge": {"question": "PRESUPPOSED", "end": "END", "method": "METHOD", "thesis": "PROVENANCE"}}}}]}
 ```
 
-**A `set` of `extra` puts the whole of it anew, and what it does not name is lost.** `extra` holds the
-node's cases, its `tab`, its hinge and more. Take it from the READ, where it is JSON inside a string,
-whole, and change in it the one key; the op above is right as it stands only for a node whose `extra`
-holds nothing but `tab`.
+**A `set` of `extra` puts the whole of it anew.** `extra` holds the node's cases, its `tab`, its hinge and
+more. Take it from the READ, where it is JSON inside a string, whole, and change in it the one key; the op
+above is right as it stands only for a node whose `extra` holds nothing but `tab`. A key that stands and is
+not given back is refused, `extra-dropped` and the key's name, and nothing is written. A key is taken off on
+purpose by giving it as `null`; `tab` never is. What stands inside a key is not looked at: a hinge given
+with one part loses its others, and no word says so.
 
 #### A case
 
@@ -303,28 +306,18 @@ change of structure**, so no word of the user's is retyped. A term's headline an
 READ of the node it leaves; its anchor is a run of the new raiser's own answer. At no point does a child
 stand with no raiser: its new term and the loss of its old one are one write.
 
-**A new node** takes two writes. The first makes it under its RAISER; KIND is `definitional`, `case` or
-`consistency`, WHO is `principal` or `ai`, and `project` is the raiser's, the key left out where the
-raiser has none:
+**A new node** is one write, which makes it and its RAISER's term to it, HEADLINE and ANCHOR that term's. KIND
+is `definitional`, `case` or `consistency`, WHO is `principal` or `ai`, and `project` is the raiser's, the
+key left out where the raiser has none:
 
 ```
-{"ops": [{"op": "node", "id": "NEW", "raiser": "RAISER", "thesis": N,
-          "fields": {"question": "QUESTION", "kind": "KIND", "state": "held", "answerer": "WHO", "project": "PROJECT",
-                     "pressure": 0, "pressure_by": "NEW", "body": "NEW",
-                     "extra": {"tab": "NEW", "hinge": {"question": "PRESUPPOSED", "thesis": "PROVENANCE"}}}}]}
+{"ops": [{"op": "node", "id": "NEW", "raiser": "RAISER", "thesis": N, "title": "HEADLINE", "anchor": ["ANCHOR"],
+          "fields": {"question": "QUESTION", "kind": "KIND", "answerer": "WHO", "project": "PROJECT",
+                     "extra": {"hinge": {"question": "PRESUPPOSED", "thesis": "PROVENANCE"}}}}]}
 ```
 
-The check reads no node of the store while one lacks `body`, `tab` or a pressure, so all three are given,
-the first two as the node's own id. A pressure of 0 claims no priority; it names the node itself, since
-there is no word of the user's to name. PROVENANCE names a `model:`, a `harness:` and a `canon:`.
-
-The second write follows at once, both at the `seq` the first gave: the term gets its headline and its
-anchor, without which the check reads nothing either.
-
-```
-{"ops": [{"op": "edge", "src": "RAISER", "if_seq": SEQ, "dst": "NEW", "kind": "term", "thesis": N,
-          "fields": {"title": "HEADLINE", "anchor": ["ANCHOR"]}}]}
-```
+PROVENANCE names a `model:`, a `harness:` and a `canon:`. The rest the store gives: the state `held`, the
+node's own id as its `tab` and `body`, and a pressure of 0, which claims no priority.
 
 Then the new node's answer, where the dictation gives one, by the op of **The words of a part**. Its id is
 for good: no node is deleted, and no id is used twice.
@@ -341,21 +334,29 @@ READ:
 `cue` is left out where the old term has none. A deadlock or a suspension on the old term is the user's
 word on that clause: it does not go along, so where one stands, ask first.
 
-**A node added above** CHILD, between it and its raiser: first the new node under that raiser, both its
-writes, and its answer, since a node with no answer raises nothing. Then the move just shown, OLD the old
-raiser and NEW the new node. The old term stands until that write, so nothing is ever unraised.
+**A node added above** CHILD, between it and its raiser: first the new node under that raiser, and its
+answer, where the dictation gives one, since a node with no answer raises nothing. Then the move just shown,
+OLD the old raiser and NEW the new node. The old term stands until that write, so nothing is ever unraised;
+where no answer is given yet, the move waits for it and is left `owed`.
 
-**A node withdrawn**: first each node it raises is moved to another raiser, one write each. Then, in one
-write, the withdrawal and the loss of its own term, an `unedge` for every raiser it has:
+**A node withdrawn**: first each node it alone raises is moved to another raiser, one write each, by the op of
+**A node moved**, OLD the node to be withdrawn. Then, in one write, the withdrawal and the loss of its own term, an
+`unedge` for every raiser it has, each at the seq that raiser now stands at:
 
 ```
 {"ops": [{"op": "withdraw_node", "node": "NODE", "if_seq": SEQ, "reason": "REASON"},
          {"op": "unedge", "src": "RAISER", "if_seq": SEQ, "dst": "NODE", "kind": "term", "thesis": N}]}
 ```
 
-Its row and its words stay, and it is left out of every view. The check still names it (step 5). A `WARN`
-that a project has several entries means that a child was left unraised: the shares do not rank until it
-is moved.
+What leads to it, `principal near NODE` lists under `in`: a mention or a reading of tradition is taken off
+like a term, by an `unedge` of its own `kind`, a reading's with its `relation`. Two edges from one node are two
+writes, the first sent before this one. A definition of another node that names it is changed first. What is
+left on is refused, `withdrawn-raised`, naming the node it leads from, and nothing is written. Where the check
+names such a node as an ERROR `withdrawn-raised`, its `unedge`, or the definition changed, mends it.
+
+The node's row and its words stay, and it is left out of every view and of the check, whose last line counts
+the withdrawn. A `WARN` that a project has several entries means that a child was left unraised: the shares do
+not rank until it is moved.
 
 Two nodes made one, or one parted in two, wait: no command does it. Say so, and leave it `owed`.
 
@@ -438,9 +439,8 @@ the questions, the errors and the warnings. Tell me what it printed."
   decide. One that stood before is named to the user as the next thing owed, by its rule and its node.
   Where it is not clear which it is, say so: run before the first write and again after the last, the two
   answers tell.
-- **An error of `shape`** hides all others: the rest is not read until it is mended.
-- **A node withdrawn** is named by `one-root`, `vocabulary` and more for being withdrawn. Say that this is
-  what they are. No op of a dictation takes them away.
+- **An error of `shape`** names a node the check could not read and left out, with the part at fault. The rest
+  is read; what else is wrong with that node is told only once the part is mended.
 - **`WARN`** is told to the user, never mended in silence. `WAIT`, `OWED` and `NOTE` are no faults.
 - A finding goes below an error by the check's own rules, or by a reading a sitting records, never by
   this run's word.
@@ -474,8 +474,26 @@ history is rewritten without the user's word.
 ### 7. The end
 
 Tell the user, in a few lines: each node that changed and its seq; each clause that was not applied and
-where it now stands, as a pending note or an `owed` row; each line that was opened; and that the check is
-owed, or what it said. The run ends with nothing owed that stands only in this session.
+where it now stands, as a pending note or an `owed` row; each line that was opened; that the check is
+owed, or what it said; and that the round of questions below is owed. The run ends with nothing owed that
+stands only in this session.
+
+## The round after a dictation
+
+A dictation is tested once the store holds it: the record is good when a reader holding only the record
+answers as the user does. So a round of questions, three or so, is put on what was dictated, and rounds go on
+until one passes whole. Each question is drawn from a clause or a case the dictation wrote, from an angle it did
+not use and never in the record's own wording, and asks a verdict in one concrete case, then the reason. The
+record's answer is sealed before the question is put, and graded after by the reason and not the verdict alone.
+Any grade but `agrees` is a gap in the record, and its remedy a row of a further plan.
+
+A sitting makes that round, by its own rules for a question (`/principal:office-hours`): this role can neither
+seal nor grade. What a run may ask by itself is `store-line.md`'s, **When to stop**, and is no such round. So
+the round is left owed, for the next sitting to find:
+
+```
+{"ops": [{"op": "owed", "kind": "job", "text": "The round after a dictation that wrote NODES"}]}
+```
 
 ## Several sessions
 
@@ -549,8 +567,8 @@ what no refusal will catch.
 
 - *The yes.* No tool sees whether the user agreed to the plan, or whether the words written are its words.
 - *`voice`.* The store takes any of its words. An answer marked `user` that Claude composed is believed.
-- *A raw op.* The store holds its right and its seq, not its sense: a `set` of `extra` that forgets a key, a
-  term with no headline, a child left with no raiser all land, and only the check says so.
+- *A raw op.* The store holds its right, its seq and its shape, not its sense: a hinge given with a part
+  missing and a child left with no raiser both land, and at most the check says so.
 - *The check after a dictation.* No tool runs it, and none holds the run's end until it is run.
 
 **Gone with the thing it was about:** blocks and their ids, links retired and put back, the two calls of a

@@ -85,7 +85,10 @@ gate binds. So a kind that holds it is held here to its work:
 - the comparer and the reviewer run, besides, each alone: `principal rows
   TABLE [ID] [--line L] [--all]`, `principal drawn` with a TURN or `--line L`
   and `[--from N]`, and `principal reading TOOL` with `--project`,
-  `--price`, `--model`, `--propose`, `--json`, `--by-share`; the reviewer
+  `--price`, `--model`, `--propose`, `--json`, `--by-share`; the comparer
+  also `principal verdict SHA leak`, two words and no option, SHA the
+  whole sha of a question, 64 lower-case hexadecimal, and never another
+  verdict, which is the user's word; the reviewer
   also `principal switch revs late --helper ID --node N [--from K]`, never
   `--out` and no other act of `switch`. Each option once. Which table and
   which reading are whose, the store's command says, not this gate;
@@ -167,6 +170,8 @@ PAYLOAD_HELPERS = ("ai-recorder", "comparer", "reviewer")
 READING_HELPERS = ("comparer", "reviewer")
 #: the one that reads a late write of the AI's side
 LATE_HELPER = "reviewer"
+#: the one that marks a question it finds to give the user's answer away
+LEAK_HELPER = "comparer"
 #: the kinds that run nothing in the shell
 NO_SHELL = ("clean-reader", "fetcher", "grader", "import-fetcher", "question-reader")
 CONFINED = (CHECKER, COORDINATOR) + STORE_HELPERS + NO_SHELL
@@ -218,6 +223,8 @@ JOB_ID = re.compile(r"[a-z0-9]+-[a-z0-9]+-[a-z0-9]+-[a-z]+")
 TOKEN = re.compile(r"[0-9a-f]{16,64}")
 #: the first line of a write that gives its payload in the call
 HERE_LINE = re.compile(r"principal write --from - <<'([A-Za-z][A-Za-z0-9_]*)'")
+#: a question's whole sha256, as `principal drawn` gives it
+SHA = re.compile(r"[0-9a-f]{64}")
 #: a number of `--from`: an answer, a page
 WHOLE = re.compile(r"[1-9][0-9]{0,8}")
 VIEWS_PATHS = ("--doc", "--names")
@@ -247,6 +254,7 @@ SAYS.update({k: "this kind runs only principal write --from a file under the sit
                 "principal show%s and principal find, each alone in its call" % (
                     " (or --from - <<'NAME', the payload and a last line NAME)" if k in PAYLOAD_HELPERS else "",
                     (", rows, drawn, reading" if k in READING_HELPERS else "")
+                    + (", verdict SHA leak" if k == LEAK_HELPER else "")
                     + (", switch revs late with no --out" if k == LATE_HELPER else ""))
              for k in STORE_HELPERS})
 NOTHING = "this kind runs nothing in the shell; its work is done with the tools it was given"
@@ -459,6 +467,9 @@ def store_reader(name: str, args: list, kind: str) -> bool:
                              flags=("--propose", "--json", "--by-share"))
         if len(positional) != 1:
             raise Refused("principal reading other than one reading and its options")
+    elif name == "verdict" and kind == LEAK_HELPER:
+        if len(args) != 2 or not SHA.fullmatch(args[0]) or args[1] != "leak":
+            raise Refused("principal verdict other than a question's whole sha and leak, with no option")
     elif name == "switch" and kind == LATE_HELPER:
         positional, options = once(args, values=("--helper", "--node", "--from"))
         if positional != ["revs", "late"] or not {"--helper", "--node"} <= set(options):

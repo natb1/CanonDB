@@ -29,6 +29,7 @@ HOOK = Actor(kind=None, session="hook", call=None, agent_id=None, terminal=False
 INBOX_BODY = {"tick": ("day", "key", "v"), "ack": ("name", "at"), "verdict": ("question_sha", "word")}
 VERDICT_WORDS = ("approved", "refused")
 MAX_STR = 64
+MAX_KEY = 80                                       # a tick's key alone: a mark's key reaches 70
 
 
 def _iso() -> str:
@@ -439,9 +440,9 @@ def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
 
 # ---------------------------------------------------------------- the inbox: acts only (item 25)
 
-def _check_str(where, v, spaces):
-    if len(v) > MAX_STR:
-        raise Refused(f"{where} is longer than {MAX_STR} characters; the inbox takes acts, never words (item 25)")
+def _check_str(where, v, spaces, most=MAX_STR):
+    if len(v) > most:
+        raise Refused(f"{where} is longer than {most} characters; the inbox takes acts, never words (item 25)")
     if not spaces and re.search(r"\s", v):
         raise Refused(f"{where} holds a space; the inbox takes acts, never words (item 25)")
 
@@ -459,7 +460,8 @@ def check_inbox(rec) -> tuple[str, str, dict]:
         raise Refused(f"a {kind} body holds exactly {', '.join(INBOX_BODY[kind])}")
     for k, v in body.items():
         if isinstance(v, str):
-            _check_str(f"{kind} {k}", v, spaces=(kind == "ack"))
+            _check_str(f"{kind} {k}", v, spaces=(kind == "ack"),
+                       most=MAX_KEY if (kind, k) == ("tick", "key") else MAX_STR)
         elif v is not None and not isinstance(v, (bool, int, float)):
             raise Refused(f"{kind} {k} must be a short string, a number, true, false or null")
     if kind == "verdict":

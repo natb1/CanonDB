@@ -95,6 +95,8 @@ WORDS = {
     "not-of-record": "tools/store/draws.py",
     "no-hinge": "tools/store/draws.py",
     "report-shape": "tools/store/core.py",
+    "ai-recorder-op": "tools/store/core.py",
+    "packet-leak": "tools/store/upacket.py",
     "revs-no-transcript": "tools/store/frozen.py",
     "revs-missing": "tools/store/frozen.py",
     "revs-old": "tools/store/frozen.py",
@@ -170,7 +172,15 @@ class TheText(unittest.TestCase):
                       "The guards have a blind spot outside the project",
                       "A reply on disk is the coordinator's copy",
                       "The shell and the files are bound for the helpers, not for the speaker",
-                      "the store does not refuse it on another", "This is untested.", "Never work around a refusal."):
+                      "This is untested.", "Never work around a refusal.",
+                      "every packet is cut at that mark, and a comparer or a reviewer reads the note uncut. What slips by: "
+                      "sealed words copied without the mark, and sealed words in a later field of the same note, reach a "
+                      "clean reader.",
+                      "words of the AI's copied into the user's with no id beside them; and an ask that was never marked as "
+                      "one",
+                      "may place a kept answer, set aside one so placed and leave a report, `ai-recorder-op` for anything "
+                      "else; a `comparer` and a `reviewer`, which read both sides, write nothing there.",
+                      "On a tradition's node the `recorder` may add a note and nothing else."):
             self.assertIn(words, self.flat)
 
     def test_the_lacks(self):
@@ -220,24 +230,36 @@ class WhatSlipsBy(unittest.TestCase):
             self.write("sitting", self.thesis("alpha"))
         self.assertTrue(self.write("recorder", self.thesis("alpha"))["ok"])
 
-    def test_the_ai_s_recorder_is_held_to_its_side_and_not_to_its_job(self):
-        with self.assertRaises(roles.Refused):
-            self.write("ai-recorder", self.thesis("alpha"))
-        for kind in ("ai-recorder", "comparer", "reviewer"):
-            self.assertTrue(self.write(kind, self.thesis("ai-one"))["ok"], kind)
+    def test_the_ai_s_recorder_is_held_to_its_job_and_the_readers_of_both_sides_to_the_user_s(self):
+        for node in ("alpha", "ai-one"):
+            with self.assertRaisesRegex(roles.Refused, "^ai-recorder-op"):
+                self.write("ai-recorder", self.thesis(node))
+        for kind in ("comparer", "reviewer"):
+            with self.subTest(kind), self.assertRaisesRegex(roles.Refused, "may not write ai"):
+                self.write(kind, self.thesis("ai-one"))
 
-    def test_a_note_reaches_a_reader_on_the_whole_packet_alone(self):
-        note = "lesson: made up · sealed prediction (Claude's, not the user's position): the gate stands open"
-        self.write("recorder", {"op": "item", "node": "alpha", "kind": "note", "if_seq": self.seq("alpha"),
-                                "fields": {"body": {"section": "answer", "body": note}}})
-        for packet, there in (("view", False), ("whole", True)):
+    def test_the_recorder_adds_a_note_to_a_tradition_and_nothing_else(self):
+        self.write("recorder", {"op": "item", "node": "trad", "kind": "note", "if_seq": self.seq("trad"),
+                                "fields": {"body": {"section": "thesis", "body": "pending: made up"}}})
+        with self.assertRaisesRegex(roles.Refused, "may not write tradition"):
+            self.write("recorder", self.thesis("trad"))
+
+    def test_a_note_reaches_a_reader_on_the_whole_packet_alone_and_cut_at_the_mark(self):
+        mark = " · sealed prediction (Claude's, not the user's position): "
+        for body in ({"section": "answer", "body": "lesson: made up" + mark + "the gate stands open"},
+                     {"section": "answer", "body": "a copy with no mark: the gate stood ajar"},
+                     {"section": "answer", "body": "one more" + mark + "x", "more": "the gate stood shut"}):
+            self.write("recorder", {"op": "item", "node": "alpha", "kind": "note", "if_seq": self.seq("alpha"),
+                                    "fields": {"body": body}})
+        for packet, there in (("view", False), ("walk", False), ("whole", True)):
             stub = K.Stub()
-            self.seal(packet, stub)
-            self.assertEqual("the gate stands open" in stub.prompts[0][1], there, packet)
-        stub = K.Stub()
-        ask.seal_turn(self.sit, "reader", "May the made-up gate stand open?", packet="walk", anchor="alpha",
-                      runner=stub, home=self.h)
-        self.assertNotIn("the gate stands open", stub.prompts[0][1])
+            ask.seal_turn(self.sit, "reader", "May the made-up gate stand open?", packet=packet,
+                          anchor="alpha" if packet == "walk" else None, runner=stub, home=self.h)
+            got = stub.prompts[0][1]
+            with self.subTest(packet):
+                self.assertNotIn("the gate stands open", got)
+                for words in ("lesson: made up", "the gate stood ajar", "the gate stood shut"):  # the last two slip by
+                    self.assertEqual(words in got, there, words)
 
     def test_a_seal_is_opened_once_and_its_order_is_not_seen(self):
         answer = self.file("answer.txt", "Made up: yes.")               # heard before the seal is made

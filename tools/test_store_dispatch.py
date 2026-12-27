@@ -906,8 +906,8 @@ class Rights(Base):
         "anticipate": (USER, {"user", "line", "line_round", "case", "case_node", "owed"}),
         "recorder": (USER, {"user", "line_round", "case", "case_node"}),
         "carry": (set(), {"job", "doc"}),
-        "comparer": (USER | {"ai", "both"}, {"line_round", "proposal", "ai", "report"}),
-        "reviewer": (USER | {"ai", "both"}, {"line_round", "proposal", "ai", "report"}),
+        "comparer": (USER | {"ai", "both"}, {"line_round", "proposal", "report"}),
+        "reviewer": (USER | {"ai", "both"}, {"line_round", "proposal", "report"}),
         "interview": (set(), set()),
     }
 

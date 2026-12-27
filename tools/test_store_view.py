@@ -479,6 +479,25 @@ class T5PartB(Base):
         self.assertTrue(body.endswith("rain."), body)
         self.assertGreater(len(body), view.LEAD_CHARS - 70)
 
+    def test_a_sitting_s_view_is_not_a_packet_s(self):
+        """What a packet leaves out (upacket.py) the view still shows, by the same lines as before."""
+        r = self.s["u-water"]
+
+        def apply(t):
+            t.put("thesis", {"node": r, "ord": 0}, {"title": "asked", "text": "a. sealed prediction (b)",
+                                                     "voice": "draft", "side": "ai"})
+            t.put("node", {"rid": r}, {"extra": json.dumps({"dictated": {"0": "line-1"}})})
+        _put(self.h, apply)
+        name = "    [u-water] asked (open 0, pending 0, traditions 0) voice draft"
+        lead = ("[u-water] how often is the garden watered voice draft\n  a. sealed prediction (b)\n"
+                "  up: u-garden trad: -")
+        c = self.conn()
+        self.assertEqual(view.render_name(c, r, 2), name)
+        self.assertEqual(view.render_lead(c, r), lead)
+        got = self.by(self.parts(subject=SUBJECT))
+        self.assertIn("\n" + name + "\n", got["B-001"]["text"])
+        self.assertIn(lead, got["C-001"]["text"])
+
     def test_hard_cut_without_sentence_end(self):
         self.assertTrue(view._lead_text("w " * 400).endswith("\u2026"))
         self.assertEqual(len(view._lead_text("w " * 400)), view.LEAD_CHARS)

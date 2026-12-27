@@ -561,6 +561,35 @@ class T6Intents(Base):
         self.assertNotIn("held_ids", self.ask("case"))
 
 
+class T8AiRoots(Base):
+    """The one table outside the writer rule: the numbers of the AI's live roots, and nothing else of them."""
+
+    def setUp(self):
+        super().setUp()
+        self.one, self.two, gone = (self.node(n, "ai") for n in ("sorrel-one", "sorrel-two", "sorrel-gone"))
+        low, user = self.node("sorrel-low", "ai"), self.node("alpha", "user")
+        for rid, more in ((self.one, {}), (self.two, {}), (gone, {"state": "withdrawn"}), (user, {})):
+            self.row("node", {"rid": rid}, {"root": 1, "question": "sorrel words", "project": "sorrel-p", **more}, AI_WORK)
+        self.row("node", {"rid": low}, {"kind": "root", "root": 0}, AI_WORK)      # by the column, never by the kind
+
+    def test_the_numbers_alone(self):
+        for who in ("sitting", "principal"):
+            self.assertEqual(self.ask("ai-root", who=who),
+                             {"ok": True, "table": "ai-root", "rows": [{"rid": self.one}, {"rid": self.two}], "held": 0})
+
+    def test_who(self):
+        for who in roles.KINDS:
+            if who not in TWO:
+                with self.subTest(who=who), self.assertRaises(Refused) as e:
+                    self.ask("ai-root", who=who)
+                self.assertNotIn("sorrel", str(e.exception))
+
+    def test_no_other_form(self):
+        for a, kw in (((str(self.one),), {}), (("",), {}), ((), {"line": "L1"}), ((), {"all": True})):
+            with self.subTest(a=a, kw=kw), self.assertRaises(Usage):
+                self.ask("ai-root", *a, **kw)
+
+
 class T7Proposals(Base):
     def setUp(self):
         super().setUp()

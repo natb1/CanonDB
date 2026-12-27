@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 import store_testkit as K  # noqa: E402
 import test_store_ask as A  # noqa: E402
 from hypo import hinges, model, record  # noqa: E402
-from store import ask, bound, checkcmd, core, draws, packets, paths, transfer  # noqa: E402
+from store import ask, bound, checkcmd, core, draws, packets, paths, roles, transfer  # noqa: E402
 from store.roles import Refused, Usage  # noqa: E402
 
 MARK = "ZANZIBARMARK"
@@ -164,8 +164,9 @@ class Placed(Base):
         with self.assertRaisesRegex(Refused, "withdraw it instead"):
             core.undo(n["seq"], self.rec, home=self.h)
         self.assertEqual(self.node(rid), n)
-        core.write([{"op": "withdraw_node", "node": n["id"], "if_seq": n["seq"], "reason": "a made-up reason"}], self.rec,
-                   home=self.h)
+        core.write([{"op": "withdraw_node", "node": n["id"], "if_seq": n["seq"], "reason": "a made-up reason"},
+                    {"op": "unedge", "src": "ai-one", "if_seq": self.node(self.one)["seq"], "dst": n["id"], "kind": "term"}],
+                   K.actor("ai-work"), home=self.h)
         self.assertNotEqual(self.place(first)["rid"], rid)               # withdrawn, it is no longer `placed`
 
     def test_through_core_write(self):
@@ -185,7 +186,7 @@ class NotPlaced(Base):
         for turn in (None, "", 3, ["t"]):
             self.refused("place takes", op={"op": "place", "turn": turn})
         self.refused("place takes", op={"op": "place"})
-        self.place(first, actor=self.cmp)                                 # a comparer holds the side `ai`
+        self.place(first, actor=self.rec)
 
     def test_no_turn(self):
         draft, (first, _s) = self.draws_of()
@@ -260,6 +261,352 @@ class NotPlaced(Base):
                 self.refused(word, first)
 
 
+class UnBase(Base):
+    """One question drawn under `ai-one`, its first answer placed: `self.rid`."""
+
+    def setUp(self):
+        super().setUp()
+        self.draft1, (self.first, self.second) = self.draws_of()
+        self.rid = self.place(self.first)["rid"]
+        self.nid = self.node(self.rid)["id"]
+
+    def unplace(self, rid=None, reason="drawn-again", actor=None, op=None):
+        self.n += 1
+        op = op or {"op": "unplace", "rid": rid or self.rid, "reason": reason}
+        box, actor = {}, actor or self.rec
+        core.attempt("write", actor, json.dumps({"ops": [op], "n": self.n}, default=str).encode(),
+                     lambda t: box.update(draws.unplace(t, op, actor)), home=self.h)
+        return box
+
+    def state(self):
+        c = core.open_store(self.h, "ro")
+        try:
+            return {t: c.execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall()
+                    for t in ("txn", "node", "thesis", "edge", "turn", "turn_text", "verdict")}
+        finally:
+            c.close()
+
+    def barred(self, word, *a, unsaid=(), **kw):
+        """Refused by its word, first in the words; the store as it was; no id, word of a node or given reason said."""
+        was = self.state()
+        with self.assertRaises(Refused) as e:
+            self.unplace(*a, **kw)
+        said = str(e.exception)
+        self.assertRegex(said, "^" + word + r"\b")
+        for w in (self.nid, "ai-one", Q1, MARK, *unsaid):
+            self.assertNotIn(w, said)
+        self.assertEqual(self.state(), was)
+
+    def edge(self, src, dst, kind="term", thesis=0, relation="", **vals):
+        self.n += 1
+        self.put(lambda t: t.put("edge", {"src": src, "thesis": thesis, "kind": kind, "dst": dst, "relation": relation}, vals),
+                 f"edge {self.n}")
+
+    def set_node(self, name, **vals):
+        self.n += 1
+        self.put(lambda t: t.put("node", {"owner": core.DEFAULT_OWNER, "id": name}, vals), f"set {self.n}")
+
+    def item(self, name, body):
+        self.n += 1
+        self.put(lambda t: t.put("item", {"node": self.r[name], "kind": "definition", "ord": 0}, {"body": json.dumps(body)}),
+                 f"item {self.n}")
+
+
+class Unplaced(UnBase):
+    def test_set_aside_and_put_back_on_a_new_node(self):
+        turn, said = (self.q("SELECT * FROM turn ORDER BY id"), self.q("SELECT * FROM turn_text ORDER BY sha"),
+                      self.q("SELECT * FROM verdict")), self.q("SELECT * FROM thesis WHERE node=?", (self.rid,))
+        for reason, actor in (("drawn-again", self.rec), ("check-error", K.actor("principal"))):
+            was = json.loads(self.node(self.rid)["extra"])
+            self.assertEqual(self.unplace(reason=reason, actor=actor), {"rid": self.rid, "unplaced": True})
+            n = self.node(self.rid)
+            self.assertEqual((n["state"], json.loads(n["extra"])),
+                             ("withdrawn", {**was, "withdrawn": {"reason": reason, "from": "in thread"}}))
+            self.assertEqual(self.q("SELECT count(*) FROM edge WHERE dst=?", (self.rid,)), [(0,)])
+            self.assertEqual(self.node(self.one)["seq"], n["seq"])
+            self.assertEqual(self.q("SELECT max(seq) FROM txn"), [(n["seq"],)])            # both halves in one write
+            self.assertEqual(self.q("SELECT * FROM thesis WHERE node=?", (self.rid,)), said)
+            self.assertEqual((self.q("SELECT * FROM turn ORDER BY id"), self.q("SELECT * FROM turn_text ORDER BY sha"),
+                              self.q("SELECT * FROM verdict")), turn)
+            again = self.place(self.first)["rid"]
+            self.assertNotEqual(again, self.rid)
+            self.rid = again
+            said = self.q("SELECT * FROM thesis WHERE node=?", (again,))
+
+    def test_its_undo_brings_the_node_and_the_term_back(self):
+        was = self.node(self.rid), self.q("SELECT * FROM edge WHERE dst=?", (self.rid,))
+        self.unplace()
+        core.undo(self.node(self.rid)["seq"], self.rec, home=self.h)
+        now = self.node(self.rid), self.q("SELECT * FROM edge WHERE dst=?", (self.rid,))
+        for n in (was[0], now[0]):
+            n.pop("seq"), n.pop("rev")
+        self.assertEqual(now, was)
+
+    def test_what_it_takes(self):
+        for more in ({"node": self.nid}, {"by": "thesis:1:0"}, {"text": MARK}, {MARK: 1}, {"if_seq": 1}):
+            self.barred("unplace takes", op={"op": "unplace", "rid": self.rid, "reason": "drawn-again", **more})
+        for rid in (None, str(self.rid), True, 1.0, -1, 2 ** 63, [self.rid], self.nid):
+            self.barred("unplace takes", op={"op": "unplace", "rid": rid, "reason": "drawn-again"})
+        self.barred("unplace takes", op={"op": "unplace", "rid": self.rid})
+        self.barred("unplace takes", op={"op": "unplace", "reason": "drawn-again"})
+
+    def test_who(self):
+        for kind in [*roles.KINDS, None]:
+            if kind not in ("ai-recorder", "principal"):
+                with self.subTest(kind=kind):
+                    self.barred("kind", actor=K.actor(kind))
+        self.unplace(actor=K.actor("principal"))
+
+    def test_a_reason_off_the_list(self):
+        for word in ("users-word", "user's word", "leaked ", "Leaked", MARK, "", None, 1, ["leaked"], {"leaked": 1}):
+            self.barred("reason", op={"op": "unplace", "rid": self.rid, "reason": word},
+                        unsaid=[word] if isinstance(word, str) and word.strip() not in ("", "leaked") else [])
+
+    def test_leaked_only_where_the_question_is_marked_so(self):
+        self.barred("not-leaked", reason="leaked")
+        self.put(lambda t: bound.move_verdict(t, bound.sha_text(Q1), "leak"), "leak")
+        self.unplace(reason="leaked")
+        self.assertEqual(self.q("SELECT state FROM verdict"), [("leak",)])
+
+    def test_no_node(self):
+        self.barred("no-node", 999999)
+        for name in ("alpha", "trad"):                                    # its side is not told
+            self.barred("no-node", self.r[name], unsaid=(name, "side user", "tradition"))
+
+    def test_withdrawn(self):
+        self.unplace()
+        self.barred("withdrawn")
+
+    def test_placed_is_told_by_the_record(self):
+        self.barred("not-placed", self.r["ai-two"])
+        # by hand, with every mark a placed node carries
+        self.set_node("ai-two", extra={"fenced": True, "tab": "ai-two", "hinge": {"question": "nothing", "thesis": "x"}})
+        self.barred("not-placed", self.r["ai-two"])
+        # an imported one, its answer imported with it and naming the same words
+        def imported(t, meta):
+            t.put("node", {"rid": self.r["ai-two"]}, {"question": Q3})
+            t.put("thesis", {"node": self.r["ai-two"], "ord": 0}, {"text": TEXT % "imp"})
+            bound.insert_turn(t, kind="answer", node=None, question_sha=bound.put_text(t, Q3), packet=[],
+                              output_sha=bound.put_text(t, TEXT % "imp"), session="kit", meta=meta)
+        self.put(lambda t: imported(t, {"origin": "imported", "line": "L1"}), "imp")
+        self.put(lambda t: imported(t, {}), "imp2")
+        self.barred("not-placed", self.r["ai-two"])
+        # a placed one changed since, and one whose turn is no longer kept
+        text = self.q("SELECT text FROM thesis WHERE node=? AND ord=0", (self.rid,))[0][0]
+        for tbl, key, col, new, old in (("thesis", {"node": self.rid, "ord": 0}, "text", text + " And more.", text),
+                                        ("node", {"rid": self.rid}, "question", Q2, Q1),
+                                        ("turn", {"id": self.first}, "kept", 0, 1)):
+            with self.subTest(col=col):
+                self.put(lambda t: t.put(tbl, key, {col: new}), "to " + col)
+                self.barred("not-placed")
+                self.put(lambda t: t.put(tbl, key, {col: old}), "back " + col)
+        self.unplace()
+
+    def test_one_made_by_hand_of_a_kept_turn_s_words_is_not_placed(self):
+        """The same question and answer, letter for letter, and every mark of a placed one: the write that made it tells."""
+        extra = {k: v for k, v in json.loads(self.node(self.rid)["extra"]).items() if k != "tab"}
+        seq = self.node(self.one)["seq"]
+        got = core.write([{"op": "node", "id": "ai-hand", "raiser": "ai-one", "if_seq": seq, "title": "answer of record of L1/1",
+                           "fields": {"question": Q1, "state": "in thread", "answerer": "ai", "extra": extra}}],
+                         K.actor("ai-work"), home=self.h)
+        text, title = self.q("SELECT text, title FROM thesis WHERE node=? AND ord=0", (self.rid,))[0]
+        rid = self.q("SELECT rid FROM node WHERE id='ai-hand'")[0][0]
+        core.write([{"op": "thesis", "node": "ai-hand", "ord": 0, "if_seq": got["seq"], "fields": {
+            "title": title, "text": text, "state": "in thread", "assent": "none"}}], K.actor("ai-work"), home=self.h)
+        self.barred("not-placed", rid)
+        # nor with an edge that carries the note, made in another write than the node
+        self.put(lambda t: t.put("edge", {"src": self.r["ai-two"], "thesis": 0, "kind": "term", "dst": rid, "relation": ""},
+                                 {"note": draws.EDGE_NOTE}), "note")
+        self.barred("not-placed", rid)
+        self.unplace()
+
+    def test_one_made_by_hand_in_the_write_that_placed_another(self):
+        _d, (other,) = self.draws_of(question=Q2, aim=f"new:{self.one}:topic", answers=[PLAIN % "short"])
+        core.write([{"op": "place", "turn": other},
+                    {"op": "node", "id": "ai-hand", "raiser": "ai-two", "if_seq": self.node(self.r["ai-two"])["seq"],
+                     "fields": {"question": Q1}},
+                    {"op": "thesis", "node": "ai-hand", "ord": 0, "if_seq": self.q("SELECT max(seq) + 1 FROM txn")[0][0],
+                     "fields": {"title": "t", "text": TEXT % "one", "state": "in thread", "assent": "none"}}],
+                   K.actor("ai-work"), home=self.h)
+        self.barred("not-placed", self.q("SELECT rid FROM node WHERE id='ai-hand'")[0][0])
+
+    def test_of_two_terms_at_one_ord_the_fields_are_the_first_s(self):
+        """As an export reads them: they go with the first, and stay where the second goes."""
+        _d, (other,) = self.draws_of(question=Q2, aim=f"new:{self.one}:topic", answers=[PLAIN % "short"])
+        low = self.place(other)["rid"]
+        at = self.q("SELECT ord FROM edge WHERE dst=?", (self.rid,))[0][0]
+        self.put(lambda t: t.put("edge", {"src": self.one, "thesis": 0, "kind": "term", "dst": low, "relation": ""},
+                                 {"ord": at}), "one ord")
+        extra = {"~theses": {"0": {"fields": {f"term:{at}": {"x": 1}}}}}
+        self.set_node("ai-one", extra=extra)
+        self.unplace(low)
+        self.assertEqual(json.loads(self.node(self.one)["extra"]), extra)
+        self.unplace()
+        self.assertEqual(json.loads(self.node(self.one)["extra"]), {"~theses": {"0": {"fields": {}}}})
+
+    def test_moved_under_another_it_is_still_a_placed_one(self):
+        self.put(lambda t: t.drop("edge", {"src": self.one, "thesis": 0, "kind": "term", "dst": self.rid, "relation": ""}), "off")
+        self.edge(self.r["ai-two"], self.rid, title="moved")
+        self.unplace()
+
+    def test_a_withdrawn_raiser_loses_the_term_and_no_more(self):
+        """Its withdrawal undone after, it leads to no withdrawn node; and that undo is not barred."""
+        n = self.node(self.one)
+        core.write([{"op": "withdraw_node", "node": "ai-one", "if_seq": n["seq"], "reason": "a made-up reason"},
+                    {"op": "unedge", "src": "ai-root", "if_seq": self.node(self.root)["seq"], "dst": "ai-one", "kind": "term"}],
+                   K.actor("ai-work"), home=self.h)
+        was = self.node(self.one)
+        self.unplace()
+        self.assertEqual(self.node(self.one), was)
+        self.assertEqual(self.q("SELECT count(*) FROM edge WHERE dst=?", (self.rid,)), [(0,)])
+        core.undo(was["seq"], K.actor("ai-work"), home=self.h)
+        self.assertEqual(self.node(self.one)["state"], n["state"])
+        self.place(self.first)
+
+    def test_a_withdrawn_node_s_rows_but_an_ai_raiser_s_term_stay(self):
+        """The user's side is not changed, nor a mention, though the node that holds them is withdrawn."""
+        self.edge(self.r["alpha"], self.rid)
+        self.edge(self.r["ai-two"], self.rid, "mention")
+        for name in ("alpha", "ai-two"):
+            self.set_node(name, state="withdrawn")
+        self.unplace()
+        self.assertEqual(self.q("SELECT src, kind FROM edge WHERE dst=? ORDER BY src", (self.rid,)),
+                         sorted([(self.r["alpha"], "term"), (self.r["ai-two"], "mention")]))
+
+    def test_its_marks_taken_off_it_is_still_a_placed_one(self):
+        self.set_node(self.nid, extra={}, body="another")
+        self.unplace()
+
+    def test_raises(self):
+        for kind in ("term", "mention", "tradition"):
+            self.edge(self.rid, self.r["trad" if kind == "tradition" else "ai-two"], kind)
+            self.barred("raises")
+            self.put(lambda t: t.drop("edge", {"src": self.rid, "thesis": 0, "kind": kind, "relation": "",
+                                               "dst": self.r["trad" if kind == "tradition" else "ai-two"]}), "drop " + kind)
+        self.edge(self.rid, self.r["ai-two"])
+        self.set_node("ai-two", state="withdrawn")                        # what it led to stands no more
+        self.unplace()
+
+    def test_the_raiser_s_other_rows_stand_as_they_were(self):
+        """The raiser's term goes with what stood beside it, the others keep their ord and what stood beside them."""
+        _d, (other,) = self.draws_of(question=Q2, aim=f"new:{self.one}:topic", answers=[PLAIN % "short"])
+        low = self.place(other)["rid"]
+        ords = dict(self.q("SELECT dst, ord FROM edge WHERE src=? AND thesis=0", (self.one,)))
+        self.assertNotEqual(ords[low], ords[self.rid])
+        fields = {f"term:{ords[self.rid]}": {"x": 1}, f"term:{ords[low]}": {"y": 2}, f"mention:{ords[self.rid]}": {"z": 3}}
+        self.set_node("ai-one", extra={"kept": 1, "~theses": {"0": {"fields": fields}}})
+        rows = "SELECT * FROM edge WHERE dst<>? ORDER BY src, thesis, kind, dst"
+        was = self.q(rows, (self.rid,))
+        self.unplace()
+        self.assertEqual(self.q(rows, (self.rid,)), was)
+        self.assertEqual(self.q("SELECT count(*) FROM edge WHERE dst=?", (self.rid,)), [(0,)])
+        del fields[f"term:{ords[self.rid]}"]
+        self.assertEqual(json.loads(self.node(self.one)["extra"]), {"kept": 1, "~theses": {"0": {"fields": fields}}})
+
+
+class Cited(UnBase):
+    """Each thing that stands on a placed node bars its setting aside; of a withdrawn node's rows none does."""
+
+    def bars(self, name):
+        """What `name` holds bars it, and no longer once `name` is withdrawn."""
+        self.barred("cited")
+        self.set_node(name, state="withdrawn")
+        self.unplace()
+
+    def test_another_edge_in(self):
+        self.edge(self.r["ai-two"], self.rid, "mention")
+        self.bars("ai-two")
+
+    def test_a_tradition_edge_in(self):
+        self.edge(self.r["alpha"], self.rid, "tradition")
+        self.bars("alpha")
+
+    def test_a_mention_alone_is_no_raiser(self):
+        self.put(lambda t: t.drop("edge", {"src": self.one, "thesis": 0, "kind": "term", "dst": self.rid, "relation": ""}), "off")
+        self.edge(self.r["ai-two"], self.rid, "mention")
+        self.bars("ai-two")
+
+    def test_a_term_of_the_users_side_is_no_raiser(self):
+        self.put(lambda t: t.drop("edge", {"src": self.one, "thesis": 0, "kind": "term", "dst": self.rid, "relation": ""}), "off")
+        self.edge(self.r["alpha"], self.rid)
+        self.bars("alpha")
+
+    def test_a_second_raiser(self):
+        self.edge(self.r["ai-two"], self.rid)
+        self.bars("ai-two")
+
+    def test_the_raiser_s_second_term(self):
+        self.edge(self.one, self.rid, thesis=1)
+        self.barred("cited")
+
+    def test_a_hinge(self):
+        for extra in ({"hinge": {"question": f"that a made-up thing holds (justified by {self.nid})", "thesis": "x"}},
+                      {"hinge": {"question": "x", "parts": [{"justified_by": self.nid}]}}, {"justified_by": [self.nid]}):
+            with self.subTest(extra=list(extra)):
+                self.set_node("ai-two", extra=extra)
+                self.barred("cited")
+        self.bars("ai-two")
+
+    def test_a_hinge_by_an_id_left_behind(self):
+        self.put(lambda t: t.put("alias", {"owner": core.DEFAULT_OWNER, "old": "ai-before"}, {"new": self.nid, "seq": t.seq}), "al")
+        self.unplaced_after(lambda: self.set_node("ai-two", extra={"justified_by": "ai-before"}), "ai-two")
+
+    def unplaced_after(self, act, name):
+        act()
+        self.bars(name)
+
+    def test_its_own_rows_do_not_bar_it(self):
+        self.set_node(self.nid, extra={"justified_by": self.nid})
+        self.put(lambda t: t.put("item", {"node": self.rid, "kind": "definition", "ord": 0},
+                                 {"body": json.dumps({"word": "w", "body": "b", "question": self.nid})}), "own")
+        self.unplace()
+
+    def test_an_application_s_target(self):
+        self.put(lambda t: t.put("application", {"node": self.r["ai-two"], "thesis": 0, "ord": 0},
+                                 {"name": "a made-up build", "target": self.rid}), "app")
+        self.bars("ai-two")
+
+    def test_a_case(self):
+        self.put(lambda t: t.put("case_node", {"owner": core.DEFAULT_OWNER, "case": "c1", "node": self.rid}, {"seq": t.seq}), "cn")
+        self.barred("cited")
+
+    def test_a_definition_s_pointer(self):
+        self.item("alpha", {"word": "w", "body": "b", "question": self.nid})
+        self.bars("alpha")
+
+    def test_a_definition_s_borrowing(self):
+        self.item("alpha", {"word": "w", "tradition": {"to": self.nid}})
+        self.bars("alpha")
+
+    def test_an_end_of_a_proposal_in_any_state(self):
+        for i, (end, state) in enumerate((("a", "open"), ("b", "withdrawn"), ("a", "refused"), ("b", "made"))):
+            with self.subTest(end=end, state=state):
+                pid = {"id": "p%012x" % i}
+                self.put(lambda t: t.put("proposal", pid, {"a": "ai-two", "b": "ai-two", end: self.nid, "state": state,
+                                                           "seq": t.seq}), f"p{i}")
+                self.barred("cited")
+                self.put(lambda t: t.put("proposal", pid, {end: "ai-two"}), f"q{i}")
+        self.unplace()
+
+    def test_a_kept_answer_under_it_to_another_question(self):
+        _d, (below,) = self.draws_of(question=Q2, aim=f"node:{self.rid}:unsettled", answers=[PLAIN % "short"])
+        self.assertEqual(self.q("SELECT node FROM turn WHERE id=?", (below,)), [(self.rid,)])
+        self.barred("cited")
+        low = self.place(below)["rid"]                                    # placed, it is an edge out
+        self.barred("raises")
+        self.unplace(low)
+        self.barred("cited")                                              # set aside, it is put back only while this stands
+        self.put(lambda t: t.put("turn", {"id": below}, {"kept": 0}), "unkept")
+        self.unplace()
+
+    def test_a_redraw_of_its_own_question_does_not_bar_it(self):
+        self.put(lambda t: t.put("turn", {"id": self.draft1}, {"meta": {"line": "L1", "origin": "questioner",
+                                                                        "aim": f"node:{self.rid}:unsettled"}}), "aim")
+        again = self.redraw(self.draft1, TEXT % "three")
+        self.assertEqual(self.q("SELECT node FROM turn WHERE id=?", (again,)), [(self.rid,)])
+        self.unplace()
+
+
 class Checked(Base):
     """`principal check` over a store with placed nodes: no ERROR that was not there."""
 
@@ -296,6 +643,52 @@ class Checked(Base):
                                      answers=[TEXT % "four"])
         self.place(below)                                                  # below a placed one
         self.assertEqual(self.errors(), was)
+
+    def test_no_error_added_by_a_placement_set_aside_and_put_back(self):
+        was, rids = self.errors(), []
+        _d, (first,) = self.draws_of(aim=f"new:{self.top}:topic", answers=[TEXT % "one"])
+        for _ in range(2):
+            rids.append(self.place(first)["rid"])
+            self.assertEqual(self.errors(), was)
+            op = {"op": "unplace", "rid": rids[-1], "reason": "check-error"}
+            core.attempt("write", self.rec, json.dumps([op, rids]).encode(), lambda t: draws.unplace(t, op, self.rec),
+                         home=self.h)
+            self.assertEqual(self.errors(), was)
+        rids.append(self.place(first)["rid"])
+        self.assertEqual(self.errors(), was)
+        self.assertEqual(len(set(rids)), 3)
+
+    def test_undone_the_store_is_as_it_was_byte_for_byte(self):
+        """`unplace` and its undo: the export the same bytes, by shape; and no error at any step."""
+        _d, (first,) = self.draws_of(aim=f"new:{self.top}:topic", answers=[TEXT % "one"])
+        rid, low = self.place(first)["rid"], []
+
+        def export():
+            p = os.path.join(tempfile.mkdtemp(prefix="draws-"), "g.json")
+            self.addCleanup(shutil.rmtree, os.path.dirname(p), True)
+            transfer.export_graph(p, home=self.h)
+            return read(p)
+
+        def round_trip(name, node):
+            with self.subTest(shape=name):
+                was, self.n = export(), self.n + 1
+                op = {"op": "unplace", "rid": node, "reason": "check-error"}
+                core.attempt("write", self.rec, json.dumps([op, self.n]).encode(),
+                             lambda t: draws.unplace(t, op, self.rec), home=self.h)
+                self.assertNotEqual(export(), was)
+                self.assertEqual(self.errors(), ([], 0))
+                core.undo(self.node(node)["seq"], self.rec, home=self.h)
+                self.assertEqual(export(), was)
+                self.assertEqual(self.errors(), ([], 0))
+        round_trip("leaf", rid)
+        _d, (beside,) = self.draws_of(question=Q3, aim=f"new:{self.top}:another", answers=[PLAIN % "short"])
+        self.place(beside)
+        round_trip("one placed beside it", rid)
+        _d, (under,) = self.draws_of(question=Q2, aim=f"new:{rid}:below", answers=[TEXT % "two"])
+        low.append(self.place(under)["rid"])
+        round_trip("below a placed one", low[0])
+        self.redraw(_d, TEXT % "three")
+        round_trip("with another draw of its question", low[0])
 
     def test_the_edge_says_no_reader_chose_its_sentence(self):
         opening = "A relationship that continues is not a series of errands."
@@ -345,7 +738,8 @@ class Drawn(Base):
         was = K.txn_count(self.h), K.log_rows(self.h)
         got = self.drawn(turn=draft)
         self.assertEqual(got, {"ok": True, "questions": [
-            {"turn": draft, "line": "L1", "aim": self.aim1, "question": Q1, "verdict": "clear", "unkept": 1, "answers": [
+            {"turn": draft, "line": "L1", "aim": self.aim1, "question": Q1, "question_sha": bound.sha_text(Q1),
+             "verdict": "clear", "unkept": 1, "answers": [
                 {"turn": first, "draw_index": 1, "blind": 1, "of_record": True, "text": TEXT % "one"},
                 {"turn": third, "draw_index": 3, "blind": 1, "of_record": False, "text": TEXT % "three"}]}]})
         whole = self.drawn(line="L1")
@@ -421,6 +815,7 @@ class Drawn(Base):
         self.assertEqual([p.get("next") for p in pages], [3, 5, 6, None])
         for p in pages:
             for q in p["questions"]:
+                self.assertEqual(q["question_sha"], bound.sha_text(q["question"]))         # on both pages of one cut in two
                 for a in q["answers"]:
                     self.assertEqual(bound.sha_text(a["text"]),
                                      self.q("SELECT output_sha FROM turn WHERE id=?", (a["turn"],))[0][0])
@@ -431,7 +826,7 @@ class Drawn(Base):
     def test_a_page_is_as_full_as_it_can_be(self):
         draft, ids = self.draws_of(answers=[TEXT % n for n in range(6)])
         whole = self.drawn(turn=draft)
-        for limit in range(900, draws._size(whole) + 40, 97):
+        for limit in (*range(900, draws._size(whole) + 40, 97), draws._size(whole) + 40):
             with mock.patch.object(draws, "PAGE_BYTES", limit):
                 pages = self.pages(turn=draft)
             self.assertEqual([a["turn"] for p in pages for q in p["questions"] for a in q["answers"]], ids)

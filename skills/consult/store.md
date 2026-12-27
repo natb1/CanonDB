@@ -20,16 +20,22 @@ principal role consult
 ```
 
 **2. Read the clauses.** Those of this project (`project` in `.principal/notebook.json`) and of every
-project earlier than it, since an earlier project's clauses bear on all below it. The names of a
-project's nodes, each with its question:
+project earlier than it, since an earlier project's clauses bear on all below it. The projects, in
+their order, the earliest first:
+
+```
+principal names
+```
+
+The names of a project's nodes, each with its question:
 
 ```
 principal names PROJECT
 ```
 
 By words of the situation, and of what it is an instance of, tried one or two at a time, since a node
-is found only where it holds every word given. Each node found has its `project`, which is how the
-earlier projects' names are learned:
+is found only where it holds every word given, in its question, its answers, its notes, its works or
+its definitions. Each node found has its `project`:
 
 ```
 principal find WORDS

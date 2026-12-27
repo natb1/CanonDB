@@ -678,6 +678,19 @@ class T5Inbox(Base):
         self.refused({"artifact_id": "has space", "kind": "verdict", "body": v}, "artifact_id")
         self.refused("{not json", "unreadable")
 
+    def test_a_ticks_key_is_longer_than_every_other_string(self):
+        def tick(n, **more):
+            return {"artifact_id": f"art-k{n}", "kind": "tick", "body": {"day": "d", "key": "k" * n, "v": True, **more}}
+        for n in (64, 70, 80):
+            self.assertEqual(self.add(tick(n))["kind"], "tick")
+        self.refused(tick(81), "tick key is longer than 80")
+        self.refused(tick(66, key="k" * 65 + " "), "space")
+        self.refused(tick(5, day="d" * 65), "tick day is longer than 64")
+        self.refused(tick(6, v="v" * 65), "tick v is longer than 64")
+        at = "2030-01-02T03:04Z"
+        self.refused({"artifact_id": "art-l", "kind": "ack", "body": {"name": "n" * 65, "at": at}},
+                     "ack name is longer than 64")
+
     def test_duplicate_artifact_refused_naming_it(self):
         rec = {"artifact_id": "art-dup", "kind": "verdict", "body": {"question_sha": "d" * 64, "word": "approved"}}
         self.add(rec)

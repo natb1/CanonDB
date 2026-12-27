@@ -15,8 +15,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from hypo import record  # noqa: E402
-from store import core, journal, paths, transfer, turns  # noqa: E402
+from hypo import model, record, share  # noqa: E402
+from store import core, journal, paths, rank, transfer, turns  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
 
 GRAPH = os.path.join(HERE, "fixtures", "store", "store-graph.json")
@@ -132,6 +132,84 @@ class T3Side(Base):
         transfer.import_graph(GRAPH)
         side = self.db().execute("SELECT side FROM node WHERE id='ai-one'").fetchone()[0]
         self.assertEqual(side, "user")
+
+
+def asked(nid, kind="definitional", project="first", terms=(), pressure=0, **more):
+    """A made-up question as the graph file holds it, its tab `tab-<id>`."""
+    return {"id": nid, "tab": "tab-" + nid, "body": "b-" + nid, "question": "what of " + nid, "state": "held", "kind": kind,
+            "project": project, "pressure": pressure, "theses": [
+                {"title": "t", "text": "x", "state": "held", "assent": "none",
+                 "terms": [{"to": i, "title": "to " + i} for i in terms]}], **more}
+
+
+class T3Roots(Base):
+    """`node.root` as the files' rule gives it: no op sets it afterwards."""
+    AI = ("a-machine", "a-machine-entry", "a-machine-leaf")
+
+    def graph(self):
+        return {"artifact": "made-up", "projects": ["first", "second", "tradition"], "questions": [
+            asked("end", "root", terms=("north", "south", "second-end")),
+            asked("north", terms=("shared",), pressure=2), asked("south", terms=("shared",)), asked("shared"),
+            asked("second-end", "root", "second", ("low", "high")),              # a project's entry that another raises
+            asked("low", project="second"), asked("high", project="second", pressure=3),
+            asked("old-book", "root", "tradition", party="a party"), asked("a-party", "root", "", party="another"),
+            asked("craft", "root", "tradition"),
+            # the AI's, in the first project: before `end` in the order of ids, raising `south` and `end` themselves
+            asked("a-machine", "root", terms=("a-machine-entry", "south", "end")),
+            asked("a-machine-entry", "root", terms=("a-machine-leaf",)), asked("a-machine-leaf")]}
+
+    def shares(self, G):
+        """(the store's shares of the user's side, the files' over the same graph without the AI's), by id; as the
+        runbook compares them after a real import."""
+        c = self.db()
+        self.addCleanup(c.close)
+        names = dict(c.execute("SELECT rid, id FROM node"))
+        ai = {i for i, in c.execute("SELECT id FROM node WHERE side='ai'")}
+        g = model.load(self.write_json("same.json", G))
+        g.questions = [q for q in g.questions if q.id not in ai]
+        files = share.shares(g)
+        mine = {names[r]: v for r, v in rank.shares(c, ("user",)).items()}
+        return mine, {i: files.get(i, 0.0) for i in mine}, {names[r]: v for r, v in rank.shares(c, ("ai",)).items()}
+
+    def rooted(self):
+        c = self.db()
+        self.addCleanup(c.close)
+        return {i for i, in c.execute("SELECT id FROM node WHERE root=1")}
+
+    def ai_root(self, by):
+        rows = [{by: ("tab-" if by == "tab" else "") + i} for i in self.AI]
+        return {"ai_root": self.write_json("root.json", {"ai_root": rows})}
+
+    def test_the_shares_are_the_files(self):
+        G = self.graph()
+        for n, how in enumerate((self.ai_root("node"), self.ai_root("tab"), {"ai_tabs": {"tab-" + i for i in self.AI}})):
+            if n:
+                self.h = os.path.join(self.tmp, "home%d" % n)
+                os.environ["PRINCIPAL_HOME"] = self.h
+                core.init()
+                record.set_made_up(self.h, "store")
+            ack = transfer.import_graph(self.write_json("in.json", G), **how)
+            self.assertEqual(self.rooted(), {"end", "a-machine"})
+            self.assertEqual(ack["roots"], 2)
+            mine, files, ai = self.shares(G)
+            self.assertEqual(set(mine), {q["id"] for q in G["questions"]} - set(self.AI) - {"old-book", "craft"})
+            for i in mine:
+                self.assertAlmostEqual(mine[i], files[i], 12, i)
+            self.assertEqual((mine["end"], mine["a-party"]), (1.0, 0.0))
+            self.assertAlmostEqual(mine["high"], mine["second-end"] * 4 / 5)
+            self.assertTrue(0 < mine["second-end"] < 1)
+            self.assertEqual(ai["a-machine"], 1.0)
+            self.assertTrue(ai["a-machine-entry"] > 0 and ai["a-machine-leaf"] > 0)
+
+    def test_a_file_the_reader_cannot_read_gives_no_root(self):
+        G = self.graph()
+        del G["questions"][3]["kind"]
+        ack = transfer.import_graph(self.write_json("in.json", G), **self.ai_root("node"))
+        self.assertEqual((ack["roots"], ack["nodes"]), (None, len(G["questions"])))
+        self.assertEqual(self.rooted(), set())
+        c = self.db()
+        self.addCleanup(c.close)
+        self.assertEqual(transfer._graph(c)[0], G)
 
 
 class T4Dangling(Base):
@@ -279,26 +357,26 @@ class T6bGraphOf(Base):
         self.assertEqual(alpha()["terms"], [{"to": "gamma", "title": "y", "deadlock": {"counter": "kept"}},
                                             {"to": "beta", "title": "new"}])
         write({"op": "application", "node": "alpha", "ord": 1, "drop": True})
-        write({"op": "application", "node": "alpha", "fields": {"name": "c"}})
-        self.assertEqual(alpha()["applications"], [{"name": "a", "odd": 1}, {"name": "c"}])
+        write({"op": "application", "node": "alpha", "fields": {"name": "c", "what": "d", "standing": "held"}})
+        self.assertEqual(alpha()["applications"], [{"name": "a", "odd": 1}, {"name": "c", "what": "d", "standing": "held"}])
 
     def test_two_edges_at_one_ord(self):
         """The fields of an ord are the first's alone; they go with it and not with the second."""
         def change(q):
-            q["alpha"]["theses"][0]["terms"] = [{"to": "gamma", "deadlock": {"counter": "the first's"}}]
+            q["alpha"]["theses"][0]["terms"] = [{"to": "gamma", "title": "one", "deadlock": {"counter": "the first's"}}]
         self.load(change)
         me = Actor(kind="principal", session="s1", terminal=True)
 
         def write(op, dst):
             seq = self.db().execute("SELECT seq FROM node WHERE id='alpha'").fetchone()[0]
             core.write([{"op": op, "src": "alpha", "kind": "term", "dst": dst, "if_seq": seq,
-                         **({"fields": {"ord": 0}} if op == "edge" else {})}], me)
+                         **({"fields": {"ord": 0, "title": "two"}} if op == "edge" else {})}], me)
             return transfer._graph(self.db())[0]["questions"][0]["theses"][0]["terms"]
-        first = {"to": "gamma", "deadlock": {"counter": "the first's"}}
-        self.assertEqual(write("edge", "beta"), [first, {"to": "beta"}])
+        first, second = {"to": "gamma", "title": "one", "deadlock": {"counter": "the first's"}}, {"to": "beta", "title": "two"}
+        self.assertEqual(write("edge", "beta"), [first, second])
         self.assertEqual(write("unedge", "beta"), [first])
-        self.assertEqual(write("edge", "beta"), [first, {"to": "beta"}])
-        self.assertEqual(write("unedge", "gamma"), [{"to": "beta"}])
+        self.assertEqual(write("edge", "beta"), [first, second])
+        self.assertEqual(write("unedge", "gamma"), [second])
 
     def test_a_thesis_of_the_other_side_goes_with_its_edges(self):
         c = self.load()

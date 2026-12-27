@@ -116,7 +116,22 @@ SEAL = (
     "it is examined, and not counted as agreement",
     "the record is wrong, the record is silent, or the record was misread, and a misreading is still a gap",
     "a deciding reason of the user's that was not in the prediction is a failure to predict, never an addition",
-    "No op is made for a party's own node.",
+    "it predicts that the user declines to pick, and says in the reason what is missing",
+    "An earlier sealed text is cut from every packet, at the mark that stands before it, so a failed prediction's note bars "
+    "none of the three. Its lesson stays, and reaches a clean process by `whole` alone, since `view` and `walk` hold no "
+    "note.",
+    "word it anew without it",
+    "Seal with another packet that does not hold those words",
+    "Where no packet passes, the question goes out unsealed, as below, and the mend is on the page as the next thing owed.",
+    "**The note goes on the party's own node**",
+    "The recorder may add a note there and nothing else",
+    "Readings of several parties go in one file, one op a node",
+    "two on one node are two jobs, the second made from a READ taken after the first has landed",
+    "**Where the party has no node**, the note goes on the user's node `dictate`",
+    "and says whose reading it is",
+    "and only while no later write has touched the node",
+    "A node added above another is made and reported the same way.",
+    "save a move or a node added above, which is sent without one and reported in the action context",
     "Each is ops for the recorder, never this session's own write.",
 )
 SPEAKER = (
@@ -131,7 +146,9 @@ SPEAKER = (
     "it cannot be sent again. Withdraw the line, where one is left, and seal the prediction anew with this command.",
     "neither the answer nor the case in either",
     "marked as Claude's prediction and never as the user's position",
-    "the clean process is handed neither the tally nor a lesson",
+    "the clean process is handed neither the tally nor a lesson by the speaker",
+    "A lesson reaches it only as a note of the user's side, in the packet `whole` (`round.md`), the sealed text cut.",
+    "An evening's seal not yet opened (`bells.md`) bars a review's seal in the same way",
 )
 
 
@@ -360,32 +377,93 @@ class Run(unittest.TestCase):
             self.good(line(text, "--give-up"), SEAL=held)
             self.refused(4, "given-up", line(r, "open-seal"), [ANSWER], SEAL=held)
 
-    def test_whole_is_barred_by_a_sealed_text_in_a_note(self):
-        """Why the text bars it: `whole` alone reads the notes."""
-        words = P.compose("s1", "speaker", "review", "diverges", "read first", "one read", "expected-more-limits",
-                          sealed=SEALED)
+    def test_no_packet_holds_a_sealed_text_and_whole_holds_its_lesson(self):
+        words = P.compose("s1", "speaker", "review", "diverges", "read first, made up", "one read",
+                          "expected-more-limits", sealed=SEALED)
+        self.assertIn(WORD, words)
         self.write(self.note(words), kind="recorder")
         c = core.open_store(self.h, "ro")
         try:
-            has = {k: WORD in upacket.build(c, k, QUESTION, self.rid["alpha"] if k == "walk" else None).text
+            got = {k: upacket.build(c, k, QUESTION, self.rid["alpha"] if k == "walk" else None).text
                    for k in upacket.KINDS}
         finally:
             c.close()
-        self.assertEqual(has, {"view": False, "walk": False, "whole": True})
+        self.assertEqual({k: WORD in t for k, t in got.items()}, {"view": False, "walk": False, "whole": False})
+        self.assertEqual({k: "read first, made up" in t for k, t in got.items()},
+                         {"view": False, "walk": False, "whole": True})
 
-    def test_a_reading_of_tradition(self):
-        """It lands on the user's node by the recorder, one a write; the party's own node is refused, as the text says."""
-        words = flat(re.search(r"(?m)(?:^> .*\n)+", self.round)[0]).strip()
-        self.assertTrue(words.startswith("pending: "))
+    def test_a_packet_that_leaks(self):
+        """The refusal, told apart as the text tells it: the question's, and a node's, which it names."""
+        view, walk = (line(self.round, "reader", k) for k in ("view", "walk"))
+        self.refused(4, "packet-leak: the question holds", view, ["Is it as ai-one has it?"], reply=SEALED)
+        self.write({"ops": [{"op": "thesis", "node": "beta", "ord": 1, "if_seq": self.seq("beta"), "fields": {
+            "title": "a second", "text": "as ai-one has it", "state": "held", "assent": "made up", "voice": "user"}}]},
+            kind="recorder")
+        self.refused(4, "in what it says of [beta]", walk, [QUESTION], reply=SEALED, NODE="beta")
+        self.assertEqual(self.rows("seal"), [])
+        self.good(walk, [QUESTION], reply=SEALED, NODE="gamma")                 # another packet, without those words
+
+    def test_an_evening_s_seal_bars_a_review_s(self):
+        own = line(self.own, "seal-own", "--prediction")
+        digest = json.loads(self.good(line(self.own, "reading", "predictions")))["digest"]
+        held = json.loads(self.good(own, ["Which items of the made-up bell will be done?", "Both."], DIGEST=digest))["seal"]
+        self.refused(4, "sealed: " + held, own, [QUESTION, SEALED], DIGEST=digest)
+
+    def seq(self, node):
+        return json.loads(self.good(line(self.round, "show"), NODE=node))["node"]["seq"]
+
+    def readings(self):
+        """The text's two examples: the note on a party's node, and the one that names its party."""
+        said = self.round[self.round.index("### A reading of tradition"):]
+        got = [flat(b).strip() for b in re.findall(r"(?m)(?:^> .*\n)+", said)]
+        self.assertEqual([w.startswith("pending: a tradition reading given") for w in got], [True, True])
+        return got
+
+    def test_a_reading_on_its_party_s_node(self):
+        """The recorder adds it, one a write; an edit, a drop and the sitting's own write are refused; the speaker takes
+        back the last."""
+        words, _ = self.readings()
+        self.assertIn("`principal names tradition`", self.round)
+        one = json.loads(self.note(words, "trad"))
+        self.assertEqual([(o["op"], o["node"], o["kind"]) for o in one["ops"]], [("item", "trad", "note")])
+        send = line(self.round, "write", "--from")
+        self.refused(4, "may not write", send, [one])
+        self.refused(3, "STALE", send, [{"ops": one["ops"] * 2}], kind="recorder")
+        first = self.write(one, kind="recorder")
+        for more in ({"fields": {"body": {"section": "thesis", "body": "x"}}}, {"drop": True}):
+            op = {"op": "item", "node": "trad", "kind": "note", "ord": 0, "if_seq": self.seq("trad"), **more}
+            self.refused(4, "may not write", send, [{"ops": [op]}], kind="recorder")
+        # those of several parties in one file, and the way back
+        second = self.write(self.note(words, "trad"), kind="recorder")
+        back = line(self.round[self.round.index("**A reading recorded wrongly**"):], "undo")
+        self.refused(4, "a later write touched", back, SEQ=str(first))
+        self.good(back, SEQ=str(second))
+        items = json.loads(self.good(line(self.round, "show"), NODE="trad"))["items"]
+        self.assertEqual([i["kind"] for i in items], ["note"])
+
+    def test_a_reading_of_a_party_with_no_node(self):
+        _, words = self.readings()
+        self.assertIn("One party: ", words)
         self.write({"ops": [{"op": "node", "id": "dictate", "side": "user", "root": 1, "fields": {
             "project": "p1", "question": "how is it dictated", "extra": {"hinge": {"question": "what is hinged"}}}}]},
             kind="recorder")
-        one = json.loads(self.note(words, "dictate", "hinge:question"))
-        self.refused(3, "STALE", "principal write --from FILE", [{"ops": one["ops"] * 2}], kind="recorder")
-        self.write(one, kind="recorder")
         self.write(self.note(words, "dictate", "hinge:question"), kind="recorder")
-        self.refused(4, "may not write tradition", "principal write --from FILE", [self.note(words, "trad")],
-                     kind="recorder")
+        self.write(self.note(words, "dictate", "hinge:question"), kind="recorder")
+        # no node is made for the party
+        self.refused(4, "may not write", line(self.round, "write", "--from"), [{"ops": [
+            {"op": "node", "id": "one-party", "side": "tradition", "root": 1, "fields": {"question": "what is said"}}]}],
+            kind="recorder")
+
+    def test_readings_of_two_parties_are_one_write_and_one_undo(self):
+        core.write([{"op": "node", "id": "trad-two", "side": "tradition", "root": 1, "fields": {
+            "question": "what a second says", "project": "tradition", "extra": {"hinge": {"question": "made up"}}}}],
+            K.actor("principal"), home=self.h)
+        words, _ = self.readings()
+        ops = [json.loads(self.note(words, n, p))["ops"][0] for n, p in (("trad", "thesis:0"),
+                                                                       ("trad-two", "hinge:question"))]
+        self.good("principal undo SEQ", SEQ=str(self.write({"ops": ops}, kind="recorder")))
+        listed = json.loads(self.good("principal names tradition"))["nodes"]
+        self.assertEqual([n["id"] for n in listed], ["trad-two"])
 
 
 if __name__ == "__main__":

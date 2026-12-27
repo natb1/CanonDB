@@ -116,8 +116,8 @@ principal inbox add FILE
 It holds ids and words of a list, and no sentence of the user's, in no field, the name of an `ack` included: what the user
 says is recorded by the round, restated. The id is made from the kind, the day and a count, the same for the same act: a
 second try is refused, `is already in the inbox`, and the act was taken: go on to its mark if that is not yet written, and never
-make a new id to get past it. No string is longer than 64 characters: where a key is, the mark is written without the act,
-and the session's log says so.
+make a new id to get past it. No string is longer than 64 characters but a tick's `key`, which may have 80: the key of every
+mark fits, and is given as it stands.
 
 Then the mark: the row `ticks-DAY` with the clock's time, projected and sent. An item overruled or marked not due is the user's word
 for the day, and is not put again; an overruled one is an observation like any other override (rule 7).

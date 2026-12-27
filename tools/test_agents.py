@@ -851,6 +851,23 @@ class StoreSection(unittest.TestCase):
         self.assertEqual(forms, [{"ref": {"object": "node", "id": "NODE"}, "engine": "prose",
                                   "container": {"kind": "project", "id": "DOC"}}] * 2)
         self.assertIn("more than 40 tabs, is failed as `refused`", flat(text))
+        self.assertIn("Each line of that file is one node id and nothing more", flat(text))
+
+    def test_what_the_two_of_the_ai_s_side_and_the_recorder_may_write(self):
+        comparer, placer, recorder = (flat(section(k)) for k in ("comparer", "ai-recorder", "recorder"))
+        for words in ("`principal show` takes the number as it takes an id: NODE is either",
+                      "with `marked` after it, or with the refusal's word `users-word`",
+                      "hand back the turn of its question, and no word of the idea",
+                      "the user approved that question and only the user's word marks it: nothing is marked, and you go on"):
+            self.assertIn(words, comparer)
+        self.assertNotIn("takes a node's id alone", comparer)
+        self.assertEqual([x for x, _ in shown("comparer", section("comparer")) if " verdict " in x],
+                         ["principal verdict SHA leak"])
+        for words in ("every operation in it is one of two", "refuses every other operation, `ai-recorder-op`",
+                      "Then report the nodes made, and none set aside"):
+            self.assertIn(words, placer)
+        self.assertNotIn("users-word", placer)
+        self.assertIn("On a node of side `tradition` a new note is the one thing you write", recorder)
 
     def test_the_interviewer_puts_the_line_first_and_is_no_helper(self):
         text = section("interviewer")
@@ -867,6 +884,10 @@ class StoreSection(unittest.TestCase):
         kit.setUp()
         self.addCleanup(kit.doCleanups)
         self.question, (self.turn, _) = kit.draws_of()
+        # a second question, which the comparer's own line marks as leaked
+        leaked, _answers = kit.draws_of(question=D.Q2, aim=kit.aim2)
+        self.leaked = kit.q("SELECT question_sha FROM turn WHERE id=?", (leaked,))[0][0]
+        self.placed = None
         self.h = kit.h
         kit.put(lambda t: t.put("line_round", {"owner": "principal", "line": "L1", "id": "made-up"},
                                 {"state": "closed", "body": "{}", "seq": t.seq}), "round")
@@ -901,7 +922,7 @@ class StoreSection(unittest.TestCase):
                    {"type": "user", "message": {"role": "user", "content": [
                        {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "made up"}]}]}})
         self.ops = self.write(os.path.join(self.scratch, "out", "ops.json"), {"ops": [
-            {"op": "edge", "src": "beta", "dst": "gamma", "kind": "term",
+            {"op": "edge", "src": "beta", "dst": "gamma", "kind": "term", "fields": {"title": "a title"},
              "if_seq": kit.q("SELECT seq FROM node WHERE id = 'beta'")[0][0]}]})
         self.result = self.write(os.path.join(self.scratch, "coordinator", "results", "r.json"),
                                  {"reply": os.path.join(self.scratch, "coordinator", "replies", "r"),
@@ -917,7 +938,9 @@ class StoreSection(unittest.TestCase):
     def filled(self, kind, line, payload=None):
         """The call a line of a text stands for, its placeholders filled from the made-up place."""
         rid = str(self.kit.r["ai-one"])
-        words = {"FILE": self.result if " board " in line else self.ops, "NODE": "alpha", "LINE": "L1",
+        if self.placed and '"unplace"' in (payload or ""):
+            rid = str(self.placed)
+        words = {"SHA": self.leaked,"FILE": self.result if " board " in line else self.ops, "NODE": "alpha", "LINE": "L1",
                  "TURN": self.question if kind == "comparer" else self.turn,
                  "N": "1", "SEQ": "1", "ROUND": "made-up", "WORDS": "made-up", "RID": rid, "A": "ai-one", "B": "ai-two",
                  "PROPOSAL": "p0a1b2c3d4e5f", "TOKEN": self.token, "AWAITED": self.job, "HELPER": self.helper,
@@ -999,6 +1022,8 @@ class StoreSection(unittest.TestCase):
                 if " switch revs late " in line:
                     continue
                 got = self.on_board(line) if " board " in line else self.run_(kind, self.filled(kind, line, payload))
+                if '"place"' in (payload or "") and got[0] == 0:
+                    self.placed = json.loads(got[1])["placed"][0]["rid"]         # what the next payload sets aside
                 yield (kind, line) + got
 
     def test_at_files_each_is_refused_and_the_board_serves(self):
@@ -1036,6 +1061,9 @@ class StoreSection(unittest.TestCase):
                 if " write " in line:
                     got = json.loads(out)
                     self.assertTrue(got["ok"] and got["seq"], got)
+        # the comparer's own line marked the leak, and the ai-recorder's own two placed a node and set it aside
+        self.assertEqual(self.kit.q("SELECT state FROM verdict WHERE question_sha=?", (self.leaked,)), [("leak",)])
+        self.assertEqual(self.kit.q("SELECT state FROM node WHERE rid=?", (self.placed,)), [("withdrawn",)])
         for kind in ("coordinator", "checker"):
             self.assertEqual(self.run_(kind, "principal inhand list " + self.state)[0], 0)
         self.end()

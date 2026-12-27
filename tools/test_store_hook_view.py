@@ -41,7 +41,8 @@ class Base(unittest.TestCase):
         record.set_made_up(self.h, "store")
         self.w({"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "alpha asks"}})
         s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai", "fields": {"question": "zeta hidden"}})
-        self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0, "fields": {"title": "zeta answer", "voice": "draft"}})
+        self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0, 
+                    "fields": {"title": "zeta answer", "text": "", "voice": "draft", "state": "held", "assent": "none"}})
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)

@@ -22,6 +22,7 @@ from store import checkcmd, cli, core, reading
 from store.roles import Actor, Refused, Stale
 
 PART = os.path.join(S.ROOT, "skills", "office-hours", "store", "batch-point.md")
+DICTATE = os.path.join(S.ROOT, "skills", "dictate", "store.md")
 RECORDER = ops_inplace.RECORDER
 SITTING = Actor(kind="sitting", session="s1", call="made-up")
 HEADLINE = "Each side owes the other what only it can give."
@@ -80,7 +81,10 @@ SAYS = (
     ("Moves and structure", "It is not put to the user as a review."),
     ("Moves and structure", "A row that changes any word is put as a review, even one that also moves something"),
     ("Moves and structure", "No op `thesis` is ever used for structure"),
-    ("Moves and structure", "every node it alone raised gets another raiser in the same write"),
+    ("Moves and structure", "that node gets another raiser in the same write"),
+    ("Moves and structure", "It lands with no answer, and none is supplied: its question is put to the user as any question "
+     "is"),
+    ("Moves and structure", "it waits for that answer"),
     ("Moves and structure", "the shares rank nothing until it has one again"),
     # no graph in an error state
     ("No graph is left in an error state", "No round, batch point, close or hand-over ends with the check showing an "
@@ -298,10 +302,17 @@ class EachAct(AtStore):
 
 class Structure(AtStore):
     NAMES = {"OLD": "ti-esti", "CHILD": "party", "TITLE": "Two sides", "CUE": "a made-up cue"}
+    MADE = {"NEW": "new", "QUESTION": "What is owed first?", "PRESUPPOSED": "that a debt has an order", "MODEL": "m",
+            "HARNESS": "h", "CANON": "c", "TITLE": "What comes first",
+            "ANCHOR": "Authority to act follows how settled the question is"}
 
     def setUp(self):
         super().setUp()
-        self.move, self.node, self.title, self.gone = shown_ops(section(text(), "Moves and structure"))
+        self.move, self.node = shown_ops(section(text(), "Moves and structure"))
+        with open(DICTATE, encoding="utf-8") as fh:
+            self.dictate = fh.read()
+        self.moved, self.gone = (next(b for b in shown_ops(self.dictate[self.dictate.index(head):]))
+                                 for head in ("**A node moved** from", "**A node withdrawn**: first"))
 
     def raised_by(self, nid) -> list:
         return sorted(n for n in ("ti-esti", "canon", "party", "new")
@@ -323,50 +334,84 @@ class Structure(AtStore):
         got = self.errors("--since", before)
         self.assertEqual((got["exit"], "stood ERROR" in got["text"]), (0, True), got["text"])
 
+    def no_new_error(self, before) -> str:
+        got = self.errors("--since", before)
+        self.assertEqual((got["exit"], "stood ERROR" in got["text"]), (0, True), got["text"])
+        return got["text"]
+
     def added(self) -> int:
-        """The first two writes of a node added above."""
-        names = dict(self.NAMES, NEW="new", QUESTION="What is owed first?", ROW="L1", PRESUPPOSED="that a debt has an order",
-                     MODEL="m", HARNESS="h", CANON="c", ANCHOR="the other holds the work")
-        seq = self.lands(filled(self.node, names))
-        self.assertIn("missing 'title'", self.errors()["text"])
-        names["ANCHOR"] = "Authority to act follows how settled the question is"
-        return self.lands(filled(self.title, names, [seq]))
+        """The first write of a node added above -> its seq."""
+        return self.lands(filled(self.node, dict(self.NAMES, **self.MADE)))
 
     def test_a_node_added_above(self):
+        """Two writes, the check with no new error after either; it lands with no answer, and what is left to the store is
+        given by it."""
         before = self.before()
-        old = self.added()
-        got = self.errors("--since", before)
-        self.assertEqual(got["exit"], 0, got["text"])                   # no error while it waits for its answer
+        seq = self.added()
+        self.no_new_error(before)
+        got = self.show("new")
+        self.assertEqual((got["theses"], got["node"]["state"], got["node"]["kind"]), ([], "held", "definitional"))
         self.assertEqual(self.raised_by("party"), ["ti-esti"])
+        self.assertEqual([(e["title"], e["anchors"]) for e in self.question("ti-esti")["theses"][0]["terms"]
+                          if e["to"] == "new"], [(self.MADE["TITLE"], [self.MADE["ANCHOR"]])])
         # the answer, which no op of this part gives
         new = core.write([{"op": "thesis", "node": "new", "ord": 0, "if_seq": self.seq("new"), "fields": {
             "title": "The standing.", "text": "The standing is owed first.", "state": "held", "assent": "made up"}}],
             RECORDER)["seq"]
-        self.lands(filled(self.move, dict(self.NAMES, NEW="new", ANCHOR="The standing is owed"), [new, old]))
+        self.lands(filled(self.move, dict(self.NAMES, NEW="new", ANCHOR="The standing is owed"), [new, seq]))
         self.assertEqual(self.raised_by("party"), ["new"])
+        self.no_new_error(before)
 
     def test_the_child_moved_before_the_answer_has_no_raiser(self):
-        """Why the text has the third write wait."""
+        """Why the text has the move wait."""
         before, old = self.before(), self.added()
         core.write(filled(self.move, dict(self.NAMES, NEW="new", ANCHOR="x"), [self.seq("new"), old]), RECORDER)
         self.assertIn("nothing raises it", self.errors("--since", before)["text"])
 
-    def test_every_field_of_the_node_is_needed(self):
-        names = dict(self.NAMES, NEW="new", QUESTION="q", ROW="L1", PRESUPPOSED="p", MODEL="m", HARNESS="h", CANON="c")
-        for field in ("kind", "state", "pressure", "body", "extra"):
-            ops = filled(self.node, names)
-            del ops[0]["fields"][field]
-            ops[0]["id"] = "new-" + field
-            core.write(ops, RECORDER)
-            self.assertIn("(new-%s): missing" % field, self.errors()["text"])
+    def test_an_added_node_is_structure_and_no_review(self):
+        said = flat(section(text(), "Moves and structure"))
+        self.assertIn("A node added above another, with no answer of its own, is structure too: what any part of this skill "
+                      "says of a move holds of it, and its question is told in the action context with the rest.", said)
+        self.assertIn("is two writes.", said)
+        self.assertNotIn("pressure", said)
 
     def test_a_node_withdrawn(self):
+        """The one recipe, which stands in the dictation's text and is pointed to here: each file by the recorder, each
+        followed by the check."""
+        said = flat(section(text(), "Moves and structure"))
+        self.assertIn("is the recipe of `${CLAUDE_PLUGIN_ROOT}/skills/dictate/store.md`, **A node withdrawn**", said)
+        self.assertNotIn('"withdraw_node"', text())
+        for word in ("vocabulary", "one-root"):
+            self.assertNotIn(word, text() + self.dictate)
+        # a node `leaf` that canon alone raises
+        self.lands([{"op": "node", "id": "leaf", "raiser": "canon", "title": "The book", "anchor": ["in the repository"],
+                     "fields": {"question": "What is a made-up book?", "extra": {"hinge": {
+                         "question": "that there is one", "thesis": "model: m · harness: h · canon: c"}}}}])
         before = self.before()
-        self.lands(filled(self.gone, dict(self.NAMES, OTHER="party", CHILD="plato", NODE="canon", REASON="made up",
-                                          ANCHOR="One side persists"), [self.seq("party"), self.seq("canon")]))
+        names = {"NODE": "canon", "RAISER": "ti-esti", "REASON": "made up", "N": "0"}
+        with self.assertRaisesRegex(Refused, r"^withdrawn-raised.*\(ti-esti\)"):         # the raiser's term left on
+            core.write(filled(self.gone, names, [self.seq("canon"), self.seq("ti-esti")])[:1], RECORDER)
+        self.lands(filled(self.moved, {"OLD": "canon", "NEW": "party", "CHILD": "leaf", "HEADLINE": "The book",
+                                       "ANCHOR": "the disagreement is recorded", "CUE": "a made-up cue", "N": "0"},
+                          [self.seq("party"), self.seq("canon")]))
+        self.no_new_error(before)
+        self.lands(filled(self.gone, names, [self.seq("canon"), self.seq("ti-esti")]))
         self.assertEqual(self.show("canon")["node"]["state"], "withdrawn")
-        self.assertIn("party", self.raised_by("plato"))
-        self.assertRegex(self.errors("--since", before)["text"], r"ERROR vocabulary +canon ")
+        self.assertEqual([n for n in ("ti-esti", "party") if "leaf" in [e["dst"] for e in self.edges(n)]], ["party"])
+        self.assertIn("withdrawn nodes left out of the check: 1", self.no_new_error(before).strip().split("\n")[-1])
+
+    def test_two_edges_from_one_node_are_two_writes(self):
+        """A mention, too, is taken off before a withdrawal lands."""
+        core.write([{"op": "edge", "src": "ti-esti", "dst": "canon", "kind": "mention", "thesis": 0,
+                     "if_seq": self.seq("ti-esti"), "fields": {"title": "Seen beside"}}], RECORDER)
+        self.assertIn("Two edges from one node are two writes, the first sent before this one.", flat(self.dictate))
+        names = {"NODE": "canon", "RAISER": "ti-esti", "REASON": "made up", "N": "0"}
+        gone = lambda: filled(self.gone, names, [self.seq("canon"), self.seq("ti-esti")])  # noqa: E731
+        with self.assertRaisesRegex(Refused, "^withdrawn-raised"):
+            core.write(gone(), RECORDER)
+        self.lands([{"op": "unedge", "src": "ti-esti", "dst": "canon", "kind": "mention", "thesis": 0,
+                     "if_seq": self.seq("ti-esti")}])
+        self.lands(gone())
 
     def test_the_warn_of_two_entries_is_the_code_s(self):
         said = "the first is taken as its root, and the shares stand on it"

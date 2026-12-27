@@ -93,6 +93,7 @@ VALUED_LONG = {b: frozenset(words.split()) for b, words in {
     "watch": "--interval --equexit", "script": "--echo --log-io --log-in --log-out --log-timing --logging-format --output-limit",
     "uv": "--with --with-editable --with-requirements --python --from --directory --project --package --env-file --group "
           "--extra --index --default-index --index-url --config-file --cache-dir"}.items()}
+ATTEMPT_ID = re.compile(r"a[0-9a-f]{12}")      # of a `withdraw`, what the record keeps: as core.attempt makes it, no one's words
 KEPT_WORD = re.compile(r"(?:[^\s$`'\"\\]|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})+")   # of a `--from`, what the record keeps
 SKIPPED = re.compile(r"[\d.]+[smhd]?$|[A-Za-z_]\w*=")            # a number, an assignment: before the program
 FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
@@ -740,13 +741,16 @@ def short(command: str) -> str:
     """What the call record keeps of a command: `principal SUB` of each run, `; ` between them, SUB `?` where it is no
     command of the program's; of a write the word after `--from` or `--retry` too, so that one that failed can be told
     (with a variable's name, `$NAME`, in it: that is no one's words; what a `$(` or a default holds may be).
+    Of a `withdraw`, the attempt's id where its first word is one written out, so that `found_landed` tells one from another.
     No other word, no payload: a here-document's may be the owner's own. Of its own output it makes the same again."""
     line = Line(command)
     invs = line.invs or [Inv(m.start(), [m.group(1)] if m.group(1) else [], False) for m in INVOKE.finditer(command or "")]
     out = []
     for v in invs or [Inv(0, [], False)]:
         s = "principal " + (v.sub if v.sub in roles.COMMAND_WORDS else "?")
-        if v.act == "journaled":
+        if v.sub == "withdraw":
+            s += "".join(" " + w for w in v.words[1:2] if ATTEMPT_ID.fullmatch(w))
+        elif v.act == "journaled":
             for i, w in enumerate(v.words[1:], 1):
                 k, eq, val = w.partition("=")
                 val = val if eq else "".join(v.words[i + 1:i + 2])
@@ -1642,14 +1646,37 @@ class Check:
 
     def started(self, c):
         """Whether recorded call `c` left a journal line: by its call id (rule 2), then, for lines with no call
-        id, by the session and the call's time."""
+        id, by the session and the call's time. A `withdraw` that found its line landed leaves no line of its own: the
+        line it struck answers for it, the one its record names where it names one, and for no other withdrawal."""
         if self.lines is None:
             return True                                    # already a fault: the journal is unreadable
         mine = [r for r in self.lines if r and r.get("session") == c.get("session") and not r.get("own")]
         if any(r.get("call") == c.get("call") for r in mine):
             return True
         at = c.get("at") or ""
+        if any(got is c for got in self.found_landed(mine, c)):
+            return True
         return any(not r.get("call") and str(r.get("at") or "") >= at for r in mine)
+
+    def found_landed(self, mine, c):
+        """The withdrawals of `c`'s session that a line struck by one answers for: each line, by its time, for the last
+        one made before it that has no line yet (a withdrawal strikes at once, so a later one is the likelier)."""
+        def ids(w):
+            runs = [run.split() for run in str(w.get("command") or "").split("; ")]
+            runs = [run for run in runs if run[:2] == ["principal", "withdraw"]]
+            return [i for run in runs for i in run[2:3]] if runs else None
+        waits = [w for w in self.calls or [c] if w and w.get("session") == c.get("session") and ids(w) is not None
+                 and not any(r.get("call") == w.get("call") for r in mine)]
+        waits.sort(key=lambda w: str(w.get("at") or ""))
+        out = []
+        for r in sorted((r for r in mine if r.get("state") == "struck" and r.get("by") == "withdraw found it landed"),
+                        key=lambda r: str(r.get("at") or "")):
+            fit = [w for w in waits if str(w.get("at") or "") <= str(r.get("at") or "")
+                   and (not ids(w) or r.get("id") in ids(w))]
+            if fit:
+                out.append(fit[-1])
+                waits = [w for w in waits if w is not fit[-1]]
+        return out
 
     def judge_call(self, idx, c, answered=False):
         """`answered`: the command's own answer is in the call's output, so it started, whether or not it came as far

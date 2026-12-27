@@ -25,8 +25,15 @@ The hook then sends the user's side of the graph, in parts. Where a part has not
 reads of step 2 and say what is not loaded.
 
 **2. Read the record.** The nodes of this project (`project` in `.principal/notebook.json`) and of
-every project earlier than it, since an earlier project's clauses bear on all below it. By words of
-the question, tried one or two at a time, since a node is found only where it holds every word given:
+every project earlier than it, since an earlier project's clauses bear on all below it. The projects,
+in their order, the earliest first:
+
+```
+principal names
+```
+
+By words of the question, tried one or two at a time, since a node is found only where it holds every
+word given, in its question, its answers, its notes, its works or its definitions:
 
 ```
 principal find WORDS

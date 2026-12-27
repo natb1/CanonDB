@@ -253,9 +253,10 @@ class Script:
     def list(self, tabs, doc=None, stamp=True, **more):
         return self.read({"object": "project", "id": doc or self.doc}, {
             "verdict": "allow", "frame": "f", "value": {"name": "Made up", "tabs": {
-                "t-" + n: {"name": name, "order": "a0"} for n, (name, _) in tabs.items()}},
+                "t-" + n: {"name": name, "order": "a0", **({"subtabOf": "t-" + up[0]} if up else {})}
+                for n, (name, _, *up) in tabs.items()}},
             "files": [{"id": "t-" + n, "name": name, "content": {"id": n, "kind": "node"}}
-                      for n, (name, _) in tabs.items()], **more}, stamp=stamp)
+                      for n, (name, *_) in tabs.items()], **more}, stamp=stamp)
 
     def outline(self, node, rev, of=None, box=None, **kw):
         xml = "<doc node='%s'%s outline='true'><paragraph>%s</paragraph></doc>" % (
@@ -286,7 +287,7 @@ class Script:
 
     def every(self, tabs, skip=()):
         self.list(tabs)
-        for n, (_, rev) in tabs.items():
+        for n, (_, rev, *_) in tabs.items():                   # a third, where there is one: the node of the tab above
             if n not in skip:
                 self.outline(n, rev)
         return self
@@ -410,6 +411,15 @@ class ByReads(Reads):
         got = self.go("save", self.put("a1", self.script().every(BEFORE, ["beta"])), self.put("a2", two))
         del got["since_copy"]
         self.assertEqual(got, {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})             # what one helper left out another read
+
+    def test_the_tabs_not_read_by_their_ids(self):
+        whole = "revs-missing: %d of %d tabs were not read, or their read says no revision: "
+        said = self.refused("revs-missing", self.go, "save", self.put("a1", self.script().every(BEFORE, ["beta"])))
+        self.assertTrue(said.endswith(whole % (1, 4) + "beta"), said)
+        many = {"n-%02d" % i: (SECRET + " %d" % i, 1) for i in range(41, 0, -1)}
+        said = self.refused("revs-missing", self.go, "save", self.put("a2", self.script().list(many)))
+        self.assertTrue(said.endswith(whole % (41, 41) + ", ".join("n-%02d" % i for i in range(1, 41)) + " and 1 more"), said)
+        self.assertNotIn(SECRET, said)
 
     def test_nothing_lifted_is_no_look(self):
         s = self.script().list(BEFORE)
@@ -793,6 +803,23 @@ class Imported(Reads):
         self.assertEqual((said["changed"], said["gone"]), ([], []))
         self.assertEqual(sorted(self.ops_late(said["file"])), ["b-new"])                 # no row, and so no line
         self.assertNotIn("b-lease", json.dumps(self.js(said["file"])))
+
+    def test_a_reserved_tab_beside_the_lease_is_new(self):
+        """A second one, or one under it: a row and a line, or a write there would be seen by nothing."""
+        lease = {**SAME, "b-lease": ("lease", 8)}
+        for more, left, new in (({"b-under": ("notes", 1, "b-lease")}, ["b-lease"], ["b-under"]),
+                                ({"b-lease2": ("lease", 1)}, [], ["b-lease", "b-lease2"])):
+            c = core.open_store(self.h, "ro")
+            try:
+                now = {n: (str(v[1]), v[0]) for n, v in {**lease, **more}.items()}
+                got = frozen._lifted([self.put("x1", self.script().every({**lease, **more}))], record.read(self.h), None)
+                self.assertEqual((got[0], got[2]), (now, left[0] if left else None))
+                said, rows = frozen._since_copy(c, got[0], got[2])
+            finally:
+                c.close()
+            self.assertEqual((said["left_out"], said["new"], [r["node"] for r in rows["new"]]), (left, new, new))
+        said = self.saved({**lease, "b-under": ("notes", 1, "b-lease")})["since_copy"]
+        self.assertEqual((said["left_out"], sorted(self.ops_late(said["file"]))), (["b-lease"], ["b-under"]))
 
     def test_it_is_kept_before_the_baseline(self):
         new, now = frozen._new, {**SAME, "b-user": ("Which day is market day", 5)}

@@ -124,7 +124,7 @@ class Base(unittest.TestCase):
         core.init(self.home)
         record.set_made_up(self.home, "store")
         core.write([{"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "a?"}},
-                    {"op": "node", "id": "omega", "root": True, "side": "ai"},
+                    {"op": "node", "id": "omega", "root": True, "side": "ai", "fields": {"question": "o?"}},
                     {"op": "node", "id": "beta", "raiser": "alpha", "fields": {"question": "b?"}}], IMPORT)
 
     def q(self, sql, *a):
@@ -457,25 +457,25 @@ class T4Rules(Base):
 
     def test_id_in_use(self):
         self.seeded()
-        self.refused([{"op": "node", "id": "beta", "raiser": "alpha"}])
+        self.refused([{"op": "node", "id": "beta", "raiser": "alpha", "fields": {"question": "b?"}}])
         core.write([{"op": "row", "table": "alias", "key": {"old": "gamma"}, "fields": {"new": "beta"}}], PRINCIPAL)
-        self.refused([{"op": "node", "id": "gamma", "raiser": "alpha"}])
-        core.write([{"op": "node", "id": "delta", "raiser": "alpha"}], PRINCIPAL)
+        self.refused([{"op": "node", "id": "gamma", "raiser": "alpha", "fields": {"question": "g?"}}])
+        core.write([{"op": "node", "id": "delta", "raiser": "alpha", "fields": {"question": "d?"}}], PRINCIPAL)
 
     def test_no_raiser_no_root(self):
         self.seeded()
-        self.refused([{"op": "node", "id": "loose"}])
-        core.write([{"op": "node", "id": "root2", "root": True, "side": "user"}], PRINCIPAL)
+        self.refused([{"op": "node", "id": "loose", "fields": {"question": "l?"}}])
+        core.write([{"op": "node", "id": "root2", "root": True, "side": "user", "fields": {"question": "r?"}}], PRINCIPAL)
 
     def test_kind_side(self):
         self.seeded()
         rec = Actor(kind="recorder", session="s1")
-        air = Actor(kind="ai-recorder", session="s1")
-        self.refused([{"op": "node", "id": "eps", "raiser": "omega"}], rec)
-        self.refused([{"op": "node", "id": "eps", "raiser": "alpha"}], air)
-        self.refused([{"op": "node", "id": "eps", "raiser": "alpha"}], Actor(kind=None, session="s1"))
-        core.write([{"op": "node", "id": "eps", "raiser": "omega"}], air)
-        core.write([{"op": "node", "id": "zeta", "raiser": "alpha"}], rec)
+        air = Actor(kind="ai-work", session="s1")
+        self.refused([{"op": "node", "id": "eps", "raiser": "omega", "fields": {"question": "e?"}}], rec)
+        self.refused([{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "e?"}}], air)
+        self.refused([{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "e?"}}], Actor(kind=None, session="s1"))
+        core.write([{"op": "node", "id": "eps", "raiser": "omega", "fields": {"question": "e?"}}], air)
+        core.write([{"op": "node", "id": "zeta", "raiser": "alpha", "fields": {"question": "z?"}}], rec)
         self.assertEqual(dict(self.q("SELECT id, side FROM node WHERE id IN ('eps','zeta')")), {"eps": "ai", "zeta": "user"})
 
     def test_forbidden_ops(self):
@@ -533,13 +533,15 @@ class T4Rules(Base):
     def test_bad_state_and_dangling_edge(self):
         self.seeded()
         self.refused([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"state": "bogus"}}])
-        self.refused([{"op": "edge", "src": "beta", "if_seq": self.seq_of("beta"), "kind": "term", "dst": "nowhere"}])
-        core.write([{"op": "edge", "src": "beta", "if_seq": self.seq_of("beta"), "kind": "mention", "dst": "alpha"}],
-                   PRINCIPAL)
+        self.refused([{"op": "edge", "src": "beta", "if_seq": self.seq_of("beta"), "kind": "term", "dst": "nowhere",
+                       "fields": {"title": "a title"}}])
+        core.write([{"op": "edge", "src": "beta", "if_seq": self.seq_of("beta"), "kind": "mention", "dst": "alpha",
+                     "fields": {"title": "a title"}}], PRINCIPAL)
 
     def test_withdraw_node_keeps_row(self):
         self.seeded()
-        core.write([{"op": "withdraw_node", "node": "beta", "if_seq": self.seq_of("beta"), "reason": "merged"}], PRINCIPAL)
+        core.write([{"op": "withdraw_node", "node": "beta", "if_seq": self.seq_of("beta"), "reason": "merged"},
+                    {"op": "unedge", "src": "alpha", "if_seq": self.seq_of("alpha"), "dst": "beta", "kind": "term"}], PRINCIPAL)
         self.assertEqual(self.q("SELECT state FROM node WHERE id='beta'"), [("withdrawn",)])
 
 
@@ -732,7 +734,8 @@ class T8Space(Base):
         home = tempfile.mkdtemp(prefix="full-", dir=tmpfs)
         try:
             core.init(home)
-            core.write([{"op": "node", "id": "alpha", "root": True, "side": "user"}], IMPORT, home=home)
+            core.write([{"op": "node", "id": "alpha", "root": True, "side": "user",
+                         "fields": {"question": "a?"}}], IMPORT, home=home)
             subprocess.run(f"dd if=/dev/zero of={home}/fill bs=4k 2>/dev/null", shell=True)
             big = [{"op": "row", "table": "line", "key": {"id": f"b{i}"}, "fields": {"body": {"x": "y" * 3000}}}
                    for i in range(50)]
@@ -756,7 +759,7 @@ class T9Undo(Base):
         a = core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"body": "new"}}], PRINCIPAL)
         u = core.undo(a["seq"], PRINCIPAL, home=self.home)
         self.assertGreater(u["seq"], a["seq"])
-        self.assertEqual(self.q("SELECT body, seq FROM node WHERE id='beta'"), [(None, u["seq"])])
+        self.assertEqual(self.q("SELECT body, seq FROM node WHERE id='beta'"), [("beta", u["seq"])])
         self.assertEqual(self.q("SELECT undoes FROM txn WHERE seq=?", u["seq"]), [(a["seq"],)])
 
     def test_undo_refused_after_later_write(self):
@@ -765,7 +768,7 @@ class T9Undo(Base):
         core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"body": "2"}}], PRINCIPAL)
         with self.assertRaises(Refused):
             core.undo(a["seq"], PRINCIPAL, home=self.home)
-        self.assertEqual(self.q("SELECT body FROM node WHERE id='beta'"), [("2",)])
+        self.assertEqual(self.q("SELECT body FROM node WHERE id='beta'"), [('"2"',)])     # words, kept as the import does
 
     def test_undo_row_insert(self):
         self.seeded()
@@ -985,9 +988,9 @@ class TMends(Base):
     def test_ai_kinds_refused_user_thesis(self):
         self.seeded()
         core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 0,
-                     "fields": {"text": "made-up user words"}}], IMPORT)
+                     "fields": {"title": "one", "text": "made-up user words", "state": "held", "assent": "none"}}], IMPORT)
         core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 1,
-                     "fields": {"text": "more made-up words"}}], IMPORT)
+                     "fields": {"title": "two", "text": "more made-up words", "state": "held", "assent": "none"}}], IMPORT)
         for kind in ("ai-work", "comparer", "reviewer"):
             a = Actor(kind=kind, session="s1")
             with self.assertRaises(Refused, msg=kind):
@@ -998,9 +1001,13 @@ class TMends(Base):
                              "drop": True, "fields": {"side": "ai"}}], a)
         self.assertEqual(self.q("SELECT ord, text FROM thesis ORDER BY ord"),
                          [(0, "made-up user words"), (1, "more made-up words")])
-        # a new AI-side thesis on the user's node is still the AI's to write
-        core.write([{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 2,
-                     "fields": {"side": "ai", "text": "an answer"}}], Actor(kind="comparer", session="s1"))
+        # a new AI-side thesis on the user's node is the AI's own to write, and not a kind's that reads both sides
+        new = [{"op": "thesis", "node": "alpha", "if_seq": self.seq_of("alpha"), "ord": 2,
+                "fields": {"side": "ai", "title": "three", "text": "an answer", "state": "held", "assent": "none"}}]
+        for kind in ("comparer", "reviewer"):
+            with self.assertRaisesRegex(Refused, "may not write ai", msg=kind):
+                core.write(new, Actor(kind=kind, session="s1"))
+        core.write(new, Actor(kind="ai-work", session="s1"))
 
     # B5: a row op names the whole primary key; put and drop change one row
     def test_row_partial_key_refused(self):
@@ -1081,7 +1088,8 @@ class TMends(Base):
             core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"), "fields": {"pressure": "2"}}],
                        PRINCIPAL)
         with self.assertRaises(Refused):
-            core.write([{"op": "node", "id": "eta", "raiser": "alpha", "fields": {"pressure": "1"}}], PRINCIPAL)
+            core.write([{"op": "node", "id": "eta", "raiser": "alpha",
+                         "fields": {"question": "h?", "pressure": "1"}}], PRINCIPAL)
         core.write([{"op": "set", "node": "beta", "if_seq": self.seq_of("beta"),
                      "fields": {"pressure": "2", "pressure_by": "row-1"}}], PRINCIPAL)
         with self.assertRaises(Refused):                 # a lift is a change too

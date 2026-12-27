@@ -3,8 +3,9 @@
 **The writer rule comes first**, for every table, form and ID; a table's columns only narrow it. A row is shown only if
 every kind that wrote it (`change` joined to `txn.actor`) reads no side the asker may not read. `writers` finds the
 kinds, `shown` judges them, and every row printed, and every row a printed one draws on, goes through both. One not
-shown is counted in `held`; asked for by its id it is refused in the words of an id that is not there. The one widening
-is `proposal` for a kind that reads no AI side (`_proposals`). What an interview wrote is narrower: `HEARERS` alone.
+shown is counted in `held`; asked for by its id it is refused in the words of an id that is not there. The widenings are
+two: `proposal` for a kind that reads no AI side (`_proposals`), and `ai-root`, outside the rule whole: the number of each
+live root of the AI's side and nothing else of it (`_ai_roots`). What an interview wrote is narrower: `HEARERS` alone.
 
 Nothing is written: no journal line, no `opened` log. No seal's body, no `line.body` and no prior's question is in any
 output."""
@@ -27,7 +28,8 @@ _TWO = frozenset({"sitting", "principal"})
 _CASES = roles._CASES
 _WHOLE = frozenset({"comparer", "reviewer", "bootstrap", "principal"})
 WHO = {"page": _TWO, "doc": _TWO, "seal": _TWO, "case": _CASES, "intent": roles.COMMANDS["intend"],
-       "proposal": _WHOLE | {"sitting", "dictate"}, "round": _CASES | {"interview"}}
+       "proposal": _WHOLE | {"sitting", "dictate"}, "round": _CASES | {"interview"},
+       "ai-root": _TWO}
 
 #: the kinds of `doc` that are listed; another is counted and never named
 DOCS = frozenset({"conventions", "progress", "reach", "smoke", "board", "inhand", "line-override", "line-rev"})
@@ -216,7 +218,7 @@ def _intents(conn, actor, every, line):
 
 
 def _proposals(conn, actor, every, line):
-    """The one widening of the writer rule. A proposal is made by a kind that reads both sides; to one that reads no AI
+    """The first widening of the writer rule. A proposal is made by a kind that reads both sides; to one that reads no AI
     side it is shown where both its ends are nodes that kind reads, its free words only as words of a fixed list."""
     w, narrow = writers(conn, "proposal"), _user_side(actor)
     side = dict(conn.execute("SELECT id, side FROM node WHERE owner=?", (OWNER,)).fetchall())
@@ -267,8 +269,16 @@ def _rounds(conn, actor, every, line):
     return out
 
 
+def _ai_roots(conn, actor, every, line):
+    """The second widening: `{"rid": N}` of each node of the AI's side marked a root and not withdrawn, whoever wrote it.
+    No id, question or project, and no count of what stands below: a sitting names a root to draw under, and no more."""
+    return [(str(rid), True, lambda whole, rid=rid: {"rid": rid}) for rid, in conn.execute(
+        "SELECT rid FROM node WHERE owner=? AND side='ai' AND root=1 AND (state IS NULL OR state <> 'withdrawn')"
+        " ORDER BY rid", (OWNER,)).fetchall()]
+
+
 TABLES = {"page": _pages, "doc": _docs, "case": _cases, "seal": _seals, "intent": _intents, "proposal": _proposals,
-          "round": _rounds}
+          "round": _rounds, "ai-root": _ai_roots}
 
 
 def rows(actor, table, id=None, line=None, all=False, home=None) -> dict:
@@ -279,6 +289,8 @@ def rows(actor, table, id=None, line=None, all=False, home=None) -> dict:
         raise Usage(f"rows {'|'.join(TABLES)} [ID] [--line LINE] [--all]")
     if actor.kind not in WHO[table]:
         raise Refused(f"kind {actor.kind!r} may not read the rows of {table} (only {', '.join(sorted(WHO[table]))})")
+    if table == "ai-root" and (id is not None or line is not None or all):
+        raise Usage("rows ai-root, with no ID, --line or --all")
     if line is not None and table != "round":
         raise Usage("--line is of `rows round` alone")
     if table == "round" and line is None and actor.kind != "interview":

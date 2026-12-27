@@ -169,7 +169,8 @@ class Order(World):
         self.nodes({"aa-kid": ("user", "p1", 0, 0, []), "mid": ("user", "p1", 0, 0, ["aa-kid"])})
         self.edge("alpha", "mid")
         self.assertNotIn("WARN", self.cli("ops", "lines", "order", "--at", T1)[2])
-        self.recorded({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0}]})
+        self.recorded({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0},
+                               {"op": "unedge", "src": "alpha", "dst": "mid", "kind": "term", "if_seq": 0}]})
         err = self.cli("ops", "lines", "order", "--at", T1)[2]
         self.assertIn("WARN the project p1 has 2 entries (aa-kid, alpha): the first is taken as its root", err)
         self.assertEqual(err.count("WARN"), 1)
@@ -260,7 +261,9 @@ class Ground(World):
                     rec("c", anchors=[to("nowhere", h="0")]), rec("d", anchors=[to("was-eps", h=h("Words of eps."))])])
         self.sql(("INSERT INTO alias(owner, old, new) VALUES(?, 'was-eps', 'mid'), (?, 'mid', 'eps')", (OWN, OWN)))
         self.recorded({"ops": [{"op": "withdraw_node", "node": "gamma", "reason": "made up", "if_seq":
-                             self.query("SELECT seq FROM node WHERE id='gamma'")[0][0]}]})
+                             self.query("SELECT seq FROM node WHERE id='gamma'")[0][0]},
+                               {"op": "unedge", "src": "alpha", "dst": "gamma", "kind": "term", "if_seq":
+                                self.query("SELECT seq FROM node WHERE id='alpha'")[0][0]}]})
         got, blind, n = self.moved()
         self.assertEqual(({k: v[0].get("tab_gone", False) for k, v in got.items()}, blind, n),
                          ({"a": False, "b": False, "c": True}, 0, 3))

@@ -309,15 +309,21 @@ record, no person, sum or date, and no hint of the answer. Then, in this order:
                      "voice": "user", "assent": "none", "state": "held"}}]}
 ```
 
-   Leave out none of the five: with no `state` on it the check can read nothing of the record at all.
+   Leave out none of the five: without its `title`, `text`, `state` or `assent` it is refused,
+   `thesis-shape`, and without its `voice` it is read as `unmarked` and not as the user's.
 
 3. The mark, in a second write, at the seq the node now has: `extra` is replaced whole, so give all that
    `principal show NODE --whole` prints under `extra`, with this one key added to it, or this one entry
-   added to the key where it stands:
+   added to the key where it stands. The op below is right as it stands only where `extra` holds nothing
+   but `tab`, TAB the word that stands there:
 
 ```json
-{"ops": [{"op": "set", "node": "NODE", "if_seq": SEQ, "fields": {"extra": {"dictated": {"N": "LINE"}}}}]}
+{"ops": [{"op": "set", "node": "NODE", "if_seq": SEQ, "fields": {"extra": {"tab": "TAB", "dictated": {"N": "LINE"}}}}]}
 ```
+
+   `extra-dropped` names a key that stands and was not given back; nothing was written. A key is taken
+   off on purpose by giving it as `null`: so a mark goes, `"dictated": null`, where it was its only entry. An
+   entry left out of a key that is given is lost, and nothing says so.
 
 4. The question. ROW is `thesis:RID:N`, RID the number `rid` that `principal show NODE` prints. AIM is
    `node:RID:unsettled`; where the user, or a report a sitting was given, names the number of the AI's

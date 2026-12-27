@@ -227,8 +227,12 @@ class TheAsk(Base):
         n = self.node("beta")
         self.write(filled(shown(self.said, self.HEAD, '"thesis"'), NODE="beta", SEQ=n["seq"], N=1))
         if mark:
-            self.write(filled(shown(self.said, self.HEAD, '"set"'), NODE="beta", SEQ=self.node("beta")["seq"], N=1, LINE=lid))
+            self.write(self.mark("beta", lid))
         return n["rid"], "thesis:%d:1" % n["rid"]
+
+    def mark(self, node, lid):
+        """Step 3's op as it stands."""
+        return filled(shown(self.said, self.HEAD, '"set"'), NODE=node, SEQ=self.node(node)["seq"], N=1, LINE=lid, TAB=node)
 
     def draft(self, lid, aim, row, **kw):
         line, = lines_of(self.said, self.HEAD)
@@ -250,12 +254,27 @@ class TheAsk(Base):
         self.assertIn("`%s`" % words, self.said)
 
     def test_the_mark_replaces_extra_whole(self):
-        n = self.node("beta")
-        self.write({"ops": [{"op": "set", "node": "beta", "if_seq": n["seq"], "fields": {"extra": {"kept": 1}}}]})
-        self.asked(self.open())
-        self.assertNotIn("kept", self.node("beta")["extra"])
-        self.assertIn("`extra` is replaced whole, so give all that `principal show NODE --whole` prints under `extra`",
-                      flat(self.said))
+        """A key that stands is given back or refused by its name; null takes one off; an entry inside a key goes unsaid."""
+        n, lid = self.node("beta"), self.open()
+        self.write({"ops": [{"op": "set", "node": "beta", "if_seq": n["seq"], "fields": {"extra": {
+            "tab": "beta", "dictated": {"7": "L9"}, "hinge": {"question": "made up"}}}}]})
+        got = self.write(self.mark("beta", lid), code=4)
+        self.assertRegex(got, r"extra-dropped: .*\(hinge\)")
+        self.assertIn("dictated", json.loads(self.node("beta")["extra"]))
+        ops = json.loads(self.mark("beta", lid))
+        ops["ops"][0]["fields"]["extra"]["hinge"] = {"question": "made up"}
+        self.write(ops)
+        self.assertEqual(json.loads(self.node("beta")["extra"])["dictated"], {"1": lid})       # the entry "7" is gone
+        ops["ops"][0]["if_seq"] = self.node("beta")["seq"]
+        ops["ops"][0]["fields"]["extra"]["dictated"] = None
+        self.write(ops)
+        self.assertEqual(sorted(json.loads(self.node("beta")["extra"])), ["hinge", "tab"])
+        for s in ("`extra` is replaced whole, so give all that `principal show NODE --whole` prints under `extra`",
+                  "is right as it stands only where `extra` holds nothing but `tab`",
+                  "`extra-dropped` names a key that stands and was not given back; nothing was written. A key is taken off on "
+                  "purpose by giving it as `null`",
+                  "An entry left out of a key that is given is lost, and nothing says so."):
+            self.assertIn(s, flat(self.said))
 
     def test_answered_in_a_sitting_and_placed_under_a_node_of_the_ais(self):
         """On the user's node alone the answer has nowhere to stand; the sitting's second draft stays approved."""
@@ -274,8 +293,8 @@ class TheAsk(Base):
         self.assertEqual(self.q("SELECT node FROM turn WHERE id=?", got), [(self.r["ai-one"],)])
 
     def test_the_check_finds_nothing_new(self):
-        """On a store the check passes, the rows of an ask and of a fault leave it so; without its state the thesis makes
-        the whole record unreadable to it."""
+        """On a store the check passes, the rows of an ask and of a fault leave it so: the round trip of `extra` as an
+        import filled it, one key added. Without one of the four the thesis is refused."""
         self.h = K.home(self)
         with open(os.path.join(S.ROOT, "tools", "fixtures", "valid.json"), encoding="utf-8") as fh:
             nid = next(q["id"] for q in json.load(fh)["questions"] if q["answerer"] == "principal")
@@ -286,16 +305,18 @@ class TheAsk(Base):
         lid = self.open_at(nid)
         was = json.loads(self.node(nid)["extra"])
         op = json.loads(filled(shown(self.said, self.HEAD, '"thesis"'), NODE=nid, SEQ=self.node(nid)["seq"], N=1))
-        bare = json.loads(json.dumps(op))
-        del bare["ops"][0]["fields"]["state"]
-        got = self.write(bare)
-        self.assertIn("missing 'state'", self.run_("principal check", "sitting", code=1))
-        self.run_("principal undo SEQ", SEQ=got["seq"])
-        op["ops"][0]["if_seq"] = self.node(nid)["seq"]
+        for field in ("title", "text", "state", "assent"):
+            bare = json.loads(json.dumps(op))
+            del bare["ops"][0]["fields"][field]
+            self.assertRegex(self.write(bare, code=4), r"thesis-shape: .*\(%s\)" % field)
+            self.assertRegex(flat(self.said), r"without its [^.]*`%s`[^.]* it is refused, `thesis-shape`" % field)
         self.write(op)
-        mark = json.loads(filled(shown(self.said, self.HEAD, '"set"'), NODE=nid, SEQ=self.node(nid)["seq"], N=1, LINE=lid))
+        mark = json.loads(self.mark(nid, lid))
+        self.assertRegex(self.write(mark, code=4), "extra-dropped")
+        self.assertIn("hinge", was)
         mark["ops"][0]["fields"]["extra"].update(was)
         self.write(mark)
+        self.assertEqual(json.loads(self.node(nid)["extra"]), {**was, "dictated": {"1": lid}})
         self.write(filled(shown(self.said, "A stated fault", '"fault"'), NODE=nid, T=T))
         self.assertEqual(self.run_("principal check", "sitting")["errors"], 0)
 
@@ -304,6 +325,137 @@ class TheAsk(Base):
         for s in ("with no check of what it gives away",
                   "it holds nothing of the user's record, no person, sum or date, and no hint of the answer",
                   "it is answered in the next sitting, not here"):
+            self.assertIn(s, said)
+
+
+class ThePlan(Base):
+    """skills/dictate/store.md: the ops of its structure, its `extra` and what it leaves owed, as they stand there."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(S.ROOT, "skills", "dictate", "store.md"), encoding="utf-8") as fh:
+            self.plan = fh.read()
+        self.h = K.home(self)
+        transfer.import_graph(os.path.join(S.ROOT, "tools", "fixtures", "valid.json"), ai_root=self.file([]),
+                              actor=K.IMPORTER, home=self.h)
+        self.sound()
+
+    def sound(self):
+        got = self.run_("principal check", "sitting")
+        self.assertEqual(got["errors"], 0, got)
+        return got
+
+    def block(self, after, holds='"ops"'):
+        """The first file of ops below the words `after`."""
+        part = self.plan[self.plan.index(after):]
+        return next(b for b in re.findall(r"(?s)```\n(\{.*?)\n```", part) if holds in b)
+
+    def send(self, after, code=0, holds='"ops"', seqs=(), **names):
+        """That file, each SEQ in its turn the seq the node named stands at."""
+        seqs = iter(seqs)
+        got = re.sub(r"\bSEQ\b", lambda _m: str(self.node(next(seqs))["seq"]), self.block(after, holds))
+        return self.write(filled(got, **names), code=code)
+
+    def terms(self, nid):
+        return [r[0] for r in self.q("SELECT d.id FROM edge e JOIN node s ON s.rid=e.src JOIN node d ON d.rid=e.dst WHERE"
+                                     " s.id=? AND e.kind='term' ORDER BY e.ord", nid)]
+
+    NEW = dict(NEW="new", RAISER="ti-esti", N=0, HEADLINE="What comes first", QUESTION="What is owed first?",
+               KIND="definitional", WHO="principal", PRESUPPOSED="that a debt has an order",
+               ANCHOR="Authority to act follows how settled the question is",
+               PROVENANCE="model: m · harness: h · canon: c", PROJECT="p1")
+
+    def new(self):
+        ops = json.loads(filled(self.block("**A new node** is one write"), **self.NEW))
+        del ops["ops"][0]["fields"]["project"]                          # its raiser has none
+        self.write(ops)
+
+    def test_a_node_made_a_child_moved_under_it_and_a_node_withdrawn(self):
+        self.new()
+        self.assertEqual(self.terms("ti-esti")[-1], "new")
+        self.sound()                                                    # one write, and no answer yet
+        self.send("A new answer takes the next", seqs=["new"], NODE="new", N=0, HEADLINE="The standing.",
+                  ANSWER="The standing is owed first.", ASSENT="made up")
+        self.send("**A node moved** from", seqs=["new", "ti-esti"], OLD="ti-esti", NEW="new", CHILD="party", N=0,
+                  HEADLINE="Two sides", ANCHOR="The standing is owed", CUE="made up")
+        self.assertEqual((self.terms("new"), "party" in self.terms("ti-esti")), (["party"], False))
+        self.sound()
+        # and off again: what `new` alone raises is moved first
+        got = self.send("**A node withdrawn**: first", code=4, seqs=["party", "new"], NODE="party", RAISER="ti-esti", N=0,
+                        REASON="made up")
+        self.assertIn("no such edge", got)
+        self.send("**A node moved** from", seqs=["ti-esti", "new"], OLD="new", NEW="ti-esti", CHILD="party", N=0,
+                  HEADLINE="Two sides", ANCHOR="the other holds the work", CUE="made up")
+        self.send("**A node withdrawn**: first", seqs=["new", "ti-esti"], NODE="new", RAISER="ti-esti", N=0,
+                  REASON="made up")
+        self.assertEqual(self.sound()["text"].strip().split("\n")[-1], "withdrawn nodes left out of the check: 1")
+
+    def test_a_term_left_on_is_refused_and_near_names_it(self):
+        self.new()
+        ops = json.loads(filled(re.sub(r"\bSEQ\b", str(self.node("new")["seq"]), self.block(
+            "**A node withdrawn**: first")), NODE="new", RAISER="ti-esti", N=0, REASON="made up"))
+        self.assertRegex(self.write({"ops": ops["ops"][:1]}, code=4), r"withdrawn-raised: .*\(ti-esti\)")
+        got = self.run_("principal near NODE", NODE="new")["in"]
+        self.assertEqual([(e["id"], e["kind"], e["thesis"]) for e in got], [("ti-esti", "term", 0)])
+        self.assertIn("left on is refused, `withdrawn-raised`, naming the node it leads from", flat(self.plan))
+
+    def test_a_reading_of_tradition_goes_off_with_its_relation(self):
+        """The relation is part of the edge's name, as the text says."""
+        self.assertIn("a reading's with its `relation`", flat(self.plan))
+        op = {"op": "unedge", "src": "ti-esti", "dst": "plato", "kind": "tradition", "thesis": 0,
+              "if_seq": self.node("ti-esti")["seq"]}
+        self.assertIn("no such edge", self.write({"ops": [op]}, code=4))
+        self.write({"ops": [dict(op, relation="support")]})
+
+    def test_a_hinge_set_gives_the_rest_back(self):
+        self.new()
+        hinge = dict(PRESUPPOSED="that it has one", END="to be made up", METHOD="by making it up", PROVENANCE="model: m")
+        put = lambda code=0: self.send("A hinge, or a part of it, that does not stand yet", code=code,  # noqa: E731
+                                       seqs=["new"], NODE="new", TAB="new", **hinge)
+        put()
+        extra = json.loads(self.node("new")["extra"])
+        self.write({"ops": [{"op": "set", "node": "new", "if_seq": self.node("new")["seq"], "fields": {
+            "extra": {**extra, "dictated": {"1": "L1"}}}}]})
+        self.assertRegex(put(4), r"extra-dropped: .*\(dictated\)")
+        for s in ("A key that stands and is not given back is refused, `extra-dropped` and the key's name",
+                  "A key is taken off on purpose by giving it as `null`; `tab` never is.",
+                  "a hinge given with one part loses its others, and no word says so"):
+            self.assertIn(s, flat(self.plan))
+        op = {"op": "set", "node": "new", "if_seq": self.node("new")["seq"]}
+        off = {"hinge": None, "dictated": None}
+        self.assertIn("node-shape", self.write({"ops": [dict(op, fields={"extra": {"tab": None, **off}})]}, code=4))
+        self.write({"ops": [dict(op, fields={"extra": {"tab": "new", **off, "hinge": {"question": "only this"}}})]})
+        self.assertEqual(json.loads(self.node("new")["extra"]), {"tab": "new", "hinge": {"question": "only this"}})
+
+    def test_what_the_check_says_and_what_a_raw_op_may_still_do(self):
+        said = flat(self.plan)
+        self.assertIn("names a node the check could not read and left out, with the part at fault. The rest is read;", said)
+        with open(os.path.join(S.ROOT, "tools", "store", "checkcmd.py"), encoding="utf-8") as fh:
+            self.assertIn("it cannot be read and is left out of the check", fh.read())
+        self.assertIn("a child left with no raiser both land", said)
+        self.write({"ops": [{"op": "unedge", "src": "ti-esti", "dst": "party", "kind": "term", "thesis": 0,
+                             "if_seq": self.node("ti-esti")["seq"]}]})
+        self.assertIn("nothing raises it", self.run_("principal check", "sitting", code=1))
+
+    def test_a_pending_note_is_found_by_its_words(self):
+        self.write({"ops": [{"op": "item", "node": "canon", "kind": "note", "if_seq": self.node("canon")["seq"],
+                             "fields": {"body": {"section": "thesis", "body": "pending: the made-up zyzzyva"}}}]})
+        self.assertEqual([n["id"] for n in self.run_("principal find WORDS", WORDS="zyzzyva")["nodes"]], ["canon"])
+        self.assertIn("so a pending note that waits for this dictation is found by its words", flat(self.plan))
+
+    def test_the_round_after_is_left_to_a_sitting(self):
+        head = "## The round after a dictation"
+        self.assertLess(self.plan.index(head), self.plan.index("## Several sessions"))
+        self.send(head, NODES="canon")
+        self.assertEqual([o["text"] for o in self.run_("principal owed", "sitting")["owed"]],
+                         ["The round after a dictation that wrote canon"])
+        for line in ("principal seal-turn reader --question FILE --packet view", "principal grade made-up"):
+            self.assertIn("REFUSED", self.run_(line, code=4, FILE=self.file("One made-up question?")))
+        said = flat(section(self.plan, head[3:]))
+        for s in ("the record is good when a reader holding only the record answers as the user does",
+                  "rounds go on until one passes whole", "never in the record's own wording",
+                  "sealed before the question is put, and graded after by the reason and not the verdict alone",
+                  "A sitting makes that round", "this role can neither seal nor grade"):
             self.assertIn(s, said)
 
 

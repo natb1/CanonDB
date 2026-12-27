@@ -78,7 +78,10 @@ def _nid(conn, rid) -> str:
     return r[0] if r else str(rid)
 
 
-def _first_thesis(conn, rid):
+def _first_thesis(conn, rid, said=None):
+    """`said`: given by upacket.py alone, what a packet says of a node (its theses, filtered and cut)."""
+    if said is not None:
+        return next(iter(said(conn, rid)), None)
     return conn.execute("SELECT title, text, voice FROM thesis WHERE node=? ORDER BY ord LIMIT 1", (rid,)).fetchone()
 
 
@@ -338,10 +341,10 @@ def a_items(conn, reader="principal") -> list:
 
 # ---------------------------------------------------------------- part B: names, never ranked
 
-def render_name(conn, rid, depth) -> str:
+def render_name(conn, rid, depth, said=None) -> str:
     """`[id] headline (open n, pending n, traditions n) voice V`, indented two spaces per level."""
     nid = _nid(conn, rid)
-    th = _first_thesis(conn, rid)
+    th = _first_thesis(conn, rid, said)
     headline = _fold(th[0]) if th and _fold(th[0]) else _fold(
         (conn.execute("SELECT question FROM node WHERE rid=?", (rid,)).fetchone() or [""])[0])
     n_work = conn.execute("SELECT count(*) FROM item WHERE node=? AND kind='work'", (rid,)).fetchone()[0]
@@ -369,7 +372,7 @@ def _tree(conn, rids):
     return roots, children, see
 
 
-def _b_lines(conn, scope, fold):
+def _b_lines(conn, scope, fold, said=None):
     """[(key|None, line)] of part B in tree order; with `fold`, nodes below FOLD_LEVEL become `+n below`."""
     rids = _user_rids(conn, scope)
     roots, children, see = _tree(conn, rids)
@@ -387,7 +390,7 @@ def _b_lines(conn, scope, fold):
         if r in placed:
             return
         placed.add(r)
-        out.append((f"n:{r}", render_name(conn, r, depth)))
+        out.append((f"n:{r}", render_name(conn, r, depth, said)))
         if fold and depth == FOLD_LEVEL:
             n = count(r)
             if n:
@@ -425,12 +428,12 @@ def _lead_text(text) -> str:
     return t[:LEAD_CHARS - 1] + "\u2026"
 
 
-def render_lead(conn, rid) -> str:
+def render_lead(conn, rid, said=None) -> str:
     """`[id] question` with its voice; the first thesis's text cut at the last sentence end before LEAD_CHARS;
     `up:` the raiser ids, `trad:` the tradition ids."""
     nid = _nid(conn, rid)
     q = _fold((conn.execute("SELECT question FROM node WHERE rid=?", (rid,)).fetchone() or [""])[0])
-    th = _first_thesis(conn, rid)
+    th = _first_thesis(conn, rid, said)
     lines = [f"[{nid}] {q} voice {_voice(th)}"]
     if th and _fold(th[1]):
         lines.append("  " + _lead_text(th[1]))
@@ -440,13 +443,13 @@ def render_lead(conn, rid) -> str:
     return "\n".join(lines)
 
 
-def _c_part(conn, scope, subject, seq):
+def _c_part(conn, scope, subject, seq, said=None):
     rids = _user_rids(conn, scope)
     order = rank.rank_leads(conn, ("user",), subject, rids=rids)
     head = f"[view C seq {seq}] leads ranked by the subject"
     text, keys = head, []
     for rid in order:
-        lead = render_lead(conn, rid)
+        lead = render_lead(conn, rid) if said is None else render_lead(conn, rid, said)
         if len(text) + 1 + len(lead) <= C_MAX:
             text += "\n" + lead
             keys.append(f"l:{rid}")

@@ -756,11 +756,28 @@ class PrincipalTest(Gate):
                 with self.subTest(kind=kind, bad=bad):
                     self.denied("principal:" + kind, "principal " + bad)
 
+    def test_a_leak_by_the_comparer_in_one_form(self):
+        sha = "0123456789abcdef" * 4
+        good = "principal verdict %s leak" % sha
+        for kind in STORE_HELPERS + NO_SHELL + ("coordinator", "checker"):
+            with self.subTest(kind=kind):
+                (self.silent if kind == "comparer" else self.denied)("principal:" + kind, good)
+        for bad in ("verdict", "verdict " + sha, "verdict leak", "verdict leak " + sha, "verdict %s approved" % sha,
+                    "verdict %s refused" % sha, "verdict %s Leak" % sha, "verdict %s leak" % sha[:-1],
+                    "verdict %s0 leak" % sha, "verdict %s leak" % sha.upper(), "verdict %s leak" % ("g" * 64),
+                    "verdict '%s\n' leak" % sha, "verdict %s leak --by thesis:1:0" % sha, "verdict %s --by leak" % sha,
+                    "verdict --by=x %s leak" % sha, "verdict %s leak x" % sha, "verdict %s leak ''" % sha,
+                    "verdict -- %s leak" % sha, "verdict %s leak; id" % sha, "verdict %s leak && %s" % (sha, good),
+                    "verdict %s leak\n%s" % (sha, good), "verdict %s leak | cat" % sha, "verdict %s leak > /tmp/x" % sha,
+                    "verdict $(id) leak", "verdict %s $X" % sha):
+            with self.subTest(bad=bad):
+                self.denied("principal:comparer", "principal " + bad)
+
     def test_what_is_said_is_what_the_kind_has(self):
-        for kind, has in (("recorder", ()), ("ai-recorder", ("<<'NAME'",)), ("comparer", ("<<'NAME'", "rows, drawn, reading")),
+        for kind, has in (("recorder", ()), ("ai-recorder", ("<<'NAME'",)), ("comparer", ("<<'NAME'", "rows, drawn, reading", "verdict SHA leak")),
                           ("reviewer", ("<<'NAME'", "rows, drawn, reading", "switch revs late with no --out"))):
             why = self.denied("principal:" + kind, "date -u")
-            for words in ("<<'NAME'", "rows, drawn, reading", "switch revs late with no --out"):
+            for words in ("<<'NAME'", "rows, drawn, reading", "verdict SHA leak", "switch revs late with no --out"):
                 self.assertEqual(words in why, words in has, (kind, words))
 
     def test_what_no_kind_runs(self):

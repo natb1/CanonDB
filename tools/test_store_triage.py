@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as K  # noqa: E402
-from store import bound, clean, core, packets, triage  # noqa: E402
+from store import bound, clean, core, packets, rows, triage  # noqa: E402
 from store import settle as harness  # noqa: E402
 from store.roles import Refused  # noqa: E402
 
@@ -531,8 +531,15 @@ class T5Word(Base):
         self.word(held, "approved", self.by)
         with self.assertRaises(Refused):
             self.word(held, "leak")                                     # a sitting names its row
-        got = self.word(held, "leak", kind="comparer")                  # a comparer need not
-        self.assertEqual((got["to"], got["missed"]), ("leak", 0))
+        was = self.verdict(held)
+        for kind in ("comparer", "reviewer"):                           # what the user approved, the user's word alone marks
+            for by in (None, self.by):
+                with self.assertRaisesRegex(Refused, "^users-word"):
+                    self.word(held, "leak", by, kind=kind)
+        self.assertEqual(self.verdict(held), was)
+        row = self.by
+        got = self.word(held, "leak", row)
+        self.assertEqual((got["from"], got["to"], got["missed"], self.verdict(held)["by_row"]), ("approved", "leak", 0, row))
         for to in ("approved", "refused"):
             with self.assertRaises(Refused):
                 self.word(held, to, self.by)
@@ -542,6 +549,31 @@ class T5Word(Base):
             self.word(self.held_question("A made-up still held one?"), "leak", kind="reviewer")   # from held
         with self.assertRaises(Refused):
             self.word(held, "leak", kind="questioner")
+
+    def test_a_comparer_s_leak_from_clear(self):
+        """It lands, clears `blind`, and starts no sampling and no report; the sitting reads it on the round. It names no
+        row: the word it would name is the user's."""
+        sha = self.clear_question("A made-up question a comparer marks?")["sha"]
+        for kind in ("comparer", "reviewer"):
+            with self.assertRaisesRegex(Refused, "^users-word"):
+                self.word(sha, "leak", self.by, kind=kind)
+        self.assertEqual((self.verdict(sha)["state"], self.verdict(sha)["by_row"]), ("clear", None))
+        draft = self.conn().execute("SELECT id FROM turn WHERE kind='draft-question' AND output_sha=?", (sha,)).fetchone()[0]
+        core.attempt("write", K.actor("sitting"), b"round", lambda t: t.put(
+            "line_round", {"owner": core.DEFAULT_OWNER, "line": "L1", "id": "r1"},
+            {"state": "clear", "turn": draft, "body": {"text": "made-up"}, "seq": t.seq}), home=self.h)
+        K._attempt(self.h, "import", {"answers": 1}, lambda t: [bound.insert_turn(
+            t, kind="answer", node=self.r["ai-one"], question_sha=sha, packet=[], output_sha=bound.put_text(t, f"answer {i}"),
+            session="kit", meta={"draft": draft}) for i in range(2)])
+        owed = self.conn().execute("SELECT * FROM owed ORDER BY id").fetchall()
+        got = self.word(sha, "leak", kind="comparer")
+        self.assertEqual({k: got[k] for k in ("from", "to", "cleared", "reported", "missed")},
+                         {"from": "clear", "to": "leak", "cleared": 2, "reported": [], "missed": 0})
+        c = self.conn()
+        self.assertEqual(c.execute("SELECT * FROM owed ORDER BY id").fetchall(), owed)
+        self.assertEqual(c.execute("SELECT count(*) FROM sample_watch").fetchone(), (0,))
+        out = rows.rows(K.actor("sitting"), "round", line="L1", home=self.h)
+        self.assertEqual([(r["id"], r["state"]) for r in out["rows"]], [("r1", "leak")])
 
 
 # ---------------------------------------------------------------- 6. the settling harness's checks

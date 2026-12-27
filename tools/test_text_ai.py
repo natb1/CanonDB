@@ -19,7 +19,7 @@ import store_testkit as K  # noqa: E402
 import test_store_ask as A  # noqa: E402
 import test_store_draws as D  # noqa: E402
 import test_text_store as S  # noqa: E402
-from store import bound, cli, core, draws, rows, triage, view  # noqa: E402
+from store import bound, cli, core, draws, reads, roles, rows, triage, view  # noqa: E402
 
 PATH = "skills/office-hours/store/ai-line.md"
 with open(os.path.join(S.ROOT, PATH), encoding="utf-8") as _fh:
@@ -44,7 +44,12 @@ def table(opening) -> dict:
 
 def refusals_of_place() -> set:
     """The words `place` refuses with, read from its source."""
-    return set(re.findall(r"""Refused\(\s*f?["']([a-z][a-z-]*): """, inspect.getsource(draws)))
+    return _refusals(inspect.getsource(draws)) - (_refusals(inspect.getsource(draws.unplace))
+                                                  - _refusals(inspect.getsource(draws.place)))
+
+
+def _refusals(source) -> set:
+    return set(re.findall(r"""Refused\(\s*f?["']([a-z][a-z-]*): """, source))
 
 
 class Commands(D.Base):
@@ -200,6 +205,78 @@ class Commands(D.Base):
         self.assertEqual(self.run_(kind, words, runner=K.Stub(["agrees"]))["grade"], "agrees")
         self.assertEqual(self.q("SELECT target FROM prediction"), [("prior",)])
 
+    def test_the_number_of_the_ai_s_root(self):
+        self.put(lambda t: t.put("node", {"owner": "principal", "id": "ai-root"}, {"root": 1, "seq": t.seq}), "root")
+        got = self.run_(*self.line("principal rows ai-root"))
+        self.assertEqual((got["rows"], got["held"]), ([{"rid": self.root}], 0))
+        d = self.node_aim(self.alpha, got["rows"][0]["rid"], runner=A.model(question=A.Q1, answer=[D.TEXT % "one"]))
+        self.assertEqual(d["verdict"], "clear")
+        # a number of the user's is taken as an id is, and one of the AI's is a node that is not there
+        self.assertEqual(self.run_(*self._inline("principal show RID", RID=str(self.alpha)))["node"]["id"], "alpha")
+        self.assertIn("no node %d" % self.one, self.run_("sitting", ["show", str(self.one)], code=4)["error"])
+
+    def test_a_leak_the_comparing_run_marks(self):
+        """The comparer's own line marks it; the sitting sees the mark, and sets the placed answer aside for it."""
+        draft, (first, _second) = self.draws_of()
+        rid = self.place(first)["rid"]
+        lines = [c.text for c in S.commands("agents/comparer.md") if c.text.startswith("principal verdict")]
+        self.assertEqual(lines, ["principal verdict SHA leak"])
+        sha = self.run_("comparer", ["drawn", draft])["questions"][0]["question_sha"]
+        self.unplaced("not-leaked", rid, "leaked")
+        self.assertEqual(self.run_("comparer", ["verdict", sha, "leak"])["to"], "leak")
+        kind, words = self._inline("principal rows round --line LINE", LINE="L1")
+        self.assertEqual([r["state"] for r in self.run_(kind, words)["rows"] if r["turn"] == draft], ["leak"])
+        self.unplaced(None, rid, "leaked")
+        self.assertEqual(self.node(rid)["state"], "withdrawn")
+        self.refused("leaked", first)
+
+    def test_a_leak_of_a_question_the_user_approved(self):
+        d = self.node_aim(self.alpha, self.one, runner=A.model(question="Would a made-up name do?", verdict=A.HELD))
+        self.run_("sitting", ["inbox", "add", self.file({"artifact_id": "act-1", "kind": "verdict", "body": {
+            "question_sha": d["question_sha"], "word": "approved"}})])
+        self.run_("sitting", ["verdict", d["question_sha"], "approved", "--by", "inbox:act-1"])
+        self.assertIn("users-word", self.run_("comparer", ["verdict", d["question_sha"], "leak"], code=4)["error"])
+        rid, ord_ = self.fresh_word().split(":")[1:]
+        kind, words = self.line("principal verdict SHA leak", SHA=d["question_sha"], RID=rid, ORD=ord_)
+        self.assertEqual((kind, self.run_(kind, words)["to"]), ("sitting", "leak"))
+
+    def unplaced(self, word, rid, reason="check-error"):
+        """The text's own `unplace`, by the kind it is handed to: landed, or refused by `word`."""
+        kind, ops = self.ops('"unplace"', RID=rid)
+        self.assertEqual((kind, ops["ops"][0]["reason"]), ("ai-recorder", "check-error"))
+        ops["ops"][0]["reason"] = reason
+        got = self.write(kind, ops, code=4 if word else 0)
+        if word:
+            self.assertIn("REFUSED %s: " % word, got["error"])
+        else:
+            self.assertEqual(got["placed"], [{"rid": rid, "unplaced": True}])
+
+    def test_a_placed_node_set_aside_and_put_back(self):
+        _draft, (first, _second) = self.draws_of()
+        rid = self.place(first)["rid"]
+        kind, ops = self.ops('"unplace"', RID=rid)
+        self.write("sitting", ops, code=4)
+        self.unplaced("reason", rid, "users-word")
+        self.unplaced(None, rid)
+        self.unplaced("withdrawn", rid)
+        self.unplaced("not-placed", self.one)
+        self.unplaced("no-node", self.alpha)
+        kind, ops = self.ops('"place"', TURN=first)
+        again = self.write(kind, ops)["placed"][0]
+        self.assertEqual((again["turn"], again["rid"] != rid), (first, True))
+        self.assertIn("the node it makes has a new `rid`", FLAT)
+        _d, (below,) = self.draws_of(question=A.Q2, aim="node:%d:unsettled" % again["rid"], answers=[D.TEXT % "three"])
+        self.unplaced("cited", again["rid"])
+        self.place(below)
+        self.unplaced("raises", again["rid"])
+
+    def test_an_idea_is_read_by_the_user_s_own_line(self):
+        draft, _answers = self.draws_of()
+        got = [c for c in S.commands(PATH) if c.text == "principal drawn TURN"]
+        self.assertEqual([c.kind for c in got], ["principal"])
+        self.run_("sitting", ["drawn", draft], code=4)
+        self.assertIn(D.MARK, json.dumps(draws.drawn(K.actor("principal"), draft, home=self.h)))
+
     def test_the_leak(self):
         d, (first, _second) = self.draws_of()
         sha = self.q("SELECT question_sha FROM turn WHERE id=?", (first,))[0][0]
@@ -227,20 +304,40 @@ class Commands(D.Base):
         got = self.run_(*self.line("principal rows proposal"))
         self.assertEqual([(r["a"], r["b"], r["op"], r["state"]) for r in got["rows"]], [("beta", "gamma", "move", "open")])
         kind, ops = self.ops('"proposal"', ID="p0123456789ab", SEQ=said["seq"])
-        self.assertEqual(kind, "principal")
-        self.write("sitting", ops, code=4)
-        core.write(ops["ops"], K.actor(kind), home=self.h)
+        self.assertEqual(kind, "sitting")
+        self.write(kind, {"ops": [dict(ops["ops"][0], fields={"state": "withdrawn"})]}, code=4)
+        self.write(kind, ops)
+        self.write(kind, ops, code=3)                                  # the seq it was read at is gone: `STALE`
         self.assertEqual(self.run_("sitting", ["rows", "proposal"])["rows"][0]["state"], "made")
+        for state in core.PROPOSAL_SET:
+            seq = self.run_("sitting", ["rows", "proposal"])["rows"][0]["seq"]
+            self.write(kind, {"ops": [dict(ops["ops"][0], if_seq=seq, fields={"state": state})]})
 
-    def test_a_placing_withdrawn(self):
+    def test_what_stays_the_user_s_to_withdraw(self):
+        """The lines the text hands over find the node, its raiser and their seqs; the file made of them lands."""
         _d, (first, _second) = self.draws_of()
         rid = self.place(first)["rid"]
-        n = self.node(rid)
-        self.run_("sitting", ["undo", str(n["seq"])], code=4)
-        kind, ops = self.ops('"withdraw_node"', NODE=n["id"], SEQ=n["seq"], REASON="a made-up reason")
+        n, r = self.node(rid), self.node(self.one)
+        handed = {c.text for c in S.commands(PATH) if c.kind == "principal"}
+        self.assertLessEqual({"principal find WORDS", "principal near NODE", "principal show RAISER",
+                              "principal write --from FILE"}, handed)
+        c = core.open_store(self.h, "ro")
+        self.addCleanup(c.close)
+        raisers = reads.near(c, K.actor("principal"), n["id"])["in"]
+        self.assertEqual([(e["id"], e["kind"], e["thesis"]) for e in raisers], [("ai-one", "term", 0)])
+        words = re.findall(r"\{\"ops\": \[\{\"op\": \"withdraw_node\".*?\]\}", TEXT, re.S)
+        self.assertEqual(len(words), 1)
+        for name, value in (("NODE", n["id"]), ("REASON", "a made-up reason"), ("RAISER", "ai-one"), ("N", "0")):
+            words[0] = re.sub(r"\b%s\b" % name, value, words[0])
+        for seq in (n["seq"], r["seq"]):
+            words[0] = re.sub(r"\bSEQ\b", str(seq), words[0], count=1)
+        kind, = [S._hands(b.before, "sitting")[0] for b in S.pieces(TEXT)[0] if '"withdraw_node"' in "\n".join(b.lines)]
         self.assertEqual(kind, "principal")
-        self.assertIn("principal", [c.kind for c in S.commands(PATH) if c.text == "principal find WORDS"])
-        core.write(ops["ops"], K.actor(kind), home=self.h)
+        ops = json.loads(words[0])["ops"]
+        with self.assertRaises(roles.Refused) as e:
+            core.write(ops[:1], K.actor(kind), home=self.h)
+        self.assertIn("withdrawn-raised", str(e.exception))
+        core.write(ops, K.actor(kind), home=self.h)
         self.assertEqual(self.node(rid)["state"], "withdrawn")
 
     def test_the_builder_s_view(self):
@@ -272,6 +369,18 @@ class WhatTheCodeCanSay(unittest.TestCase):
         self.assertGreater(len(words), 10)
         self.assertEqual(set(table("| the word |")), words)
 
+    def test_every_refusal_of_a_setting_aside(self):
+        words = _refusals(inspect.getsource(draws.unplace))
+        self.assertGreater(len(words), 6)
+        self.assertEqual(set(table("| the refusal |")) - {"place"}, words)
+        said = FLAT[FLAT.index("**A placed node set aside.**"):FLAT.index("**What stays the user's**")]
+        for reason in draws.REASONS:
+            self.assertIn("`%s`" % reason, said)
+        with open(os.path.join(S.ROOT, "agents", "ai-recorder.md"), encoding="utf-8") as fh:
+            helper = re.sub(r"\s+", " ", S.marked(fh.read())[0][0][1])
+        for word in words | refusals_of_place() | set(draws.REASONS):
+            self.assertIn("`%s`" % word, helper)
+
     def test_the_words_after_which_the_question_is_worded_anew(self):
         rows_ = table("| the word |")
         self.assertIn("the question is worded anew", rows_["no-hinge"])
@@ -299,6 +408,24 @@ class WhatItNeverSays(unittest.TestCase):
 
     def test_the_draws_are_the_user_s_to_read(self):
         self.assertEqual({c.kind for c in S.commands(PATH) if c.text.startswith("principal drawn")}, {"principal"})
+
+    def test_the_terminal_is_handed_only_what_is_the_user_s(self):
+        """No line for a proposal's state, nor for a placed node that is the AI's own to set aside."""
+        proposals = TEXT[TEXT.index("## Proposals"):TEXT.index("## The rules of the line")]
+        own = TEXT[TEXT.index("**A placed node set aside.**"):TEXT.index("**What stays the user's**")]
+        for part in (proposals, own):
+            self.assertNotIn("in the terminal", re.sub(r"\s+", " ", part))
+        for words in ("The speaker has no right to the row", "no helper is told to withdraw one"):
+            self.assertNotIn(words, FLAT)
+        for words in ("It is the AI's act on its own graph, and needs no word of the user's.",
+                      "the user's own word is no reason that job takes",
+                      "`withdrawn` is its maker's alone",
+                      "The speaker changes no word of the user's for it unasked, and neither seeks nor says the id",
+                      "Where every packet is refused for that node, no question waits on it",
+                      "names the turn, the line and the round and nothing of what the idea is",
+                      "nor checked by it: the speaker checks it (rule 1)",
+                      "The user is asked nothing: one line in the action context says that a question leaked"):
+            self.assertIn(words, FLAT)
 
     def test_what_is_gone(self):
         for word in ("clean_turn", "packet.py", "ai_tab", "hinges.py", "lead.py", "question-reader", "`lead`", "`turn` job",
@@ -338,7 +465,6 @@ class TheRules(unittest.TestCase):
                 "Only the user's word moves it.",
                 "put with no recommendation, since it states no position of the user's",
                 "An idea is never put to the AI's record unasked.",
-                "saying that an idea no report names is seen in no other way",
                 "An arrangement needs no approval, since no word of the user's changes.",
                 "that is owed, an open requirement, and the speaker neither computes it nor guesses it"):
             self.assertIn(words, FLAT)

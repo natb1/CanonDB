@@ -321,7 +321,8 @@ class T2Dictated(Base):
         def op(**kw):
             seq = self.q("SELECT seq FROM node WHERE rid=?", (gamma,))[0][0]
             core.write([{"node": "gamma", "if_seq": seq, **kw}], K.actor("recorder"), home=self.h)
-        op(op="thesis", ord=1, fields={"title": "asked", "text": DICTATED, "voice": "user"})
+        op(op="thesis", ord=1, fields={"title": "asked", "text": DICTATED, "voice": "user", "state": "held",
+                                          "assent": "none"})
         with self.assertRaisesRegex(Refused, "not marked"):
             ask.draft_question(self.sit, "L1", self.aim1, dictated=f"thesis:{gamma}:1", home=self.h)
         op(op="set", fields={"extra": {"dictated": {"1": "L1"}}})
@@ -352,7 +353,7 @@ class T2Dictated(Base):
 
     def test_only_a_writer_of_the_users_side_marks(self):
         for kind in ("comparer", "reviewer", "ai-work", "ai-recorder"):
-            with self.assertRaisesRegex(Refused, "may not write"):
+            with self.assertRaisesRegex(Refused, "^ai-recorder-op" if kind == "ai-recorder" else "may not write"):
                 self.mark({"dictated": {"2": "L1"}}, kind)
 
     def test_words_copied_unchanged_no_model(self):
@@ -487,7 +488,7 @@ class T4Blind(Base):
         self.assertTrue(any(Q2 in p[1] for p in stub.prompts))
         self.assertEqual(a3["blind"], 1)
         before = self.q("SELECT id FROM turn WHERE kind='answer' AND blind=1 AND packet_seq IS NULL")
-        triage.verdict_cmd(K.actor("comparer"), d2["question_sha"], "leak", home=self.h)
+        triage.verdict_cmd(self.sit, d2["question_sha"], "leak", by=self.fresh_word(), home=self.h)
         self.assertEqual(self.q("SELECT blind FROM turn WHERE id=?", (a3["id"],)), [(0,)])
         self.assertEqual(self.q("SELECT id FROM turn WHERE kind='answer' AND blind=1 AND packet_seq IS NULL"), before)
 

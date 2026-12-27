@@ -84,11 +84,13 @@ KINDS: dict[str, dict] = {
     "prior": _k((), {"seal", "turn"}),
     "questioner": _k(ALL_READ, {"turn", "report"}),
     "ai-work": _k(AI, {"ai"}),
-    "comparer": _k(ALL_READ, {"line_round", "proposal", "ai", "report"}),
-    "reviewer": _k(ALL_READ, {"line_round", "proposal", "ai", "report"}),
+    # no `ai`: they read the user's side, and a word of theirs on the AI's would reach its blind answerer
+    "comparer": _k(ALL_READ, {"line_round", "proposal", "report"}),
+    "reviewer": _k(ALL_READ, {"line_round", "proposal", "report"}),
     "clean-reader": _k(USER, {"seal"}),
     "grader": _k((), {"prediction"}),
     "recorder": _k(USER, {"user", "line_round", "case", "case_node"}),
+    # `ai` for its undo alone: its ops are a list (core.py `_held_to_its_ops`)
     "ai-recorder": _k(AI, {"ai", "attenuation", "report"}),
     "structure-reader": _k(ALL_READ, {"proposal"}),
     "fetcher": _k(USER, ()),

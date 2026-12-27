@@ -2,16 +2,19 @@
 
 Made-up data and temporary homes only. Run: cd tools && python3 -m unittest test_docs_gate"""
 
+import concurrent.futures
 import datetime
 import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -20,7 +23,8 @@ sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
 from hypo import record  # noqa: E402
-from store import core, frozen, paths  # noqa: E402
+from store import core, frozen, paths, transfer  # noqa: E402
+from test_brief_hooks import GRAPH  # noqa: E402
 
 USER = kit.actor("principal", "terminal")
 ME = kit.actor("sitting", "sess-now")
@@ -249,8 +253,11 @@ class Faults(Base):
 
 
 class Opening(Base):
+    """The opening, by the one edit it is for, sent by the main thread; what else may not have it is in `Line`."""
+
     def setUp(self):
         super().setUp()
+        record.set_made_up(self.h, "store")
         self.freeze()
         self.key(DOC, frozen=True)
         self.d = os.path.join(self.h, "switch")
@@ -261,6 +268,10 @@ class Opening(Base):
         at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=ago)
         with open(self.path, "w", encoding="utf-8") as fh:
             json.dump({"session": "sess-now", "doc": DOC, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), **kw}, fh)
+
+    def raw(self, tool=SERVERS[0] + "update", doc=DOC, session="sess-now", cwd=None, ti=None):
+        ti = edit(container={"kind": "project", "id": doc}) if ti is None else ti
+        return super().raw(tool, doc, session, cwd, ti)
 
     def test_passes_once_as_frozen_py_opens_it(self):
         frozen.line(ME, act="open", home=self.h)
@@ -292,6 +303,32 @@ class Opening(Base):
         self.open(ago=9)
         self.assertFalse(self.denied())
 
+    def test_its_own_reading_of_the_opening(self):
+        """The same tests where the notebook's gate has nothing against the call."""
+        self.g.line_let_by = lambda call, env: True
+        for bad in ({"ago": 11}, {"ago": -5}, {"session": "sess-other"}, {"doc": OTHER}):
+            self.open(**bad)
+            self.assertTrue(self.denied(), bad)
+            self.assertTrue(os.path.exists(self.path), bad)
+        self.open()
+        self.assertFalse(self.denied())
+        self.assertTrue(self.denied())
+        self.open()
+        frozen.line(ME, act="done", home=self.h)
+        self.open()
+        self.assertTrue(self.denied())
+
+    def test_not_where_the_notebook_s_gate_is_not_to_be_asked(self):
+        self.open()
+        G = self.g._load("principal_notebook_gate", self.g.NOTEBOOK_GATE)
+
+        def falls(*a):
+            raise RuntimeError("made up")
+        with mock.patch.object(G, "decide", falls), mock.patch.object(self.g, "_load", lambda *a: G):
+            self.assertFalse(self.g.line_let_by({"tool_name": SERVERS[0] + "update"}, self.env))
+        self.assertTrue(os.path.exists(self.path))
+        self.assertFalse(self.denied())
+
     def test_not_after_done(self):
         self.open()
         frozen.line(ME, act="done", home=self.h)
@@ -301,7 +338,7 @@ class Opening(Base):
 
     def test_not_while_the_flag_cannot_be_told(self):
         self.open()
-        self.state(record="store")
+        self.state(record="files")
         self.assertTrue(self.denied())
         self.assertTrue(os.path.exists(self.path))
 
@@ -450,13 +487,6 @@ class PageTool(Base):
             self.assertTrue(self.page("publish", SITE + "artifact/" + w), w)
         self.assertFalse(self.page("publish", SITE + "artifact/" + s[:11]))
 
-    def test_the_opening_is_not_for_a_short_form_that_is_not_whole(self):
-        self.freeze(BIG)
-        frozen.line(ME, act="open", home=self.h)
-        for w in (short(BIG).lower(), short(BIG)[:12]):
-            self.assertTrue(self.denied(doc=w), w)
-        self.assertFalse(self.denied(doc=short(BIG)))                 # neither took it
-
     def test_a_bare_project_ref(self):
         for at in self.frozen_each_way():
             for s in SERVERS:
@@ -467,12 +497,410 @@ class PageTool(Base):
         self.state(record="files" if core.read_state(self.h).get("record") == "store" else "store")       # a fault
         self.assertTrue(self.denied(ti={"ref": {"object": "project", "id": BIG}}))
 
-    def test_the_opening_by_the_short_form(self):
+    def test_the_opening_is_not_for_a_short_form(self):
+        """The notebook's gate takes the whole id alone; a call by the short one, whole or cut, leaves the opening."""
+        record.set_made_up(self.h, "store")
+        self.key(BIG, frozen=True)
         self.freeze(BIG)
         frozen.line(ME, act="open", home=self.h)
+
+        def by(doc):
+            return self.denied(ti=edit(container={"kind": "project", "id": doc}))
         self.assertTrue(self.page("publish", SITE + "artifact/" + short(BIG)))      # the line is no page call's
-        self.assertFalse(self.denied(doc=SITE + "artifact/" + short(BIG)))
-        self.assertTrue(self.denied(doc=SITE + "artifact/" + short(BIG)))
+        for w in (SITE + "artifact/" + short(BIG), short(BIG), short(BIG).lower(), short(BIG)[:12]):
+            self.assertTrue(by(w), w)
+        self.assertFalse(by(SITE + "code/artifact/" + BIG))                         # none of them took it
+        self.assertTrue(by(SITE + "code/artifact/" + BIG))
+
+
+AI_TAB = "n-ai"
+BODY = "n-body"
+HOOKS = os.path.join(ROOT, "hooks", "hooks.json")
+STEPS = os.path.join(ROOT, "skills", "office-hours", "store", "switch.md")
+INTERVIEWER = "principal:interviewer"
+
+
+def step14():
+    """The edit of step 14 as skills/office-hours/store/switch.md words it, its four names filled in."""
+    with open(STEPS, encoding="utf-8") as fh:
+        lines = [x.strip() for x in fh if x.startswith('{"ref"') and '"op":"insert"' in x]
+    assert len(lines) == 1, "the payload of step 14 is not to be found once"
+    text = lines[0]
+    for name, value in (("BODY", BODY), ("DOC", DOC), ("REV", "r-7"), ("FIRST", "b-1")):
+        text = text.replace('"%s"' % name, '"%s"' % value)
+    return json.loads(text)
+
+
+def edit(ops=None, payload=None, **kw):
+    """Step 14's call with a change made to it; a key of None is taken out."""
+    ti = step14()
+    if ops is not None:
+        ti["payload"]["ops"] = ops
+    ti["payload"].update(payload or {})
+    ti.update(kw)
+    return {k: v for k, v in ti.items() if v is not None}
+
+
+class LineBase(Base):
+    """A made-up home at the store and frozen, its graph a made-up one; the key file names an AI tab."""
+
+    def setUp(self):
+        super().setUp()
+        record.set_made_up(self.h, "store")
+        transfer.import_graph(GRAPH, home=self.h)
+        self.key(DOC, frozen=True, ai_root=[AI_TAB])
+        self.freeze()
+        self.d = os.path.join(self.h, "switch")
+        self.path = os.path.join(self.d, "line-open.json")
+        spec = importlib.util.spec_from_file_location("notebook_gate_line", self.g.NOTEBOOK_GATE)
+        self.n = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.n)
+        self.env.update(CLAUDE_PLUGIN_ROOT=ROOT, NO_REAL_CLEAN_TURN="1", PYTHONDONTWRITEBYTECODE="1")
+
+    def open(self):
+        frozen.line(ME, act="open", home=self.h)
+
+    def write(self, name="line-open.json", ago=0, text=None, **kw):
+        """An opening's file as frozen.py writes one, with a change made to it."""
+        os.makedirs(self.d, exist_ok=True)
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=ago)
+        with open(os.path.join(self.d, name), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"session": "sess-now", "doc": DOC, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), **kw})
+                     if text is None else text)
+
+    def call(self, ti=None, agent=INTERVIEWER, tool=SERVERS[0] + "update", session="sess-now"):
+        c = {"hook_event_name": "PreToolUse", "tool_name": tool, "session_id": session, "cwd": self.p,
+             "tool_use_id": "t1", "tool_input": step14() if ti is None else ti}
+        return c if agent is None else dict(c, agent_type=agent)
+
+    def alone(self, *a, **kw):
+        """What the notebook's gate says by itself: None, or the reason it denies with."""
+        out = self.n.decide(self.call(*a, **kw), env=self.env, plugin="principal")
+        return out["hookSpecificOutput"]["permissionDecisionReason"] if out else None
+
+
+class Line(LineBase):
+    """Step 14 through every PreToolUse hook hooks.json gives for the tool, each its own process over the same call."""
+
+    def hooks(self, tool):
+        with open(HOOKS, encoding="utf-8") as fh:
+            entries = json.load(fh)["hooks"]["PreToolUse"]
+        return [h["command"] for e in entries if re.fullmatch(e["matcher"], tool) for h in e["hooks"]]
+
+    def deniers(self, *a, order="given", **kw):
+        """The names of the hooks that deny one call. `order`: `given`, `reversed`, or `together`, as the harness runs
+        them."""
+        c = self.call(*a, **kw)
+        commands = self.hooks(c["tool_name"])
+        self.assertTrue(any("docs-write-gate" in x for x in commands) and any("notebook-gate" in x for x in commands))
+
+        def run(command):
+            p = subprocess.run(["/bin/sh", "-c", command], input=json.dumps(c), text=True, capture_output=True,
+                               env=self.env, cwd=self.p, timeout=60)
+            self.assertEqual((p.returncode, p.stderr), (0, ""), command)
+            out = json.loads(p.stdout) if p.stdout.strip() else {}
+            return out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+        if order == "together":
+            with concurrent.futures.ThreadPoolExecutor(len(commands)) as pool:
+                said = list(pool.map(run, commands))
+        else:
+            commands = commands[::-1] if order == "reversed" else commands
+            said = [run(x) for x in commands]
+        return {re.search(r"hooks/([a-z-]+)\.py", x).group(1) for x, no in zip(commands, said) if no}
+
+    def test_step_14_passes_once_in_any_order(self):
+        for n, order in enumerate(("given", "reversed", "together", "together", "together")):
+            self.open()
+            self.assertEqual(self.deniers(order=order), set(), (n, order))
+            self.assertEqual(self.deniers(order=order), {"docs-write-gate"}, (n, order))      # a second use
+        frozen.line(ME, act="done", home=self.h)
+        self.assertEqual(self.deniers(), {"docs-write-gate", "notebook-gate"})
+
+    def test_every_other_update_denied_with_an_opening_standing(self):
+        insert = step14()["payload"]["ops"][0]
+        block = {"kind": "blocks", "ids": ["b-1"]}
+        replace = {"op": "replace", "target": block, "source": insert["source"]}
+        shapes = {
+            "a replace": edit([replace]),
+            "a delete": edit([{"op": "delete", "target": block}]),
+            "an insert beside a replace": edit([insert, replace]),
+            "two inserts": edit([insert, insert]),
+            "a rename": edit(payload={"name": "Another name"}),
+            "a rename alone": dict(step14(), payload={"name": "Another name"}),
+            "an answering": edit(answering="u-1"),
+            "an AI tab": edit(ref={"object": "node", "id": AI_TAB}),
+            "an AI tab in capitals": edit(ref={"object": "node", "id": AI_TAB.upper()}),
+            "an id that may be folded": edit(ref={"object": "node", "id": "n%2Dai"}),
+            "the project": edit(ref={"object": "project", "id": DOC}),
+            "a file": edit(ref={"object": "file", "id": BODY}),
+            "another engine": edit(engine="table"),
+            "each": edit([dict(insert, each={"kind": "rows"})]),
+            "no container": {k: v for k, v in edit(ref={"object": "project", "id": DOC}).items() if k != "container"},
+        }
+        for what, ti in shapes.items():
+            with self.subTest(what=what):
+                self.write()
+                self.assertLessEqual({"notebook-gate", "docs-write-gate"}, self.deniers(ti))
+                self.assertTrue(os.path.exists(self.path))            # a refused one does not take it
+                self.assertEqual(self.alone(ti), self.n.REFUSED)
+        self.write()
+        self.assertEqual(self.deniers(), set())
+
+    def test_no_other_tool_is_let_through_or_takes_the_opening(self):
+        self.open()
+        batch = {"container": {"kind": "project", "id": DOC}, "batch": [dict(step14(), verb="update")]}
+        for prefix in SERVERS[:2]:
+            for verb in ("batch", "create", "delete"):
+                for ti in (step14(), batch):
+                    self.assertIn("notebook-gate", self.deniers(ti, tool=prefix + verb), verb)
+        self.assertTrue(os.path.exists(self.path))
+        self.assertEqual(self.deniers(tool=SERVERS[1] + "update"), set())
+
+    def test_no_helper_of_the_session_spends_the_opening(self):
+        replace = edit([{"op": "replace", "target": {"kind": "blocks", "ids": ["b-1"]}}])
+        for agent, ti in (("principal:recorder", None), ("principal:recorder", replace), ("recorder", None),
+                          ("principal:comparer", None), ("principal:reviewer", None), ("general-purpose", None),
+                          ("principal:ai-recorder", None),
+                          ("principal:ai-recorder", edit(ref={"object": "node", "id": AI_TAB}))):
+            with self.subTest(agent=agent, ti=ti):
+                self.write()
+                self.assertIn("notebook-gate", self.deniers(ti, agent=agent))
+                self.assertTrue(os.path.exists(self.path))
+                self.assertEqual(self.alone(ti, agent=agent), self.n.REFUSED)
+
+    def test_a_refused_replace_leaves_the_opening_for_the_insert(self):
+        replace = edit([{"op": "replace", "target": {"kind": "blocks", "ids": ["b-1"]}}])
+        for order in ("given", "reversed", "together"):
+            self.open()
+            for agent in ("principal:recorder", INTERVIEWER, None):
+                said = self.deniers(replace, agent=agent, order=order)
+                self.assertLessEqual({"notebook-gate", "docs-write-gate"}, said)
+                self.assertTrue(os.path.exists(self.path), (order, agent))
+            self.assertEqual(self.deniers(order=order), set(), order)
+            self.assertFalse(os.path.exists(self.path))
+
+    def test_no_update_under_another_server_s_name(self):
+        """hooks.json does not start the notebook's gate for it: docs-write-gate alone decides."""
+        self.open()
+        replace = edit([{"op": "replace", "target": {"kind": "blocks", "ids": ["b-1"]}}])
+        for server in (SERVERS[2], "mcp__Docs__", "mcp__claude_docs__"):
+            for agent in (INTERVIEWER, "principal:recorder", None):
+                for ti in (None, replace):
+                    out = self.g.decide(self.call(ti, agent=agent, tool=server + "update"), self.env)
+                    self.assertTrue(out, (server, agent))
+        self.assertTrue(os.path.exists(self.path))
+        self.assertEqual(self.deniers(), set())
+
+
+class LineAlone(LineBase):
+    """The notebook's gate by itself: which opening it takes for one."""
+
+    def test_an_opening_by_its_content_under_each_name_it_is_given(self):
+        self.assertEqual(self.alone(), self.n.REFUSED)                # none
+        for name in ("line-open.json", "line-open.json.taken-ab12cd34", "line-open.json.used",
+                     "line-open.json.used-ab12cd34"):
+            self.write(name)
+            self.assertIsNone(self.alone(), name)
+            os.unlink(os.path.join(self.d, name))
+            self.assertEqual(self.alone(), self.n.REFUSED, name)
+        self.write("another.json")
+        self.assertEqual(self.alone(), self.n.REFUSED)
+
+    def test_another_session_s(self):
+        self.open()
+        for session in ("sess-other", "", None, 7):
+            self.assertEqual(self.alone(session=session), self.n.REFUSED, session)
+        self.assertIsNone(self.alone())
+        for session in ("", None, 7):                                 # nor one that names no session
+            self.write(session=session)
+            self.assertEqual(self.alone(session=session), self.n.REFUSED, session)
+
+    def test_another_document_s(self):
+        self.write(doc=OTHER)
+        self.assertEqual(self.alone(), self.n.REFUSED)
+
+    def test_its_time(self):
+        for ago, said in ((11, self.n.REFUSED), (-5, self.n.REFUSED), (9, None)):
+            self.write(ago=ago)
+            self.assertEqual(self.alone(), said, ago)
+
+    def test_the_two_gates_count_and_look_alike(self):
+        self.assertEqual((self.n.MINUTES, self.n.OPENING), (self.g.MINUTES, frozen.OPEN))
+        for env in ({}, {"PRINCIPAL_HOME": ""}, {"PRINCIPAL_HOME": "~/made-up"}, self.env):
+            self.assertEqual(self.n.principal_home(env), self.g.home_of(env), env)
+
+    def test_after_line_done(self):
+        self.open()
+        frozen.line(ME, act="done", home=self.h)                      # sets the opening aside, its content fresh
+        self.assertTrue([n for n in os.listdir(self.d) if n.startswith("line-open.json.closed")])
+        self.assertEqual(self.alone(), self.n.REFUSED)
+
+    def test_the_day_after_with_a_stale_used(self):
+        self.write("line-open.json.used", ago=24 * 60)
+        self.assertEqual(self.alone(), self.n.REFUSED)
+
+    def test_a_file_that_is_no_opening(self):
+        for text in ("{", "null", "[]", "7", "{}", '{"session": "sess-now", "doc": "%s", "at": 7}' % DOC,
+                     '{"session": "sess-now", "doc": "%s", "at": "2026-01-01T00:00:00"}' % DOC):
+            self.write(text=text)
+            self.assertEqual(self.alone(), self.n.REFUSED, text)
+        self.write("line-open.json.used")                             # one that cannot be read hides no other
+        self.assertIsNone(self.alone())
+        shutil.rmtree(self.d)
+        os.makedirs(self.path)
+        self.assertEqual(self.alone(), self.n.REFUSED)
+
+    def test_a_rename_as_it_looks(self):
+        """The two hooks run side by side: the name listed is gone when it is opened, and stands under another."""
+        self.open()
+        real, seen = os.listdir, []
+
+        def listed(where):
+            names = real(where)
+            if not seen:
+                seen.append(names)
+                os.rename(self.path, self.path + ".used")
+            return names
+        with mock.patch.object(self.n.os, "listdir", listed):
+            self.assertIsNone(self.alone())
+        self.assertEqual(seen, [["line-open.json"]])
+
+    def test_not_frozen(self):
+        self.write()
+        record.set_flag(USER, frozen="", home=self.h)
+        self.assertEqual(self.alone(), self.n.REFUSED)
+        self.assertIsNone(self.alone(agent="principal:recorder"))     # the way back uses it
+        self.assertIsNone(self.alone(agent="principal:comparer"))
+
+    def test_another_document_frozen(self):
+        self.freeze(OTHER)
+        self.write(doc=OTHER)
+        self.assertEqual(self.alone(), self.n.REFUSED)
+        self.assertIsNone(self.alone(agent="principal:recorder"))
+
+    def test_a_record_at_files(self):
+        """Frozen and not yet flipped: the line comes after the flip."""
+        self.open()
+        self.assertIsNone(self.alone())
+        record.set_made_up(self.h, "files")
+        self.assertEqual(self.alone(), self.n.REFUSED)
+        self.assertEqual(self.alone(agent="principal:recorder"), self.n.REFUSED)
+
+    def test_a_flag_that_cannot_be_read(self):
+        self.open()
+        self.state(record="files")                                    # the two places differ
+        with self.assertRaises(record.RecordFault):
+            record.read(self.h)
+        self.assertEqual(self.alone(), self.n.REFUSED)
+        self.assertIsNone(self.alone(agent="principal:recorder"))     # as before; the other gate denies it
+        self.assertTrue(self.denied(ti=step14()))
+
+    def test_an_ai_root_that_cannot_be_read(self):
+        self.open()
+        self.key(DOC, frozen=True, ai_root=7)
+        self.assertEqual(self.alone(), self.n.REFUSED)
+
+    def test_the_main_thread_is_held_to_the_one_edit(self):
+        replace = edit([{"op": "replace", "target": {"kind": "blocks", "ids": ["b-1"]}}])
+        for agent in (None, ""):
+            self.write()
+            self.assertIsNone(self.alone(agent=agent))
+            self.assertEqual(self.alone(replace, agent=agent), self.n.REFUSED)
+            shutil.rmtree(self.d)
+            self.assertEqual(self.alone(agent=agent), self.n.REFUSED)
+        record.set_flag(USER, frozen="", home=self.h)
+        self.assertIsNone(self.alone(replace, agent=None))
+
+    def test_a_key_file_that_does_not_name_the_frozen_document(self):
+        """Missing, not to be read, or another document's: the AI's tabs are not known, and nothing is let by."""
+        self.write()
+        path = os.path.join(self.p, ".principal", "notebook.json")
+        replace = edit([{"op": "replace", "target": {"kind": "blocks", "ids": ["b-1"]}}])
+        near = edit(container={"kind": "project", "id": SITE + "artifact/" + short(DOC).lower()})
+        for text in (None, "{", "[]", "{}", '{"artifact": "short"}', json.dumps({"artifact": LINK + OTHER})):
+            os.unlink(path)
+            if text is not None:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            for agent in (INTERVIEWER, "principal:recorder", "general-purpose", None):
+                for ti in (None, replace, near):
+                    self.assertEqual(self.alone(ti, agent=agent), self.n.REFUSED, (text, agent))
+            self.key(DOC, frozen=True, ai_root=[AI_TAB])
+        self.assertIsNone(self.alone())
+
+    def test_a_call_with_no_directory(self):
+        self.write()
+        self.env["CLAUDE_PROJECT_DIR"] = self.p
+        for cwd in (None, "", 7):
+            for agent in (INTERVIEWER, "principal:recorder", None):
+                out = self.n.decide(dict(self.call(agent=agent), cwd=cwd), env=self.env, plugin="principal")
+                self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", (cwd, agent))
+
+    def test_a_part_sent_as_text(self):
+        """Read as the object it holds; refused where it holds a key twice, since the service may take the other one."""
+        self.write()
+        p = step14()["payload"]
+        ops = json.dumps(p["ops"])
+        ref, container = '{"object": "node", "id": "n-body"}', '{"kind": "project", "id": "%s"}' % DOC
+        for good in ({"payload": json.dumps(p)}, {"payload": {"ops": ops}}, {"payload": json.dumps({"ops": ops})},
+                     {"ref": ref}, {"container": container}):
+            self.assertIsNone(self.alone(dict(step14(), **good)), good)
+        twice = ops.replace('{"op": "insert"', '{"op": "replace", "op": "insert"')
+        self.assertNotEqual(twice, ops)
+        for bad in ({"payload": '{"ops": [], "ops": %s}' % ops}, {"payload": '{"ops": %s}' % twice},
+                    {"payload": {"ops": twice}}, {"payload": json.dumps({"ops": twice})},
+                    {"ref": ref.replace('"id"', '"id": "n-ai", "id"')},
+                    {"container": container.replace('"id"', '"id": "x", "id"')}):
+            self.assertEqual(self.alone(dict(step14(), **bad)), self.n.REFUSED, bad)
+
+    def test_no_key_beside_those_of_the_edit(self):
+        self.write()
+        op = step14()["payload"]["ops"][0]
+        inline = op["source"]["from"]
+        for what, ti in {
+                "op": edit([dict(op, name="x")]),
+                "source": edit([dict(op, source=dict(op["source"], ids=["b-1"]))]),
+                "from": edit([dict(op, source={"as": "markdown", "from": dict(inline, id="b-1")})]),
+                "from a node": edit([dict(op, source={"as": "markdown", "from": dict(inline, kind="node")})]),
+                "ref": edit(ref={"object": "node", "id": BODY, "path": ["x"]}),
+                "container": edit(container={"kind": "project", "id": DOC, "version": "v1"})}.items():
+            self.assertEqual(self.alone(ti), self.n.REFUSED, what)
+        self.assertIsNone(self.alone())
+
+    def test_the_document_by_its_whole_id_alone(self):
+        self.write()
+
+        def by(address):
+            return self.alone(edit(container={"kind": "project", "id": address}))
+        for good in (DOC, DOC.upper(), LINK + DOC, SITE + "code/artifact/" + DOC):
+            self.assertIsNone(by(good), good)
+        for bad in (SITE + "artifact/" + short(DOC), short(DOC), DOC[:13], DOC + "-" + OTHER,
+                    LINK + DOC + "?x=" + OTHER, LINK + OTHER + "/" + DOC, OTHER + "-" + DOC, DOC + "\n"):
+            self.assertEqual(by(bad), self.n.REFUSED, bad)
+
+    def test_an_ai_tab_by_another_of_its_ids(self):
+        self.write()
+        self.key(DOC, frozen=True, ai_root=[{"node": "1a2b3c4d-0001", "tab": "5e6f7a8b-0002"}])
+        self.assertIsNone(self.alone())
+        for node in ("1a2b3c4d-0001", "5e6f7a8b-0002", "5E6F7A8B-0002", "1a2b3c4d-0001-4aaa", "1a2b3c4d"):
+            self.assertEqual(self.alone(edit(ref={"object": "node", "id": node})), self.n.REFUSED, node)
+
+    def test_another_document_s_update_and_the_other_tools_as_before(self):
+        self.open()
+        other = {"kind": "project", "id": OTHER}
+        self.assertIsNone(self.alone(edit(container=other)))
+        self.assertIsNone(self.alone(edit(container=other, payload={"name": "Mine"})))
+        for agent in ("principal:recorder", None):
+            self.assertIsNone(self.alone(edit(container=other, ref={"object": "project", "id": OTHER}), agent=agent))
+
+        def read(*a):
+            raise AssertionError("the flag was read")
+        self.n.frozen_flag = read
+        for verb in ("batch", "create"):
+            self.assertEqual(self.alone(tool=SERVERS[0] + verb), self.n.REFUSED)
+            self.assertIsNone(self.alone(tool=SERVERS[0] + verb, agent="principal:recorder"))
+        with self.assertRaises(AssertionError):
+            self.alone()
 
 
 class Process(Base):

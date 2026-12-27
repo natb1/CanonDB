@@ -182,7 +182,8 @@ class Acts(World):
         self.nodes({"aa-kid": ("user", "p1", 0, 0, []), "mid": ("user", "p1", 0, 0, ["aa-kid"])})
         self.edge("alpha", "mid")
         self.assertNotIn("WARN", self.act("ops lines order")[1])
-        self.recorded({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0}]})
+        self.recorded({"ops": [{"op": "withdraw_node", "node": "mid", "reason": "made up", "if_seq": 0},
+                               {"op": "unedge", "src": "alpha", "dst": "mid", "kind": "term", "if_seq": 0}]})
         said = self.act("ops lines order")[1]
         named = "the first is taken as its root, and the shares stand on it"
         self.assertIn("`%s`" % named, flat(LINES))

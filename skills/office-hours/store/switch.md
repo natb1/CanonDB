@@ -17,6 +17,8 @@ the one above it stands as it says.
   stop, tell the user, and choose Again or Back with them.
 - **Launches.** Before the flip, step 12, a coordinator or a helper is launched as before, with nothing
   put in front of what it is handed. Step 14 says what changes.
+- **The directories of the page's data**, DIR_OLD, DIR_COPY, DIR_NOW and the DIR of step 13, are each a new one
+  under `$SCRATCH/speaker/`: a call that saves to or sends from anywhere else is denied.
 - **`RECORD-FAULT`**, at any step: run the same command once more. If it stands, stop and tell the user.
   Never edit `state.json` by hand.
 
@@ -112,6 +114,8 @@ python3 ${CLAUDE_PLUGIN_ROOT}/tools/persist.py remade state
 
 Ask the user, one at a time, and write each answer in the note:
 
+- whether the sentence of step 14 was run through the convention gate, by the line there, and passed. It is
+  run before the night; where it was not, it is run now, before anything else;
 - whether the rehearsal of the offsite restore passed;
 - whether the exploring page is served and opens for the user alone;
 - whether `PRINCIPAL_CONFIG_DIR` is set in the shell this session runs in; where it is, the user says the
@@ -201,9 +205,10 @@ id in `artifact` of `.principal/notebook.json`, NODE the body of any tab:
 ```
 
 What must be seen: `principal health` says `moving`, and the trial is denied with the words `The notebook is
-frozen and is not written any more`. Where the only words are that `only the recorder writes the notebook`, an
-older gate spoke and the freeze is not shown: have the user open an ordinary session in this directory,
-send it this same call, and close it; it must be denied in the words of the freeze.
+frozen and is not written any more`. Where the only words are that `only the recorder writes the notebook`, the
+notebook's own gate spoke, which refuses this session frozen or not: have the user open an ordinary session in this directory,
+send it this same call, and close it; it must be denied too, by either sentence, since with nothing frozen no gate
+denies it there.
 
 From here until the import is checked no session writes any Docs document.
 
@@ -632,7 +637,7 @@ the first projection on, the way back from the flip needs the page put back as *
 
 ## 14. The line on the notebook
 
-Who: the session. The user is shown the sentence first, and says yes. It is the last thing ever written there:
+Who: this session makes the one edit itself, and no recorder or other helper. The user is shown the sentence first, and says yes. It is the last thing ever written there:
 
 ```
 THE RECORD HAS MOVED TO THE STORE. Nothing is to be written here.
@@ -652,6 +657,25 @@ BODY is the body of the tab whose `order` is lowest.
 
 Its first block's id is FIRST, its revision REV: write BODY and REV in the note.
 
+**Three checks**, before the opening, since each would stop the edit:
+
+- *The key file.* `.principal/notebook.json` of this directory, read with the Read tool, is whole: `artifact` names the
+  notebook by its whole id, the DOC just read, and `ai_root` still names the AI's tabs. Where it is missing, cannot be
+  read or names another document, no edit of the notebook is let by. Bring it back as it was committed, with the mark
+  of step 4, and look again.
+- *The connector.* The tool that made the two reads has a name that begins with `mcp__claude_ai_Claude_Docs__` or
+  `mcp__Claude_Docs__`. Under any other server's name no `update` of the notebook passes, this one too: stop, and have the user
+  connect it under one of the two.
+- *The sentence.* The note says that it passed the convention gate before the night. The gate reads the edit again, and
+  from the flip on it reads the store's graph: so run it once more. CALL is a file holding `tool_name`, `cwd`, this
+  directory, and `tool_input`, the call of 3:
+
+```
+python3 ${CLAUDE_PLUGIN_ROOT}/hooks/convention-gate.py < CALL
+```
+
+It must print `{}` and nothing else. It sends nothing. Anything else is what the gate finds: stop, and tell the user.
+
 **2. The opening.** It lets one update of this notebook through, by this session alone, within 10 minutes:
 
 ```
@@ -664,9 +688,15 @@ principal switch line open
 {"ref":{"object":"node","id":"BODY"},"container":{"kind":"project","id":"DOC"},"engine":"prose","payload":{"ifRev":"REV","ops":[{"op":"insert","target":{"kind":"blocks","ids":["FIRST"]},"side":"before","source":{"from":{"kind":"inline","content":"# THE RECORD HAS MOVED TO THE STORE. Nothing is to be written here."},"as":"markdown"}}]}}
 ```
 
-An opening that a call has used is spent, though the call failed: read the tab again, by the two reads of 1, before another. Where the sentence stands, go on; where it does not, a new opening and one
-more update. Where the call is denied because `only the recorder writes the notebook`, an older gate stands in the way of
-this session: do not go round it. Stop before 15, tell the user, and choose with them; the way back is still free.
+What came of it:
+
+- **Refused** with `only the recorder writes the notebook` or `The notebook is frozen and is not written any more`:
+  nothing was sent, and the opening still stands. The call was not this one, letter for letter, its four names filled in; or
+  a check above no longer holds; or no opening of this session's stands, its 10 minutes being over. Mend that and send
+  it again, after a new opening where the old one is over. Where all of it is right and it is refused all the same, stop:
+  the plugin loaded is older than this text. Do not go round it: tell the user, and go no further than this; the way back is still free.
+- **The service failed the call, or the convention gate alone refused it**: the opening is spent. Read the tab again, by
+  the two reads of 1. Where the sentence stands, go on; where it does not, open again, by 2, and one more update.
 
 **4. The two reads of 1 again**, by this session. The first block must be this heading, word for word, and what was the first
 block must follow it. If it is not so there is no step 15.
@@ -685,10 +715,10 @@ RECORD OF THIS JOB: the store
 ```
 
 Every tab the tab list names is read once in outline, the lease's tab among them. LISTFILE is the DOCLIST of step 7, DIR a new directory of
-`$SCRATCH`; it writes one file for each 40 tabs and prints how many tabs there are:
+`$SCRATCH`; it writes one file for each 40 tabs, one node id a line and nothing more, and prints how many tabs there are:
 
 ```
-python3 -c 'import json,sys; t=sorted(f["content"]["id"] for f in json.load(open(sys.argv[1]))["files"]); [open("%s/revs-%d.txt" % (sys.argv[2], i//40+1), "w").write("".join(n+" engine \"prose\" payload {\"projection\":\"outline\"}\n" for n in t[i:i+40])) for i in range(0, len(t), 40)]; print(len(t))' LISTFILE DIR
+python3 -c 'import json,sys; t=sorted(f["content"]["id"] for f in json.load(open(sys.argv[1]))["files"]); [open("%s/revs-%d.txt" % (sys.argv[2], i//40+1), "w").write("".join(n+"\n" for n in t[i:i+40])) for i in range(0, len(t), 40)]; print(len(t))' LISTFILE DIR
 ```
 
 For each file one `fetch` job, `tier` `small`, its `inputs` `purpose` `revs`, `notebook` the notebook's address, `tabs` the file's path,
@@ -709,8 +739,8 @@ It is saved once in a freeze. What must be seen is in its `since_copy`, which se
 
 - `changed`: the tab of the sentence alone, BODY, one revision later;
 - `gone`: empty;
-- `new`: empty;
-- `left_out`: the lease's tab, and nothing the import's plan did not leave out;
+- `new`: empty. A second tab of the lease's name, or a tab under it, is listed here, and is a stop as any other;
+- `left_out`: one id, the lease tab's. More than one is a stop, and so is none where the notebook has that tab;
 - `no_rev`: best empty. A tab named there was not compared: read it by eye, with the user, against what was imported.
 
 Anything else is a write between step 7 and now: stop before 15, look at that tab, then Again or Back. The tabs that changed are
@@ -729,7 +759,8 @@ principal ops lines late --compare FILE --at T
 | `line-not-done` | 5 first |
 | `revs-reread` | the tabs in `reread_tabs` gave no revision: one more job for those, then again with its fetcher's id added |
 | `revs-old` | a read is over an hour old, or older than `line done`: read all again |
-| `revs-missing`, `revs-not-whole` | tabs were not read, or the list was not: one more job for them, then again with its id added |
+| `revs-missing` | tabs were not read, or their read says no revision. It names them by node id, 40 at the most, and says how many more: write those ids, one a line, to the new `tabs` file of one more job, then again with its fetcher's id added |
+| `revs-not-whole` | the list was not read to its end: one more job, then again with its id added |
 | `revs-no-transcript`, `revs-other-document` | a wrong id, or reads of another document: look at the ids |
 | `revs-saved` | it is saved already: read the newest file `revs-since-copy-` in `HOME/switch` for what it found |
 

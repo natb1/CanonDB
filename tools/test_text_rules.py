@@ -81,7 +81,8 @@ KEY = {
         "No reading of the speaker's that awaits confirmation, and no predicted answer, is ever written as such a note",
         "none states the user's answer or a case",
         "which states the party's position and never the answer it was given after, the question or its case",
-        "carries the sealed text only marked as Claude's prediction and never as the user's position"),
+        "carries the sealed text only marked as Claude's prediction and never as the user's position",
+        "that part is cut from every packet a clean reader is given (`round.md`), and from nothing a comparer reads."),
     9: ("**What the user reports of the user's own life is sensitive, and goes nowhere a stranger can read.**",),
 }
 
@@ -183,8 +184,16 @@ class Departures(unittest.TestCase):
         for words in ("There is no line document.", "A sealed text is a row that nothing deletes, opened once.",
                       "only where a standing rule places it there (ground rule 9)",
                       "An ordinary session may run a sitting, the open way", "A question is put alone",
-                      "Every ask of the user is an action on the page"):
+                      "Every ask of the user is an action on the page",
+                      "is the one exception, a node added above counted with it"):
             self.assertIn(words, text)
+
+    def test_what_the_reader_is_told_is_no_reversal(self):
+        """The clean process is told to predict that the user declines to pick, as the round says: nothing reverses it."""
+        told = "predict that the person declines to pick, and say in the reason what is missing"
+        self.assertIn(told, flat(text_of(S.ROOT, "clean", "reader.md")))
+        self.assertNotIn("always predicts a verdict", self.text)
+        self.assertIn("Readings of tradition are written on the party's node at the round", flat(self.text))
 
 
 class WrongTexts(unittest.TestCase):

@@ -30,12 +30,13 @@ bells. The rows are written all the same.
 
 ## Before the first write of a sitting
 
-Test that the owner-only rule holds, since what goes on the page is private. With `ArtifactData`, read the
-document `current` of the collection `ordo` of the projection now on the page, twice, once with `as_level "interact"`
-and once with `as_level "admin"`. Where either returns a document, the rule does not hold: send nothing, and the
-sitting runs without a page and says so. Where the page is new and holds no `current` at all, those two reads
-prove nothing: with `ArtifactData`, `set` a document `probe` of `ordo` that holds `{"probe": true}` and is no document
-of the projection, read that one at the two levels, and `delete` it, whatever they returned.
+What goes on the page is private, and that the user alone can open it rests on the user's word. Nothing a session
+reads or writes shows who else may open a page: so nothing is read, set or deleted on it as a test, and the session
+never says that it has read who can. The user's word on a page is given in one way. Where `.principal/notebook.json`
+names an address the page was not at before, or the user says that the page was shared, it comes before anything is
+sent: owner, in the terminal: `principal page-word give ADDRESS`, with the words that **The exploring page**, below,
+puts beside that line, and ADDRESS this page's own. Until the user says what it printed, the sitting runs without a
+page and says so. At any other opening nothing is asked.
 
 ## How the page is changed
 
@@ -94,7 +95,8 @@ principal write --from FILE
 `STALE`: the row was written since; read it again, and make the body anew from what it says now. Two rows that
 change together, the marks and the card, are two ops of one file.
 
-**2. The projection.** Make a new, empty directory DIR under `$SCRATCH`, in no git tree, one for each projection, and run
+**2. The projection.** Make a new, empty directory DIR under `$SCRATCH/speaker/`, in no git tree, one for each projection.
+It stands there and nowhere else, since from there alone the gate lets the confined session send a file. Run
 
 ```
 principal project ordo DIR
@@ -105,7 +107,7 @@ the lines' ranks and the work in hand from its own rows, whatever a row says of 
 
 **3. The sending.** Every document of the projection is sent, each time, as its file stands. First read the
 versions: with `ArtifactData`, a `list` of the collection `ordo` and one of `lines` as they stand on the page, each
-paged to its end, `out_dir` a directory that is not DIR, so that no document of the projection is overwritten. Then
+paged to its end, `out_dir` a directory of `$SCRATCH/speaker/` that is not DIR, so that no document of the projection is overwritten. Then
 one `batch` with `ArtifactData`, its `writes` one entry for each file of the projection: `op` `set`, `collection` and
 `doc_id` from the file's path, `file_path` the file in DIR, and `if_version` the version just read on every document
 that exists, left out only for one that does not. At most 50 entries and 1 MiB in all, each document once; more is
@@ -129,7 +131,7 @@ Nothing was written, in the store or in DIR.
 
 | the word | do |
 |---|---|
-| `page-now-needed` | no projection of this page was ever recorded, and the page must be shown to be as it was copied. Read the page's present documents with `ArtifactData`, a `list` of `ordo` and one of `lines`, whole, to the end, `out_dir` a new directory DIR2, before any document of the projection is sent; then project with `--page-now`, below |
+| `page-now-needed` | no projection of this page was ever recorded, and the page must be shown to be as it was copied. Read the page's present documents with `ArtifactData`, a `list` of `ordo` and one of `lines`, whole, to the end, `out_dir` a new directory DIR2 of `$SCRATCH/speaker/`, before any document of the projection is sent; then project with `--page-now`, below |
 | `page-now-old` | those reads are over 15 minutes old: read all of them again into a new DIR2, and project at once |
 | `page-moved` | the page is not as it was copied: something wrote it since. Send nothing and mend nothing on the page. Tell the user, in the session, which documents of DIR2 differ from `principal rows page NAME`; the sitting goes on without the page until the user has settled it |
 | `lines-unsound` | the queue cannot be read from the lines' ranks. Run `principal ops lines check`, mend each line it names as `open-lines.md` says, and project again |
@@ -151,7 +153,8 @@ It prints the queue and the ops that set the ranks: run with `> FILE` after it, 
 sent whole to a file, it makes what `principal write --from FILE` takes. A line that
 begins with `WARN`, of a withdrawn node or a project with more than one entry, is given to the user as it stands:
 the shares rest on it until it is mended. When `next` is answered or done, the first of the queue is made a whole
-action and written as `next`; the page never moves the queue.
+action and written as `next`; the page never moves the queue. In the same round the line it shows is set to `put`, as
+`open-lines.md` gives it under **A field no act writes**: else it stays in the queue beside its own action.
 
 ## The row `current`
 
@@ -271,7 +274,7 @@ or what in it is not as you said it."
 
 The exploring page, `web/explore.html`, shows the user's side and the traditions, never the AI's. Its data are private, and
 they are given out only on the user's word that the user alone can open that page. Write the page's address, alone,
-to a file of `$SCRATCH` with the Write tool, make a new directory DIR, and run
+to a file of `$SCRATCH/speaker/` with the Write tool, make a new directory DIR there, and run
 
 ```
 principal project explore DIR --access FILE
