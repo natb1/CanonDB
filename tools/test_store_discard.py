@@ -609,6 +609,49 @@ class Kills(Base):
         self.assertEqual(code, 0, err)
         self.empty(json.loads(out)["kept"])
 
+    def test_finished_where_the_config_directory_is_moved(self):
+        """D5: with PRINCIPAL_CONFIG_DIR set, a swap stopped while no live store stands is finished by the same command."""
+        base = os.path.join(self.tmp, "base")
+        os.chmod(self.h, 0o700)
+        shutil.copytree(self.h, base)
+        account = os.path.join(self.tmp, "account")
+        os.makedirs(account)
+        for n in ("5a", "5", "6"):
+            with self.subTest(n):
+                shutil.rmtree(self.h)
+                shutil.copytree(base, self.h)
+                self.run_("discard", "discard-" + n)
+                self.assertFalse(os.path.lexists(paths.db(self.h)))
+                call = journal.record_call({"session": "A", "kind": None}, home=self.h)
+                env = dict(os.environ, HOME=account, PRINCIPAL_HOME=os.path.realpath(self.h), PRINCIPAL_CALL=call,
+                           PRINCIPAL_CONFIG_DIR=os.path.realpath(self.h))
+                env.pop("CLAUDE_CONFIG_DIR", None)
+                got = subprocess.run([sys.executable, "-B", os.path.join(HERE, "store", "cli.py"), "switch", "discard"],
+                                     env=env, cwd=account, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                self.empty(json.loads(got.stdout)["kept"])
+
+    def test_no_restore_while_a_swap_is_begun(self):
+        """D2: the swap would then call the restored store its own empty one."""
+        base = os.path.join(self.tmp, "base")
+        shutil.copytree(self.h, base)
+        for n in ("5", "7"):
+            with self.subTest(n):
+                shutil.rmtree(self.h)
+                shutil.copytree(base, self.h)
+                backup, was = core.backup(self.h), self.facts()["store/principal.db"]
+                self.run_("discard", "discard-" + n)
+                self.refused("swap-pending", core.restore, backup, home=self.h, generation=True)
+                name = self.run_("discard")["kept"]
+                self.empty(name)
+                self.whole(name, {"store/principal.db": was})
+                c = core.open_store(self.h, "ro")
+                self.addCleanup(c.close)
+                self.assertEqual(c.execute("SELECT count(*) FROM node").fetchone()[0], 0)
+                key = D._load(os.path.join(self.kept(name), "state-key.json"))
+                self.assertEqual(key["graph_sha256"], "one")
+                self.assertEqual(core.restore(backup, home=self.h, generation=True)["generation"], "other-generation")
+
     def test_an_unreadable_pending_stops_all(self):
         self.run_("discard", "discard-5")
         with open(os.path.join(D.kept_dir(self.h), D.PENDING), "w") as fh:

@@ -1453,7 +1453,8 @@ def restore(file, home=None, generation=False) -> dict:
     says which seqs were lost; writes state.json with this host (works with none, on an empty home); remakes
     journal.bin and calls.bin when missing or unreadable; records the move as a write. The switch's flag is written
     into the copy before it goes live (`_kept_flag`), so no store stands without it. A backup of another generation
-    (from before a discard, or of another freeze's import) is refused unless `generation`."""
+    (from before a discard, or of another freeze's import) is refused unless `generation`; any, while a swap is
+    begun and not finished."""
     _umask()
     file = os.path.abspath(file)
     if os.path.realpath(file) == os.path.realpath(paths.db(home) + ".restore"):
@@ -1483,6 +1484,9 @@ def _restore(file, store_id, kept, home, meta, generation):
         raise Refused(f"state.json names store {st['store_id']}, the backup {store_id}")
     if _store_in_use(home):
         raise Refused("the store is in use; restore refuses while it is open")
+    from . import discard                                # it imports this module
+    if discard.pending(home) is not None:                # the swap, gone on with, would take the restored store for its own
+        raise Refused("swap-pending: finish it first (switch discard or switch put-back); nothing restored")
     h = paths.home(home)
     for d in (h, paths.store_dir(home), paths.backup_dir(home), paths.payload_dir(home)):
         os.makedirs(d, mode=0o700, exist_ok=True)

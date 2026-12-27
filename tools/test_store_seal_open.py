@@ -111,6 +111,49 @@ class TOpens(Base):
         self.assertEqual(self.row()[0][3:], (SAID, res["opened_at"]))
 
 
+class TRead(Base):
+    """`opened-seal`: the words again, for a call whose output was lost."""
+
+    def words(self, sid="s1", kind="sitting"):
+        return self.cli("opened-seal", sid, kind=kind)
+
+    def test_an_opened_seal_is_read_again(self):
+        self.seal()
+        at = self.open()["opened_at"]
+        before = (self.q("SELECT * FROM seal"), K.txn_count(self.h), len(journal.lines(home=self.h)))
+        for _ in range(2):
+            self.assertEqual(self.words()[:2], (0, {"ok": True, "seal": "s1", "opened_at": at, "body": SEALED}))
+        self.assertEqual((self.q("SELECT * FROM seal"), K.txn_count(self.h), len(journal.lines(home=self.h))), before)
+        self.assertIsNone(roles.write_act(["opened-seal", "s1"]))
+
+    def test_a_closed_one_is_not(self):
+        self.seal()
+        code, res, err = self.words()
+        self.assertEqual(code, 4)
+        self.assertIn("is not open", err)
+        for word in SEALED.split():
+            if len(word) > 4:
+                self.assertNotIn(word, err + json.dumps(res))
+        self.assertIn("no seal", self.words("s9")[2])
+
+    def test_a_prior_s_words_are_not_given(self):
+        self.seal(kind="prior")
+        self.open()
+        self.assertIsNone(self.words()[1]["body"])
+
+    def test_kinds_and_the_record(self):
+        self.seal()
+        self.open()
+        for kind in roles.KINDS:
+            if kind not in ("sitting", "principal"):
+                with self.assertRaisesRegex(Refused, "may not run opened-seal"):
+                    seal_open.opened_seal(K.actor(kind), "s1", home=self.h)
+        record.set_made_up(self.h, "files")
+        code, _, err = self.words()
+        self.assertEqual(code, 4)
+        self.assertIn("record-files", err)
+
+
 class TOnce(Base):
     def test_a_second_open_refused(self):
         self.seal()

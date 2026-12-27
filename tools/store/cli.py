@@ -325,6 +325,7 @@ def parser():
     s.add_argument('--by-draw', action='store_true')
     s = sub.add_parser('open-seal', allow_abbrev=False); s.add_argument('seal')
     s.add_argument('--answer', metavar='FILE', required=True)
+    sub.add_parser('opened-seal', allow_abbrev=False).add_argument('seal')
     acts = sub.add_parser('switch', allow_abbrev=False).add_subparsers(dest='act')
     acts.required = True
 
@@ -536,6 +537,9 @@ def run(args, runner=None):
     if c == 'open-seal':
         from store import seal_open
         return seal_open.open_seal(a, args.seal, args.answer)
+    if c == 'opened-seal':
+        from store import seal_open
+        return seal_open.opened_seal(a, args.seal)
     terminal_only(a)
     if c == 'export':
         return lazy('transfer').export_graph(args.out)

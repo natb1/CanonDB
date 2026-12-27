@@ -573,7 +573,7 @@ def _glob_reaches(word, base, env, names_only=False) -> bool:
                 if k >= len(pat):
                     break
                 if pat[k] == "**":
-                    if re.search(r"principal\.db|calls\.bin|journal\.bin", "/".join(pat[k:])):
+                    if re.search(r"principal\.db|calls\.bin|journal\.bin|page-word\.json", "/".join(pat[k:])):
                         return True
                     break
                 if not fnmatch.fnmatchcase(r, pat[k]):
@@ -606,8 +606,8 @@ def names_store(tool, tin, env, cwd, bare=True, line=None) -> str | None:
             for d in at or [None]:
                 if K.in_store(w, env, d) or (full != w and K.in_store(full, env, d)) or _glob_reaches(full, d, env):
                     return w
-            if unknown and not os.path.isabs(full) and re.match(r"(?:\./)?(?:(?:.*/)?store/(?:principal\.db|journal\.bin)|principal\.db|"
-                                    r"calls\.bin)", full):
+            if unknown and not os.path.isabs(full) and re.match(
+                    r"(?:\./)?(?:(?:.*/)?store/(?:principal\.db|journal\.bin|page-word\.json)|principal\.db|calls\.bin)", full):
                 return w + ", after a `cd` whose directory cannot be told"
         if not bare:
             return None

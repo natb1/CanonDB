@@ -63,6 +63,18 @@ def temporaries(path: str) -> list:
                   if n.startswith(head) and n.endswith(".tmp"))
 
 
+def set_aside(path: str) -> bool:
+    """Whether nothing stands at ``path`` and a file the switch set aside
+    from there does (`<path>.aside-<stamp>`): what stood there is not to be
+    begun anew."""
+    head = os.path.basename(path) + ".aside-"
+    try:
+        return not os.path.lexists(path) and any(
+            n.startswith(head) for n in os.listdir(os.path.dirname(os.path.abspath(path))))
+    except OSError:
+        return False
+
+
 def write_json(path: str, data) -> None:
     """Write ``data`` to ``path`` whole, 0600, by a temporary file of its
     own renamed over it, the file and then its directory synced."""

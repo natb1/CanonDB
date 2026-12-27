@@ -23,7 +23,7 @@ ROOT = os.path.dirname(HERE)
 BIN = os.path.join(ROOT, "bin", "principal")
 
 from hypo import record  # noqa: E402  (loaded before any test names a home)
-from store import clean, cli, core, hook, journal, paths, view  # noqa: E402
+from store import clean, cli, core, hook, journal, paths, project, view  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
 S = "sess-1"
@@ -577,6 +577,22 @@ class T13Paths(Base):
                           ("Grep", {"pattern": "principal.db", "path": self.work, "glob": "*.py"}),
                           ("Monitor", {"ws": {"url": "wss://made.up"}})):
             self.assertEqual(self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work), {}, (tool, tin))
+
+    def test_the_page_s_word_is_the_store_s(self):
+        """The owner's word for the exploring page is given at the terminal alone: no session's tool reaches its file."""
+        w = project._word_file(self.h)
+        self.assertEqual(os.path.dirname(w), paths.store_dir(self.h))
+        for tool, tin in (("Bash", {"command": "cat " + w}), ("Bash", {"command": "echo '{}' > " + w}),
+                          ("Bash", {"command": "cd %s && cp x store/page-word.json" % self.h}),
+                          ("Bash", {"command": "tee $PRINCIPAL_HOME/store/page-word.json"}),
+                          ("Bash", {"command": "cat %s/**/page-word.json" % self.h}),
+                          ("Bash", {"command": "cd $(echo x) && cat store/page-word.json"}),
+                          ("Read", {"file_path": w}), ("Write", {"file_path": w}), ("Edit", {"file_path": w}),
+                          ("Glob", {"pattern": "**/page-word.json", "path": self.h}),
+                          ("Glob", {"pattern": self.h + "/st*/page-*.json"})):
+            for agent in (None, "ag1"):
+                out = self.ev("pre", tool_name=tool, tool_input=tin, cwd=self.work, agent_id=agent)
+                self.assertTrue(denied(out), (tool, tin, agent))
 
     def test_cd_forms(self):
         h = self.h

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import store_testkit  # noqa: F401  (record is loaded before a test names a home)
 from hypo import board, inhand, persist, record, state
@@ -208,13 +209,28 @@ class AtStoreTest(Base):
                 os.rename(self.state["p"], kept)
                 before = self.tree()
                 done = self.tool("restore", "state", "--now", T1, code=1)
-                self.assertIn("REFUSED: the record is the store; `principal restore`", done.stderr)
+                self.assertIn("REFUSED: the record is the store: its rows (board, inhand, reach, smoke) stand in the "
+                              "store: make the directory again, empty, mode 0700", done.stderr)
+                self.assertNotIn("restore`", done.stderr)              # D4: it no longer points on in a circle
                 self.assertEqual(done.stdout, "")
                 self.assertEqual(self.tree(), before)
                 self.assertFalse(os.path.lexists(self.state["p"]))
                 self.assertFalse(os.path.lexists(persist.restoring(self.state["p"])))
                 os.rename(kept, self.state["p"])
                 self.at("files")
+
+    def test_what_is_said_of_a_directory_lost(self):
+        """D4: of a project in both, the copy first for what was left on files; of one on files, the copy."""
+        self.carried()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            both, one = state.lost(self.state["q"]), state.lost(self.state["p"])
+        self.at("files")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            files = state.lost(self.state["q"])
+        self.assertIn("its rows (board) stand in the store: make the directory again", both)
+        self.assertIn("first, for what was left on files (inhand, reach, smoke), tools/persist.py restore state", both)
+        self.assertNotIn("persist.py", one)
+        self.assertIn("restore it (tools/persist.py restore)", files)
 
     def test_a_project_left_on_files_is_restored_as_before(self):
         self.tool("backup", "--now", T0, project="q")

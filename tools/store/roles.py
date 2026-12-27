@@ -122,6 +122,7 @@ COMMANDS: dict[str, frozenset] = {
     "backup": _SPEAKER,
     "grade": _SPEAKER,
     "open-seal": _SPEAKER,
+    "opened-seal": _SPEAKER,
     "check": frozenset({"sitting", "checker", "principal"}),
     "board": _HELD,
     "inhand": _HELD,
@@ -139,7 +140,7 @@ JOURNALED = frozenset({"write", "withdraw", "undo", "role", "restore", "import",
                        "open-seal"})
 ALONE = STATE_TOOLS | {"init", "backup", "page-word"}
 PLAIN = frozenset({"init-check", "health", "failed", "show", "find", "near", "names", "lines", "owed", "view", "export",
-                   "compare", "measure", "check", "ops", "hook"})
+                   "compare", "measure", "check", "ops", "hook", "opened-seal"})
 
 
 def write_act(words) -> str | None:

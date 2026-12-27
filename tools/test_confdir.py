@@ -210,6 +210,16 @@ class TValue(Base):
         os.makedirs(nodb, mode=0o700)
         self.write_json(os.path.join(nodb, "state.json"), {"store_id": "abc"})
         self.refused(dict(self.env, PRINCIPAL_CONFIG_DIR=nodb, PRINCIPAL_HOME=nodb), "principal.db")
+        swap = os.path.join(nodb, "store", "kept", "PENDING.json")       # a swap begun, but by a link: still none
+        os.makedirs(os.path.dirname(swap))
+        self.write_json(os.path.join(self.tmp, "elsewhere.json"), {})
+        os.symlink(os.path.join(self.tmp, "elsewhere.json"), swap)
+        self.refused(dict(self.env, PRINCIPAL_CONFIG_DIR=nodb, PRINCIPAL_HOME=nodb), "principal.db")
+        os.unlink(swap)
+        self.write_json(swap, {})
+        self.assertEqual(confdir.config_dir(dict(self.env, PRINCIPAL_CONFIG_DIR=nodb, PRINCIPAL_HOME=nodb)), nodb)
+        os.symlink(os.path.join(self.t, "store", "principal.db"), os.path.join(nodb, "store", "principal.db"))
+        self.refused(dict(self.env, PRINCIPAL_CONFIG_DIR=nodb, PRINCIPAL_HOME=nodb), "principal.db")
         for mark in (".git", ".principal"):
             top = os.path.join(self.tmp, "r" + mark.strip("."))
             os.makedirs(os.path.join(top, mark))

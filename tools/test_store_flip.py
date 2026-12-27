@@ -434,13 +434,38 @@ class KilledFlip(Base):
         was = self.tree()
         self.killed("flip", "flag-between")
         self.assertEqual(self.tree(), was)
-        for act in (lambda: record.read(self.h), self.back):
-            with self.assertRaisesRegex(record.RecordFault, "differs"):
-                act()
+        with self.assertRaisesRegex(record.RecordFault, "differs"):
+            record.read(self.h)
         got = self.flip()
         self.assertEqual((got["ok"], got["moved"], self.record()), (True, CLASSES, "store"))
         self.assertIsInstance(got["seq"], int)
         self.kept(was)
+
+    def test_the_way_back_from_inside_the_flag(self):
+        was = self.tree()
+        self.killed("flip", "flag-between")
+        got = self.back()
+        self.assertEqual((got["ok"], got["returned"], got["rewritten"]), (True, {}, {}))
+        self.assertEqual((self.record(), self.tree()), ("files", was))        # read: both places say it
+        self.assertEqual(self.flip()["moved"], CLASSES)
+
+    def test_a_file_changed_after_a_stop_inside_the_flag(self):
+        """D1: the flip refuses, and flip-back finishes its flag and then goes back. What was compared stands in place, what
+        came after is beside it: neither is lost, neither written over."""
+        was = self.tree()
+        self.killed("flip", "flag-between")
+        self.text((self.board_path(),), "written by an older session since")
+        now = self.tree()
+        with self.assertRaisesRegex(Refused, "^file-changed: "):
+            self.flip()
+        self.assertEqual(self.tree(), now)
+        got = self.back()
+        self.assertEqual((got["ok"], got["record"], got["set_aside"], self.record()), (True, "files", 1, "files"))
+        self.kept(now)
+        after = self.tree()
+        self.assertEqual({p: b for p, b in after.items() if ".aside-" not in p}, was)
+        self.assertEqual([(os.path.dirname(p), os.path.basename(p).split(".aside-")[0], b) for p, b in after.items()
+                          if ".aside-" in p], [(self.b, "board.json", b"written by an older session since")])
 
     def test_after_each_move(self):
         was = self.tree()

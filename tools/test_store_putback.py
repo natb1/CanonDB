@@ -71,7 +71,7 @@ class Whole(Back):
     def test_put_back_twice_and_discard_again(self):
         self.second()
         p1 = D.put_back(who())["kept"]
-        got = D.put_back(who())                                  # the default is the last set aside: the second store
+        got = D.put_back(who(), name=p1)
         self.assertEqual(got["put_back"], p1)
         self.live_is(self.two_was, self.two_key)
         self.assertEqual(json.loads(self.meta()["discarded"]), [self.one, got["kept"]])
@@ -79,6 +79,19 @@ class Whole(Back):
         self.whole(name, {"store/principal.db": self.rows(os.path.join(self.kept(name), "original.db"))})
         self.assertEqual(json.loads(self.meta()["discarded"]), [self.one, got["kept"], name])
         self.assertEqual(self.bytes_of(self.one), self.one_bytes)
+
+    def test_a_second_put_back_needs_a_name(self):
+        """D7: with none it would bring back the empty store the first one set aside."""
+        empty = D.put_back(who())["kept"]
+        self.refused("no-name", D.put_back, who())
+        self.live_is(self.one_was, self.one_key)
+        self.assertEqual(D.put_back(who(), name=empty)["put_back"], empty)
+        self.assertEqual(self.content(self.rows())["node"]["rows"], 0)
+        name = D.put_back(who(), name=self.one)["kept"]
+        self.live_is(self.one_was, self.one_key)
+        discarded = D.discard(who())["kept"]                     # after a discard the default is that store again
+        self.assertNotEqual(discarded, name)
+        self.assertEqual(D.put_back(who())["put_back"], discarded)
 
     def test_the_flag_is_the_present_one_and_the_import_s_rows_its_own(self):
         """Put back in another freeze: it carries the import_freeze it had, so it cannot be flipped as this one's."""
@@ -193,7 +206,7 @@ class Kills(Back):
                 self.assertEqual("stale-new.db" in os.listdir(self.kept(name)), step == 3)
                 self.assertEqual(self.bytes_of(self.one), self.one_bytes)
                 kept = self.bytes_of(name)
-                self.run_("put-back")
+                self.run_("put-back", name=name)
                 self.live_is(self.two_was, self.two_key)
                 self.assertEqual(self.bytes_of(name), kept)
 

@@ -149,6 +149,11 @@ KEY = re.compile(r"[a-z_]{1,40}")
 TOKEN = re.compile(r"[0-9a-f]{16,64}")
 
 
+#: said where no board's file stands and one the switch set aside does
+ASIDE = ("no board stands in its place, and a board set aside stands beside it: do not init; see "
+         "the runbook")
+
+
 class Refused(Exception):
     """A change the gate will not make, with every reason it will not."""
 
@@ -508,18 +513,21 @@ def _stored(project: str) -> dict:
 def raw(path: str) -> Optional[dict]:
     """What the board's file holds, or would hold where the store keeps the
     board, its shape not looked at; None where no board stands. OSError or
-    ValueError where it cannot be read."""
+    ValueError where it cannot be read, or stands set aside (`ASIDE`)."""
     project = kept(path)
     if project is not None:
         return _stored(project) or None
     text = regular.read_text(path)
+    if text is None and atomic.set_aside(path):
+        raise ValueError(ASIDE)
     return None if text is None else json.loads(text)
 
 
 def load(path: str) -> Board:
     """The board at ``path``, from its file or from the store (`kept`), with
     every problem of shape; where none stands, a board with no meta, no job,
-    rev 0 and no problem."""
+    rev 0 and no problem, or the one problem that it was set aside (`ASIDE`),
+    over which nothing is begun or changed."""
     project = kept(path)
     if project is not None:
         try:
@@ -534,7 +542,7 @@ def load(path: str) -> Board:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
-        return Board(None, {}, 0, [])
+        return Board(None, {}, 0, [ASIDE] if atomic.set_aside(path) else [])
     except (OSError, ValueError) as exc:
         return Board(None, {}, 0, ["the board %s cannot be read: %s" % (path, exc)])
     meta, jobs, rev, problems = problems_of(data)
