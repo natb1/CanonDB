@@ -2,15 +2,18 @@
 
 Exit 0 ok; 2 STORE-FAIL; 3 STALE; 4 refused; 5 CLEAN-FAIL (a clean process refused); 64 usage. Stdout: one JSON object.
 Stderr's first word on a failure: STORE-FAIL, STALE or REFUSED. The state tools and `ops` print their own text and give
-their own exit; `check` prints its JSON object and gives check.py's exit, 1 where it found
+their own exit, and so does `reading`; `check` prints its JSON object and gives check.py's exit, 1 where it found
 errors. Where the record cannot be told (`hypo.record`), exit 2.
 """
 import argparse
+import contextlib
 import importlib
 import importlib.util
 import inspect
+import io
 import json
 import os
+import re
 import socket
 import sys
 
@@ -24,6 +27,15 @@ USAGE = 64
 WORD = {2: 'STORE-FAIL', 3: 'STALE', 4: 'REFUSED', 5: 'CLEAN-FAIL', 64: 'USAGE'}
 TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPS = ('inplace', 'application', 'relink', 'lines')
+READINGS = ('shares', 'residue', 'divergence', 'crossing', 'digest', 'predictions', 'gaps', 'hinges', 'again')
+TABLES = ('page', 'doc', 'case', 'seal', 'intent', 'proposal', 'round')
+# the options of each tool that take their words from a file too, `--NAME-file FILE` (`by_file`)
+FILED = {'inplace': ('text', 'body', 'situation', 'verdict', 'reason', 'question', 'title', 'anchor'),
+         'lines': ('sentence', 'ground', 'evidence', 'by-user-word'),
+         'application': ('what', 'link', 'note', 'standing', 'clause', 'thesis'),
+         'predictions': ('lesson', 'price', 'text')}
+REPEATED = ('anchor',)
+FILE_OPTION = re.compile(r'--([a-z][a-z-]*)-file(?:=(.*))?', re.S)
 
 # While the record is still the notebook and the local files, the store is behind: what may run then, whatever the kind.
 # Every other command, one added later too, is refused to all but `principal`; and where the record cannot be told, it
@@ -32,8 +44,7 @@ AT_FILES = frozenset({'init', 'init-check', 'health', 'failed', 'withdraw', 'bac
                       'role', 'hook', 'first-import', 'switch', 'check', 'ops', 'project explore', 'page-word'}) | roles.STATE_TOOLS
 
 
-class Usage(Exception):
-    pass
+Usage = roles.Usage
 
 
 class Exit(int):
@@ -79,7 +90,8 @@ def fill(module, func, command=None):
 def given(func, command, *args, **kw):
     """`func` with those of `kw` that were given; one it does not take is not built yet, never dropped in silence."""
     kw = {k: v for k, v in kw.items() if v is not None and v is not False}
-    if set(kw) - set(inspect.signature(func).parameters):
+    takes = inspect.signature(func).parameters
+    if set(kw) - set(takes) and not any(p.kind is p.VAR_KEYWORD for p in takes.values()):
         raise core.Refused('not-built: %s' % command)
     return func(*args, **kw)
 
@@ -100,6 +112,70 @@ def tool(name, args, command):
         sys.stderr.write(code + '\n')
         code = 1
     return Exit(code or 0)
+
+
+def file_words(option, path):
+    """The words of the file an option names; USAGE names the option, never the path or the words."""
+    try:
+        return roles.scratch_text(path)
+    except roles.Refused as e:
+        raise Usage('%s: %s' % (option, e)) from None
+
+
+def by_file(name, args):
+    """(`args` with each `--NAME-file FILE` of the tool's list made `--NAME=<words>`, the words so given)."""
+    args, got, plain, words, seen = list(args), [], [], [], set()
+    while args:
+        w = args.pop(0)
+        m = FILE_OPTION.fullmatch(w)
+        if w == '--':
+            got += [w] + args
+            break
+        if not m:
+            got.append(w)
+            plain.append(w)
+            continue
+        option = '--%s-file' % m[1]
+        if m[1] not in FILED.get(name, ()):
+            raise Usage('%s takes no %s' % (name, option))
+        if m[1] in seen and m[1] not in REPEATED:
+            raise Usage('%s twice' % option)
+        if m[2] is None and not args:
+            raise Usage('%s names no file' % option)
+        words.append(file_words(option, args.pop(0) if m[2] is None else m[2]))
+        seen.add(m[1])
+        got.append('--%s=%s' % (m[1], words[-1]))
+    for w in plain:
+        short = w[2:].split('=', 1)[0] if w.startswith('--') else ''
+        for n in sorted(seen):
+            if short and n.startswith(short):       # the tools take a shortened option
+                raise Usage('--%s-file beside --%s' % (n, n))
+    return got, words
+
+
+def shut(words, call):
+    """`call()`, which gives an exit; where it fails, what it says on stderr says none of `words`."""
+    if not words:
+        return call()
+    err, code = io.StringIO(), None
+    try:
+        with contextlib.redirect_stderr(err):
+            code = call()
+        return code
+    finally:
+        said = err.getvalue()
+        if code != 0:
+            for w in sorted(words, key=len, reverse=True):
+                for form in (w, repr(w)[1:-1], json.dumps(w)[1:-1]):
+                    said = re.sub(r'(?<!\w)%s(?!\w)' % re.escape(form), lambda _m: '(the file\'s words)', said)
+        sys.stderr.write(said)
+
+
+def one_of(plain, path, form):
+    """The words given plainly or by `--from FILE`, one of the two."""
+    if (plain is None) == (path is None):
+        raise Usage(form)
+    return plain if path is None else file_words('--from', path)
 
 
 def actor():
@@ -138,7 +214,7 @@ def switch_right(a, args):
             if a.call and not a.agent_id and a.session != 'unknown' and a.session == begun.get('session'):
                 return
             raise core.Refused('swap-pending: a swap is begun; the session that began it, or the terminal, finishes it')
-    roles.require_command(a, 'switch')
+    roles.require_command(a, 'revs-late' if args.act == 'revs' and args.what == 'late' else 'switch')
 
 
 def no_store_here():
@@ -188,7 +264,25 @@ def switch(a, args):
         return fill('carry', 'carry', name)(a, check=args.check)
     if act == 'line':
         return fill('frozen', 'line', name)(a, act=args.what)
-    return fill('frozen', 'revs', name)(a, act=args.what, file=args.file)
+    if act == 'keys':
+        if (args.mark or args.unmark) and no_store_here():
+            terminal_only(a)
+        return fill('switch', 'keys', name)(a, mark=args.mark, unmark=args.unmark, roots=tuple(args.root))
+    return revs(a, args)
+
+
+def revs(a, args):
+    name = 'switch revs ' + args.what
+    if args.what == 'late':
+        if args.file is not None or len(args.helper) != 1 or args.node is None or (
+                args.out is not None and (args.start is not None or a.kind == 'reviewer')):
+            raise Usage('switch revs late --helper ID --node N [--out FILE | --from K]; a reviewer names no FILE')
+        return fill('frozen', 'late', name)(a, helper=args.helper[0], node=args.node, out=args.out,
+                                            start=1 if args.start is None else args.start)
+    if (args.file is None) != bool(args.helper) or (args.node, args.out, args.start) != (None, None, None):
+        raise Usage('switch revs save|compare FILE | --helper ID [--helper ID ...]')
+    return given(fill('frozen', 'revs', name), name + ' --helper', a, act=args.what, file=args.file,
+                 helpers=tuple(args.helper) or None)
 
 
 def by_hand():
@@ -254,9 +348,56 @@ def journal_find_call(call):
 
 
 def need_store():
-    """Every command but init, init-check, restore, hook, switch, check, ops and the state tools needs a store here."""
-    conn = core.open_store(mode='ro')
-    conn.close()
+    """Every command but init, init-check, restore, hook, switch, check, ops and the state tools needs a store here.
+    Where there is none, a fault of the record (a state.json that was lost) is what is said."""
+    try:
+        core.open_store(mode='ro').close()
+    except core.StoreFail as e:
+        if str(e).startswith('no store here'):
+            record.read()
+        raise
+
+
+def health():
+    """`core.health`, and laid over it which record this checkout is on (`store.branch`): one object, on a failure too."""
+    try:
+        where = fill('branch', 'where')
+    except core.Refused:
+        where = None
+    if where is None:
+        need_store()
+        h = core.health()
+        h['actor'] = roles.told_apart(os.environ)
+        if not h.get('ok'):
+            raise core.StoreFail('health: %s' % json.dumps(h, sort_keys=True, default=str))
+        return h
+    try:
+        cwd = os.getcwd()
+    except OSError:                             # a directory that is gone: `where` says what it can
+        cwd = None
+    on = dict(where(home=paths.home(), cwd=cwd))
+    code, said = on.pop('exit', 0), on.pop('said', None)
+    try:
+        h = core.health()
+        sick = None if h.get('ok') else 'health: %s' % json.dumps(h, sort_keys=True, default=str)
+    except core.StoreFail as e:
+        h, sick = {'ok': False}, str(e)
+    got = {**h, **on, 'ok': bool(h.get('ok')) and bool(on.get('ok', True)), 'actor': roles.told_apart(os.environ)}
+    code = code or (0 if got['ok'] else 2)
+    if code:
+        said = said or 'STORE-FAIL %s' % (sick or 'health: branch %s' % on.get('branch'))
+        got.update(code=code, error=said)
+        sys.stderr.write(said + '\n')
+    out(got)
+    return Exit(code)
+
+
+def whole(text):
+    """A whole number from 1."""
+    n = int(text)
+    if n < 1:
+        raise ValueError
+    return n
 
 
 def parser():
@@ -290,7 +431,8 @@ def parser():
     sub.add_parser('lines')
     sub.add_parser('owed')
     s = sub.add_parser('write'); s.add_argument('--from', dest='src'); s.add_argument('--retry')
-    s = sub.add_parser('withdraw'); s.add_argument('id'); s.add_argument('reason')
+    s = sub.add_parser('withdraw'); s.add_argument('id')
+    s.add_argument('reason', nargs='?'); s.add_argument('--from', dest='src', metavar='FILE')
     s = sub.add_parser('undo'); s.add_argument('seq', type=int)
     s = sub.add_parser('view')
     s.add_argument('kind', choices=['user', 'ai', 'both'])
@@ -319,8 +461,9 @@ def parser():
     sub.add_parser('page-word', allow_abbrev=False).add_argument('words', nargs='*', metavar='give|withdraw ADDRESS')
     s = sub.add_parser('inbox'); s.add_argument('act', choices=['add']); s.add_argument('file')
     sub.add_parser('measure')
-    s = sub.add_parser('intend'); s.add_argument('what')
-    s = sub.add_parser('done'); s.add_argument('id')
+    s = sub.add_parser('intend'); s.add_argument('what', nargs='?')
+    s.add_argument('--from', dest='src', metavar='FILE')
+    s = sub.add_parser('done', allow_abbrev=False); s.add_argument('id'); s.add_argument('--left', action='store_true')
     s = sub.add_parser('hook')
     s.add_argument('event', choices=['pre', 'post', 'failure', 'prompt', 'stop', 'start'])
     # the switch; no abbreviation, a gate matching the whole flag
@@ -329,6 +472,18 @@ def parser():
     s = sub.add_parser('open-seal', allow_abbrev=False); s.add_argument('seal')
     s.add_argument('--answer', metavar='FILE', required=True)
     sub.add_parser('opened-seal', allow_abbrev=False).add_argument('seal')
+    # the rows, the draws, the old readings, the speaker's own prediction, the interview's admissions
+    s = sub.add_parser('rows', allow_abbrev=False); s.add_argument('table', choices=TABLES)
+    s.add_argument('id', nargs='?'); s.add_argument('--line'); s.add_argument('--all', action='store_true')
+    s = sub.add_parser('drawn', allow_abbrev=False); s.add_argument('turn', nargs='?'); s.add_argument('--line')
+    s.add_argument('--from', dest='start', type=whole, default=1, metavar='N')
+    s = sub.add_parser('seal-own', allow_abbrev=False)
+    s.add_argument('--question', metavar='FILE'); s.add_argument('--prediction', metavar='FILE')
+    s.add_argument('--read', metavar='DIGEST'); s.add_argument('--give-up', dest='give_up', metavar='SEAL')
+    s = sub.add_parser('admit', allow_abbrev=False)
+    s.add_argument('--n', type=whole, required=True); s.add_argument('--from', dest='src', metavar='FILE', required=True)
+    g = s.add_mutually_exclusive_group()
+    g.add_argument('--line'); g.add_argument('--new', action='store_true')
     acts = sub.add_parser('switch', allow_abbrev=False).add_subparsers(dest='act')
     acts.required = True
 
@@ -349,26 +504,33 @@ def parser():
     act('put-back').add_argument('name', nargs='?')
     act('carry').add_argument('--check', action='store_true')
     act('line').add_argument('what', choices=['open', 'done'])
-    s = act('revs'); s.add_argument('what', choices=['save', 'compare']); s.add_argument('file')
+    s = act('revs'); s.add_argument('what', choices=['save', 'compare', 'late']); s.add_argument('file', nargs='?')
+    s.add_argument('--helper', action='append', default=[], metavar='ID'); s.add_argument('--node', metavar='N')
+    s.add_argument('--out', metavar='FILE'); s.add_argument('--from', dest='start', type=whole, metavar='K')
+    s = act('keys'); s.add_argument('--root', action='append', default=[], metavar='DIR')
+    g = s.add_mutually_exclusive_group()
+    g.add_argument('--mark', action='store_true'); g.add_argument('--unmark', action='store_true')
     # these take their words as they are (`parse`); here for the list of commands alone
     for name in sorted(roles.STATE_TOOLS) + ['check']:
         sub.add_parser(name, add_help=False).add_argument('args', nargs='*')
     s = sub.add_parser('ops'); s.add_argument('tool', choices=OPS); s.add_argument('args', nargs='*')
+    s = sub.add_parser('reading'); s.add_argument('tool', choices=READINGS); s.add_argument('args', nargs='*')
     return p
 
 
 def parse(argv=None):
-    """The state tools, `check` and `ops TOOL` are given every word after their name as it is, options too."""
+    """The state tools, `check`, `ops TOOL` and `reading TOOL` are given every word after their name as it is, options too."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and (argv[0] in roles.STATE_TOOLS or argv[0] == 'check'):
         return argparse.Namespace(cmd=argv[0], args=argv[1:])
-    if argv[:1] == ['ops'] and argv[1:2] and argv[1] in OPS:
-        return argparse.Namespace(cmd='ops', tool=argv[1], args=argv[2:])
+    if argv[1:] and argv[1] in {'ops': OPS, 'reading': READINGS}.get(argv[0], ()):
+        return argparse.Namespace(cmd=argv[0], tool=argv[1], args=argv[2:])
     return parser().parse_args(argv)
 
 
 def read_ops(src, retry=None):
-    raw = open(src, 'rb').read() if src else sys.stdin.buffer.read()
+    """The ops of a payload: a file's, or standard input's where none is named, or `-`."""
+    raw = open(src, 'rb').read() if src and src != '-' else sys.stdin.buffer.read()
     if retry and not raw.strip():
         return None                     # a retry with no payload resends the saved one
     try:
@@ -388,6 +550,28 @@ def read_question(path):
             return fh.read()
     except (OSError, UnicodeDecodeError) as e:
         raise roles.Refused('the question file cannot be read: %s' % type(e).__name__)
+
+
+def asked(a, args):
+    """The commands whose right is judged and whose module is filled here."""
+    c = args.cmd
+    if c == 'rows':
+        return fill('rows', 'rows', c)(a, table=args.table, id=args.id, line=args.line, all=args.all)
+    if c == 'drawn':
+        if (args.turn is None) == (args.line is None):
+            raise Usage('drawn TURN | --line LINE [--from N]')
+        return fill('draws', 'drawn', c)(a, turn=args.turn, line=args.line, start=args.start)
+    if c == 'reading':
+        words, held = by_file(args.tool, args.args)
+        return Exit(shut(held, lambda: fill('reading', 'reading', c)(a, tool=args.tool, args=words)) or 0)
+    if c == 'admit':
+        return fill('admit', 'admit', c)(a, n=args.n, src=args.src, line=args.line, new=args.new)
+    own = (args.question, args.prediction, args.read)
+    if args.give_up is not None and own == (None, None, None):
+        return fill('seal_own', 'give_up', c)(a, seal=args.give_up)
+    if args.give_up is not None or None in own:
+        raise Usage('seal-own --question FILE --prediction FILE --read DIGEST | --give-up SEAL')
+    return fill('seal_own', 'seal_own', c)(a, question=args.question, prediction=args.prediction, read=args.read)
 
 
 def run(args, runner=None):
@@ -435,15 +619,12 @@ def run(args, runner=None):
             out(got)
             return Exit(got.get('exit', 0 if got.get('ok') else 1))
         if c == 'ops':
-            return tool(args.tool, args.args, 'ops ' + args.tool)
+            words, held = by_file(args.tool, args.args)
+            return shut(held, lambda: tool(args.tool, words, 'ops ' + args.tool))
         return tool(c, args.args, c)
-    need_store()
     if c == 'health':
-        h = core.health()
-        h['actor'] = roles.told_apart(os.environ)
-        if not h.get('ok'):
-            raise core.StoreFail('health: %s' % json.dumps(h, sort_keys=True, default=str))
-        return h
+        return health()
+    need_store()
     if c == 'first-import':
         # item 43: the one yes that made the store covers its first import; every other import stays terminal only
         confirmed_host(args.confirmed_host)
@@ -490,7 +671,7 @@ def run(args, runner=None):
     if c == 'write':
         return core.write(read_ops(args.src, args.retry), a, retry=args.retry)
     if c == 'withdraw':
-        return core.withdraw(args.id, args.reason, a)
+        return core.withdraw(args.id, one_of(args.reason, args.src, 'withdraw ID REASON | --from FILE'), a)
     if c == 'undo':
         return core.undo(args.seq, a)
     if c == 'view':
@@ -529,8 +710,13 @@ def run(args, runner=None):
     if c in ('intend', 'done'):
         from store import doc_rows
         if c == 'intend':
-            return doc_rows.intend(a, args.what)
-        return doc_rows.done(a, args.id)
+            return doc_rows.intend(a, one_of(args.what, args.src, 'intend WHAT | --from FILE'))
+        if args.left:
+            roles.require_command(a, 'done-left')
+        return given(doc_rows.done, 'done --left', a, args.id, left=args.left)
+    if c in ('rows', 'drawn', 'reading', 'seal-own', 'admit'):
+        roles.require_command(a, c)
+        return asked(a, args)
     if c == 'verdict':
         from store import triage
         return triage.verdict_cmd(a, args.sha, args.to, by=args.by)

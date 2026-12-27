@@ -421,6 +421,9 @@ class T7Bin(Base):
                      ["measure"], ["intend", "made-up"], ["done", "i-none"],
                      ["seal-turn", "reader", "--question", q, "--packet", "view"], ["backup"], ["grade", "c1"],
                      ["switch", "check"], ["switch", "flip"], ["switch", "discard"], ["check"], ["board", "show"],
+                     ["rows", "case"], ["drawn", "t1"], ["reading", "shares"], ["seal-own", "--give-up", "s1"],
+                     ["admit", "--n", "1", "--from", q], ["switch", "keys"], ["done", "i-none", "--left"],
+                     ["switch", "revs", "late", "--helper", "h1", "--node", "n1"],
                      ["inhand", "list"], ["progress", "status"], ["reach"], ["smoke"], ["ops", "lines"]):
             r = self.bin(*args)
             self.assertEqual(r.returncode, 4, (args, r.stderr))
@@ -440,7 +443,8 @@ class T7Bin(Base):
         r = self.bin("--help")
         self.assertEqual(r.returncode, 0)
         for cmd in (b"project", b"inbox", b"measure", b"intend", b"done", b"seal-turn", b"switch", b"check", b"grade",
-                    b"board", b"inhand", b"progress", b"reach", b"smoke", b"ops"):
+                    b"board", b"inhand", b"progress", b"reach", b"smoke", b"ops",
+                    b"rows", b"drawn", b"reading", b"seal-own", b"admit"):
             self.assertIn(cmd, r.stdout)
 
 

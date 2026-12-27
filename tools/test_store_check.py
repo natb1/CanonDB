@@ -154,7 +154,31 @@ class SameTest(Base):
     def test_it_runs_at_files_too(self):
         self.load(self.fixture())
         record.set_made_up(self.home, "files")
+        self.assertNotIn("of", checkcmd.check(TERMINAL, ["--list"]))
+        for who in (kit.actor("sitting"), TERMINAL):
+            got = checkcmd.check(who, ["--no-readings"])
+            self.assertEqual((got["exit"], got["of"]), (0, "the store, which is behind the notebook"))
+        with mock.patch.object(record, "at_store", return_value=True):
+            for who in (kit.actor("sitting"), TERMINAL):
+                self.assertNotIn("of", checkcmd.check(who, ["--no-readings"]))
+
+    def test_a_helper_at_files_checks_its_views(self):
+        """By the kind `checker`, or by any call of a helper; at the store both check it."""
+        self.load(self.fixture())
+        helper = roles.Actor(kind="sitting", session="s1", agent_id="a1")
+        self.assertEqual(checkcmd.check(kit.actor("checker"), ["--no-readings"])["exit"], 0)
+        self.assertEqual(checkcmd.check(helper, ["--no-readings"])["exit"], 0)
+        record.set_made_up(self.home, "files")
+        for who in (kit.actor("checker"), helper):
+            for words in ([], ["--list"]):
+                with self.assertRaises(roles.Refused) as cm:
+                    checkcmd.check(who, words)
+                self.assertEqual(str(cm.exception),
+                                 "record-files: the store is behind; check the views you were handed")
+        core.merge_state({"record": "store"}, self.home)                    # the two places differ
         self.assertEqual(checkcmd.check(kit.actor("sitting"), ["--no-readings"])["exit"], 0)
+        with self.assertRaises(record.RecordFault):
+            checkcmd.check(helper, ["--no-readings"])
 
     def test_options(self):
         self.load(self.fixture())
@@ -256,6 +280,36 @@ class GoneTest(Base):
         with self.assertRaisesRegex(roles.Refused, "may not run check"):
             checkcmd.check(kit.actor("recorder"))
         self.assertEqual(self.left(), [])
+
+    def test_filled_by_the_caller(self):
+        """`_export(home, write)`: its own words in the same private place, gone after a return and a raise."""
+        def write(path):
+            os.umask(0o022)
+            with open(path, "w") as fh:
+                fh.write("made up")
+            with open(os.path.join(os.path.dirname(path), "beside.json"), "w") as fh:
+                fh.write("[]")
+        self.addCleanup(os.umask, os.umask(0o077))
+        with mock.patch.object(transfer, "export_graph", side_effect=AssertionError("the whole export")):
+            with checkcmd._export(None, write) as path:
+                with open(path) as fh:
+                    self.assertEqual(fh.read(), "made up")
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+                self.assertEqual(os.stat(os.path.dirname(path)).st_mode & 0o777, 0o700)
+                self.assertEqual(self.left(), ["check-%d" % os.getpid()])
+            self.assertEqual(self.left(), [])
+            with self.assertRaises(OSError):
+                with checkcmd._export(None, write):
+                    raise OSError("made up")
+            self.assertEqual(self.left(), [])
+
+            def bad(path):
+                write(path)
+                raise ValueError("made up")
+            with self.assertRaises(ValueError):
+                with checkcmd._export(None, bad):
+                    self.fail("not filled")
+            self.assertEqual(self.left(), [])
 
     def test_gone_after_a_signal(self):
         for s in (signal.SIGTERM, signal.SIGHUP):

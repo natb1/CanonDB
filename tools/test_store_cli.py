@@ -97,7 +97,16 @@ class T1Store(Base):
         self.assertTrue(self.js(r)["ok"])
 
     def test_no_store_here(self):
-        os.remove(os.path.join(self.h, "state.json"))
+        """A state file lost beside a store that carries the flag is said to be that; no store at all, no store."""
+        for said in ("STORE-FAIL RECORD-FAULT state-lost", "STORE-FAIL no store here"):
+            self.no_store(said)
+            db = os.path.join(self.h, "store", "principal.db")
+            if os.path.exists(db):
+                os.rename(db, db + ".aside")
+
+    def no_store(self, said):
+        if os.path.exists(os.path.join(self.h, "state.json")):
+            os.remove(os.path.join(self.h, "state.json"))
         c = self.call("sitting")
         for args in (["health"], ["failed"], ["role", "sitting"], ["show", "alpha"], ["find", "alpha"],
                      ["near", "alpha"], ["names", "p1"], ["lines"], ["owed"], ["write"], ["withdraw", "a1", "x"],
@@ -105,7 +114,7 @@ class T1Store(Base):
                      ["export", "--out", os.path.join(self.tmp, "e")], ["backup"]):
             r = self.cli(*args, stdin=b'{"ops":[]}', call=c)
             self.assertEqual(r.returncode, 2, (args, r.stderr))
-            self.assertTrue(r.stderr.decode().startswith("STORE-FAIL no store here"), (args, r.stderr))
+            self.assertTrue(r.stderr.decode().startswith(said), (args, r.stderr))
 
 
 class T2Write(Base):
@@ -122,6 +131,14 @@ class T2Write(Base):
             json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha"}]}, fh)
         r = self.cli("write", "--from", f, call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_dash_is_standard_input(self):
+        """A helper with no Write tool hands its payload so."""
+        c = self.call("recorder", agent_id="a1")
+        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps"}}]}
+        r = self.cli("write", "--from", "-", stdin=json.dumps(ops).encode(), call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.cli("write", "--from", "-", stdin=b"no", call=c).returncode, 64)
 
     def test_stale_refused_usage(self):
         c = self.call("sitting")

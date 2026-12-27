@@ -6,7 +6,8 @@ what a run now dead left there. It is a copy of the store and no record: removin
 
 The principal's own shell is shown everything. Every other kind is shown the findings of the user's side and of the
 tradition's; one of a node of side `ai`, or one that names such a node or holds its words, is a number. The side is the
-node's in the store, and what has no side there is not shown either. It runs at `files` too."""
+node's in the store, and what has no side there is not shown either. It runs at `files` too, and says there that the
+store is behind; a helper, which was handed views to check, is refused there."""
 from __future__ import annotations
 
 import contextlib
@@ -22,11 +23,14 @@ import stat
 import sys
 import time
 
+from hypo import record
+
 from . import core, paths, roles, transfer
 from .roles import Refused
 
 NAME = re.compile(r"check-([0-9]+)")
 FILE = "graph.json"
+BEHIND = "the store, which is behind the notebook"
 OPEN_SIDES = roles.USER                      # the sides whose findings every kind that may check is shown
 RUN = 5                                      # so many words of the ai side in a row, and nowhere on the others, are its words
 UNHELD_S = 60                                # a directory no process holds, its pid in use again: left alone so long
@@ -95,8 +99,9 @@ def sweep(top) -> int:
 
 
 @contextlib.contextmanager
-def _export(home):
-    """The path of a private export of the store, removed on every way out."""
+def _export(home, write=None):
+    """The path of a private export of the store, removed on every way out, with whatever else was put beside it.
+    `write(path)` fills the file in place of the whole export."""
     before, state = {}, {"closing": False, "late": None}
 
     def stop(signum, _frame):
@@ -120,7 +125,11 @@ def _export(home):
         os.mkdir(d, 0o700)
         fd = _hold(d)
         path = os.path.join(d, FILE)
-        transfer.export_graph(path, home=home)
+        if write is None:
+            transfer.export_graph(path, home=home)
+        else:
+            write(path)
+            os.chmod(path, 0o600)
         if core._fault("check-export"):
             os.kill(os.getpid(), signal.SIGKILL)
         yield path
@@ -231,21 +240,36 @@ def _run(tool, words, view) -> dict:
             "text": said.getvalue() + errs.getvalue()}
 
 
+def _of(actor, home) -> dict:
+    """`{"of": …}` where the store is behind, else {}. A helper is refused there, and where the record cannot be told."""
+    helper = bool(actor.agent_id) or actor.kind == "checker"
+    try:
+        behind = not record.at_store(home)
+    except record.RecordFault:
+        if helper:
+            raise
+        return {}
+    if behind and helper:
+        raise Refused("record-files: the store is behind; check the views you were handed")
+    return {"of": BEHIND} if behind else {}
+
+
 def check(actor, args=(), home=None) -> dict:
     """`principal check [ARGS…]`: check.py's exit, counts and text over the store. `ok` is exit 0, and
     the command's own exit is `exit` (cli.py): 1 where check.py found errors. `errors` and `warnings` are of every
     finding, whoever asks, and None where nothing was checked."""
     roles.require_command(actor, "check")
+    of = _of(actor, home)
     tool, args = _tool(), list(args)
     if "--list" in args:
         return _run(tool, args, tool.View())
     try:
         with _export(home) as path:
             if actor.terminal and actor.kind == "principal":
-                return _run(tool, [path] + args, tool.View())
+                return {**_run(tool, [path] + args, tool.View()), **of}
             with open(path, encoding="utf-8") as fh:
                 shown = Shown(json.load(fh), _sides(home))
             view = tool.View(shown.finding, shown.name)
-            return {**_run(tool, [path] + args, view), "side_ai": view.hidden}
+            return {**_run(tool, [path] + args, view), "side_ai": view.hidden, **of}
     except Stopped as e:
         sys.exit(128 + e.signum)
