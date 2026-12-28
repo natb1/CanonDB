@@ -375,10 +375,18 @@ class Rig(test_progress.Base):
         return no
 
     # -- what the commands say, and which step the table gives
+    def health(self) -> dict:
+        """What `principal health` prints, a fault too: exit 2, and the same one object."""
+        gone = not os.path.exists(os.path.join(self.h, "store", "principal.db"))
+        got = self.go("principal health", 2 if gone else 0)
+        return json.JSONDecoder().raw_decode(got[got.index("{"):])[0] if gone else got
+
     def seen(self) -> dict:
-        """The three commands at the head of **Which step is next**, and the note."""
-        health, check, init = (self.go(line) for line in (
-            "principal health", "principal switch check --hours 24", "principal init-check"))
+        """The commands at the head of **Which step is next**, the role taken, and the note."""
+        health = self.health()
+        if health.get("swap_pending"):                                  # "run nothing else"
+            return {"note": self.note, "branch": health["branch"], "swap_pending": True}
+        check, init = (self.go(line) for line in ("principal switch check --hours 24", "principal init-check"))
         return {"note": self.note, "branch": health["branch"], "docs_frozen": health.get("docs_frozen"),
                 "first_import": init["first_import"]["state"],
                 **{k: check[k] for k in ("swap_pending", "flip_pending", "sessions_older", "sessions_alive", "second_machine")}}
@@ -447,7 +455,7 @@ class Steps(Rig):
     def s1(self):
         go = self.go
         self.assertEqual(go("principal health")["branch"], "files")
-        go("principal role sitting")
+        go("principal role sitting")                                    # at the head, before the table
         self.assertTrue(self.next().startswith("step 1"))               # not before it: `FirstLook`, below
         again = go("principal role sitting", 4)
         self.assertIn("already took a role in epoch", again)
@@ -590,14 +598,14 @@ class Steps(Rig):
         return got
 
     def account(self, path):
-        """The user's reason for each id: the list the session made, in the form the command takes (`AccountForm`)."""
-        self.assertRegex(self.owner("principal switch discard --account FILE", 4, FILE=path), "account-(malformed|unreadable)")
-        with open(path, encoding="utf-8") as fh:
-            left = json.load(fh)["unaccounted"]
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump([{"table": t, "key": k, "why": "a rehearsal's, never in the notebook"} for t, keys in left.items()
-                       for k in keys], fh)
-        self.owner("principal switch discard --account FILE", FILE=path)
+        """The user's reason for each id, in the list the text's own line makes of the ids."""
+        line = "principal switch discard --account REASONFILE"
+        self.assertIn("account-malformed", self.owner(line, 4, REASONFILE=path))        # the ids are not the reasons
+        made = json.loads(self.sh(shell(step(8), "jq ").replace("FILE", path)))
+        self.assertIn("account-no-why", self.owner(line, 4, REASONFILE=self.file("reasons.json", made)))
+        for e in made:
+            e["why"] = "a rehearsal's, never in the notebook"
+        self.owner(line, REASONFILE=self.file("reasons.json", made))
 
     def s9(self):
         got = self.go("principal check")
@@ -725,7 +733,7 @@ class Steps(Rig):
         script = frozen_made.Script(datetime.datetime.now(datetime.timezone.utc), DOC)
         script.every(self.book.now())
         frozen_made.Reads.put(self, "revs1", script.denied(broken) if broken else script)
-        got = self.go("principal switch revs save --helper ID --helper ID", code, ID="revs1")
+        got = self.go("principal switch revs save --helper ID --helper ID", 4 if broken else code, ID="revs1")
         return got if broken or code else got["since_copy"]
 
     def s14_seen(self, since):
@@ -813,7 +821,7 @@ class Ways(Steps):
         # Again 2: the way back from the flip first, itself cut off; then 4 and 5
         self.note["back"] = T                                           # "before its first command"
         self.dead("principal switch flip-back", "flipback-move", "that section")
-        self.assertIs(self.seen()["flip_pending"], False)               # the note alone tells of it: `Apart`
+        self.assertIs(self.seen()["flip_pending"], True)                # and by its word, without the note: `Apart`
         self.assertEqual(self.go("principal switch flip-back")["record"], "files")
         self.assertEqual(self.go("principal health")["branch"], "moving")
         self.assertIn("not-store", self.go("principal switch flip-back", 4))
@@ -930,86 +938,83 @@ class Ways(Steps):
 
 
 class Apart(Steps):
-    """Where the text and the code do not agree. Each is a finding; neither is changed here."""
+    """Where the text and the code were once found not to agree: each state is made, and what the text says of it is done."""
 
     CHECK = "principal switch check --hours 24"
     PUT = "principal switch put-back"
 
-    def test_what_the_code_does_instead(self):
-        """The states the first three findings rest on are reached, and what is said there: else their marks would hide a
-        fault of this file's own."""
-        self.assertIn("no kind may not run switch", self.go(self.CHECK, 4))
-        self.to(4)
-        self.ev("start", source="clear")
-        self.assertEqual(self.go("principal health")["branch"], "moving")
-        self.assertIn("no kind may not run switch", self.go(self.CHECK, 4))
-        self.go("principal role sitting")                               # what neither text says is wanted first
-        self.go(self.CHECK)
-        self.s5()
-        self.s6()
-        self.go(self.PUT)
-        self.assertIn("already took a role in epoch", self.go("principal role sitting", 4))
+    def look(self) -> str:
+        """The first look as the text orders it, every line of **Which step is next** in its turn, none refused; what the
+        table then says. The withdrawal is for a role that stood already."""
+        lines = [ln.strip() for b in S.pieces(part("Which step is next"))[0] for ln in b.lines]
+        for line in lines:
+            if not line.startswith("principal withdraw "):
+                self.go(line)
+        return self.next()
 
-    @unittest.expectedFailure                       # `switch` is refused to a session with no role, and none stands yet
     def test_the_table_s_first_command_before_step_1(self):
-        self.go(self.CHECK)
+        self.assertIn("no kind may not run switch", self.go(self.CHECK, 4))     # the right stands: the role comes first
+        self.assertTrue(self.look().startswith("step 1"))
 
-    @unittest.expectedFailure                       # a /clear ends the role, and the table is read first after one
     def test_the_table_s_first_command_after_a_clear(self):
         self.to(4)
         self.ev("start", source="clear")
-        self.go(self.CHECK)
+        self.assertIn("no kind may not run switch", self.go(self.CHECK, 4))
+        self.assertRegex(self.look(), r"^step 5\b")
 
-    @unittest.expectedFailure                       # the store put back has the role of step 1: "take the role again" is refused
     def test_the_role_after_a_put_back(self):
-        self.assertIn("put it back, and take the role again", flat(step(6)))
+        """The store put back has the role of the night: none is taken, and the way back goes on."""
+        self.assertIn("so none is taken; only where a command is then refused for `an actor with no kind`", flat(step(6)))
         self.to(6)
         self.go(self.PUT)
-        self.go("principal role sitting")
+        self.go(self.CHECK)
+        self.assertIn("already took a role in epoch", self.go("principal role sitting", 4))
 
-    @unittest.expectedFailure                       # the form of the file of reasons, a list of these three, is said nowhere
     def test_the_form_of_the_file_of_reasons(self):
+        """The three keys are said; the list is made by the text's own line in `account`, which `s8` goes by."""
         for word in ("table", "key", "why"):
             self.assertIn("`%s`" % word, step(8))
+        path = self.file("ids.json", {"lacks": {}, "unaccounted": {"node": [["one"], ["two"]], "edge": [["one", 2]], "doc": []}})
+        self.assertEqual(json.loads(self.sh(shell(step(8), "jq ").replace("FILE", path))), [
+            {"table": "node", "key": ["one"], "why": ""}, {"table": "node", "key": ["two"], "why": ""},
+            {"table": "edge", "key": ["one", 2], "why": ""}])
 
-    def killed(self):
+    def test_the_table_after_a_discard_killed_with_the_store_moved(self):
+        """No role stands and `health` is a fault: it says the swap all the same, and the command it names ends it."""
         self.to(5)
         with mock.patch.dict(os.environ, PRINCIPAL_FAULT="discard-5"):
             self.go("principal switch discard", KILLED)
-
-    def test_a_discard_killed_with_the_store_moved(self):
-        """What the row of `swap_pending` says to do ends it; but neither command before the table lets it be read."""
-        self.killed()
         self.assertIn("store-gone", self.go("principal health", 2))
+        record = S._read(S.ROOT, S.RECORD)                              # `untold` is a stop there, but for this one case
+        self.assertIn("where it prints `swap_pending` true, a step of the switch night was cut off",
+                      flat(record[record.index("### `untold`"):record.index("## The opening line")]))
         self.assertIn("no kind may not run switch", self.go(self.CHECK, 4))
-        self.assertIs(self.go("principal switch discard")["ok"], True)
-        self.assertEqual(self.go("principal health")["branch"], "moving")
-
-    @unittest.expectedFailure                       # the role went with the store: `swap_pending` cannot be read, and `health` says stop
-    def test_the_table_after_a_discard_killed_with_the_store_moved(self):
-        self.killed()
         self.assertTrue(self.next().startswith("step 6"))
+        self.assertIs(self.go("principal switch " + self.health()["swap_begun"])["ok"], True)
+        self.assertNotIn("swap_pending", self.health())
+        self.note["kept"] = "made up"
+        self.assertRegex(self.look(), r"^step 7\b")
 
-    @unittest.expectedFailure                       # `flip_pending` is false once the way back has begun to move files
     def test_a_way_back_cut_off_is_read_by_its_word(self):
         self.to(12)
         with mock.patch.dict(os.environ, PRINCIPAL_FAULT="flipback-move"):
             self.go("principal switch flip-back", KILLED)
         self.assertTrue(self.next().startswith("step 12"))              # the note did not get its line: the commands stand
+        self.assertEqual(self.go("principal switch " + self.go(self.CHECK)["flip_begun"])["record"], "files")
 
-    def test_a_tab_whose_last_read_failed(self):
-        """The save says so by its count alone, and lands; with one more read it is refused."""
-        self.to(13)
-        got = self.s14(broken="n2")
-        self.assertEqual((got["ok"], got["reread_failed"], got["reread_tabs"]), (True, 1, ["n2"]))
-        self.assertIn("revs-saved", self.since(code=4))
-
-    @unittest.expectedFailure                       # `revs save` lands with such a tab, and a second save is `revs-saved`
     def test_a_tab_whose_last_read_failed_is_read_again_and_saved(self):
         self.to(13)
+        self.assertIn("nothing was saved", table(step(14))["revs-reread"])
         self.assertIn("then again with its fetcher's id added", table(step(14))["revs-reread"])
-        self.s14(broken="n2")
-        self.since()
+        said = self.s14(broken="n2")
+        self.assertIn("revs-reread: the latest read of 1 tab(s) gave no revision: n2; nothing saved", said)
+        self.assertFalse(os.path.exists(os.path.join(self.h, "switch", "revs.json")))
+        time.sleep(1.1)                                                 # the job after it reads later, to the second
+        again = frozen_made.Script(datetime.datetime.now(datetime.timezone.utc), DOC).outline("n2", self.book.tabs["n2"][1])
+        frozen_made.Reads.put(self, "revs2", again)
+        got = self.go("principal switch revs save --helper ID --helper ID", ID=["revs1", "--helper", "revs2"])
+        self.assertIs(got["ok"], True)
+        self.s14_seen(got["since_copy"])
 
 
 STORE = os.path.join(HERE, "store")

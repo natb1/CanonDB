@@ -331,7 +331,8 @@ class Check(Base):
         got = switch.check_cmd(ME)
         self.assertEqual(set(got), {
             "ok", "record", "frozen", "fault", "sessions_alive", "sessions_older", "plugin_versions", "transcripts_unread",
-            "open_lines", "second_machine", "left_on_files", "swap_pending", "flip_pending", "discard_would_refuse"})
+            "open_lines", "second_machine", "left_on_files", "swap_pending", "flip_pending", "flip_begun",
+            "discard_would_refuse"})
         self.assertEqual((got["ok"], got["record"], got["frozen"], got["fault"], got["open_lines"], got["left_on_files"],
                           got["swap_pending"], got["flip_pending"], got["second_machine"]),
                          (True, "files", False, None, 0, {}, False, False, None))
@@ -368,6 +369,7 @@ class Check(Base):
         self.swap()
         got = switch.check_cmd(ME)
         self.assertEqual((got["swap_pending"], got["flip_pending"], got["discard_would_refuse"]), (True, None, None))
+        self.assertIsNone(got["flip_begun"])
 
     def test_no_store(self):
         os.environ["PRINCIPAL_HOME"] = os.path.join(self.top, "second")

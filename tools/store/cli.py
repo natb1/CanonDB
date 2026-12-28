@@ -472,8 +472,20 @@ def need_store():
         raise
 
 
+def swap_begun() -> dict:
+    try:
+        begun = fill('discard', 'pending')(paths.home())
+    except core.Refused:                        # with no such module no swap was ever begun
+        return {}
+    except core.StoreFail:
+        return {'swap_pending': True, 'swap_begun': None}
+    return {'swap_pending': True, 'swap_begun': begun['op']} if begun else {}
+
+
 def health():
-    """`core.health`, and laid over it which record this checkout is on (`store.branch`): one object, on a failure too."""
+    """`core.health`, and laid over it which record this checkout is on (`store.branch`): one object, on a failure too.
+    Where a swap was begun and not finished, `swap_pending` true and `swap_begun`, its command (None where its record
+    cannot be read): while the store is moved no role stands, so `switch check` cannot say it."""
     try:
         where = fill('branch', 'where')
     except core.Refused:
@@ -496,7 +508,8 @@ def health():
         sick = None if h.get('ok') else 'health: %s' % json.dumps(h, sort_keys=True, default=str)
     except core.StoreFail as e:
         h, sick = {'ok': False}, str(e)
-    got = {**h, **on, 'ok': bool(h.get('ok')) and bool(on.get('ok', True)), 'actor': roles.told_apart(os.environ)}
+    got = {**h, **on, 'ok': bool(h.get('ok')) and bool(on.get('ok', True)), 'actor': roles.told_apart(os.environ),
+           **swap_begun()}
     code = code or (0 if got['ok'] else 2)
     if code:
         said = said or 'STORE-FAIL %s' % (sick or 'health: branch %s' % on.get('branch'))

@@ -805,7 +805,7 @@ class KilledBack(Base):
         self.flip()
         self.claim()
         want = carry.export_state(self.conn(), "board", "pB")
-        for point in ["flipback-move"] + ["flipback-move-%d" % i for i in range(2, 7)] + ["flipback-moved", "flag-between"]:
+        for point in ["flipback-list", "flipback-move"] + ["flipback-move-%d" % i for i in range(2, 7)] + ["flipback-moved", "flag-between"]:
             with self.subTest(point):
                 self.killed("back", point)
                 self.kept(was)
@@ -814,7 +814,11 @@ class KilledBack(Base):
                         self.flip()
                 else:
                     self.assertEqual(self.record(), "store")
+                    got = switch.check_cmd(ME)                           # a way back that was cut off is told as one
+                    self.assertEqual((got["flip_pending"], got["flip_begun"]), (True, "flip-back"))
                 self.assertTrue(self.back()["ok"])
+                got = switch.check_cmd(ME)
+                self.assertEqual((got["flip_pending"], got["flip_begun"]), (False, None))
                 self.assertEqual(self.record(), "files")
                 live = {p: b for p, b in self.tree().items() if ".aside-" not in p}
                 self.assertEqual(live, {**was, self.board_path(): want})

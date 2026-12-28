@@ -1,4 +1,4 @@
-Read this file whole where the user asks for the switch to the store, and where `principal health` says `branch` `moving`; again after every compaction, `/clear` or resume of that night. One session reads it: the interviewer.
+Read this file whole where the user asks for the switch to the store, and where `principal health` says `branch` `moving` or `swap_pending` true; again after every compaction, `/clear` or resume of that night. One session reads it: the interviewer.
 
 # The switch night
 
@@ -34,7 +34,28 @@ the freeze's code, the kept store's name, the jobs' ids, the directories DIR_COP
 path, the fetchers' ids. Write there too that Again or Back is begun, before its first command. It holds no words of the record. It is a help and not a proof: where it and the
 commands differ, the commands stand.
 
-Then, each alone in its call:
+Then four commands, each alone in its call, the night's first look too. The first:
+
+```
+principal health
+```
+
+**Where it prints `swap_pending` true**, a swap of the store was cut off, whatever its `branch` and its `error` say: run nothing
+else, no role either, and read the table by that and by the note alone. `swap_begun` is the command that was begun; null
+says that its record cannot be read: stop, and tell the user.
+
+Else the role, since no other kind may run the two after it; before the flip it loads no view:
+
+```
+principal role sitting
+```
+
+A compaction alone does not end the role, a `/clear` or a new session does. Where it stands already this is refused, `already took a role in
+epoch`, and leaves an open line that would bar steps 6 and 12: withdraw it, ID being the attempt it printed, and go on.
+
+```
+principal withdraw ID "the role stands already"
+```
 
 ```
 principal switch check --hours 24
@@ -49,8 +70,8 @@ Read the rows from the top, and take the first that fits.
 | what is read | next |
 |---|---|
 | the note says that Again or Back was begun | that section, at the first of its parts the note does not have |
-| `swap_pending` true | step 6: the same command again, `discard` or `put-back`, whichever was begun |
-| `flip_pending` true | step 12: `principal switch flip` again; where the way back was begun, `principal switch flip-back` again |
+| `swap_pending` true | step 6: the same command again, `principal switch discard` or `principal switch put-back`, whichever `swap_begun` of `health` names; then all of this again |
+| `flip_pending` true | step 12: what `flip_begun` names, again: `flip` is `principal switch flip`; `flip-back` is the way back, by **Back**, 1; `unknown`: stop, and tell the user |
 | `branch` `files`, and the versions, the health or the backups are not looked at | step 1 |
 | `branch` `files`, and `sessions_older` or `sessions_alive` counts a session | step 2 |
 | `branch` `files`, and the note has no baseline | step 3 |
@@ -72,18 +93,7 @@ Who: the session. The user reloads the plugin first, if a newer one is merged.
 `principal health`, read again now: `ok` true, `branch` `files`, `fault` null. The plugin's versions, by
 the command above: `plugin_versions` names one version, the one just loaded, and no `unknown`.
 
-Take the role. It loads no view while the record is the files:
-
-```
-principal role sitting
-```
-
-A second one is refused, `already took a role in epoch`, and leaves an open line that would bar steps 6 and
-12: withdraw it, ID being the attempt it printed.
-
-```
-principal withdraw ID "the role stands already"
-```
+The role is the one taken above, before the table. It is not taken again here.
 
 Once after the reload, T a time read from the clock before the last helper was started, the smoke check:
 
@@ -292,7 +302,7 @@ step is done.
 
 | the word | what it means |
 |---|---|
-| `swap-pending` | a swap was begun and did not end: the same command again, from this session, and no restore meanwhile |
+| `swap-pending` | a swap was begun and did not end: the same command again, from this session, and no restore meanwhile. After a `/clear` this is another session: then the user runs it at the terminal, and so too where it was begun there |
 | `late-write`, `in-use`, `line-open` | something wrote or was open; all was moved back. With nothing owed left, the same command again |
 | `written` | the store holds rows that no import brought: tell the user their count by table. Only the user passes it, below |
 | `not-frozen`, `not-files`, `flip-pending` | the table at the top |
@@ -306,8 +316,9 @@ owner, in the terminal: `principal switch discard --with-written`
 "It sets the store aside though it holds rows of its own. The kept store has them. It should print `ok` true
 and `kept`. Tell me what it printed."
 
-If it stops here: put it back, and take the role again; after a first put-back the name must be given,
-else `no-name`. Then Back.
+If it stops here: put it back; after a first put-back the name must be given, else `no-name`. The role comes back with the
+store that had it, so none is taken; only where a command is then refused for `an actor with no kind`, as after a `/clear`, is it taken
+as above. Then Back.
 
 ```
 principal switch put-back NAME
@@ -402,13 +413,23 @@ principal switch discard --lacks
 
 Tell the user the counts of `by_source`, `by_word` and `written`. `unaccounted` must be empty, else the flip is
 refused. Where it is not, the session makes the list and the user alone
-gives the reason for each id, in a file:
+gives the reason for each id. FILE is a new file, and holds the ids:
 
 ```
 principal switch discard --lacks --out FILE
 ```
 
-owner, in the terminal: `principal switch discard --account FILE`
+FILE is not itself the file of reasons, and is refused as one. That is one JSON list with an entry for each id under `unaccounted`, of just
+three keys: `table`, the table's name; `key`, the id, a list, as FILE has it; and `why`, the reason. This makes it from FILE, every
+`why` empty, its output sent to a new file, REASONFILE:
+
+```
+jq '[.unaccounted|to_entries[]|{table:.key,key:.value[],why:""}]' FILE
+```
+
+The user writes each `why` in their own words. The session fills in none.
+
+owner, in the terminal: `principal switch discard --account REASONFILE`
 
 "It records your reason for each id that the new store does not have. It should print `ok` true. Tell me
 what it printed."
@@ -757,7 +778,7 @@ principal ops lines late --compare FILE --at T
 | `line-done` | the line of this freeze is written: go on at 6 |
 | `no-session`, `not-frozen` | the opening needs this session's own call, and the freeze: the table at the top |
 | `line-not-done` | 5 first |
-| `revs-reread` | the tabs in `reread_tabs` gave no revision: one more job for those, then again with its fetcher's id added |
+| `revs-reread` | the last read of the tabs it names gave no revision, and nothing was saved. It names them by node id as `revs-missing` does: one more job for those, then again with its fetcher's id added |
 | `revs-old` | a read is over an hour old, or older than `line done`: read all again |
 | `revs-missing` | tabs were not read, or their read says no revision. It names them by node id, 40 at the most, and says how many more: write those ids, one a line, to the new `tabs` file of one more job, then again with its fetcher's id added |
 | `revs-not-whole` | the list was not read to its end: one more job, then again with its id added |

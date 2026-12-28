@@ -207,22 +207,25 @@ def pending(home=None) -> dict | None:
     return p
 
 
-def _flip_pending(home, flag) -> bool:
-    """A flip killed after the flag and before all files were moved: its newest list is not done."""
+def flip_begun(home, flag) -> str | None:
+    """What was begun and not finished, by the newest list: `flip`, killed after the flag and before all files were moved;
+    `flip-back`, whose first file may be back while the record is still the store; `unknown`, the list not to be read."""
     if flag.record != record.STORE:                    # the flag goes first and comes back last: no file is aside
-        return False
+        return None
     d = os.path.join(paths.home(home), "switch")
     try:
         names = sorted(n for n in os.listdir(d) if n.startswith("flip-") and n.endswith(".json"))
     except OSError:
-        return False
+        return None
     if not names:
-        return False
+        return None
     try:
         got = _load(os.path.join(d, names[-1]))
     except (OSError, ValueError):
-        return True
-    return not (isinstance(got, dict) and got.get("done") is True)
+        return "unknown"
+    if not isinstance(got, dict):
+        return "unknown"
+    return "flip-back" if got.get("back") is True else None if got.get("done") is True else "flip"
 
 
 def _import_seq(c, home) -> int | None:
@@ -289,7 +292,7 @@ def _refusals(home, op, held=None) -> tuple:
         return {"no-import": 1}, {}
     from . import first_import as FI
     words = {}
-    if _flip_pending(home, flag):
+    if flip_begun(home, flag):
         words["flip-pending"] = 1
     if flag.record != record.FILES:
         words["not-files"] = 1

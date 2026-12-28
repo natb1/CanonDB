@@ -1454,7 +1454,7 @@ WRONG = [
      "terminal-only"),
     ("commands", BATCH, "\nRun `export --out FILE`.\n", "by itself"),
     ("commands", SWITCH, fence("principal switch discard --with-written"), "terminal-only"),
-    ("commands", SWITCH, fence("principal switch discard --account FILE"), "terminal-only"),
+    ("commands", SWITCH, fence("principal switch discard --account REASONFILE"), "terminal-only"),
     ("commands", SWITCH, fence("principal switch machine --way off"), "terminal-only"),
     ("commands", SWITCH, fence("principal page-word give ADDRESS"), "terminal-only"),
     ("commands", SWITCH, fence("principal import-turns DIR"), "terminal-only"),

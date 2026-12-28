@@ -504,9 +504,10 @@ def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
             exports = _exports(home, c, todo, look(c, since, said))
             if not {f["path"] for f, _ in exports} <= set(files):
                 raise Refused("files-moved: a session or a sitting came meanwhile; nothing changed; run it again")
-            if not todo["done"]:                     # from here on the flip that was stopped is not to be gone on with
-                todo["done"] = True
+            if not (todo["done"] and todo.get("back") is True):     # from here on a flip that was stopped is not to be
+                todo.update(done=True, back=True)                   # gone on with, and this is (`discard.flip_begun`)
                 atomic.write_json(path, todo)
+            _stop("flipback-list")
             stamp, counts, strangers, n = _stamp(home), {"returned": collections.Counter(),
                                                          "rewritten": collections.Counter()}, 0, 0
             for f, want in exports:

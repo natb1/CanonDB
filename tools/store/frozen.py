@@ -200,7 +200,8 @@ def revs(actor: Actor, act, file=None, helpers=(), home=None) -> dict:
     differs from the import's copy, {since_copy: {file, changed, gone, new, left_out, no_rev}}, ids alone, the rows in
     that 0600 file, which `ops lines late` takes as a compare; a compare gives, and
     writes 0600, {ok, at, freeze_id, compares, days, file, changed, gone, new}, a row for each tab. Both say the tabs whose
-    latest read gave no revision, {reread_failed, reread_tabs}: a compare with one is not `ok`, nor one of `compares`."""
+    latest read gave no revision, {reread_failed, reread_tabs}: a compare with one is not `ok`, nor one of `compares`, and a
+    save with one is refused, so of a save they are always none."""
     if act not in ("save", "compare"):
         raise ValueError(act)
     if (file is None) != bool(helpers):
@@ -378,12 +379,17 @@ def _lifted(helpers, flag, floor) -> tuple:
             out[body] = (rev, name if isinstance(name, str) and name else None)
     if not n or len(out) != n:
         lost = sorted(set(bodies.values()) - set(out))
-        raise Refused("revs-missing: %d of %d tabs were not read, or their read says no revision%s%s" % (
-            n - len(out), n, ": " + ", ".join(lost[:UNREAD]) if lost else "",
-            " and %d more" % (len(lost) - UNREAD) if len(lost) > UNREAD else ""))
+        raise Refused("revs-missing: %d of %d tabs were not read, or their read says no revision%s" % (
+            n - len(out), n, _named(lost)))
     metas = {t: m for t, m in names.items() if isinstance(m, dict)} if isinstance(names, dict) else {}
     heads = [t for t in hread.reserved(metas) if not metas[t].get("subtabOf")]
     return out, sorted(b for b in out if not last[b]), bodies.get(heads[0]) if len(heads) == 1 else None
+
+
+def _named(bodies) -> str:
+    """The ids of the bodies as a refusal names them, `UNREAD` at the most."""
+    more = " and %d more" % (len(bodies) - UNREAD) if len(bodies) > UNREAD else ""
+    return ": " + ", ".join(bodies[:UNREAD]) + more if bodies else ""
 
 
 def _reread(tabs) -> dict:
@@ -490,6 +496,9 @@ def _by_reads(act, helpers, flag, home) -> dict:
             raise Refused("line-not-done: the revisions are saved after the line on the notebook: `switch line done`, "
                           "then read, then save")
         now, unread, lease = _lifted(helpers, flag, floor)
+        if unread:                                              # a baseline is written once: never from such a read
+            raise Refused("revs-reread: the latest read of %d tab(s) gave no revision%s; nothing saved; read them again and "
+                          "save with that helper's id added" % (len(unread), _named(unread)))
         c = core.open_store(home, "ro")
         try:
             tabs = {n: [rev, name if _side(c, n) in NAMED else None] for n, (rev, name) in now.items()}

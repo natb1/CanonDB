@@ -437,10 +437,15 @@ class ByReads(Reads):
             s.denied(n)
         for n, (_, rev) in BEFORE.items():
             s.outline(n, rev)
-        s.denied("beta")                                       # after a read: that read stands, and it is said
-        got = self.go("save", self.put("a1", s))
+        s.denied("beta")                                       # after a read: no baseline is made of what stood before it
+        said = self.refused("revs-reread: the latest read of 1 tab(s)", self.go, "save", self.put("a1", s))
+        self.assertIn("gave no revision: beta; nothing saved", said)
+        self.assertEqual([n for n in os.listdir(self.d) if n.startswith("revs")], [])
+        self.now += datetime.timedelta(seconds=2)
+        two = self.script().outline("beta", BEFORE["beta"][1])
+        got = self.go("save", "a1", self.put("a2", two))       # that tab again, by one more helper: it is saved
         del got["since_copy"]
-        self.assertEqual(got, {"ok": True, "saved": 4, "reread_failed": 1, "reread_tabs": ["beta"]})
+        self.assertEqual(got, {"ok": True, "saved": 4, "reread_failed": 0, "reread_tabs": []})
 
     def test_a_later_read_that_gave_nothing_is_said(self):
         """Each way a later read can give no revision: the earlier one stands, the compare is not whole and not counted."""

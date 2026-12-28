@@ -83,6 +83,9 @@ Run `principal health` once more, alone. The same word again: stop, and give the
 `error` as they stand. Never edit `state.json`, never read the old files or the notebook in its
 place, and make no new store.
 
+One case goes on: where it prints `swap_pending` true, a step of the switch night was cut off. Ask as
+at `moving`, and only on a yes go on by `store/switch.md`, which says what ends it.
+
 ## The opening line
 
 Only at `files` with `store` false, and before any other call to the Docs tools: a machine that lost

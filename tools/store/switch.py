@@ -192,7 +192,7 @@ def unfreeze(actor: Actor, home=None) -> dict:
     if flag is not None and flag.record != record.FILES:
         from . import discard
         if "flip-pending" in discard.would_refuse(home):
-            raise Refused("flip-pending: a flip is not finished; nothing changed")
+            raise Refused("flip-pending: a flip or a way back is not finished; nothing changed")
         raise Refused("not-files: the record is the store; `switch flip-back` comes before; nothing changed")
     path, named, doc = _key()
     if flag is None:
@@ -533,7 +533,8 @@ def _way(home):
 def check_cmd(actor: Actor, hours=24, home=None) -> dict:
     """What stands, as counts and words. It changes nothing and refuses nothing: what cannot be told is null, and a
     fault of the flag is `fault`, with ok false. `discard_would_refuse` is {word: n}, `written` among them where the
-    store holds rows that only the user's `--with-written` goes over."""
+    store holds rows that only the user's `--with-written` goes over. `flip_begun`: `flip` or `flip-back`, the one that is
+    to be run again where `flip_pending` is true."""
     require_command(actor, "switch")
     from . import discard
     flag, fault = None, None
@@ -557,5 +558,6 @@ def check_cmd(actor: Actor, hours=24, home=None) -> dict:
     words = _or_none(discard.would_refuse, home)
     told = flag is not None and words is not None and not {"record-fault", "swap-pending"} & set(words)
     out["flip_pending"] = "flip-pending" in words if told else None
+    out["flip_begun"] = _or_none(discard.flip_begun, home, flag) if told else None
     out["discard_would_refuse"] = words
     return out
