@@ -513,6 +513,7 @@ class Steps(Rig):
         return self.update(call)
 
     def s4(self):
+        self.assertIsNotNone(self.go("principal switch check")["would_be_left"])
         got = self.go("principal switch freeze")
         self.assertEqual((got["frozen"], got["already"], got["key_file"]), (True, False, True))
         self.note["code"] = got["code"]
@@ -1102,10 +1103,14 @@ class Apart(Steps):
             self.assertTrue(self.update(dict(self.edit(), ref={"object": "node", "id": node})), node)
         self.assertEqual(self.update(self.edit()), set(), self.words)
 
-    def test_what_a_refused_carry_leaves(self):
-        """`carried-meanwhile` leaves a line that bars the flip: the text has it withdrawn, by a line it shows."""
-        row = table(step(11))["carried-meanwhile"]
-        self.assertIn("withdraw it, as **Which step is next** shows, and run the command again", row)
+    def test_the_tab_rule_places_a_tab_with_no_order(self):
+        """The two texts say it in the same words, from the tabs left on."""
+        said = []
+        for words in (flat(step(14)), flat(S._read(S.ROOT, S.RECORD))):
+            a = words.index("is lowest, compared as text; of two alike, the one whose tab id is.")
+            said.append(words[a:words.index("```", a)].strip())
+        self.assertEqual(said[0], said[1])
+        self.assertTrue(said[0].endswith("A tab with no `order` stands after every tab that has one, and among those by tab id."))
 
     def test_a_store_that_never_held_an_import(self):
         """Step 6 answers `no-import` and sets nothing aside: its line says so, no later row sends back to it, and where the
@@ -1154,29 +1159,55 @@ class Apart(Steps):
         self.assertIn("the failed job's among them", table(step(14))["revs-reread"])
         self.assertIn("Never run the board's tool by its path", flat(S._read(S.ROOT, "agents/coordinator.md")))
 
-    def test_a_file_the_store_does_not_hold(self):
-        """`carry` says it with `ok` true, the flip is refused, and the user's own line lets it stay."""
+    def test_a_second_project_s_files_are_carried(self):
+        """Another project of the notebook, with a list of its own: nothing is left, and the flip needs no word of the user."""
         other = os.path.join(self.tmp, "other-state")
         os.makedirs(other, mode=0o700)
         path = Path(self.h, "state.json")
         got = json.loads(path.read_text())
         got["projects"]["made-up-other"] = other
         path.write_text(json.dumps(got))
-        self.to(10)
+        self.to(1)
         shutil.copy(os.path.join(self.state, "inhand.json"), other)
+        self.assertEqual(self.go("principal switch check")["would_be_left"], {})
+        for i in range(2, 11):
+            getattr(self, "s%d" % i)()
         got = self.go("principal switch carry")
-        self.assertEqual((got["ok"], got["left_on_files"]), (True, {"inhand": 1}))
+        self.assertEqual((got["ok"], got["left_on_files"]), (True, {}))
+        self.assertEqual(self.go("principal switch flip")["left_on_files"], {})
+
+    def test_a_file_the_store_does_not_hold(self):
+        """Told and decided before the freeze; `carry` says it with `ok` true, the flip is refused, and the user's own line
+        lets it stay."""
+        for d in ("made-up-1", "made-up-2"):
+            p = Path(self.h, "brief", d, "sessions", "s-two-places")
+            p.mkdir(parents=True)
+            (p / "launches.json").write_text("[]")
+        left = {"a project that is not recorded": {"launches": 1}}
+        self.to(1)
+        self.assertEqual(self.go("principal switch check")["would_be_left"], left)
+        said = flat(step(4))
+        for w in ("`would_be_left` must be empty", "tell the user each project, class and number", "Then ask, and wait",
+                  "No freeze is made before it"):
+            self.assertLess(said.index(w), said.index("principal switch freeze"))
+        for i in range(2, 11):
+            getattr(self, "s%d" % i)()
+        got = self.go("principal switch carry")
+        self.assertEqual((got["ok"], got["left_on_files"]), (True, left))
         self.assertIn("`left_on_files` empty. `ok` does not speak for the last", flat(step(11)))
+        self.assertIn("it may hold `launches` alone, a session's second file, and only what the user said at step 4 may stay. It never "
+                      "holds `inhand`, `board`, `reach` or `smoke`", flat(step(11)))
         self.assertIn("left-on-files", self.go("principal switch flip", 4))
         self.assertIn("**The files that are left**", table(step(12))["left-on-files"])
         said = flat(step(12))
         a = said.index("**The files that are left.**")
-        for w in ("Tell the user each class and its number", "the user decides", "The session never runs the line below, which is refused to it, "
-                  "and never puts it forward as the easy way on", "only once the user has said, of the files so named, that they may stay"):
+        for w in ("tell the user each project, class and number", "the user decides", "The session never runs the line below, which is refused to it, "
+                  "and never proposes it", "only once the user has said, of the files so named, that they may stay"):
             self.assertLess(a, said.index(w))
             self.assertLess(said.index(w), said.index("`principal switch flip --with-left`"))
         self.assertIn("own shell only", self.run_(["principal", "switch", "flip", "--with-left"], 4))
-        self.assertEqual(self.owner("principal switch flip --with-left")["record"], "store")
+        got = self.owner("principal switch flip --with-left")
+        self.assertEqual((got["ok"], got["record"], got["left_on_files"]), (True, "store", left))
 
     def test_the_smoke_check_comes_after_a_helper(self):
         self.assertNotIn("principal smoke check", step(1))

@@ -649,6 +649,11 @@ def _or_none(fn, *args):
         return None
 
 
+def _would_leave(home):
+    from . import carry
+    return carry.would_leave(home)
+
+
 def _way(home):
     d = _second(home)
     return {"way": d.get("way"), "this_freeze": record.second_recorded(home)} if d else None
@@ -669,7 +674,8 @@ def check_cmd(actor: Actor, hours=24, home=None) -> dict:
     """What stands, as counts and words. It changes nothing and refuses nothing: what cannot be told is null, and a
     fault of the flag is `fault`, with ok false. `import_this_freeze`: whether the import that stands was made in this
     freeze, false where none stands; null where nothing is frozen, no store is here, or that cannot be told.
-    `discard_would_refuse` is {word: n}, `written` among them where the
+    `would_be_left`: at `files`, {project: {class: n}} of the state files that no import can take, so that the flip would
+    leave them. `discard_would_refuse` is {word: n}, `written` among them where the
     store holds rows that only the user's `--with-written` goes over. `flip_begun`: `flip` or `flip-back`, the one that is
     to be run again where `flip_pending` is true."""
     require_command(actor, "switch")
@@ -688,6 +694,7 @@ def check_cmd(actor: Actor, hours=24, home=None) -> dict:
     out["import_this_freeze"] = _or_none(_import_this_freeze, home, flag) if flag and flag.store and flag.freeze_id else None
     out["left_on_files"] = None if flag is None else {} if flag.record == record.FILES else \
         _or_none(core._left_on_files, home)
+    out["would_be_left"] = None if flag is None else {} if flag.record == record.STORE else _or_none(_would_leave, home)
     try:
         out["swap_pending"] = discard.pending(home) is not None
     except FAULTS:                                   # begun, and its record not to be read

@@ -484,11 +484,18 @@ class Check(Base):
         self.assertEqual(set(got), {
             "ok", "record", "frozen", "fault", "sessions_alive", "sessions_dir_gone", "sessions_elsewhere",
             "sessions_unlisted", "sessions_closed", "sessions_older", "plugin_versions", "transcripts_unread",
-            "open_lines", "second_machine", "import_this_freeze", "left_on_files", "swap_pending", "flip_pending", "flip_begun",
+            "open_lines", "second_machine", "import_this_freeze", "left_on_files", "would_be_left", "swap_pending", "flip_pending", "flip_begun",
             "discard_would_refuse"})
         self.assertEqual((got["ok"], got["record"], got["frozen"], got["fault"], got["open_lines"], got["left_on_files"],
                           got["swap_pending"], got["flip_pending"], got["second_machine"]),
                          (True, "files", False, None, 0, {}, False, False, None))
+        self.assertEqual(got["would_be_left"], {})
+        for p in ("aa", "bb"):
+            d = os.path.join(core.paths.home(), "brief", p, "sessions", "s1")
+            os.makedirs(d)
+            with open(os.path.join(d, "launches.json"), "w") as fh:
+                fh.write("[]")
+        self.assertEqual(switch.check_cmd(ME)["would_be_left"], {"a project that is not recorded": {"launches": 1}})
         self.assertIn("not-frozen", got["discard_would_refuse"])
         switch.freeze(ME)
         switch.machine(USER, "off")

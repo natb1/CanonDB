@@ -21,6 +21,7 @@ from store.roles import Actor, Refused, Stale  # noqa: E402
 BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
 T0, T1, T2 = "2030-01-02T03:04:05Z", "2030-01-02T04:00:00Z", "2030-01-02T05:00:00Z"
 SIT = "s9"
+PROJ = "p1"
 META = {"cap_full": 2, "max_attempts": 3, "notebook": "doc:made-up/project:p1", "stamp": T0}
 
 
@@ -108,24 +109,24 @@ class T1RoundTrip(Base):
 
     def test_inhand_file_rows_export(self):
         n = kit.txn_count(self.h)
-        inhand_rows.import_file(kit.actor("principal"), self.file("inhand.json", INHAND), home=self.h)
+        inhand_rows.import_file(kit.actor("principal"), PROJ, self.file("inhand.json", INHAND), home=self.h)
         self.assertEqual(kit.txn_count(self.h), n + 1)
         c = self.ro()
-        self.assertEqual(inhand_rows.export(c), INHAND)
-        self.assertEqual([e["id"] for e in inhand_rows.load(c)["in_hand"]], ["w3", "w1"])   # the hand-over first
-        self.assertEqual(c.execute("SELECT kind, session FROM inhand WHERE id='s2'").fetchone(), ("schedule", None))
+        self.assertEqual(inhand_rows.export(c, PROJ), INHAND)
+        self.assertEqual([e["id"] for e in inhand_rows.load(c, PROJ)["in_hand"]], ["w3", "w1"])   # the hand-over first
+        self.assertEqual(c.execute("SELECT kind, session FROM inhand WHERE id=?", (inhand_rows.row_id(PROJ, "s2"),)).fetchone(), ("schedule", None))
 
     def test_inhand_import_refused_when_not_a_list_or_standing(self):
         with self.assertRaises(Refused):
-            inhand_rows.import_file(kit.actor("principal"), self.file("bad.json", {"in_hand": {}}), home=self.h)
-        inhand_rows.import_file(kit.actor("principal"), self.file("inhand.json", INHAND), home=self.h)
+            inhand_rows.import_file(kit.actor("principal"), PROJ, self.file("bad.json", {"in_hand": {}}), home=self.h)
+        inhand_rows.import_file(kit.actor("principal"), PROJ, self.file("inhand.json", INHAND), home=self.h)
         n = kit.txn_count(self.h)
         with self.assertRaises(Refused):
-            inhand_rows.import_file(kit.actor("principal"), self.file("inhand.json", INHAND), home=self.h)
+            inhand_rows.import_file(kit.actor("principal"), PROJ, self.file("inhand.json", INHAND), home=self.h)
         self.assertEqual(kit.txn_count(self.h), n)
 
     def test_no_inhand_is_empty(self):
-        self.assertEqual(inhand_rows.load(self.ro()), inhand_rows.hinhand.empty())
+        self.assertEqual(inhand_rows.load(self.ro(), PROJ), inhand_rows.hinhand.empty())
 
 
 class T2Commit(Base):
@@ -238,58 +239,58 @@ class T2Commit(Base):
 class T3InHand(Base):
     def setUp(self):
         super().setUp()
-        inhand_rows.import_file(kit.actor("principal"), self.file("inhand.json", INHAND), home=self.h)
+        inhand_rows.import_file(kit.actor("principal"), PROJ, self.file("inhand.json", INHAND), home=self.h)
 
     def test_add_and_done_one_txn_done_seq_set(self):
-        old = inhand_rows.load(self.ro())
+        old = inhand_rows.load(self.ro(), PROJ)
         new = json.loads(json.dumps(old))
         eid = inhand_rows.hinhand.add(new, "fetch the made-up seed list", T1, session="sb")
         inhand_rows.hinhand.done(new, "w1")
         n = kit.txn_count(self.h)
-        ack = inhand_rows.save(kit.actor("sitting"), old, new, home=self.h)
+        ack = inhand_rows.save(kit.actor("sitting"), PROJ, old, new, home=self.h)
         self.assertEqual(kit.txn_count(self.h), n + 1)
         c = self.ro()
-        got = inhand_rows.load(c)
+        got = inhand_rows.load(c, PROJ)
         self.assertEqual(got["rev"], 8)
         self.assertEqual([e["id"] for e in got["in_hand"]], ["w3", eid])
-        self.assertEqual(c.execute("SELECT done_seq FROM inhand WHERE id='w1'").fetchone()[0], ack["seq"])
-        self.assertIsNone(c.execute("SELECT done_seq FROM inhand WHERE id=?", (eid,)).fetchone()[0])
+        self.assertEqual(c.execute("SELECT done_seq FROM inhand WHERE id=?", (inhand_rows.row_id(PROJ, "w1"),)).fetchone()[0], ack["seq"])
+        self.assertIsNone(c.execute("SELECT done_seq FROM inhand WHERE id=?", (inhand_rows.row_id(PROJ, eid),)).fetchone()[0])
 
     def test_stale(self):
-        a, b = inhand_rows.load(self.ro()), inhand_rows.load(self.ro())
+        a, b = inhand_rows.load(self.ro(), PROJ), inhand_rows.load(self.ro(), PROJ)
         na = json.loads(json.dumps(a))
         inhand_rows.hinhand.add(na, "one", T1)
-        inhand_rows.save(kit.actor("checker"), a, na, home=self.h)
+        inhand_rows.save(kit.actor("checker"), PROJ, a, na, home=self.h)
         nb = json.loads(json.dumps(b))
         inhand_rows.hinhand.add(nb, "two", T1)
         n = kit.txn_count(self.h)
         with self.assertRaises(Stale) as cm:
-            inhand_rows.save(kit.actor("coordinator"), b, nb, home=self.h)
+            inhand_rows.save(kit.actor("coordinator"), PROJ, b, nb, home=self.h)
         self.assertEqual(cm.exception.code, 3)
         self.assertIn("at rev 8, read at rev 7", str(cm.exception))
         self.assertEqual(kit.txn_count(self.h), n)
-        self.assertNotIn("two", [e["text"] for e in inhand_rows.load(self.ro())["in_hand"]])
+        self.assertNotIn("two", [e["text"] for e in inhand_rows.load(self.ro(), PROJ)["in_hand"]])
 
     def test_not_a_list_refused(self):
-        old = inhand_rows.load(self.ro())
+        old = inhand_rows.load(self.ro(), PROJ)
         with self.assertRaises(Refused):
-            inhand_rows.save(kit.actor("sitting"), old, {"in_hand": "x", "schedule": []}, home=self.h)
+            inhand_rows.save(kit.actor("sitting"), PROJ, old, {"in_hand": "x", "schedule": []}, home=self.h)
         dup = json.loads(json.dumps(old))
         dup["schedule"].append(dict(dup["in_hand"][1]))
         with self.assertRaises(Refused) as cm:
-            inhand_rows.save(kit.actor("sitting"), old, dup, home=self.h)
+            inhand_rows.save(kit.actor("sitting"), PROJ, old, dup, home=self.h)
         self.assertIn("stands twice", str(cm.exception))
 
     def test_kinds(self):
-        old = inhand_rows.load(self.ro())
+        old = inhand_rows.load(self.ro(), PROJ)
         new = json.loads(json.dumps(old))
         inhand_rows.hinhand.add(new, "x", T1)
         n = kit.txn_count(self.h)
         for a in (kit.actor("answerer"), kit.actor("recorder"), kit.actor("fetcher"), kindless(), hook_actor()):
             with self.assertRaises(Refused, msg=a.kind):
-                inhand_rows.save(a, old, new, home=self.h)
+                inhand_rows.save(a, PROJ, old, new, home=self.h)
             with self.assertRaises(Refused, msg=a.kind):
-                inhand_rows.import_file(a, self.file("i.json", INHAND), home=self.h)
+                inhand_rows.import_file(a, PROJ, self.file("i.json", INHAND), home=self.h)
         self.assertEqual(kit.txn_count(self.h), n)
 
 
@@ -360,7 +361,7 @@ class T4Kinds(Base):
                 "c = core.open_store(mode='ro'); old = board_rows.load(c, %r); c.close()\n"
                 "bad = 0\n"
                 "for f in (lambda: board_rows.commit(a, old, old, %r, sitting=%r),\n"
-                "          lambda: inhand_rows.save(a, {'rev': 0}, {'in_hand': [], 'schedule': []}),\n"
+                "          lambda: inhand_rows.save(a, 'p1', {'rev': 0}, {'in_hand': [], 'schedule': []}),\n"
                 "          lambda: inhand_rows.session_put(a, 'unknown', {}, None)):\n"
                 "    try:\n"
                 "        f()\n"
@@ -383,7 +384,7 @@ class T5OtherSide(Base):
                {"op": "row", "table": "session", "key": {"id": "sx"}, "fields": {"body": "{}"}},
                {"op": "row", "table": "doc", "key": {"kind": "board", "id": SIT}, "fields": {"body": "{}"},
                 "if_seq": 0},
-               {"op": "row", "table": "doc", "key": {"kind": "inhand", "id": "main"}, "fields": {"body": "{}"}}]
+               {"op": "row", "table": "doc", "key": {"kind": "inhand", "id": PROJ}, "fields": {"body": "{}"}}]
         for a in (kit.actor("principal"), kit.actor("coordinator")):
             for op in ops:
                 with self.assertRaises(Refused, msg=(a.kind, op["table"])) as cm:
@@ -401,7 +402,7 @@ class T6State(Base):
         old = board_rows.load(self.ro(), SIT)
         board_rows.commit(kit.actor("coordinator"), old, T2Commit.new_board(self, old)[0], T1, home=self.h,
                           sitting=SIT)
-        inhand_rows.import_file(kit.actor("principal"), self.file("inhand.json", INHAND), home=self.h)
+        inhand_rows.import_file(kit.actor("principal"), PROJ, self.file("inhand.json", INHAND), home=self.h)
         inhand_rows.session_put(kit.actor("sitting"), "sa", {}, None, home=self.h)
         after = core.read_state(self.h)
         self.assertEqual(after, before)

@@ -54,8 +54,8 @@ takes the pass's place. A failure is marked seen, at the principal's word,
 with who and when (``mark_seen``).
 
 Where the record is the store (`hypo.record`) and holds this project's record
-of checks (`kept`), it is the store's one document of kind ``smoke`` and no
-file is read or written. Every other project's record stays its own file.
+of checks (`kept`), it is the project's own document of kind ``smoke`` in the
+store and no file is read or written. A record the store does not hold stays its file.
 
 What a pass shows: that in this harness, with this code, each return the
 check read named a helper whose start the hooks recorded, once each, and
@@ -359,20 +359,27 @@ def check(rows: List[dict], failed: List[str],
 def kept(state_dir: str) -> bool:
     """Whether the store keeps the record of the project ``state_dir`` is the
     `$STATE` of; False where its file is the record: the record is the files,
-    or the store holds another project's and this one's was left in its place.
-    RecordFault where that cannot be told."""
+    or the store does not hold this project's. RecordFault where that cannot
+    be told."""
+    return _kept_as(state_dir) is not None
+
+
+def _kept_as(state_dir: str) -> Optional[str]:
+    """The project under which the store keeps the record of ``state_dir``, or
+    None where its file is the record (`kept`)."""
     from . import record
     if record.which() == record.FILES:
-        return False
-    return record.which(cls="smoke", project=record.project_of(state_dir)) == record.STORE
+        return None
+    project = record.project_of(state_dir)
+    return project if record.which(cls="smoke", project=project) == record.STORE else None
 
 
-def _stored() -> dict:
-    """The store's record, empty where none stands; Refused where the store
-    cannot be read."""
+def _stored(project: str) -> dict:
+    """The project's record in the store, empty where none stands; Refused
+    where the store cannot be read."""
     from store import doc_rows, roles
     try:
-        got = doc_rows.read("smoke", "main")
+        got = doc_rows.read("smoke", project)
     except roles.StoreFail as exc:
         raise Refused(str(exc))
     return _checked(got[0] if got else {"records": {}}, STORED)
@@ -381,7 +388,8 @@ def _stored() -> dict:
 def load(state_dir: str) -> dict:
     """The record of ``state_dir``'s project, from its file or from the store
     (`kept`), empty where none stands."""
-    return _stored() if kept(state_dir) else load_file(state_dir)
+    project = _kept_as(state_dir)
+    return load_file(state_dir) if project is None else _stored(project)
 
 
 def load_file(state_dir: str) -> dict:
@@ -407,10 +415,12 @@ def _edit(state_dir: str, change: Callable[[dict], None]) -> None:
     where another write came between, and `store.roles.Stale` where that
     goes on (`store.doc_rows.change`). Whether the store keeps it is asked with the lock
     held, so that no file is written that a flip has just set aside."""
-    if not kept(state_dir):
+    project = _kept_as(state_dir)
+    if project is None:
         path = os.path.join(state_dir, FILE)
         with atomic.locked(path):
-            if not kept(state_dir):
+            project = _kept_as(state_dir)
+            if project is None:
                 got = load_file(state_dir)
                 change(got)
                 atomic.write_json(path, got)
@@ -423,7 +433,7 @@ def _edit(state_dir: str, change: Callable[[dict], None]) -> None:
         return got
 
     try:
-        doc_rows.change("smoke", "main", make, "smoke")
+        doc_rows.change("smoke", project, make, "smoke")
     except roles.Stale:
         raise
     except roles.StoreFail as exc:

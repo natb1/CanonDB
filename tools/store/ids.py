@@ -16,6 +16,7 @@ Names of tables and counts only leave this module; ids go to `--out FILE` (0600)
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import os
 import shutil
@@ -24,8 +25,8 @@ import tempfile
 
 from hypo import record
 
-from . import core, paths, transfer
-from .roles import Actor, Refused
+from . import core, inhand_rows, paths, transfer
+from .roles import Actor, Refused, StoreFail
 
 #: tables whose primary key is minted anew by an import, and what stands for it
 IDENTITY = {"node": ("id",), "turn": ("kind", "question_sha", "output_sha"),
@@ -38,6 +39,8 @@ LINE_REV = "line-rev"                                   # the page-borne kind of
 #: An intent is a rows file that no done job of a board names, so it is of both.
 FILES_OF = {"job": ("board",), "inhand": ("inhand",), "session": ("launches",), "intent": ("rows", "board")}
 DOC_FILES = frozenset({"board", "inhand", "reach", "smoke", "progress", "rows", "line-local"})
+#: the ids of the doc rows that named no project
+OLD_ID = {"inhand": "main", "reach": "readings", "smoke": "main"}
 PARTS = ("lacks", "by_source", "by_word", "written", "unaccounted")
 ENTRY = frozenset({"table", "key", "why"})
 
@@ -129,9 +132,27 @@ class Kept:
 
     def __init__(self, path):
         self.path = path
-        self.ids = _ids_file(os.path.join(path, "ids.json"), "ids.json")
-        self.written = _ids_file(os.path.join(path, "written.json"), "written.json", optional=True)
+        self._carried = self._meta_carried()
+        self.ids = self._named(_ids_file(os.path.join(path, "ids.json"), "ids.json"))
+        self.written = self._named(_ids_file(os.path.join(path, "written.json"), "written.json", optional=True))
         self._nodes = self._files = None
+
+    def _meta_carried(self) -> dict:
+        try:
+            with contextlib.closing(core._ro_immutable(os.path.join(self.path, "store.db"))) as c:
+                row = c.execute("SELECT v FROM meta WHERE k='carried'").fetchone()
+            got = json.loads(row[0]) if row and row[0] else {}
+        except (sqlite3.Error, OSError, StoreFail, ValueError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _named(self, held) -> dict:
+        out = {}
+        for t, n in held.items():
+            out[t] = collections.Counter()
+            for tok, k in n.items():
+                out[t][_project_named(t, tok, self._carried)] += k
+        return out
 
     def node(self, nid):
         """(tab, rev) of a node of the kept store, or None where they cannot be read."""
@@ -160,7 +181,7 @@ class Kept:
         for f in sorted(os.listdir(self.path)):
             if _account_n(f):
                 for e in _entries(_json(os.path.join(self.path, f), "account")):
-                    out[e["table"]].add(_tok(e["key"]))
+                    out[e["table"]].add(_project_named(e["table"], _tok(e["key"]), self._carried))
         return out
 
 
@@ -347,6 +368,19 @@ def _account_n(name) -> int:
         return 1
     n = name[len("accounted-"):-len(".json")] if name.startswith("accounted-") and name.endswith(".json") else ""
     return int(n) if n.isascii() and n.isdigit() else 0
+
+
+def _project_named(tbl, tok, carried) -> str:
+    """An id of the work in hand, the readings or the smoke record as an older store held it, naming no project, in
+    today's form: that store held one project's of each, which its `carried` names. As it is where that cannot be told."""
+    key = json.loads(tok)
+    cls = "inhand" if tbl == "inhand" else key[1] if tbl == "doc" and len(key) == 3 else None
+    whose = carried.get(cls)
+    if not isinstance(whose, list) or len(whose) != 1 or whose[0] == "*":
+        return tok
+    if tbl == "inhand":
+        return tok if inhand_rows.of_row(key[0]) else _tok([inhand_rows.row_id(whose[0], key[0])])
+    return _tok([key[0], cls, whose[0]]) if key[2] == OLD_ID.get(cls) else tok
 
 
 def _entries(got) -> list:

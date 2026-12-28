@@ -319,7 +319,7 @@ class AtStoreTest(Base):
         self.flip()
         self.carried()
         self.write(os.path.join(self.tmp, "list.json"), json.dumps(inhand.empty()))
-        inhand_rows.import_file(store_testkit.actor("sitting"), os.path.join(self.tmp, "list.json"), self.home)
+        inhand_rows.import_file(store_testkit.actor("sitting"), self.key["p"], os.path.join(self.tmp, "list.json"), self.home)
         self.tool("backup", "--now", T0)
         self.again()
         return self.held(self.copy["p"])

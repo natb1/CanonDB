@@ -258,20 +258,34 @@ def _queue(conn) -> list:
                       "ops lines` names them); nothing written")
 
 
+def _project_here(home) -> str | None:
+    """The key of the project this is run in, found as `principal inhand` finds it; None where state.json records none."""
+    from hypo import brief, state
+    root = brief.project_root(os.getcwd(), os.environ)
+    key = state.project_key(root) if root else None
+    got = (core.read_state(home) or {}).get("projects")
+    return key if isinstance(got, dict) and key in got else None
+
+
 def _session_doc(conn, at, home) -> dict | None:
-    """`ordo/session` from the work in hand on its rows, where it stands on rows; else None (the stored copy goes).
-    Refused where it stands in a file of this notebook's project in place of the rows: the stored copy would be old."""
+    """`ordo/session` from the work in hand of the project this is run in, never of another; None (the stored copy goes)
+    where the store holds no list at all. Refused where that project's list stands in its file in place of the rows,
+    since the stored copy would be old, and where there are lists and the project cannot be told."""
     from hypo import inhand as hinhand
-    from . import inhand_rows
-    if not inhand_rows.export(conn):
-        from . import carry, s1local
-        own = s1local.own_of(carry._state(home)[1], home)
-        if any(cls == "inhand" and not carried and s1local.may_take(own, cls, key)
-               for _, cls, key, carried in carry.state_files(home)):
-            raise Refused("session-on-files: the work in hand stands in its file and not in the store, so the page would "
-                          "show an old one; nothing written. `switch flip-back`, `switch carry` and the flip again bring it")
+    from . import carry, inhand_rows
+    held = inhand_rows.projects(conn)
+    files = carry.on_files(home, "inhand")
+    if not held and not files:
         return None
-    return hinhand.export(inhand_rows.load(conn), at)["data"]
+    project = _project_here(home)
+    if project is None:
+        raise Refused("session-no-project: this directory is of no recorded project, so whose work in hand the page is to "
+                      "show cannot be told; nothing written. Run it in the project's own directory")
+    if project in files:
+        raise Refused("session-on-files: the work in hand of this project stands in its file and not in the store, so the "
+                      "page would show an old one; nothing written. `switch flip-back`, `switch carry` and the flip again "
+                      "bring it")
+    return hinhand.export(inhand_rows.load(conn, project), at)["data"]      # an empty one where it has none
 
 
 def project_ordo(actor: Actor, dirpath, home=None, page_now=None) -> dict:

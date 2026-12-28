@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
-from hypo import atomic, board as hboard, inhand as hinhand, record  # noqa: E402
+from hypo import atomic, board as hboard, brief, inhand as hinhand, record  # noqa: E402
 from store import board_rows, carry, cli, core, doc_rows, first_import, inhand_rows, journal, paths, roles  # noqa: E402
 from store import s1local, turns  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
@@ -218,14 +218,14 @@ class Carried(Base):
 
     def test_a_board_after_the_import(self):
         self.board(self.a, ["1"], LATER)
-        self.inhand(self.a, "another project's work", LATER)          # pA would now be looked at first
+        self.inhand(self.a, "another project's work", LATER)
         self.assertFalse(self.files()["board", "pA"][1])
-        self.assertEqual(carry.compare(self.h), {"differing": {"job": 1, "doc": 1, "meta": 1}, "not_carried": {}})
-        before = inhand_rows.export(self.conn())
+        self.assertEqual(carry.compare(self.h), {"differing": {"job": 1, "doc": 2, "inhand": 1, "meta": 2}, "not_carried": {}})
+        before = inhand_rows.export(self.conn(), "pB")
         self.assertTrue(carry.carry(ME, self.h)["ok"])
         self.assertEqual(record.read(self.h).carried["board"], ["pA", "pB"])
         self.assertTrue(self.files()["board", "pA"][1])
-        self.assertEqual(inhand_rows.export(self.conn()), before)
+        self.assertEqual(inhand_rows.export(self.conn(), "pB"), before)
 
     def test_stopped_before_the_board_is_named(self):
         self.board(self.a, ["1"], LATER)
@@ -246,21 +246,34 @@ class Carried(Base):
 
 
 class SecondProject(Base):
-    def test_its_single_files_are_left(self):
+    def test_its_files_are_carried_apart(self):
+        """Two projects with a file of every class and the same ids in them: each on rows of its own."""
+        for n, body in (("smoke.json", {"records": {"other": {}}}), ("reach-readings.json", {"readings": [{"key": "other"}]})):
+            self.write((self.a, n), body)
         self.inhand(self.a, "another project's work", LATER)
-        self.write((self.a, "smoke.json"), {"records": {"other": {}}})
-        self.write((self.a, "reach-readings.json"), {"readings": [{"key": "other"}]})
-        self.assertEqual(carry.compare(self.h), {"differing": {}, "not_carried": {}})
-        at = self.seq()
-        for check in (True, False):                                   # said, not passed over
-            said = carry.carry(ME, self.h, check=check)
-            self.assertEqual(said["left_on_files"], {"inhand": 1, "reach": 1, "smoke": 1})
-            self.assertIn("the flip is refused", said["left_note"])
-        self.assertEqual(self.seq(), at)
-        got = self.files()
+        self.assertEqual(carry.compare(self.h), {"differing": {"doc": 3, "inhand": 1, "meta": 3}, "not_carried": {}})
+        was = {k: self.read(p) for k, (p, _) in self.files().items()}
+        said = carry.carry(ME, self.h, check=True)                    # said, by project and class, not passed over
+        self.assertEqual(said["left_on_files"], {"pA": {"inhand": 1, "reach": 1, "smoke": 1}})
+        self.assertIn("the flip is refused", said["left_note"])
+        got = carry.carry(ME, self.h)
+        self.assertEqual((got["ok"], got["left_on_files"]), (True, {}))
         for cls in ("inhand", "smoke", "reach"):
-            self.assertEqual((got[cls, "pA"][1], got[cls, "pB"][1]), (False, True), cls)
-            self.refused("not-carried", carry.export_state, self.conn(), cls, "pA")
+            for p in ("pA", "pB"):
+                self.assertEqual(carry.export_state(self.conn(), cls, p), was[cls, p], (cls, p))
+        self.assertEqual({k: self.read(p) for k, (p, _) in self.files().items()}, was)       # every file as it was
+        self.assertEqual([inhand_rows.export(self.conn(), p)["in_hand"][0]["id"] for p in ("pA", "pB")], ["w1", "w1"])
+
+    def test_a_change_of_one_is_not_the_other_s(self):
+        self.inhand(self.a, "another project's work", LATER)
+        carry.carry(ME, self.h)
+        before = inhand_rows.export(self.conn(), "pB")
+        self.inhand(self.a, "more of it", LATER)
+        self.assertEqual(carry.compare(self.h)["differing"], {"doc": 1, "inhand": 1})
+        self.assertTrue(carry.carry(ME, self.h)["ok"])
+        self.assertEqual(inhand_rows.export(self.conn(), "pB"), before)
+        os.rename(os.path.join(self.a, "inhand.json"), os.path.join(self.tmp, "gone.json"))
+        self.assertEqual(carry.compare(self.h), {"differing": {}, "not_carried": {"inhand": 1}})
 
     def test_a_first_one_after_the_import_is_left(self):
         with mock.patch.object(record, "read", return_value=record.read(self.h)._replace(
@@ -272,13 +285,35 @@ class SecondProject(Base):
         self.assertEqual([t for _, c, k, t in carry.state_files(self.h) if (c, k) == ("launches", "sess1")],
                          [True, False])
         self.assertEqual(carry.compare(self.h)["differing"], {})
+        self.assertEqual(carry.carry(ME, self.h)["left_on_files"], {"a project that is not recorded": {"launches": 1}})
+
+    def test_left_names_the_project(self):
+        """By the name its key holds, never the address or the path; by the whole key where two would read the same."""
+        keys = ["notebook:https://example.invalid/d/doc-made-up-1#kiln", "/made/up/loom", "/made/up/oven", "/made/other/oven",
+                "notebook:https://example.invalid/d/doc-made-up-2#"]
+        core.merge_state({"projects": {k: self.a for k in keys}}, self.h)
+        slug = brief.slug(keys[0])
+        got = carry.left([("/x/a", "inhand", keys[0], False), ("/x/b", "smoke", keys[1], False), ("/x/c", "reach", keys[1], True),
+                          ("/x/d", "reach", keys[2], False), ("/x/f", "reach", keys[4], False),
+                          ("/h/brief/%s/sessions/s1/launches.json" % slug, "launches", "s1", False)], self.h)
+        self.assertEqual(got, {"kiln": {"inhand": 1, "launches": 1}, "loom": {"smoke": 1}, "/made/up/oven": {"reach": 1},
+                               "the project with no name": {"reach": 1}})
+        self.assertIn("kiln: inhand 1, launches 1; ", carry.said(got))
+
+    def test_rows_of_an_older_import_that_name_no_project(self):
+        core.attempt("import", kit.IMPORTER, b"older", lambda t: (
+            t.put("inhand", {"id": "w1"}, {"kind": "in_hand", "body": "{}", "seq": t.seq}),
+            t.put("doc", {"owner": core.DEFAULT_OWNER, "kind": "smoke", "id": "main"}, {"body": "{}", "seq": t.seq})), home=self.h)
+        at = self.seq()
+        self.assertEqual(carry.carry(ME, self.h)["not_carried"], {"inhand": 1, "smoke": 1})
+        self.assertEqual(self.seq(), at)
 
 
 class NoListAtTheImport(Base):
     """The import found no list of work in hand, no readings and no smoke record; each was begun after it."""
 
     def imported(self):
-        self.was = {n: self.read(os.path.join(self.b, n)) for n in carry.SINGLE.values()}
+        self.was = {n: self.read(os.path.join(self.b, n)) for c, n in carry.OF_PROJECT.items() if c != "board"}
         for n in self.was:
             os.rename(os.path.join(self.b, n), os.path.join(self.tmp, n))
         super().imported()
@@ -295,32 +330,28 @@ class NoListAtTheImport(Base):
         self.begun()
         got = carry.carry(ME, self.h, check=True)
         self.assertEqual((got["differing"], got["left_on_files"]),
-                         ({"doc": 3, "inhand": 1, "meta": 3}, {"inhand": 1, "reach": 1, "smoke": 1}))
+                         ({"doc": 3, "inhand": 1, "meta": 3}, {"pB": {"inhand": 1, "reach": 1, "smoke": 1}}))
         got = carry.carry(ME, self.h)
         self.assertEqual((got["ok"], got["differing"], got["left_on_files"]), (True, {}, {}))
         self.assertNotIn("left_note", got)
         held = record.read(self.h).carried
-        for cls, n in carry.SINGLE.items():
+        for cls, n in ((c, n) for c, n in carry.OF_PROJECT.items() if n in self.was):
             self.assertEqual(held[cls], ["pB"])
             self.assertEqual(carry.export_state(self.conn(), cls, "pB"), self.was[n])
             self.assertEqual(self.read(os.path.join(self.b, n)), self.was[n])        # the file stands as it was
 
-    def test_another_took_the_class_meanwhile(self):
-        """Refused, and the line it leaves open bars the flip until it is withdrawn."""
+    def test_another_project_named_meanwhile(self):
+        """Neither takes the other's place."""
         self.begun("smoke.json")
         real = carry._add_carried
 
-        def after(actor, project, home, cls="board"):
-            core.attempt("write", ME, b"made up", lambda t: t.put("meta", {"k": "carried"}, {"v": json.dumps(
-                {"board": ["pB"], "smoke": ["pA"]})}), home=self.h)
+        def after(actor, project, home, cls):
+            real(ME, "pA", home, cls)
             real(actor, project, home, cls)
-        with mock.patch.object(carry, "_add_carried", after), self.assertRaisesRegex(Refused, "^carried-meanwhile"):
+        with mock.patch.object(carry, "_add_carried", after):
             carry.carry(ME, self.h)
-        line, = journal.lines(open_only=True, home=self.h)
-        with mock.patch.object(journal, "alive", return_value=False):      # its writer is this very process
-            core.withdraw(line["id"], "made up", ME, home=self.h)
+        self.assertEqual(record.read(self.h).carried["smoke"], ["pA", "pB"])
         self.assertEqual(journal.lines(open_only=True, home=self.h), [])
-        self.assertEqual(record.read(self.h).carried["smoke"], ["pA"])
 
     def test_stopped_after_it_is_named(self):
         self.begun("inhand.json")
@@ -330,37 +361,27 @@ class NoListAtTheImport(Base):
         self.assertTrue(carry.carry(ME, self.h)["ok"])
 
 
-class OwnProject(Base):
-    """Two projects of which one is of the frozen notebook: the page shows that one's list of work in hand."""
-    OWN, FAR = "notebook:https://example.invalid/d/doc-made-up-1#mine", "a-project-first-by-name"
+class OwnProjects(Base):
+    """Two projects of the frozen notebook and one of no notebook; none is chosen before another."""
+    DOC = "notebook:https://example.invalid/d/doc-made-up-1#"
+    FAR = "a-project-first-by-name"
 
-    def imported(self):
-        core.merge_state({"projects": {self.FAR: self.b, self.OWN: self.a}}, self.h)
-        super().imported()
-
-    def carried(self, **kw):
-        now = {**record.read(self.h).carried, **kw}
-        core.attempt("write", kit.IMPORTER, os.urandom(4).hex().encode(),
-                     lambda t: t.put("meta", {"k": "carried"}, {"v": json.dumps(now)}), home=self.h)
-
-    def test_the_import_takes_its_list_and_no_other_s(self):
-        sw = s1local.sweep(self.h, b"{}")                             # it has none, and the other has a board and a list
-        self.assertEqual((sw.own, sw.inhand, sw.left["inhand-other"]), ({self.OWN}, None, 1))
-        self.assertEqual(sw.taken, {"reach": self.FAR, "smoke": self.FAR})
-        self.assertEqual(first_import.carried_by(sw)["inhand"], [self.OWN])
-        self.inhand(self.a, "the notebook's own", NOW)
+    def test_the_import_takes_every_list(self):
+        c = self.dir("stateC")
+        self.inhand(c, "a stranger's", NOW)
+        for board_first in (True, False):                             # whichever name comes first, whichever has a board
+            one, two = (self.b, self.a) if board_first else (self.a, self.b)
+            core.merge_state({"projects": {self.DOC + "barn": one, self.DOC + "mill": two, self.FAR: c}}, self.h)
+            sw = s1local.sweep(self.h, b"{}")
+            self.assertEqual(sw.own, {self.DOC + "barn", self.DOC + "mill"})
+            self.assertEqual(sorted(sw.inhand), sorted([self.FAR, self.DOC + ("barn" if board_first else "mill")]))
+            self.assertEqual(first_import.carried_by(sw)["inhand"], sorted([self.FAR, self.DOC + "barn", self.DOC + "mill"]))
+        self.inhand(self.a, "the other's own", NOW)
         self.write((self.a, "smoke.json"), {"records": {}})
         sw = s1local.sweep(self.h, b"{}")
-        self.assertEqual((sw.taken["inhand"], sw.taken["smoke"], sw.left["inhand-other"], sw.left["smoke-other"]),
-                         (self.OWN, self.OWN, 1, 1))
-        self.assertEqual(sw.inhand["in_hand"][0]["text"], "the notebook's own")
-
-    def test_another_s_list_in_its_place_is_said(self):
-        self.carried(inhand=[self.FAR], board=[self.FAR], reach=[self.FAR], smoke=[self.FAR])
-        self.assertEqual(carry.compare(self.h), {"differing": {}, "not_carried": {}})
-        self.inhand(self.a, "the notebook's own", NOW)
-        got = carry.carry(ME, self.h)
-        self.assertEqual((got["ok"], got["not_carried"], got["left_on_files"]), (False, {"inhand": 1}, {"inhand": 1}))
+        self.assertEqual({p: d["in_hand"][0]["text"] for p, d in sw.inhand.items()}, {
+            self.FAR: "a stranger's", self.DOC + "barn": "the other's own", self.DOC + "mill": "a made-up piece of work"})
+        self.assertEqual(sw.taken["smoke"], [self.DOC + "barn", self.DOC + "mill"])
 
 
 class NotCarried(Base):

@@ -240,12 +240,19 @@ class T1aDerived(Base):
         new = hinhand.empty()
         new["in_hand"] = [{"id": "h1", "text": "Oil the gate.", "at": "2030-01-02T03:00:00Z"}]
         new["next"] = 2
-        inhand_rows.save(SITTING, hinhand.empty(), new, home=self.h)
-        r = project.project_ordo(SITTING, self.d, home=self.h)
+        inhand_rows.save(SITTING, "made-up-project", hinhand.empty(), new, home=self.h)
+        with self.assertRaisesRegex(Refused, "^session-no-project: "):
+            project.project_ordo(SITTING, self.d, home=self.h)
+        with mock.patch.object(project, "_project_here", lambda home: "made-up-project"):
+            r = project.project_ordo(SITTING, self.d, home=self.h)
         got = jload(os.path.join(self.d, "ordo/session.json"))
         self.assertEqual([e["text"] for e in got["in_hand"]], ["Oil the gate."])
         self.assertEqual((got["at"], got["rev"]), (r["projected_at"], 1))
         self.assertNotIn("note", got)
+        with mock.patch.object(project, "_project_here", lambda home: "another-made-up"):       # it has none: never the other's
+            project.project_ordo(SITTING, self.d, home=self.h)
+        got = jload(os.path.join(self.d, "ordo/session.json"))
+        self.assertEqual((got["in_hand"], got["schedule"], "note" in got), ([], [], False))
 
     def test_backup_time_on_the_stamp(self):
         put_rows(self.h, page_rows())

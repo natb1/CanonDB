@@ -172,7 +172,8 @@ class Imports(Local):
         self.assertEqual(self.count("SELECT count(*) FROM doc WHERE kind='rows'"), 3)   # the closed sitting's too
         self.assertEqual(self.count("SELECT count(*) FROM intent"), 2)                 # r2 and the closed c1
         self.assertEqual(loc["history"]["landed"], 1)
-        self.assertEqual(loc["left"]["inhand-other"], 1)
+        self.assertEqual([k for k in loc["left"] if k.endswith("-other") and k not in ("lines-other", "rows-other")], [])
+        self.assertEqual(self.count("SELECT count(*) FROM doc WHERE kind='inhand'"), 2)             # each project's list
         self.assertEqual(loc["turns"], "ok")
         self.assertNotIn("turn", t)                               # no count of the AI's rows (F3)
         self.assertTrue(out["compare"]["ok"])

@@ -138,7 +138,7 @@ class Base(unittest.TestCase):
     def rows(self):
         c = core.open_store(self.h, "ro")
         self.addCleanup(c.close)
-        return inhand_rows.load(c)
+        return inhand_rows.load(c, self.projects["one"])
 
     def session(self, sid="sess-1"):
         c = core.open_store(self.h, "ro")
@@ -325,13 +325,13 @@ class AtStore(RunMixin, Base):
         """Another writer's entry lands after each of the first `times` reads."""
         real, left = inhand_rows.load, [times]
 
-        def load(conn):
-            data = real(conn)
+        def load(conn, project):
+            data = real(conn, project)
             if left[0]:
                 left[0] -= 1
                 new = json.loads(json.dumps(data))
                 inhand.add(new, "another's %d" % left[0], T1)
-                inhand_rows.save(kit.actor("checker"), data, new, home=self.h)
+                inhand_rows.save(kit.actor("checker"), project, data, new, home=self.h)
             return data
         return mock.patch.object(inhand_rows, "load", load)
 
@@ -476,12 +476,12 @@ class Rows(Base):
         carry = roles.Actor(kind="carry", session="s", call=None, agent_id=None, terminal=False)
         data = inhand.empty()
         inhand.add(data, "count the made-up seeds", T0)
-        inhand_rows.save(carry, {"rev": 0}, data, home=self.h, rev=7)
+        inhand_rows.save(carry, self.projects["one"], {"rev": 0}, data, home=self.h, rev=7)
         self.assertEqual(self.rows()["rev"], 7)
         inhand_rows.session_put(carry, "sess-1", {"launches": [{"id": "h1"}]}, None, home=self.h)
         self.assertEqual(self.session()["launches"], [{"id": "h1"}])
         with self.assertRaises(roles.Refused):
-            inhand_rows.save(kit.actor("sitting"), {"rev": 7}, data, home=self.h, rev=9)
+            inhand_rows.save(kit.actor("sitting"), self.projects["one"], {"rev": 7}, data, home=self.h, rev=9)
 
     def test_a_restore_s_mark_reads_the_file_restored(self):
         self.record("store")
