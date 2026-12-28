@@ -122,7 +122,8 @@ after the other:
 It lists the tabs; an `order` is a place among the tabs under one parent alone. Of the tabs at the top
 level, which have no `subtabOf`, leave out each that `ai_root` of that same file lists, by its `tab` or
 its `node`: those are the AI's, and nothing of them is read here. BODY is the body of the one left whose
-`order` is lowest, compared as text; of two alike, the one whose tab id is.
+`order` is lowest, compared as text; of two alike, the one whose tab id is. A tab with no `order` stands
+after every tab that has one, and among those by tab id.
 
 ```
 {"ref":{"object":"node","id":"BODY"},"engine":"prose","container":{"kind":"project","id":"DOC"},"payload":{"projection":"outline"}}

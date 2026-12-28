@@ -34,7 +34,7 @@ from .roles import Actor, Refused, StoreFail, require_command
 LOCK_WAIT = 10.0                                    # seconds a state tool's lock is waited for
 STAMP = "%Y%m%dT%H%M%S%fZ"
 PAGE = ("ordo/", "lines/")                          # the projections that go to the page
-ONE = {"inhand": "inhand", "reach": "reach", "smoke": "smoke"}     # doc kinds of which the store holds one project's
+
 
 
 # ---------------------------------------------------------------- small things
@@ -211,7 +211,7 @@ def flip(actor: Actor, home=None, with_left=False) -> dict:
     """Refused, `left-on-files`, while a state file stands that the store does not hold: from the flip on its tool writes
     the file and the page and the rows do not have it. `with_left`: the user's word, at the terminal, that those files
     may stay so; it goes over nothing else.
-    {record, moved {class: n}, left_on_files {class: n}, by_word {table: n}, seq}. `late`: files of the store's that
+    {record, moved {class: n}, left_on_files {project: {class: n}}, by_word {table: n}, seq}. `late`: files of the store's that
     appeared while it ran, or stand again where one was moved; `gone`: files no longer there; either gives ok false."""
     require_command(actor, "switch")
     if with_left and not (actor.terminal and actor.kind == "principal"):
@@ -249,11 +249,11 @@ def flip(actor: Actor, home=None, with_left=False) -> dict:
             _words({w: 1 for w, k in (("differing", "differing"), ("not-carried", "not_carried")) if any(diff[k].values())},
                    "the state files are not what the store holds (%d differing, %d not carried)"
                    % (sum(diff["differing"].values()), sum(diff["not_carried"].values())))
-            left = carry.left(files)
+            left = carry.left(files, home)
             if left and not with_left:
                 _words({"left-on-files": 1}, "%d state files are not in the store (%s) and would be left as files that no "
                        "page and no row shows; where the user says that they may stay so, `switch flip --with-left` from "
-                       "the terminal" % (sum(left.values()), ", ".join("%s %d" % kv for kv in left.items())))
+                       "the terminal" % (sum(sum(n.values()) for n in left.values()), carry.said(left)))
             stamp = _stamp(home)
             todo = {"done": False, "after": seen, "by_word": by_word, "files": [
                 {"path": p, "aside": _aside(p, stamp), "class": cls, "key": key, "sha256": _sha(p)}
@@ -302,15 +302,12 @@ def _move(home, path, todo) -> dict:
     _stop("flip-moved")
     todo["done"] = True
     atomic.write_json(path, todo)
-    left, late = collections.Counter(), 0
-    for _path, cls, _key, carried in carry.state_files(home):
-        if carried:
-            late += 1
-        else:
-            left[cls] += 1
+    files = carry.state_files(home)
+    late = sum(1 for f in files if f[3])
     with _reading(home) as c:
         seq = _open_flip(c)
-    out = {"ok": not (late or gone), "record": record.STORE, "moved": dict(moved), "left_on_files": dict(left),
+    out = {"ok": not (late or gone), "record": record.STORE, "moved": dict(moved),
+           "left_on_files": carry.left(files, home),
            "by_word": todo["by_word"], "seq": seq}
     if todo["by_word"]:
         out["by_word_note"] = "%d ids are lacking by the user's own word" % sum(todo["by_word"].values())
@@ -323,19 +320,17 @@ def _move(home, path, todo) -> dict:
 
 # ---------------------------------------------------------------- the way back
 
-def _touched(c, rows, carried) -> tuple:
+def _touched(c, rows) -> tuple:
     """({(class, key)} of the state files whose rows are among `rows`, {table: n} of rows no state file holds)."""
     out, other = set(), collections.Counter()
-    one = {cls: next(iter(carried.get(cls, [])), None) for cls in ONE}
     for tbl, key, old, new in rows:
         kind = key.get("kind") if tbl == "doc" else None
         if tbl == "job":
             out |= {("board", r.get("sitting")) for r in (old, new) if r}
         elif tbl == "session":
             out.add(("launches", key["id"]))
-        elif tbl == "inhand" or kind in ONE:
-            cls = ONE.get(kind, "inhand")
-            out.add((cls, one[cls]))
+        elif tbl == "inhand" and inhand_rows.of_row(key["id"]):
+            out.add(("inhand", inhand_rows.of_row(key["id"])[0]))
         elif tbl == "doc" and kind in discard.DOC_KINDS:
             out.add((kind, key["id"]))
         else:
@@ -406,9 +401,9 @@ def _place(home, cls, key):
         st = core.read_state(home) or {}
         scr = carry._read(s1local._sittings, s1local.Sweep(), st, st.get("sittings") or {}).get(key)
         return os.path.join(scr, "speaker", "progress.json") if scr else None
-    if cls in carry.SINGLE:                          # the notebook's own project, whose list began after the flip
+    if cls in ("inhand", "reach", "smoke"):          # a project of the notebook, whose list began after the flip
         d = carry._state(home)[1].get(key)
-        return os.path.join(d, carry.SINGLE[cls]) if isinstance(d, str) and os.path.isdir(d) else None
+        return os.path.join(d, carry.OF_PROJECT[cls]) if isinstance(d, str) and os.path.isdir(d) else None
     return None
 
 
@@ -492,7 +487,7 @@ def flip_back(actor: Actor, page_restored=False, home=None) -> dict:
 
     def look(c, since, what):
         """The rows since `since` that the files can take, or the refusal."""
-        touched, other = _touched(c, _content_since(c, since), flag.carried)
+        touched, other = _touched(c, _content_since(c, since))
         words = {}
         if other:
             words["record-written"] = sum(other.values())

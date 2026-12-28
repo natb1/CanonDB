@@ -635,7 +635,7 @@ class ReadingsTest(Base):
     def load_with(self, path=None, kept=False, stored=()):
         real = self.tool.readings.load
         with mock.patch.object(self.tool, "readings_path", lambda: self.own), \
-                mock.patch.object(self.tool.readings, "kept", lambda p: kept, create=True), \
+                mock.patch.object(self.tool.readings, "_kept_as", lambda p: "made-up" if kept else None), \
                 mock.patch.object(self.tool.readings, "load", (lambda p: list(stored)) if kept else real):
             return self.tool.load_readings(path)
 
@@ -684,7 +684,7 @@ class ReadingsRowTest(Base):
         self.load(self.fixture("invalid-reach"))
         use = readings.uses(model.load(self.graph))[0]
         self.row = readings.entry(use, "ordinary", "a reader", "The plain word.", "2030-01-02T03:04:05Z")
-        doc_rows.put(kit.actor("sitting"), "reach", doc_rows.FIXED_ID["reach"],
+        doc_rows.put(kit.actor("sitting"), "reach", key,
                      {"readings": [self.row]}, None, home=self.home)
         self.assertEqual(os.listdir(self.dir), [])
 

@@ -258,11 +258,14 @@ class Health(Base):
     def test_files_left_in_their_place_are_counted_at_store_alone(self):
         rows = [("/x/a", "board", "p1", True), ("/x/b", "board", "p2", False), ("/x/c", "reach", "p2", False),
                 ("/x/d", "board", "p3", False)]
-        stub = mock.Mock(state_files=lambda home=None: rows)
+        from store import carry
+        stub = mock.Mock(state_files=lambda home=None: rows, left=carry.left)
+        core.merge_state({"projects": {"/x/%s" % p: "/x/state-%s" % p for p in ("p1", "p2", "p3")}}, self.h)
+        rows = [(path, cls, "/x/" + key, carried) for path, cls, key, carried in rows]
         with mock.patch.object(core.importlib.util, "find_spec", return_value=object()), \
                 mock.patch.dict(sys.modules, {"store.carry": stub}), \
                 mock.patch.object(sys.modules["store"], "carry", stub, create=True):
-            self.assertEqual(core.health(self.h)["left_on_files"], {"board": 2, "reach": 1})
+            self.assertEqual(core.health(self.h)["left_on_files"], {"p2": {"board": 1, "reach": 1}, "p3": {"board": 1}})
             record.set_made_up(self.h, "files")
             self.assertEqual(core.health(self.h)["left_on_files"], {})
 

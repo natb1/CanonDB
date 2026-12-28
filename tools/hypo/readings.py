@@ -19,8 +19,8 @@ The file is one JSON object, ``{"readings": [...]}``, kept under ``$STATE``
 and written whole under its lock (``atomic``), by ``tools/reach.py`` alone.
 Where the record is the store (``hypo.record``) and it holds this project's
 readings, the same object is one row of it (``store.doc_rows``), known still by
-the file's path, and no file is read or written (``kept``). The store holds one
-project's; every other project's stay their file.
+the file's path, and no file is read or written (``kept``). Each project
+has a row of its own; a project's the store does not hold stay their file.
 """
 
 from __future__ import annotations
@@ -51,19 +51,25 @@ def uses(graph: Graph) -> List[spec.Finding]:
 def kept(path: str) -> bool:
     """Whether the store keeps the readings of the project in whose `$STATE`
     ``path`` is; False where the file is the readings: the record is the
-    files, or the store holds another project's and this one's were left in
-    their place. RecordFault where that cannot be told, a path in no
-    project's `$STATE` among them; Refused for another file beside the
-    project's own, which the row is not."""
+    files, or the store does not hold this project's. RecordFault where that
+    cannot be told, a path in no project's `$STATE` among them; Refused for
+    another file beside the project's own, which the row is not."""
+    return _kept_as(path) is not None
+
+
+def _kept_as(path: str) -> Optional[str]:
+    """The project under which the store keeps the readings of ``path``, or
+    None where the file is the readings (`kept`)."""
     from . import record
     if record.which() == record.FILES:
-        return False
-    if record.which(cls="reach", project=record.project_of(os.path.dirname(path))) != record.STORE:
-        return False
+        return None
+    project = record.project_of(os.path.dirname(path))
+    if record.which(cls="reach", project=project) != record.STORE:
+        return None
     if os.path.basename(path) != FILE:
         raise Refused("the readings of this project are in the store; %s is not its file"
                       % os.path.basename(path))
-    return True
+    return project
 
 
 def _change(path: str, make) -> None:
@@ -72,9 +78,11 @@ def _change(path: str, make) -> None:
     that came between makes it run again (``store.roles.Stale`` at last).
     Which it is, is asked again with the lock held, so that no file is
     written that a flip has just set aside."""
-    if not kept(path):
+    project = _kept_as(path)
+    if project is None:
         with atomic.locked(path):
-            if not kept(path):
+            project = _kept_as(path)
+            if project is None:
                 rows = make(load_file(path))
                 if rows is not None:
                     atomic.write_json(path, {"readings": rows})
@@ -85,7 +93,7 @@ def _change(path: str, make) -> None:
         rows = make([] if got is None else checked(got, path))
         return None if rows is None else {"readings": rows}
     try:
-        doc_rows.change("reach", doc_rows.FIXED_ID["reach"], body, "reach")
+        doc_rows.change("reach", project, body, "reach")
     except roles.Stale:
         raise
     except roles.StoreFail as exc:
@@ -95,11 +103,12 @@ def _change(path: str, make) -> None:
 def load(path: str) -> List[dict]:
     """The readings of ``path``, from its file or from the store (`kept`);
     none where none stand."""
-    if not kept(path):
+    project = _kept_as(path)
+    if project is None:
         return load_file(path)
     from store import doc_rows, roles
     try:
-        got = doc_rows.read("reach", doc_rows.FIXED_ID["reach"])
+        got = doc_rows.read("reach", project)
     except roles.StoreFail as exc:
         raise Refused(str(exc))
     return checked(got[0], path) if got else []

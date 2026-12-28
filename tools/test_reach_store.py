@@ -164,12 +164,12 @@ class AtStore(Base):
             return json.load(fh)
 
     def rows(self):
-        got = doc_rows.read("reach", "readings", self.h)
+        got = doc_rows.read("reach", self.project, self.h)
         return got[0]["readings"] if got else []
 
     def put(self, *rows):
-        got = doc_rows.read("reach", "readings", self.h)
-        doc_rows.put(SITTING, "reach", "readings", {"readings": list(rows)}, got[1] if got else None, home=self.h)
+        got = doc_rows.read("reach", self.project, self.h)
+        doc_rows.put(SITTING, "reach", self.project, {"readings": list(rows)}, got[1] if got else None, home=self.h)
 
     def row(self, question, word, **more):
         f = self.uses[question, word]
@@ -675,7 +675,7 @@ class LeftTest(AtStore):
             json.dump(handed, fh)
         self.assertEqual(self.go(take).count("read: "), 3)
         self.assertEqual(len(readings.load_file(self.file)), 3)              # in the project's file, no row of the store
-        self.assertIsNone(doc_rows.read("reach", doc_rows.FIXED_ID["reach"], self.h))
+        self.assertIsNone(doc_rows.read("reach", self.project, self.h))
         self.assertIn("0 use(s) not yet read", self.go(unread))
         self.assertIn("0 reading(s) pruned", self.go(prune))
         self.assertEqual(self.left(), [])

@@ -128,7 +128,7 @@ class Base(unittest.TestCase):
     def row(self):
         c = core.open_store(self.h, "ro")
         try:
-            return doc_rows.get(c, "reach", "readings")
+            return doc_rows.get(c, "reach", self.projects["one"])
         finally:
             c.close()
 
@@ -219,7 +219,7 @@ class StoreTest(Base):
             want[name] = "".join(line for line in SAID[name].splitlines(True) if "kettle" not in line) + \
                 "1 more not shown\n"
         want["prune"] += "1 reading(s) not shown, left as they are\n"
-        doc_rows.put(kit.actor("sitting"), "reach", "readings", {"readings": [GONE, AFAR]}, None, home=self.h)
+        doc_rows.put(kit.actor("sitting"), "reach", self.projects["one"], {"readings": [GONE, AFAR]}, None, home=self.h)
         self.assertEqual(self.run_through(), want)
         self.assertEqual(self.row()[0], json.loads(FILE))
         self.assertEqual(os.listdir(self.dirs["one"]), [])
@@ -265,7 +265,7 @@ class StoreTest(Base):
 
     def test_a_flip_while_the_lock_was_waited_for_writes_no_file(self):
         with mock.patch.dict(os.environ, self.env(), clear=True), \
-                mock.patch.object(readings, "kept", side_effect=[False, True]):
+                mock.patch.object(readings, "_kept_as", side_effect=[None, self.projects["one"]]):
             readings.add(self.file(), [AFAR])
         self.assertFalse(os.path.exists(self.file()))
         self.assertEqual(self.row()[0], {"readings": [AFAR]})
@@ -290,7 +290,7 @@ class StoreTest(Base):
         self.assertNotIn(self.key, [r["key"] for r in self.row()[0]["readings"]])
 
     def test_nothing_left_to_prune_names_the_line_left_open(self):
-        doc_rows.put(kit.actor("sitting"), "reach", "readings", {"readings": [GONE]}, None, home=self.h)
+        doc_rows.put(kit.actor("sitting"), "reach", self.projects["one"], {"readings": [GONE]}, None, home=self.h)
         self.between(1, after=1)                                 # the tool reads the list once before it prunes
         code, out, err = self.main("prune")
         self.assertEqual((code, out.splitlines()[0][:23]), (0, "0 reading(s) pruned fro"))

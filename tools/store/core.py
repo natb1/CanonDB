@@ -2118,15 +2118,12 @@ def _backups(home=None, dest_dir=None):
 
 
 def _left_on_files(home):
-    """{class: n} of the state files that the flip left in their place; None while nothing here can list them."""
+    """{project: {class: n}} of the state files that the flip left in their place; None while nothing here can list
+    them."""
     if importlib.util.find_spec(__package__ + ".carry") is None:
         return None
     from . import carry
-    out: dict = {}
-    for _path, cls, _key, carried in carry.state_files(home):
-        if not carried:
-            out[cls] = out.get(cls, 0) + 1
-    return out
+    return carry.left(carry.state_files(home), home)
 
 
 def health(home=None) -> dict:

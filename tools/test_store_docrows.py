@@ -37,7 +37,7 @@ READINGS = {"readings": [
      "verdict": "in reach", "by": "tester", "reason": "a made-up reason.", "at": "2099-01-01T00:00:00Z"}]}
 SMOKE = {"records": {"d" * 64: {"result": "passed", "at": "2099-01-01T00:00:00Z", "key": {"harness": "0.0"}}}}
 CONVENTIONS_TEXT = "Made-up conventions.\nOne line per rule; nothing of anyone's life.\n"
-BODIES = {("progress", SID): PROGRESS, ("reach", "readings"): READINGS, ("smoke", "main"): SMOKE,
+BODIES = {("progress", SID): PROGRESS, ("reach", "p1"): READINGS, ("smoke", "p1"): SMOKE,
           ("conventions", "sitting"): {"text": CONVENTIONS_TEXT}}
 
 
@@ -114,9 +114,9 @@ class T1RoundTrip(Base):
     def test_export_of_nothing_refused(self):
         c = self.conn()
         try:
-            self.assertIsNone(doc_rows.get(c, "smoke", "main"))
+            self.assertIsNone(doc_rows.get(c, "smoke", "p1"))
             with self.assertRaises(Refused):
-                doc_rows.export(c, "smoke", "main")
+                doc_rows.export(c, "smoke", "p1")
         finally:
             c.close()
 
@@ -124,12 +124,12 @@ class T1RoundTrip(Base):
 class T2Guard(Base):
     def test_put_new_then_at_seq_lands_one_txn_each(self):
         n = kit.txn_count(self.h)
-        a = doc_rows.put(SITTING, "smoke", "main", SMOKE, None, home=self.h)
+        a = doc_rows.put(SITTING, "smoke", "p1", SMOKE, None, home=self.h)
         self.assertEqual(kit.txn_count(self.h), n + 1)
         new = {"records": {}}
-        b = doc_rows.put(SITTING, "smoke", "main", new, a["seq"], home=self.h)
+        b = doc_rows.put(SITTING, "smoke", "p1", new, a["seq"], home=self.h)
         self.assertEqual(kit.txn_count(self.h), n + 2)
-        self.assertEqual(self.get("smoke", "main"), (new, b["seq"]))
+        self.assertEqual(self.get("smoke", "p1"), (new, b["seq"]))
         c = sqlite3.connect(paths.db(self.h))
         try:
             self.assertEqual(c.execute("SELECT kind FROM txn WHERE seq=?", (b["seq"],)).fetchone()[0], "doc")
@@ -138,19 +138,19 @@ class T2Guard(Base):
             c.close()
 
     def test_stale_if_seq_exit_3_nothing_lands(self):
-        a = doc_rows.put(SITTING, "smoke", "main", SMOKE, None, home=self.h)
+        a = doc_rows.put(SITTING, "smoke", "p1", SMOKE, None, home=self.h)
         n = kit.txn_count(self.h)
         for bad in (a["seq"] - 1, None):
             with self.assertRaises(Stale) as cm:
-                doc_rows.put(SITTING, "smoke", "main", {"records": {}}, bad, home=self.h)
+                doc_rows.put(SITTING, "smoke", "p1", {"records": {}}, bad, home=self.h)
             self.assertEqual(cm.exception.code, 3)
             self.assertIn(f"at seq {a['seq']}", str(cm.exception))
         self.assertEqual(kit.txn_count(self.h), n)
-        self.assertEqual(self.get("smoke", "main"), (SMOKE, a["seq"]))
+        self.assertEqual(self.get("smoke", "p1"), (SMOKE, a["seq"]))
 
     def test_new_row_with_if_seq_refused(self):
         with self.assertRaises(Refused) as cm:
-            doc_rows.put(SITTING, "smoke", "main", SMOKE, 1, home=self.h)
+            doc_rows.put(SITTING, "smoke", "p1", SMOKE, 1, home=self.h)
         self.assertEqual(cm.exception.code, 4)
         self.assertIn("names no if_seq", str(cm.exception))
         self.assertEqual(self.doc_count(), 0)
@@ -161,14 +161,14 @@ class T2Retry(Base):
         return [(r["id"], r["state"]) for r in journal.lines(home=self.h)]
 
     def test_a_stale_write_tried_again_takes_over_its_line(self):
-        a = doc_rows.put(SITTING, "smoke", "main", SMOKE, None, home=self.h)
+        a = doc_rows.put(SITTING, "smoke", "p1", SMOKE, None, home=self.h)
         with self.assertRaises(Stale):
-            doc_rows.put(SITTING, "smoke", "main", {"records": {}}, None, home=self.h, client_id="amadeup00001")
+            doc_rows.put(SITTING, "smoke", "p1", {"records": {}}, None, home=self.h, client_id="amadeup00001")
         self.assertEqual(self.lines(), [("amadeup00001", "stale")])
-        b = doc_rows.put(SITTING, "smoke", "main", {"records": {}}, a["seq"], home=self.h, retry="amadeup00001")
+        b = doc_rows.put(SITTING, "smoke", "p1", {"records": {}}, a["seq"], home=self.h, retry="amadeup00001")
         self.assertEqual(b["client_id"], "amadeup00001")
         self.assertEqual(self.lines(), [])
-        self.assertEqual(self.get("smoke", "main"), ({"records": {}}, b["seq"]))
+        self.assertEqual(self.get("smoke", "p1"), ({"records": {}}, b["seq"]))
 
 
 class T3Checker(Base):
@@ -193,9 +193,9 @@ class T3Checker(Base):
         self.assertEqual(self.doc_count(), 1)
 
     def test_malformed_reach_smoke_conventions_refused(self):
-        cases = (("reach", "readings", {"readings": [{"no": "key"}]}, SITTING, "no list of readings"),
-                 ("reach", "readings", {"rows": []}, SITTING, "cannot be read as readings"),
-                 ("smoke", "main", {"records": []}, SITTING, "not a record of smoke checks"),
+        cases = (("reach", "p1", {"readings": [{"no": "key"}]}, SITTING, "no list of readings"),
+                 ("reach", "p1", {"rows": []}, SITTING, "cannot be read as readings"),
+                 ("smoke", "p1", {"records": []}, SITTING, "not a record of smoke checks"),
                  ("conventions", "sitting", {"text": 5}, PRINCIPAL, "conventions body"))
         for kind, id, body, who, why in cases:
             with self.subTest(kind=kind, why=why):
@@ -206,7 +206,7 @@ class T3Checker(Base):
         self.assertEqual(self.doc_count(), 0)
 
     def test_other_kind_and_wrong_id_refused(self):
-        for kind, id in (("board", "x"), ("page_doc", "x"), ("smoke", "other"), ("reach", "main"),
+        for kind, id in (("board", "x"), ("page_doc", "x"), ("smoke", ""), ("reach", None),
                          ("progress", "two words")):
             with self.subTest(kind=kind, id=id):
                 with self.assertRaises(Refused):
@@ -236,9 +236,9 @@ class T4Writers(Base):
         self.assertEqual(self.doc_count(), 0)
 
     def test_reach_by_recorder_lands_smoke_by_recorder_refused(self):
-        doc_rows.put(RECORDER, "reach", "readings", READINGS, None, home=self.h)
+        doc_rows.put(RECORDER, "reach", "p1", READINGS, None, home=self.h)
         with self.assertRaises(Refused):
-            doc_rows.put(RECORDER, "smoke", "main", SMOKE, None, home=self.h)
+            doc_rows.put(RECORDER, "smoke", "p1", SMOKE, None, home=self.h)
         self.assertEqual(self.doc_count(), 1)
 
     def test_carry_brings_what_stands_in_files_and_no_conventions(self):
@@ -255,7 +255,7 @@ class T4Writers(Base):
 
     def test_the_kinds_ids_and_the_other_writers_stand(self):
         self.assertEqual(doc_rows.KINDS, ("progress", "reach", "smoke", "conventions"))
-        self.assertEqual(doc_rows.FIXED_ID, {"reach": "readings", "smoke": "main", "conventions": "sitting"})
+        self.assertEqual(doc_rows.FIXED_ID, {"conventions": "sitting"})
         self.assertEqual({k: set(v) - {"carry"} for k, v in doc_rows.WRITERS.items()}, {
             "progress": {"sitting", "principal"}, "smoke": {"sitting", "principal"},
             "reach": {"sitting", "recorder", "principal"}, "conventions": {"principal"}})

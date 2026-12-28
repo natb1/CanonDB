@@ -20,14 +20,15 @@ sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
 import test_store_carry as made  # noqa: E402
-from hypo import atomic, board as hboard, inhand as hinhand, record  # noqa: E402
-from store import board_rows, carry, cli, core, discard, first_import, flip, ids, inhand_rows, paths  # noqa: E402
+from hypo import atomic, board as hboard, brief, inhand as hinhand, record, smoke, state  # noqa: E402
+from store import board_rows, carry, cli, core, discard, doc_rows, first_import, flip, ids, inhand_rows, paths  # noqa: E402
 from store import project, roles, s1local, switch, turns  # noqa: E402
 from store.roles import Actor, Refused, StoreFail  # noqa: E402
 
 NOW, LATER, ME, USER = made.NOW, made.LATER, made.ME, made.USER
 DOC = "doc-made-up-1"
 CLASSES = {c: 1 for c in record.CLASSES}
+OTHER_KEY = "zz/loom"                                # a project whose directory under brief/ comes after the first one's
 
 
 def no_sync():
@@ -181,25 +182,29 @@ class Flip(Base):
         self.assertNotIn(self.tmp, json.dumps(got))
         self.bars("not-files")
 
-    def test_a_second_project_s_file_is_left(self):
-        path = self.inhand(self.a, "the other project's work", NOW)
+    def test_a_session_s_second_launches_file_is_left(self):
+        """The one class that can be left: said by project, never without the user's word, and theirs alone."""
+        core.merge_state({"projects": {**core.read_state(self.h)["projects"], OTHER_KEY: self.a}}, self.h)
+        path = self.write((self.h, "brief", brief.slug(OTHER_KEY), "sessions", "sess1", "launches.json"), [])
         was = self.read(path)
-        said = self.bars("left-on-files")                              # never without the user's word, and theirs alone
-        self.assertIn("inhand 1", said)
+        said = self.bars("left-on-files")
+        self.assertIn("(loom: launches 1)", said)
         self.bars("switch flip --with-left", fn=lambda: flip.flip(ME, self.h, with_left=True))
         got = flip.flip(USER, self.h, with_left=True)
-        self.assertEqual((got["moved"], got["left_on_files"]), (CLASSES, {"inhand": 1}))
+        self.assertEqual((got["moved"], got["left_on_files"]), (CLASSES, {"loom": {"launches": 1}}))
+        self.assertEqual(core.health(self.h)["left_on_files"], {"loom": {"launches": 1}})
         self.assertEqual(self.read(path), was)
         self.assertEqual(self.back()["returned"], CLASSES)
         self.assertEqual(self.read(path), was)
 
-    def test_each_class_left_bars_it(self):
-        for n, cls in (("smoke.json", "smoke"), ("reach-readings.json", "reach")):
-            self.write((self.a, n), {"records": {}} if cls == "smoke" else {"readings": []})
-            self.assertIn(cls + " 1", self.bars("left-on-files"))
-            os.rename(os.path.join(self.a, n), os.path.join(self.tmp, n))
-        self.write((self.h, "brief", "q", "sessions", "sess1", "launches.json"), [])
-        self.assertIn("launches 1", self.bars("left-on-files"))
+    def test_each_class_of_a_second_project_is_to_be_carried(self):
+        for n, cls in (("smoke.json", "smoke"), ("reach-readings.json", "reach"), ("inhand.json", "inhand")):
+            self.write((self.a, n), {"records": {}} if cls == "smoke" else {"readings": []} if cls == "reach" else
+                       hinhand.empty())
+            self.bars("differing", fn=lambda: flip.flip(USER, self.h, with_left=True))
+        self.assertTrue(carry.carry(ME, self.h)["ok"])
+        got = self.flip()
+        self.assertEqual((got["left_on_files"], got["moved"]), ({}, {**CLASSES, "smoke": 2, "reach": 2, "inhand": 2}))
 
     def test_the_user_s_word_goes_over_nothing_else(self):
         self.launch("sess7", ["late"])
@@ -585,14 +590,14 @@ class Back(Base):
 
     def test_each_other_class(self):
         self.flip()
-        data = inhand_rows.export(self.conn())
+        data = inhand_rows.export(self.conn(), "pB")
         new = json.loads(json.dumps(data))
         made.hinhand.add(new, "work of the night", LATER)
-        inhand_rows.save(ME, data, new, home=self.h)
+        inhand_rows.save(ME, "pB", data, new, home=self.h)
         body, seq = inhand_rows.session_get(self.conn(), "sess1")
         body["launches"].append({"id": "x9", "kind": "k", "at": LATER})
         inhand_rows.session_put(ME, "sess1", body, seq, home=self.h)
-        for kind, id_, body in (("smoke", "main", {"records": {}, "more": 1}), ("reach", "readings", {"readings": [
+        for kind, id_, body in (("smoke", "pB", {"records": {}, "more": 1}), ("reach", "pB", {"readings": [
                 {"key": "k1"}, {"key": "k2"}]}), ("progress", "s1", {**made.PROGRESS, "rev": 2})):
             self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": kind, "id": id_}, {"body": json.dumps(body)})
         want = {(c, k): carry.export_state(self.conn(), c, k) for c, k in (
@@ -678,7 +683,8 @@ class Back(Base):
                 self.flip()
                 d = os.path.join(self.tmp, "page%d" % n)
                 os.mkdir(d, 0o700)
-                with mock.patch.object(project, "_require_page_unmoved"):
+                with mock.patch.object(project, "_require_page_unmoved"), \
+                        mock.patch.object(project, "_project_here", lambda home: "pB"):
                     self.assertIn("ordo/session.json", project.project_ordo(ME, d, self.h)["files"])
                 fault()
                 self.assertEqual(self.conn().execute("SELECT acked_at FROM projection WHERE name='ordo/session'")
@@ -935,7 +941,8 @@ class ListBegunLater(Base):
 
     def sent(self):
         """The page's row of the session, as it would be projected now."""
-        return project._session_doc(self.conn(), NOW, self.h)
+        with mock.patch.object(project, "_project_here", lambda home: self.OWN):
+            return project._session_doc(self.conn(), NOW, self.h)
 
     def test_before_the_flip(self):
         os.rename(self.aside, os.path.join(self.b, "inhand.json"))
@@ -951,7 +958,7 @@ class ListBegunLater(Base):
             self.assertTrue(hinhand.kept(self.b))                      # its tool writes the rows, no file
         new = hinhand.empty()
         hinhand.add(new, "begun at the store", LATER)
-        inhand_rows.save(ME, {}, new, home=self.h)
+        inhand_rows.save(ME, self.OWN, {}, new, home=self.h)
         self.assertIn("begun at the store", json.dumps(self.sent()))
         got = self.back()
         self.assertEqual(got["rewritten"], {"inhand": 1})
@@ -967,6 +974,116 @@ class ListBegunLater(Base):
         with self.assertRaisesRegex(Refused, "^session-on-files: ") as e:
             self.sent()
         self.assertNotIn(self.tmp, str(e.exception))
+
+
+class TwoProjects(Base):
+    """Two checkouts of the one notebook, each its own project with files of its own, and one of them with no board."""
+    FIRST, SECOND = "barn", "mill"                                     # by name; `b` alone has a board
+    HAS_BOARD, RUN_IN = FIRST, SECOND
+
+    def setUp(self):
+        self.roots, self.key = {}, {}
+        super().setUp()
+
+    def imported(self):
+        for n in (self.FIRST, self.SECOND):
+            self.roots[n] = self.dir("checkouts", n)
+            self.write((self.roots[n], ".principal", "notebook.json"), {"artifact": DOC, "project": n})
+            self.key[n] = state.project_key(self.roots[n])
+        other = self.SECOND if self.HAS_BOARD == self.FIRST else self.FIRST
+        self.at = {self.HAS_BOARD: self.b, other: self.a}
+        core.merge_state({"projects": {self.key[n]: d for n, d in self.at.items()}}, self.h)
+        self.other = self.SECOND if self.RUN_IN == self.FIRST else self.FIRST
+        self.inhand(self.a, "work of " + other, NOW)
+        self.write((self.a, "smoke.json"), {"records": {other: {}}})
+        self.write((self.a, "reach-readings.json"), {"readings": [{"key": other}]})
+        super().imported()
+
+    @contextlib.contextmanager
+    def session(self, name):
+        """A session's own directory and home."""
+        was, env = os.getcwd(), {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "PRINCIPAL_CONFIG_DIR")}
+        os.chdir(self.roots[name])
+        try:
+            with mock.patch.dict(os.environ, {**env, "PRINCIPAL_HOME": self.h}, clear=True):
+                yield self.at[name]
+        finally:
+            os.chdir(was)
+
+    def add(self, name, words):
+        """As `principal inhand add` does."""
+        with self.session(name) as d, mock.patch.object(roles, "resolve_actor", lambda: ME), hinhand.locked(d):
+            data = hinhand.load(d)
+            hinhand.add(data, words, LATER)
+            hinhand.changed(data, LATER)
+            hinhand.save(d, data)
+
+    def texts(self, name):
+        with self.session(name) as d:
+            return [e["text"] for e in hinhand.load(d)["in_hand"]]
+
+    def page(self, name):
+        with self.session(name):
+            return [e["text"] for e in project._session_doc(self.conn(), NOW, self.h)["in_hand"]]
+
+    def test_the_night(self):
+        here, there = self.RUN_IN, self.other
+        mine, theirs = self.texts(here), self.texts(there)
+        self.assertEqual(len({*mine, *theirs}), 2)
+        self.add(here, "the switch night")                              # step 1, after the first copy
+        was = self.tree()
+        with self.session(here):
+            got = carry.carry(ME, self.h)
+            self.assertEqual((got["ok"], got["not_carried"], got["left_on_files"]), (True, {}, {}))
+            self.assertEqual(self.tree(), was)
+            got = self.flip()
+        self.assertEqual((got["ok"], got["left_on_files"], got["moved"]["inhand"]), (True, {}, 2))
+        self.kept(was)
+        # at the store: each its own, read, written and shown
+        self.assertEqual((self.texts(here), self.texts(there)), (mine + ["the switch night"], theirs))
+        self.assertEqual((self.page(here), self.page(there)), (mine + ["the switch night"], theirs))
+        self.add(there, "a later piece")
+        self.assertEqual((self.page(here), self.page(there)), (mine + ["the switch night"], theirs + ["a later piece"]))
+        for n in (here, there):
+            with self.session(n) as d:
+                self.assertEqual(sorted(smoke.load(d)["records"]), [n] if d == self.a else [])
+                self.assertEqual([r["key"] for r in self.stored_reach(n)], [n if d == self.a else "k1"])
+        self.kept(was)
+        # and back
+        got = self.back()
+        self.assertEqual(got["rewritten"], {"inhand": 1})
+        self.kept(was)
+        now = self.tree()
+        path = os.path.join(self.at[there], "inhand.json")
+        self.assertEqual({p: b for p, b in now.items() if ".aside-" not in p and p != path},
+                         {p: b for p, b in was.items() if p != path})
+        self.assertEqual((self.texts(here), self.texts(there)), (mine + ["the switch night"], theirs + ["a later piece"]))
+        self.add(there, "on its file again")
+        self.assertIn("on its file again", self.texts(there))
+
+    def stored_reach(self, name):
+        return doc_rows.get(self.conn(), "reach", self.key[name])[0]["readings"]
+
+    def test_the_project_is_not_told(self):
+        """No directory of a recorded project: refused, and no list is taken for the page."""
+        self.flip()
+        self.roots["elsewhere"] = self.dir("checkouts", "elsewhere")
+        self.at["elsewhere"] = None
+        with self.session("elsewhere"), self.assertRaisesRegex(Refused, "^session-no-project: ") as e:
+            project._session_doc(self.conn(), NOW, self.h)
+        self.assertNotIn(self.tmp, str(e.exception))
+
+
+class TwoProjectsTheOtherBoard(TwoProjects):
+    HAS_BOARD, RUN_IN = TwoProjects.SECOND, TwoProjects.FIRST
+
+
+class TwoProjectsRunWhereTheBoardIs(TwoProjects):
+    HAS_BOARD, RUN_IN = TwoProjects.FIRST, TwoProjects.FIRST
+
+
+class TwoProjectsRunWhereTheBoardIsBySecondName(TwoProjects):
+    HAS_BOARD, RUN_IN = TwoProjects.SECOND, TwoProjects.SECOND
 
 
 def _run(op):

@@ -38,12 +38,13 @@ Beside it the hooks keep, with no act of the session, the helpers started:
 starts, returned when the Agent call comes back (with the helper's id its
 result names), and ended when it stops. The print shows every entry's age against
 the clock.
-Where the record is the store (`hypo.record`), the list of the one project
-the store holds (`kept`) and every session's launches are rows of the store
+Where the record is the store (`hypo.record`), the list of each project the
+store holds (`kept`) and every session's launches are rows of the store
 (`store.inhand_rows`), and neither file is read or written; the list is still
-known by its directory and the launches by the session. Every other project's
-list stays its own file. The locks beside the files are taken all the same,
-so that one change is made at a time.
+known by its directory, whose project's rows alone are read and written, and
+the launches by the session. The list of a project the store does not hold
+stays its own file. The locks beside the files are taken all the same, so
+that one change is made at a time.
 
 `export` gives the write that keeps the list in the page's store as the
 document `ordo/session`, `{at, rev, changed, in_hand, schedule, jobs, holder,
@@ -93,12 +94,19 @@ def path_of(directory: str) -> str:
 def kept(directory: str) -> bool:
     """Whether the store keeps the list of the project ``directory`` is the
     `$STATE` of; False where its file is the list: the record is the files,
-    or the store holds another project's list and this one's was left in its
-    place. RecordFault where that cannot be told."""
+    or the store does not hold this project's. RecordFault where that cannot
+    be told."""
+    return _kept_as(directory) is not None
+
+
+def _kept_as(directory: str) -> Optional[str]:
+    """The project under which the store keeps the list of ``directory``, or
+    None where its file is the list (`kept`)."""
     from . import record
     if record.which() == record.FILES:
-        return False
-    return record.which(cls="inhand", project=record.project_of(directory)) == record.STORE
+        return None
+    project = record.project_of(directory)
+    return project if record.which(cls="inhand", project=project) == record.STORE else None
 
 
 def _stored(read):
@@ -122,9 +130,10 @@ def raw(directory: str) -> Optional[dict]:
     """What the list's file holds, or would hold where the store keeps the
     list, not looked at; None where no list stands. OSError or ValueError
     where it cannot be read, or stands set aside (`ASIDE`)."""
-    if kept(directory):
+    project = _kept_as(directory)
+    if project is not None:
         from store import inhand_rows
-        return _stored(inhand_rows.export) or None
+        return _stored(lambda conn: inhand_rows.export(conn, project)) or None
     text = regular.read_text(path_of(directory))
     if text is None and atomic.set_aside(path_of(directory)):
         raise Refused(ASIDE)
@@ -135,9 +144,10 @@ def load(directory: str) -> Dict[str, object]:
     """The list of ``directory``, from its file or from the store (`kept`),
     empty where none stands; Refused where it was set aside (`ASIDE`), so
     that no write begins a new one beside it."""
-    if kept(directory):
+    project = _kept_as(directory)
+    if project is not None:
         from store import inhand_rows
-        return _stored(inhand_rows.load)
+        return _stored(lambda conn: inhand_rows.load(conn, project))
     return _load_file(directory)
 
 
@@ -192,8 +202,9 @@ def save(directory: str, data: Dict[str, object], again: Optional[str] = None) -
     where another write came since: the exception's ``attempt``, given back as
     ``again`` with the list read anew, is that attempt's line, which the new
     one takes over."""
-    if kept(directory):
-        _save_rows(data, again)
+    project = _kept_as(directory)
+    if project is not None:
+        _save_rows(project, data, again)
         return path_of(directory)
     _private(directory)
     path = path_of(directory)
@@ -206,7 +217,7 @@ def _attempt(again: Optional[str]) -> dict:
     return {"retry": again} if again else {"client_id": "a" + uuid.uuid4().hex[:12]}
 
 
-def _save_rows(data: Dict[str, object], again: Optional[str]) -> None:
+def _save_rows(project: str, data: Dict[str, object], again: Optional[str]) -> None:
     from store import inhand_rows, roles
     actor = roles.resolve_actor()
     if actor.kind is None:
@@ -214,7 +225,7 @@ def _save_rows(data: Dict[str, object], again: Optional[str]) -> None:
                       "kind: run it as `principal inhand …`")
     line = _attempt(again)
     try:
-        inhand_rows.save(actor, {"rev": int(data.get("rev") or 0) - 1}, data, **line)
+        inhand_rows.save(actor, project, {"rev": int(data.get("rev") or 0) - 1}, data, **line)
     except roles.Stale as exc:
         exc.attempt = again or line["client_id"]
         raise

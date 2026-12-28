@@ -47,8 +47,8 @@ FILE_CLASSES = ("board", "inhand", "launches", "progress", "reach", "smoke", "un
                 "sealed", "answers", "draws", "predictions", "state")
 #: classes of files left, each counted (L4); the first group are derived copies, the rest are said to the user
 DERIVED = ("speaker", "tabs", "outlines", "coordinator", "check", "graph", "brief-derived", "admin")
-LEFT_SAID = ("questions", "tradition", "lines-other", "held", "drawn", "rows-other", "brief-session", "inhand-other",
-             "reach-other", "smoke-other", "session-twice", "jobs-of-gone-sitting", "notes-of-unopened")
+LEFT_SAID = ("questions", "tradition", "lines-other", "held", "drawn", "rows-other", "brief-session", "session-twice",
+             "jobs-of-gone-sitting", "notes-of-unopened")
 SITTING_TOP = {"speaker": None, "predictions": None, "questions": "questions", "answers": None, "sealed": None,
                "rows": None, "coordinator": "coordinator", "tabs": "tabs", "outlines": "outlines", "check": "check",
                "graph.json": "graph", "lines": None, "tradition": "tradition"}
@@ -157,8 +157,8 @@ class Sweep:
         self.hist = collections.Counter()
         self.tables = collections.Counter()
         self.boards = {}                    # project -> content (old loader's shape)
-        self.inhand = None                  # the checked list imported
-        self.taken = {}                     # inhand, reach, smoke -> the project whose file was taken
+        self.inhand = {}                    # project -> its checked list
+        self.taken = {"reach": [], "smoke": []}     # the projects whose file was taken
         self.own = frozenset()              # the projects of the frozen notebook, where any is known
         self.files = {}                     # source sha256 by class and index (no path, R1)
         self.turns_left = {}
@@ -188,16 +188,6 @@ def own_of(projects, home=None) -> frozenset:
     return frozenset(p for p in projects if doc and p.startswith("notebook:")
                      and record.document_id(p[len("notebook:"):].rsplit("#", 1)[0]) == doc)
 
-
-def takes_first(own, name, has_board) -> tuple:
-    """The order in which the projects are looked at for the one file of a class that the store takes."""
-    return bool(own) and name not in own, not has_board, name
-
-
-def may_take(own, cls, name) -> bool:
-    """Whether the store may take this project's file of a class of which it holds one. The list of work in hand is what
-    the page shows as the session's, so where the notebook's own project is known no other's is taken for it."""
-    return cls != "inhand" or not own or name in own
 
 
 def sweep(home=None, graph_bytes: bytes | None = None, tmp_root=None) -> Sweep:
@@ -233,14 +223,14 @@ def sweep(home=None, graph_bytes: bytes | None = None, tmp_root=None) -> Sweep:
 
 
 def _states(sw, projects, own=frozenset()):
-    order, sw.own = [], own
+    """Every project's four files, each onto rows that name the project."""
+    sw.own = own
     for name in sorted(projects):
         d = projects[name]
         if not isinstance(d, str) or not os.path.isdir(d):
             raise _fault("local-malformed (state)", detail="a project's state directory does not stand")
-        order.append((takes_first(own, name, os.path.isfile(os.path.join(d, "board.json"))), name, d))
-    order.sort()
-    for _, name, d in order:
+    for name in sorted(projects):
+        d = projects[name]
         for f in sorted(_listdir(d, "state")):
             if f in STATE_FILES:
                 continue
@@ -251,25 +241,19 @@ def _states(sw, projects, own=frozenset()):
             _board(sw, name, b)
         i = os.path.join(d, "inhand.json")
         if os.path.isfile(i):
-            other = "inhand" in sw.taken or not may_take(own, "inhand", name)
-            _inhand(sw, i, other)
-            if not other:
-                sw.taken["inhand"] = name
-        for f, kind, id_ in (("reach-readings.json", "reach", "readings"), ("smoke.json", "smoke", "main")):
+            _inhand(sw, name, i)
+        for f, kind in (("reach-readings.json", "reach"), ("smoke.json", "smoke")):
             p = os.path.join(d, f)
             if not os.path.isfile(p):
                 continue
             body, raw = _json(p, kind)
             try:
-                doc_rows.check(kind, id_, body, tmp_root=sw.tmp_root)
+                doc_rows.check(kind, name, body, tmp_root=sw.tmp_root)
             except Refused as e:
                 raise _fault("local-malformed (%s)" % kind, detail="%s: %s" % (p, e))
-            if kind in sw.taken:
-                sw.left[kind + "-other"] += 1
-                continue
-            sw.taken[kind] = name
+            sw.taken[kind].append(name)
             sw.files["%s:%d" % (kind, len(sw.files))] = _sha(raw)
-            sw.add("doc", {"owner": OWNER, "kind": kind, "id": id_}, {"rev": 0, "body": _jd(body)})
+            sw.add("doc", {"owner": OWNER, "kind": kind, "id": name}, {"rev": 0, "body": _jd(body)})
 
 
 def _locked_read(path, cls):
@@ -296,25 +280,22 @@ def _board(sw, project, path):
            {"rev": content["rev"], "body": core._jdump({k: content[k] for k in ("schema", "rev", "meta")})})
 
 
-def _inhand(sw, path, other):
+def _inhand(sw, project, path):
     raw_obj, raw = _locked_read(path, "inhand")
     try:
         data = inhand_rows._checked_copy(raw_obj, "inhand")
     except Refused as e:
         raise _fault("local-malformed (inhand)", detail="%s: %s" % (path, e))
-    if other:
-        sw.left["inhand-other"] += 1
-        return
-    sw.inhand = data
+    sw.inhand[project] = data
     sw.files["inhand:%d" % len(sw.files)] = _sha(raw)
     for kind in inhand_rows.LISTS:
         for e in data[kind]:
             sess = e.get("session") if isinstance(e.get("session"), str) else None
-            sw.add("inhand", {"id": e["id"]}, {"session": sess, "kind": kind, "body": core._jdump(e),
-                                               "done_seq": None})
+            sw.add("inhand", {"id": inhand_rows.row_id(project, e["id"])},
+                   {"session": sess, "kind": kind, "body": core._jdump(e), "done_seq": None})
     rest = {k: v for k, v in data.items() if k not in inhand_rows.LISTS}
     rest[inhand_rows.ORDER] = {kind: [e["id"] for e in data[kind]] for kind in inhand_rows.LISTS}
-    sw.add("doc", {"owner": OWNER, "kind": inhand_rows.DOC_KIND, "id": inhand_rows.DOC_ID},
+    sw.add("doc", {"owner": OWNER, "kind": inhand_rows.DOC_KIND, "id": project},
            {"rev": int(data.get("rev") or 0), "body": core._jdump(rest)})
 
 
@@ -812,7 +793,7 @@ def apply_into(t: core.Txn, sw: Sweep, guard) -> None:
     mine_jobs = {k["id"] for tbl, k, _ in sw.rows if tbl == "job"}
     for p in sorted(sw.boards):
         used += sum(1 for (jid,) in t.c.execute("SELECT id FROM job WHERE sitting=?", (p,)) if jid not in mine_jobs)
-    if sw.inhand is not None:
+    if sw.inhand:
         mine_ih = {k["id"] for tbl, k, _ in sw.rows if tbl == "inhand"}
         used += sum(1 for (iid,) in t.c.execute("SELECT id FROM inhand") if iid not in mine_ih)
     if used:
@@ -852,7 +833,7 @@ def expected(sw: Sweep) -> dict:
     tv = sorted(_sha(_jd(_turn_row(c))) for c in sw.cands)
     out["turn"] = {"n": len(tv), "sha256": _sha(_jd(tv))}
     out["boards"] = {p: _sha(_jd(c)) for p, c in sw.boards.items()}
-    out["inhand"] = _sha(_jd(sw.inhand)) if sw.inhand is not None else None
+    out["inhand"] = {p: _sha(_jd(d)) for p, d in sw.inhand.items()}
     return out
 
 
@@ -885,13 +866,13 @@ def actual(conn, seq, projects) -> dict:
                             "text": _sha(txt[0]) if txt else None})))
     out["turn"] = {"n": len(tv), "sha256": _sha(_jd(sorted(tv)))}
     out["boards"] = {p: _sha(_jd(board_rows.export(conn, p))) for p in projects}
-    ih = inhand_rows.export(conn)
-    if ih:
+    out["inhand"] = {}
+    for p in inhand_rows.projects(conn):
         try:
-            ih = hinhand.checked(ih, "store:inhand")
+            ih = hinhand.checked(inhand_rows.export(conn, p), "store:inhand")
         except hinhand.Refused:
             ih = {"unreadable": True}
-    out["inhand"] = _sha(_jd(ih)) if ih else None
+        out["inhand"][p] = _sha(_jd(ih))
     return out
 
 
@@ -900,7 +881,7 @@ def compare(exp: dict, got: dict) -> dict:
     differ = []
     for k in sorted(set(exp) | set(got)):
         e, g = exp.get(k), got.get(k)
-        if k == "boards":
+        if k in ("boards", "inhand"):
             if (e or {}) != (g or {}):
                 differ.append(k)
         elif e != g and not (e in (None, {"n": 0, "sha256": _sha(_jd([]))}) and g in (None, {"n": 0, "sha256": _sha(_jd([]))})):

@@ -319,6 +319,38 @@ class ByFile(Base):
         self.assertLessEqual(set(before), set(os.listdir(paths.store_dir(self.h))) | {"principal.db-wal", "principal.db-shm"})
 
 
+class OlderForm(Base):
+    """A kept store of the time when it held one project's list, readings and smoke record, on rows that named none."""
+    P = "a-made-up-project"
+
+    def old(self, carried):
+        self.sql(self.insert("inhand", id="w1", kind="in_hand", body="{}"), self.insert("inhand", id="w2", kind="in_hand", body="{}"),
+                 *[self.insert("doc", owner=OWNER, kind=k, id=i) for k, i in ids.OLD_ID.items()],
+                 ("INSERT OR REPLACE INTO meta(k, v) VALUES('carried', ?)", (json.dumps(carried),)))
+        self.report()
+        return self.set_aside(written={"inhand": [["w2"]]})
+
+    def now(self):
+        rid = lambda e: s1local.inhand_rows.row_id(self.P, e)               # noqa: E731
+        self.sql(self.insert("inhand", id=rid("w1"), kind="in_hand", body="{}"),
+                 *[self.insert("doc", owner=OWNER, kind=k, id=self.P) for k in ids.OLD_ID])
+        self.report()
+        return rid
+
+    def test_they_are_told_by_the_project_it_carried(self):
+        d = self.old({k: [self.P] for k in ids.OLD_ID})
+        rid = self.now()
+        lost = {"inhand": [[rid("w2")]]}
+        self.parts(lacks=lost, unaccounted=lost, written=lost)
+        self.put(os.path.join(d, "accounted.json"), [{"table": "inhand", "key": ["w2"], "why": "taken off by hand"}])
+        self.parts(lacks=lost, by_word=lost, written=lost)
+
+    def test_never_guessed(self):
+        self.old({"inhand": [self.P], "reach": [self.P, "another"], "smoke": []})
+        self.now()
+        self.assertEqual(ids.lacks(self.h)["unaccounted"]["doc"], [[OWNER, "reach", "readings"], [OWNER, "smoke", "main"]])
+
+
 class EveryKept(Base):
     def test_lost_two_imports_ago(self):
         self.sql(self.node("old", "T1", 5), self.node("new", "T1", 5))

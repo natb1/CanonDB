@@ -1,10 +1,11 @@
 """Work in hand and the session records on tables (wave S0-3, package J), read and written by hypo.inhand where the
-record is the store. The table holds one list: hypo.inhand asks for it for the one project whose list was carried.
+record is the store. Each project has a list of its own (`project`, its key in state.json), and no read or write here
+goes without naming it: two projects' entries have the same ids (`w1`), so a row's id names both (`row_id`).
 
-Each entry of `in_hand` and `schedule` is one `inhand` row (id = the entry's id, kind = the list's name, session =
-the entry's session, body = the entry); an entry gone from the list (hypo.inhand.done pops it) keeps its row with
-`done_seq` set. The rest of the list (next, rev, jobs, changed, and the order of each list) is one `doc` row, kind
-`inhand`, id `main`. `load` runs hypo.inhand.checked on the reassembled dict. Session records and launches (today
+Each entry of `in_hand` and `schedule` is one `inhand` row (kind = the list's name, session = the entry's session,
+body = the entry); an entry gone from the list (hypo.inhand.done pops it) keeps its row with `done_seq` set. The rest
+of the list (next, rev, jobs, changed, and the order of each list) is one `doc` row, kind `inhand`, id the project's
+key, as a board's. `load` runs hypo.inhand.checked on the reassembled dict. Session records and launches (today
 `sessions/<id>/launches.json`) are one `session` row per session id, body {launches: [...], record: {...}}.
 One store write per call; no file is written."""
 from __future__ import annotations
@@ -18,7 +19,7 @@ from .board_rows import _doc_key, doc_get, payload  # sets tools/ on sys.path fo
 from hypo import inhand as hinhand  # noqa: E402
 from .roles import Actor, Refused, Stale
 
-DOC_KIND, DOC_ID = "inhand", "main"
+DOC_KIND = "inhand"
 LISTS = tuple(hinhand.KINDS)                       # in_hand, schedule
 ORDER = "order"                                    # the doc body's key for each list's order of ids; never exported
 # Writers (J brief): roles.KINDS names no `inhand` or `session` write right, so the sets stand here (reported for
@@ -43,12 +44,42 @@ def is_hook_actor(actor: Actor) -> bool:
         and not actor.terminal and bool(actor.session) and actor.session != "unknown"
 
 
+# ---------------------------------------------------------------- one project's rows
+
+def row_id(project, eid) -> str:
+    """The `inhand` row's id of the entry `eid` of `project`."""
+    return json.dumps([project, eid], ensure_ascii=False)
+
+
+def of_row(rid):
+    """(project, the entry's id) of an `inhand` row's id; None where it names no project: a row of an older import."""
+    try:
+        got = json.loads(rid)
+    except ValueError:
+        return None
+    return tuple(got) if isinstance(got, list) and len(got) == 2 and all(isinstance(x, str) for x in got) else None
+
+
+def _live(conn, project) -> list:
+    """[(entry's id, kind, body)] of the project's entries that are not done."""
+    return [(at[1], k, b) for at, k, b in (
+        (of_row(i), k, b) for i, k, b in conn.execute("SELECT id, kind, body FROM inhand WHERE done_seq IS NULL ORDER BY id"))
+        if at and at[0] == project]
+
+
+def projects(conn) -> list:
+    """The projects whose list stands here."""
+    out = {i for (i,) in conn.execute("SELECT id FROM doc WHERE owner=? AND kind=?", (core.DEFAULT_OWNER, DOC_KIND))}
+    out |= {at[0] for at in (of_row(i) for (i,) in conn.execute("SELECT id FROM inhand WHERE done_seq IS NULL")) if at}
+    return sorted(out)
+
+
 # ---------------------------------------------------------------- work in hand: reads
 
-def export(conn) -> dict:
-    """The list's dict as hypo.inhand.save would have written it; {} where none stands."""
-    d = doc_get(conn, DOC_KIND, DOC_ID)
-    rows = conn.execute("SELECT id, kind, body FROM inhand WHERE done_seq IS NULL ORDER BY id").fetchall()
+def export(conn, project) -> dict:
+    """The project's list as hypo.inhand.save would have written it; {} where none stands."""
+    d = doc_get(conn, DOC_KIND, project)
+    rows = _live(conn, project)
     if d is None and not rows:
         return {}
     rest = dict(d[0]) if d else {}
@@ -62,9 +93,9 @@ def export(conn) -> dict:
     return out
 
 
-def load(conn) -> dict:
+def load(conn, project) -> dict:
     """hypo.inhand's data shape, through hypo.inhand.checked; hypo.inhand.empty() where none stands."""
-    data = export(conn)
+    data = export(conn, project)
     if not data:
         return hinhand.empty()
     try:
@@ -94,34 +125,40 @@ def _checked_copy(new, what) -> dict:
     return data
 
 
-def _write(t, data):
-    """The stored list becomes `data`: entries put; an entry gone keeps its row, done_seq set."""
-    live = {r[0] for r in t.c.execute("SELECT id FROM inhand WHERE done_seq IS NULL")}
+def _write(t, project, data):
+    """The project's stored list becomes `data`: entries put; an entry gone keeps its row, done_seq set."""
+    live = {i for i, _, _ in _live(t.c, project)}
     now_ids = set()
     for kind in LISTS:
         for e in data[kind]:
             now_ids.add(e["id"])
-            old = t.row("inhand", {"id": e["id"]})
+            old = t.row("inhand", {"id": row_id(project, e["id"])})
             body = core._jdump(e)
             sess = e.get("session") if isinstance(e.get("session"), str) else None
             if old and old["body"] == body and old["kind"] == kind and old["done_seq"] is None:
                 continue
-            t.put("inhand", {"id": e["id"]}, {"session": sess, "kind": kind, "body": body, "done_seq": None,
-                                              "seq": t.seq})
+            t.put("inhand", {"id": row_id(project, e["id"])}, {"session": sess, "kind": kind, "body": body,
+                                                               "done_seq": None, "seq": t.seq})
     for eid in sorted(live - now_ids):
-        t.put("inhand", {"id": eid}, {"done_seq": t.seq, "seq": t.seq})
+        t.put("inhand", {"id": row_id(project, eid)}, {"done_seq": t.seq, "seq": t.seq})
     rest = {k: v for k, v in data.items() if k not in LISTS}
     rest[ORDER] = {kind: [e["id"] for e in data[kind]] for kind in LISTS}
-    t.put("doc", _doc_key(DOC_KIND, DOC_ID), {"rev": int(data.get("rev") or 0), "body": core._jdump(rest),
-                                              "seq": t.seq})
+    t.put("doc", _doc_key(DOC_KIND, project), {"rev": int(data.get("rev") or 0), "body": core._jdump(rest),
+                                               "seq": t.seq})
 
 
-def save(actor: Actor, old: dict, new: dict, home=None, *, client_id=None, retry=None, rev=None) -> dict:
-    """`new` written over `old` (the list as read, unchanged) in one attempt of kind `inhand`; its rev is old's + 1
+def _named(project):
+    if not isinstance(project, str) or not project:
+        raise Refused("a list of work in hand is of a project, and none is named")
+
+
+def save(actor: Actor, project, old: dict, new: dict, home=None, *, client_id=None, retry=None, rev=None) -> dict:
+    """`new` written over `project`'s `old` (its list as read, unchanged) in one attempt of kind `inhand`; its rev is old's + 1
     (as hypo.inhand.changed). Stale (exit 3) where the stored rev is not old's. `client_id`, `retry`: as core.attempt
     has them; a change made again after a Stale retries its own line, so that none is left open. `rev`: the
     carry's alone, the rev of the file it brings, kept as it is."""
     _require(actor, INHAND_WRITERS, "work in hand")
+    _named(project)
     if not isinstance(old, dict) or not isinstance(old.get("rev", 0), int):
         raise Refused("save needs the list as read")
     read_rev = int(old.get("rev") or 0)
@@ -131,22 +168,23 @@ def save(actor: Actor, old: dict, new: dict, home=None, *, client_id=None, retry
     data["rev"] = read_rev + 1 if rev is None else int(rev)
 
     def apply(t):
-        d = t.row("doc", _doc_key(DOC_KIND, DOC_ID))
+        d = t.row("doc", _doc_key(DOC_KIND, project))
         stored = d["rev"] if d else 0
         if stored != read_rev:
             raise Stale(f"work in hand at rev {stored}, read at rev {read_rev}")
-        _write(t, data)
+        _write(t, project, data)
 
-    ack = core.attempt("inhand", actor, payload("inhand.save", rev=data["rev"],
+    ack = core.attempt("inhand", actor, payload("inhand.save", project=project, rev=data["rev"],
                                                 ids={k: [e["id"] for e in data[k]] for k in LISTS}), apply, home=home,
                        client_id=client_id, retry=retry)
     return {"ok": True, "seq": ack["seq"], "rev": data["rev"]}
 
 
-def import_file(actor: Actor, path, home=None) -> dict:
-    """Today's inhand.json at `path` onto rows as it stands (its rev kept), in one attempt; Refused where it is not
-    a list of work in hand or where the list already stands on rows."""
+def import_file(actor: Actor, project, path, home=None) -> dict:
+    """`project`'s inhand.json at `path` onto rows as it stands (its rev kept), in one attempt; Refused where it is not
+    a list of work in hand or where the project's list already stands on rows."""
     _require(actor, INHAND_WRITERS, "work in hand")
+    _named(project)
     try:
         with open(path, encoding="utf-8") as fh:
             raw = json.load(fh)
@@ -155,12 +193,11 @@ def import_file(actor: Actor, path, home=None) -> dict:
     data = _checked_copy(raw, path)
 
     def apply(t):
-        if t.row("doc", _doc_key(DOC_KIND, DOC_ID)) is not None or \
-                t.c.execute("SELECT 1 FROM inhand LIMIT 1").fetchone():
+        if t.row("doc", _doc_key(DOC_KIND, project)) is not None or _live(t.c, project):
             raise Refused("work in hand already stands on rows")
-        _write(t, data)
+        _write(t, project, data)
 
-    ack = core.attempt("inhand", actor, payload("inhand.import", rev=data.get("rev")), apply, home=home)
+    ack = core.attempt("inhand", actor, payload("inhand.import", project=project, rev=data.get("rev")), apply, home=home)
     return {"ok": True, "seq": ack["seq"], "entries": sum(len(data[k]) for k in LISTS)}
 
 

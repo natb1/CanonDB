@@ -28,9 +28,9 @@ CLOCK = "2030-01-02T04:00:00Z"
 BEFORE = "82c7f19"
 
 
-def before(test):
-    """The tools as they were at BEFORE, in a directory of their own."""
-    got = subprocess.run(["git", "-C", os.path.dirname(HERE), "archive", BEFORE, "tools", "hooks",
+def before(test, commit=BEFORE):
+    """The tools as they were at ``commit``, in a directory of their own."""
+    got = subprocess.run(["git", "-C", os.path.dirname(HERE), "archive", commit, "tools", "hooks",
                           "agents", ".claude-plugin"], capture_output=True)
     if got.returncode:
         test.skipTest("the code before the change is not in this checkout's history")
@@ -62,7 +62,7 @@ def to_store(env, states, brief_dir=None, carried=None):
             move(path)
         path = inhand.path_of(state)
         if os.path.exists(path) and (carried is None or key in carried["inhand"]):
-            inhand_rows.import_file(who, path, home)
+            inhand_rows.import_file(who, key, path, home)
             move(path)
     base = os.path.join(brief_dir, "sessions") if brief_dir else ""
     for sid in sorted(os.listdir(base)) if os.path.isdir(base) else []:
@@ -547,6 +547,118 @@ class CutTest(Base):
         self.assertIn("number 299, kept whole", said)
         self.assertIn("number 0, kept whole", said)
         self.assertNotIn("s1-b1-r2-record", said)
+
+
+#: the last commit before the store held each project's files under its own key
+ONE_LIST = "66f9373"
+#: the three modules' reads and writes of two projects' state directories at `files`; argv: the two directories
+DRIVE = """
+import json, sys
+from hypo import inhand, readings, smoke
+AT = "2030-01-02T03:00:00Z"
+said = []
+for n, d in enumerate(sys.argv[1:]):
+    path = d + "/reach-readings.json"
+    said.append([inhand.kept(d), readings.kept(path), smoke.kept(d), inhand.raw(d), inhand.load(d), readings.load(path), smoke.load(d)])
+    with inhand.locked(d):
+        data = inhand.load(d)
+        inhand.add(data, "a made-up piece %d" % n, AT, session="sess-a")
+        inhand.changed(data, AT)
+        inhand.save(d, data)
+    def make(rows):
+        return rows + [{"key": "k%d" % n, "question": "canon", "word": "kettle", "part": "body", "hash": "0" * 8,
+                        "verdict": "ordinary", "by": "a reader", "reason": "Plain.", "at": AT}]
+    readings._change(path, make)
+    smoke.keep(d, "digest-%d" % n, {"result": "failed", "at": AT})
+    said.append([smoke.mark_seen(d, "digest-%d" % n, "s1", AT), inhand.raw(d), inhand.export(inhand.load(d), AT),
+                 readings.load(path), smoke.load(d)])
+print(json.dumps(said, sort_keys=True))
+"""
+
+
+class AtFilesAsAtMain(unittest.TestCase):
+    """While the record is the files, the lists, the readings and the smoke record are read and written as before each
+    project had rows of its own, and the hooks reach none of what was changed for the store."""
+
+    def made(self):
+        """A home with a store, its record the files, and two projects of one notebook, one with files already."""
+        h = kit.home(self)
+        top = os.path.dirname(h)
+        dirs, projects, roots = [], {}, []
+        for n in ("barn", "mill"):
+            root, d = os.path.join(top, "checkouts", n), os.path.join(top, "state-" + n)
+            os.makedirs(os.path.join(root, ".principal"))
+            os.makedirs(d)
+            with open(os.path.join(root, ".principal", "notebook.json"), "w") as fh:
+                json.dump({"artifact": "made-up", "project": n}, fh)
+            projects["notebook:made-up#" + n] = d
+            dirs.append(d)
+            roots.append(root)
+        core.merge_state({"projects": projects, "sittings": {}}, h)
+        os.chmod(os.path.join(h, "state.json"), 0o600)
+        record.set_made_up(h, "files", carried={})
+        data = inhand.empty()
+        inhand.add(data, "standing already", OLD, session=SESSION)
+        with open(inhand.path_of(dirs[0]), "w") as fh:
+            json.dump(data, fh)
+        env = {k: v for k, v in os.environ.items() if k not in (
+            "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CONFIG_DIR", "PRINCIPAL_CONFIG_DIR", "PRINCIPAL_CALL",
+            "CLAUDE_CODE_SESSION_ID")}
+        env.update(HOME=top, PRINCIPAL_HOME=h,
+                   PRINCIPAL_CONFIG_DIR=h)
+        return h, top, dirs, roots, env
+
+    def drive(self, tools):
+        """All that the modules gave and the hooks printed, and the bytes of every file under the home and the states."""
+        h, top, dirs, roots, env = self.made()
+        done = subprocess.run([sys.executable, "-B", "-c", DRIVE, *dirs], env=dict(env, PYTHONPATH=tools), cwd=roots[0],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        said = [done.stdout]
+        for root in roots:
+            for hook, call in (("inhand-precompact.py", {"hook_event_name": "PreCompact"}),
+                               ("brief-session.py", {"hook_event_name": "SessionStart", "source": "startup"})):
+                args = ["inhand"] if hook == "brief-session.py" else []
+                got = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(tools), "hooks", hook), *args],
+                                     input=json.dumps(dict(call, session_id=SESSION, cwd=root)), env=env, cwd=root,
+                                     capture_output=True, text=True, timeout=120)
+                self.assertEqual((got.returncode, got.stderr), (0, ""), hook)
+                self.assertIn("a made-up piece", got.stdout, hook)
+                said.append(got.stdout)
+        files = {}
+        for d in dirs:
+            for n in sorted(os.listdir(d)):
+                with open(os.path.join(d, n)) as fh:
+                    files[os.path.basename(d) + "/" + n] = fh.read()
+        self.assertTrue({"state-mill/inhand.json", "state-mill/reach-readings.json", "state-mill/smoke.json"} <= set(files))
+        where = (os.path.dirname(tools), "PLUGIN"), (top, "TOP")
+        for a, b in where:
+            said = [w.replace(a, b) for w in said]
+        return said, files
+
+    def test_the_same_words_and_the_same_bytes(self):
+        self.maxDiff = None
+        self.assertEqual(self.drive(HERE), self.drive(before(self, ONE_LIST)))
+
+    def test_no_project_is_asked_for_and_no_row_read(self):
+        """At `files` the flag alone is read: neither which project this is nor any row of the store."""
+        from hypo import readings, smoke
+        from store import doc_rows
+        h, _, dirs, _, _ = self.made()
+        never = mock.Mock(side_effect=AssertionError("read at files"))
+        with mock.patch.dict(os.environ, {"PRINCIPAL_HOME": h}), mock.patch.object(record, "project_of", never), \
+                mock.patch.multiple(inhand_rows, export=never, load=never, save=never, projects=never), \
+                mock.patch.multiple(doc_rows, read=never, change=never):
+            for d in dirs:
+                data = inhand.load(d)
+                inhand.add(data, "one more", NEW)
+                inhand.save(d, data)
+                self.assertIn("one more", json.dumps(inhand.raw(d)))
+                readings._change(os.path.join(d, "reach-readings.json"), lambda rows: rows)
+                readings.load(os.path.join(d, "reach-readings.json"))
+                smoke.keep(d, "a-digest", {"result": "ok"})
+                smoke.load(d)
+        never.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -15,8 +15,9 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from store import core, first_import, paths, s1local, s1page  # noqa: E402
+from store import core, first_import, inhand_rows, paths, s1local, s1page  # noqa: E402
 from store.roles import Refused  # noqa: E402
+from hypo import inhand as hinhand  # noqa: E402
 import test_store_import_fetch as fetch  # noqa: E402
 import test_store_page_import as page  # noqa: E402
 import test_store_s1local as local  # noqa: E402
@@ -304,18 +305,28 @@ class Committed(page.P):
 
 
 class Carried(local.Local):
-    """Two projects: every board is taken, one project's in-hand list, reach and smoke."""
+    """Two projects: every file of each is taken, and `carried` names, by class, whose were and nobody else's."""
 
     def test_carried_names_the_one_taken(self):
-        os.unlink(os.path.join(self.stA, "inhand.json"))          # so the one taken is not the first by order
+        os.unlink(os.path.join(self.stA, "inhand.json"))          # the one that has a list, not the first by order
         self.ok(self.run_fi())
         self.assertEqual(json.loads(meta(self.h, "carried")),
                          {"board": ["pA"], "inhand": ["pB"], "reach": [], "smoke": [], "launches": ["*"],
                           "progress": ["*"]})
 
-    def test_of_two_the_first_is_named(self):
+    def test_of_two_both_are_named_and_the_rows_of_both_stand(self):
+        """The flip moves the files of those named here, so each named has its own rows and each file's project is named."""
+        for d, words in ((self.stA, "the first's"), (self.stB, "the second's")):
+            data = hinhand.empty()
+            hinhand.add(data, words, "2030-01-02T03:04:05Z")
+            self.write(os.path.join(d, "inhand.json"), data)
         self.ok(self.run_fi())
-        self.assertEqual(json.loads(meta(self.h, "carried"))["inhand"], ["pA"])
+        self.assertEqual(json.loads(meta(self.h, "carried"))["inhand"], ["pA", "pB"])
+        c = core.open_store(self.h, "ro")
+        self.addCleanup(c.close)
+        self.assertEqual(inhand_rows.projects(c), ["pA", "pB"])
+        self.assertEqual({p: [e["text"] for e in inhand_rows.export(c, p)["in_hand"]] for p in ("pA", "pB")},
+                         {"pA": ["the first's"], "pB": ["the second's"]})
 
     # -- files the flip set aside
     ASIDE = ".aside-20260101T000000Z"

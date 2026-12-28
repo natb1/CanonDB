@@ -230,7 +230,27 @@ If it stops here: stop, and mend the record in a sitting. The old record is unto
 
 ## 4. The freeze
 
-Who: the session. First, while the page may still be written, one last write of its card, as before the switch: that
+Who: the session. Before anything of it, what the flip would leave behind, while nothing is frozen and the user can still
+decide at leisure:
+
+```
+principal switch check
+```
+
+`would_be_left` must be empty. The store takes the board, the work in hand, the readings and the smoke record of every
+project, each under its own, so what can stand there is of one class, `launches`: a session whose launches were noted in two
+directories, of which the store takes the first. Where it names one, tell the user each project, class and number, and
+that no page and no row will show what is in that file from the flip on. HOME is the `home` that `init-check` gives; the
+file is the later of two under one session's name:
+
+```
+ls HOME/brief/*/sessions/*/launches.json
+```
+
+Then ask, and wait: whether they move it out of `HOME/brief`, and the command is run again; whether it may stay as it is; or
+whether the night is put off. Write the answer in the note. No freeze is made before it. A null is a stop.
+
+Then, while the page may still be written, one last write of its card, as before the switch: that
 the switch night is under way, that the page is left alone until it says otherwise, and that once it is sent
 anew the next write of the record has no return; with a `due_by` some hours ahead. It must be now: the
 import carries this card, the projection of step 13 shows it, and a card written into the store before
@@ -590,16 +610,20 @@ It changes nothing, and says what differs. Then:
 principal switch carry
 ```
 
+It carries the files of every project recorded on this machine, each under its own project, and changes none of them.
+
 What must be seen: `ok` true, `differing` empty, `not_carried` empty, and `left_on_files` empty. `ok` does not speak for
-the last: it counts by class the state files that the store does not hold, a second project's list say. They stay files, no row
-and no page shows them, and the flip is refused while they stand so. Tell the user each class and its number, and what that
-means. What is done of them is the user's to decide, before step 12, which says how.
+the last: it counts, by project and class, the state files that the store does not hold. After a `carry` that ended with
+`ok` true it may hold `launches` alone, a session's second file, and only what the user said at step 4 may stay. It never
+holds `inhand`, `board`, `reach` or `smoke`, of this project or of another: one of them there is a stop, and nothing is
+decided over it. Any other `launches` came since step 4: tell the user each project, class and number, that no row and no page
+shows them and the flip is refused while they stand so, and ask as step 4 does, before step 12.
 
 | the word | what it means |
 |---|---|
-| `not_carried` names something | the state files changed in a way only an import takes in, or, at `inhand`, another project's list was imported in the place of this notebook's: Again |
+| `not_carried` names something | the state files changed in a way only an import takes in, a file taken before is gone, or the rows are of an older import that named no project: Again |
 | `no-import` | no import stands: step 7 |
-| `carried-meanwhile` | another call took a file of the same class while this one ran. It leaves a line that would bar the flip: withdraw it, as **Which step is next** shows, and run the command again |
+
 | `local-malformed` | a state file cannot be read; nothing was carried: tell the user, mend it, and run it again |
 | `not-files`, `not-frozen`, `swap-pending` | the table at the top |
 
@@ -629,7 +653,7 @@ It compares the files with the tables once more, sets the record to the store, a
 aside. It prints `record` `store`, `moved` and `left_on_files`.
 
 What must be seen: `ok` true, no `late` and no `gone`; then `principal health`: `branch` `store`, `docs_frozen` true, and `left_on_files`
-empty, or no more than the user let stay by the line below.
+empty, or no more than the user let stay by the line below. It names the project and the class of each.
 
 **The view.** The role that was taken while the record was the files has no view, and until it has one each prompt says `VIEW NOT
 LOADED`. At once after `health`, once:
@@ -679,9 +703,10 @@ They begin with `launch-`.
 | `late` or `gone` counts a file | a file came or went during the flip: tell the user which, and compare by hand before anything else |
 | `not-files` | it is done already |
 
-**The files that are left.** Tell the user each class and its number, that no page and no row will show what is in them from the flip
+**The files that are left.** The refusal names each project, class and number. Where the user said at step 4 or 11, of these very files,
+that they may stay, the note has it. Else tell the user each project, class and number, that no page and no row will show what is in them from the flip
 on, and the two other ways: they move the files away or mend them, and it is step 11 again; or Back. Then wait: the
-user decides. The session never runs the line below, which is refused to it, and never puts it forward as the easy way on. It is
+user decides. The session never runs the line below, which is refused to it, and never proposes it. It is
 handed over only once the user has said, of the files so named, that they may stay as they are:
 
 owner, in the terminal: `principal switch flip --with-left`
@@ -750,7 +775,8 @@ no hook says `projected and not acked`; the exploring page opens for the user al
 | `page-moved` | the page is not as it was imported: something wrote it since. Send nothing. Find what differs; then Again or Back |
 | `lines-unsound` | the lines' ranks cannot be read: tell the user the words; the way back from the flip |
 | `record-files` | the flip does not stand: step 12 |
-| `session-on-files` | the work in hand stands in its file and not in the store, so the page would show an old one: the way back from the flip, then step 11 and step 12 again |
+| `session-on-files` | the work in hand of this project stands in its file and not in the store, so the page would show an old one: the way back from the flip, then step 11 and step 12 again |
+| `session-no-project` | the command was run in a directory of no recorded project, so it cannot tell whose work in hand to show: run it in the project's own directory |
 | `access-unread`, `access-unreadable`, `access-no-word`, `access-word-unreadable` | FILE, or the user's word: mend it, and run it again |
 
 If it stops here: the old page's data are in DIR_COPY. Where a copy could not be made whole, nothing is projected and the old page stays: try again. From
@@ -773,7 +799,8 @@ THE RECORD HAS MOVED TO THE STORE. Nothing is to be written here.
 It lists the tabs. BODY is the one that every machine with no store looks at, chosen as `record.md` says under **The opening
 line**, and never one of the AI's: of the tabs at the top level, which have no `subtabOf`, leave out each that `ai_root`
 of `.principal/notebook.json` lists, by its `tab` or its `node`; of those left, the body of the one whose `order` is lowest,
-compared as text; of two alike, the one whose tab id is.
+compared as text; of two alike, the one whose tab id is. A tab with no `order` stands after every tab that has one, and
+among those by tab id.
 
 ```
 {"ref":{"object":"node","id":"BODY"},"engine":"prose","container":{"kind":"project","id":"DOC"},"payload":{"projection":"outline"}}

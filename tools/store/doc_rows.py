@@ -2,8 +2,8 @@
 
 Four kinds of `doc` row stand where a file of the sitting stands today:
   progress     id = the sitting      the opening's progress record (tools/hypo/progress.py's record)
-  reach        id `readings`         {"readings": [...]} (tools/hypo/readings.py's file)
-  smoke        id `main`             {"records": {...}} (tools/hypo/smoke.py's file)
+  reach        id = the project      {"readings": [...]} (tools/hypo/readings.py's file)
+  smoke        id = the project      {"records": {...}} (tools/hypo/smoke.py's file)
   conventions  id `sitting`          {"text": str}, read by the view's part A
 Each write is one `core.attempt` of kind `doc`, guarded by the seq the writer read. A body is checked by the old
 module's own loader (it reads only a file, so the body is handed to it in a temporary directory, removed at once);
@@ -30,7 +30,8 @@ from .roles import Actor, Refused, Stale
 _TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 KINDS = ("progress", "reach", "smoke", "conventions")
-FIXED_ID = {"reach": "readings", "smoke": "main", "conventions": "sitting"}
+OF_PROJECT = frozenset({"reach", "smoke"})             # id = the project's key in state.json, as a board's
+FIXED_ID = {"conventions": "sitting"}
 # Writers by kind (WAVE reading W8); the kind's own table, not roles.KINDS. `carry` is made by store/carry.py alone.
 WRITERS = {
     "progress": frozenset({"sitting", "principal", "carry"}),
@@ -59,7 +60,10 @@ def _kind_id(kind, id):
     want = FIXED_ID.get(kind)
     if want is not None and id != want:
         raise Refused(f"doc kind {kind} has the one id {want!r}, not {id!r}")
-    if want is None and not (isinstance(id, str) and SITTING_ID.match(id)):
+    if kind in OF_PROJECT:
+        if not (isinstance(id, str) and id.strip()):
+            raise Refused(f"doc kind {kind} is of a project, and none is named")
+    elif want is None and not (isinstance(id, str) and SITTING_ID.match(id)):
         raise Refused(f"doc kind {kind}: {id!r} is not a sitting's id")
 
 

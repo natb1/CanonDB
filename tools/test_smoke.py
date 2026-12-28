@@ -667,10 +667,10 @@ class AtStoreTest(Command):
                                    "agent_type": None, "command": "principal"}, home=self.p)
         return {"PRINCIPAL_CALL": cid}
 
-    def row(self):
+    def row(self, key=KEY):
         c = core.open_store(self.p, "ro")
         self.addCleanup(c.close)
-        return doc_rows.get(c, "smoke", "main")
+        return doc_rows.get(c, "smoke", key)
 
     def inside(self):
         return mock.patch.dict(os.environ, dict(self.h.env, **self.called()), clear=True)
@@ -696,14 +696,14 @@ class AtStoreTest(Command):
 
     def test_not_carried_it_reads_and_keeps_its_file(self):
         self.at("store", smoke=["notebook:another#"])
-        doc_rows.put(kit.actor("sitting"), "smoke", "main", {"records": {"theirs": {"result": "ok"}}}, None,
+        doc_rows.put(kit.actor("sitting"), "smoke", "notebook:another#", {"records": {"theirs": {"result": "ok"}}}, None,
                      home=self.p)
         self.assertEqual(self.run_tool("status").returncode, 1)
         self.assertEqual(self.run_tool("check", "--since", T0).returncode, 0)      # no call record: a file asks none
         self.assertEqual(self.run_tool("status").returncode, 0)
         with open(self.file()) as fh:
             self.assertEqual(len(json.load(fh)["records"]), 1)
-        self.assertEqual(self.row()[0], {"records": {"theirs": {"result": "ok"}}})
+        self.assertEqual(self.row("notebook:another#")[0], {"records": {"theirs": {"result": "ok"}}})
 
     def test_a_file_left_behind_is_not_read(self):
         with open(self.file(), "w") as fh:
@@ -714,7 +714,7 @@ class AtStoreTest(Command):
             self.assertEqual(fh.read(), "not a record")
 
     def test_a_flip_while_the_lock_was_waited_for_writes_no_file(self):
-        with self.inside(), mock.patch.object(smoke, "kept", side_effect=[False, True]):
+        with self.inside(), mock.patch.object(smoke, "_kept_as", side_effect=[None, KEY]):
             smoke.keep(self.h.state, "d", {"result": "ok"})
         self.assertFalse(os.path.exists(self.file()))
         self.assertEqual(self.row()[0]["records"], {"d": {"result": "ok"}})
@@ -727,7 +727,7 @@ class AtStoreTest(Command):
             got = real(*args)
             if left[0]:
                 left[0] -= 1
-                doc_rows.put(kit.actor("sitting", "other"), "smoke", "main",
+                doc_rows.put(kit.actor("sitting", "other"), "smoke", KEY,
                              {"records": {"other%d" % left[0]: {"result": "ok"}}}, got and got[1], home=self.p)
             return got
         return mock.patch.object(doc_rows, "read", read)
