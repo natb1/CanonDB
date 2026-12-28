@@ -241,7 +241,7 @@ principal switch check
 project, each under its own, so what can stand there is of one class, `launches`: a session whose launches were noted in two
 directories, of which the store takes the first. Where it names one, tell the user each project, class and number, and
 that no page and no row will show what is in that file from the flip on. HOME is the `home` that `init-check` gives; the
-file is the later of two under one session's name:
+file is the second of the two in the listing below:
 
 ```
 ls HOME/brief/*/sessions/*/launches.json
