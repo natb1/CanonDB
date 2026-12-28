@@ -182,13 +182,17 @@ class Slots:
         finally:
             os.close(fd)
 
-    def set(self, i: int, only=None, **kw):
-        """`only`: the line's key as it was read; another line in that slot by now is left as it is."""
+    def set(self, i: int, only=None, of=None, **kw):
+        """`only`: the line's key as it was read; another line in that slot by now is left as it is. `of`: the whole
+        line as it was read, where `kw` is said of that attempt alone; a later attempt of the same line (its `tries`) is
+        left as it is too."""
         fd = self._open(fcntl.LOCK_EX)
         try:
             raw = os.pread(fd, SLOT, i * SLOT)
             r = decode(raw) or {}
             if only is not None and r.get(self.key) != only:
+                return
+            if of is not None and (r.get(self.key), r.get("tries", 1)) != (of.get(self.key), of.get("tries", 1)):
                 return
             r.update(kw)
             self._put(fd, i, r)

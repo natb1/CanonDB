@@ -424,9 +424,15 @@ class Sides(unittest.TestCase):
         self.assertEqual(rank.rank_leads(db.c, (), SUBJECT), [])
         self.assertEqual(rank.shares(db.c, ()), {})
 
-    def test_tradition_carries_no_share(self):
+    def test_a_party_s_node_carries_no_share(self):
+        """By its party and not by its side: the same node of the author's own takes its part, whichever sides are asked."""
         db = self.with_ai()
         db.term(8, 22)
+        self.assertAlmostEqual(rank.shares(db.c)[5], 1 / 2)
+        self.assertNotIn(22, rank.shares(db.c))
+        self.assertGreater(rank.shares(db.c, ("user", "tradition"))[22], 0)
+        db.c.execute("UPDATE node SET party='a party' WHERE rid=22")
+        self.assertAlmostEqual(rank.shares(db.c)[5], 2 / 3)
         sh = rank.shares(db.c, ("user", "tradition"))
         self.assertEqual(sh[22], 0.0)
         self.assertAlmostEqual(sh[5], 2 / 3)

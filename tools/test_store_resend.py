@@ -446,6 +446,55 @@ class TResend(Base):
                     said, = [f for f in c.faults if aid in f]
                     self.assertIn("died before its commit", said)
 
+    def test_a_retry_since_the_line_was_read_is_not_marked_as_told(self):
+        """The hook read the first attempt; a retry fails again before the hook marks what it told: that failure is
+        still to be told, and the hook that reads it tells and marks it."""
+        op = [{"op": "row", "table": "page_doc", "key": {"name": "p"}, "fields": {"body": "x"}}]
+        aid = self.failed(SITTING, op)
+        J = journal.journal(self.home)
+
+        def read():
+            c = hook.Check(self.home)
+            c.read()
+            c.judge_lines(lambda s: s == "s-sit")
+            c.close()
+            return c
+        first = read()
+        self.assertEqual(len([f for f in first.faults if aid in f]), 1)
+        self.failed(SITTING, retry=aid)
+        first.told()
+        line = J.find(aid)[1]
+        self.assertEqual((line["state"], line["tries"]), ("failed", 2))
+        self.assertNotIn("told", line)
+        second = read()
+        self.assertEqual(len([f for f in second.faults if aid in f]), 1)
+        second.told()
+        self.assertIn("told", J.find(aid)[1])
+        self.assertEqual([f for f in read().faults if aid in f], [])
+
+    def test_a_mark_is_of_the_line_and_the_attempt_that_were_read(self):
+        J = journal.journal(self.home)
+        i = J.claim({"id": "a-one", "state": "failed"})
+        read = J.read()[i]
+        J.set(i, tries=2)
+        J.set(i, of=read, told="then")
+        self.assertNotIn("told", J.read()[i])
+        J.set(i, of=J.read()[i], told="then")            # as it stands: marked
+        self.assertEqual(J.read()[i]["told"], "then")
+        J.set(i, of={"id": "a-two", "tries": 2}, told="later")
+        self.assertEqual(J.read()[i]["told"], "then")
+
+    def test_a_call_s_mark_is_not_put_on_another_call(self):
+        C_ = journal.calls(self.home)
+        journal.record_call({"call": "c-one", "session": "s-sit", "writes": True}, home=self.home)
+        c = hook.Check(self.home)
+        c.read()
+        i = C_.find("c-one")[0]
+        c.mark_calls = [i]
+        C_.set(i, call="c-two")                          # the slot was taken for another call since
+        c.told()
+        self.assertNotIn("told", C_.find("c-two")[1])
+
     def unwrite(self, aid, *fields):
         J = journal.journal(self.home)
         i, line = J.find(aid)

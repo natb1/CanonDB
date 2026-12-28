@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import random
 import shutil
 import sqlite3
 import sys
@@ -210,6 +211,122 @@ class T3Roots(Base):
         c = self.db()
         self.addCleanup(c.close)
         self.assertEqual(transfer._graph(c)[0], G)
+
+
+class T3SharesByParty(Base):
+    """Who takes part in the shares goes by party, as in the files, and not by the side the project's name gives."""
+
+    def new_home(self, n):
+        """A home as `setUp` left its own, nothing in it yet: a copy, since making one takes much longer."""
+        self.h = os.path.join(self.tmp, "home-%s" % n)
+        shutil.copytree(os.path.join(self.tmp, "home"), self.h)
+        os.environ["PRINCIPAL_HOME"] = self.h
+
+    def agree(self, name, questions, ai=()):
+        """Import the graph into a store of its own and hold each node's share to what the files' tool gives the same
+        file without the AI's questions. Returns (the files' shares, id -> side)."""
+        self.new_home(name)
+        G = {"artifact": "made-up", "projects": ["one", "two", "tradition"], "questions": questions}
+        transfer.import_graph(self.write_json("in.json", G), ai_tabs={"tab-" + i for i in ai})
+        g = model.load(self.write_json("same.json", {**G, "questions": [q for q in questions if q["id"] not in ai]}))
+        files = share.shares(g)
+        c = self.db()
+        try:
+            rows = {r: (i, s) for r, i, s in c.execute("SELECT rid, id, side FROM node")}
+            for sides in (("user",), ("user", "tradition")):
+                mine = {rows[r][0]: v for r, v in rank.shares(c, sides).items()}
+                self.assertEqual(set(mine), {i for i, s in rows.values() if s in sides}, name)
+                for i, v in mine.items():
+                    self.assertAlmostEqual(v, files.get(i, 0.0), 9, "graph %s, node %s, sides %s" % (name, i, sides))
+        finally:
+            c.close()
+        return files, dict(rows.values())
+
+    def one(self, party):
+        return [asked("r", "root", "one", ("a", "b", "mid")), asked("a", project="one", terms=("leaf",), pressure=1),
+                asked("b", project="one"), asked("leaf", project="one"),
+                asked("mid", "tradition", "tradition", pressure=2, party=party)]
+
+    def test_two_projects_with_nodes_raised_by_two(self):
+        R, Q = random.Random(7), []
+        for p in ("one", "two"):
+            ids = ["%s%d" % (p, i) for i in range(20)]
+            kids = {i: [] for i in ids}
+            for n, i in enumerate(ids[1:], 1):
+                for up in R.sample(ids[:n], min(n, R.choice([1, 1, 1, 2]))):
+                    kids[up].append(i)
+            Q += [asked(i, "definitional" if n else "root", p, kids[i], R.choice([0, 0, 0, 1, 4, 12]))
+                  for n, i in enumerate(ids)]
+        Q += [asked("trad", "tradition", "tradition", ("trad2",), party="a party"),
+              asked("trad2", "tradition", "tradition", party="a party")]
+        files, _ = self.agree("two", Q)
+        self.assertTrue(all(files.values()))
+
+    def test_a_node_of_the_author_s_in_the_tradition_takes_its_part(self):
+        files, _ = self.agree("author", self.one("author"))
+        self.assertAlmostEqual(files["mid"], 1 / 2)
+        self.assertAlmostEqual(files["leaf"], 1 / 3)
+
+    def test_it_hands_on_what_it_takes(self):
+        Q = self.one("author")
+        Q[-1]["theses"][0]["terms"] = [{"to": "leaf", "title": "to leaf"}, {"to": "under", "title": "to under"}]
+        files, _ = self.agree("through", Q + [asked("under", project="one")])
+        self.assertAlmostEqual(files["under"], 1 / 4)
+        self.assertAlmostEqual(files["leaf"], 1 / 3 + 1 / 4)
+
+    def test_a_node_of_another_party_takes_none(self):
+        files, _ = self.agree("party", self.one("a party"))
+        self.assertAlmostEqual(files["leaf"], 2 / 3)
+        Q = self.one("a party")
+        Q[-1]["project"] = "one"                         # the same outside the tradition's project: of the user's side
+        files, side = self.agree("party-one", Q)
+        self.assertEqual((side["mid"], "mid" in files), ("user", False))
+
+    def test_the_tradition_s_own_root(self):
+        Q = [asked("r", "root", "one", ("a", "b")), asked("a", project="one"), asked("b", project="one"),
+             asked("t0", "root", "tradition", ("t1",)), asked("t1", project="tradition")]
+        files, _ = self.agree("root", Q)
+        self.assertEqual((files["t0"], files["t1"]), (1.0, 1.0))
+        Q[-2]["theses"][0]["terms"].append({"to": "b", "title": "to b"})     # and what it hands to a node of the user's
+        files, _ = self.agree("root-hands", Q)
+        self.assertEqual((files["t1"], files["b"]), (.5, 1.0))
+        Q.append(asked("m", project="tradition", terms=("t0",), party="a party"))      # raised, though by another party
+        files, _ = self.agree("root-raised", Q)
+        self.assertEqual((files["t0"], files["b"]), (0.0, .5))
+
+    def random_graph(self, R):
+        """2 to 14 questions of three projects, by either party, some the AI's; raised by none, one, two or three, in
+        some graphs back round in a circle; and pressures."""
+        ids = ["n%02d" % i for i in range(R.randint(2, 14))]
+        R.shuffle(ids)
+        kids = {i: [] for i in ids}
+        for n, i in enumerate(ids[1:], 1):
+            for up in R.sample(ids[:n], min(n, R.choice([0, 1, 1, 1, 2, 3]))):
+                kids[up].append(i)
+        if R.random() < .15:
+            a, b = R.sample(ids, 2)
+            if b not in kids[a]:
+                kids[a].append(b)
+        Q = [asked(i, R.choice(["root", "definitional"]), R.choice(["one", "one", "two", "tradition"]), kids[i],
+                   R.choice([0, 0, 1, 2, 7]), party=R.choice(["author", "author", "author", "a party"])) for i in ids]
+        return Q, {i for i in ids if R.random() < .1}
+
+    def test_random_graphs(self):
+        R = random.Random(20)
+        seen = {"passed through": 0, "tradition's root": 0, "raised by two": 0, "a party's, user's side": 0}
+        for n in range(240):
+            Q, ai = self.random_graph(R)
+            files, side = self.agree(n, Q, ai)
+            shutil.rmtree(self.h)
+            by = {q["id"]: [e["to"] for e in q["theses"][0]["terms"]] for q in Q if q["id"] not in ai}
+            seen["passed through"] += any(files.get(i) and side[i] == "tradition" and any(
+                side[k] == "user" and k in files for k in ks) for i, ks in by.items())
+            seen["tradition's root"] += any(files.get(i) and side[i] == "tradition" and not any(
+                i in ks for ks in by.values()) for i in by)
+            seen["raised by two"] += any(sum(i in ks for ks in by.values()) > 1 for i in by)
+            seen["a party's, user's side"] += any(side[i] == "user" and i not in files for i in by)
+        for what, times in seen.items():
+            self.assertGreater(times, 40, what)          # the graphs hold what they are drawn for
 
 
 class T4Dangling(Base):

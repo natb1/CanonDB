@@ -6,7 +6,8 @@ in, place counted from 0; the rest follow by share. The log is empty on the firs
 until it fills. The graph does not weight the rank (RELEVANCE §2: undecided, not weighted now).
 
 Every function reads; none writes. A rank over `sides` reads no row of another side: the corpus of the words, the
-counts of the log and the shares are all made of nodes of `sides` only, so a row of the other side moves no place.
+counts of the log are made of nodes of `sides` only, so a row of the AI's moves no place of the user's, nor the other
+way. The shares of the user's side are read over the tradition's nodes too, which may hand some on (`shares`).
 `rank_b` takes no connection at all.
 """
 from __future__ import annotations
@@ -14,6 +15,8 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+
+from hypo.model import AUTHOR
 
 K1 = 1.2
 B = 0.75
@@ -86,27 +89,57 @@ def _part(pressure) -> float:
         return 1.0
 
 
+def _entry_of_tradition(nodes, raises) -> set:
+    """The rids of side `tradition` that carry one: a project's entry that nothing raises, as hypo/project.py `roots`
+    gives it, worked out here since the import sets `root` on no node of that side. `nodes`: rid -> (id, side, project,
+    party's?), the user's and the tradition's; `raises`: the term edges among them."""
+    raised, within = set(), set()
+    for src, dst in raises:
+        raised.add(dst)
+        if not nodes[src][3] and nodes[src][2] == nodes[dst][2]:
+            within.add(dst)
+    first = {}
+    for rid, (nid, _side, project, partys) in nodes.items():
+        if not partys and rid not in within and (project not in first or nid < nodes[first[project]][0]):
+            first[project] = rid
+    return {rid for rid in first.values() if rid not in raised and nodes[rid][1] == "tradition"}
+
+
 def shares(conn, sides=("user",)) -> dict:
-    """rid -> the share of the root the node carries (hypo/share.py's rule on the store's rows). Each node with
-    `root=1` carries one; a node hands what it carries to the nodes its term edges lead to, each child's part one and
-    its pressure; a node raised by several carries the sum; a node no root reaches carries 0. Only nodes of `sides`
-    not withdrawn take part; tradition nodes carry 0 and hand nothing on."""
+    """rid -> the share of the root the node carries, for the nodes of `sides` not withdrawn (hypo/share.py's rule on
+    the store's rows). Each node with `root=1` carries one; a node hands what it carries to the nodes its term edges
+    lead to, each child's part one and its pressure; a node raised by several carries the sum; a node no root reaches
+    carries 0. Who takes part goes by party, as in the files, not by side: the user's and the tradition's nodes are one
+    graph, in which a node of the author's takes its part, hands it on and may be an entry on either side, and a node of
+    another party carries 0 and hands nothing on. The AI's nodes take part only where `sides` names them."""
     sides = tuple(sides)
     if not sides:
         return {}
-    carry, part, out = {}, {}, {}
-    for rid, side, pressure, root in conn.execute(
-            "SELECT rid, side, pressure, root FROM node WHERE side IN (" + _marks(sides) + ")"
-            " AND (state IS NULL OR state <> 'withdrawn') ORDER BY rid", sides):
-        out[rid] = 0.0
-        if side == "tradition":
+    read = sides
+    if "user" in sides or "tradition" in sides:
+        read = tuple(dict.fromkeys(sides + ("user", "tradition")))
+    carry, part, out, nodes = {}, {}, {}, {}
+    for rid, nid, side, project, party, pressure, root in conn.execute(
+            "SELECT rid, id, side, project, party, pressure, root FROM node WHERE side IN (" + _marks(read) + ")"
+            " AND (state IS NULL OR state <> 'withdrawn') ORDER BY rid", read):
+        if side in sides:
+            out[rid] = 0.0
+        partys = side != "ai" and (party or AUTHOR) != AUTHOR
+        if side != "ai":
+            nodes[rid] = (nid, side, project or "", partys)
+        if partys:
             continue
         carry[rid] = 1.0 if root else 0.0
         part[rid] = _part(pressure)
     kids = {rid: [] for rid in carry}
+    raises = []
     for src, dst in conn.execute("SELECT src, dst FROM edge WHERE kind = 'term' ORDER BY src, thesis, ord, dst"):
+        if src in nodes and dst in nodes:
+            raises.append((src, dst))
         if src in carry and dst in carry and dst not in kids[src]:
             kids[src].append(dst)
+    for rid in _entry_of_tradition(nodes, raises):
+        carry[rid] = 1.0
     # every raiser before what it raises; a node on a cycle is never ready and hands nothing on
     indeg = {rid: 0 for rid in carry}
     for src in kids:
@@ -123,8 +156,7 @@ def shares(conn, sides=("user",)) -> dict:
             if indeg[k] == 0:
                 ready.append(k)
                 ready.sort()
-    out.update(carry)
-    return out
+    return {rid: carry.get(rid, 0.0) for rid in out}
 
 
 def fuse(lists, tie=None) -> list:

@@ -2211,15 +2211,15 @@ class Check:
             self.judge_call(i, c)
 
     def told(self):
-        """Mark what was delivered, so a fault is told once."""
+        """Mark what was delivered, so a fault is told once: of the attempt that was read, never of a retry since."""
         for i in self.mark_lines:
             try:
-                self.J.set(i, told=journal.now())
+                self.J.set(i, of=self.lines[i], told=journal.now())
             except OSError:
                 pass
         for i in self.mark_calls:
             try:
-                self.C.set(i, told=journal.now())
+                self.C.set(i, of=self.calls[i], told=journal.now())
             except OSError:
                 pass
         self.mark_lines, self.mark_calls = [], []

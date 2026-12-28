@@ -103,7 +103,7 @@ NEW_TEXTS = [p for ps in PACKAGES.values() for p in ps if p not in MARKED]
 #: contract §5: every file the wave adds
 NEW_FILES = sorted(NEW_TEXTS + ["tools/test_%s.py" % n for n in (
     "reach_store", "text_store", "text_opening", "text_rounds", "text_batch", "text_page", "text_lines", "text_ai",
-    "text_attenuation", "text_rules", "text_dictate_line", "text_entries")])
+    "text_attenuation", "text_rules", "text_dictate_line", "text_entries", "text_night", "text_dictate", "text_run")])
 APPLICATION = "the text of the store"
 
 #: tools/NAME.py that run at `store`, each with its reason
