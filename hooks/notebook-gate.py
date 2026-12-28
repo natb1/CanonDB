@@ -26,6 +26,17 @@ carries an `agent_type` is a helper, whatever defined it, a fork and a
 general helper included, and another plugin's name in front of `recorder`
 makes no writer.
 
+The frozen notebook. Where the principal's own flag (tools/hypo/record.py)
+names a document as frozen, every helper's `update` of it is refused, the
+recorder's too, whatever the project's notebook file says or fails to say;
+the interviewer's, and the main thread's, gets no opinion only at the store
+and for one insert on one tab of the user's side, in the one shape of
+`the_line`, while an opening that `principal switch line open` made for this
+session and this document stands (`opening`). Whether that opening is used
+already is hooks/docs-write-gate.py's to say, and in every other case, a
+flag that cannot be read among them, the gate answers as if nothing were
+frozen.
+
 Two writers are held to a side. The AI's recorder writes the AI's own
 record and the comparer the user's side, each only by one `update` of the
 notebook addressed by its container, by a `ref` to one node given as a
@@ -64,7 +75,7 @@ one `opId` the tool derives from the notebook's id alone (`tools/ai_tab.py
 root`); nested, or under another operation id, it is refused, and once the
 key is set a tab at the top level is refused as one under a tab the key does
 not give is. The speaker makes no tab: every write of the speaker's aimed at
-the notebook is refused. What the gate cannot see: that a root sent twice lands
+the notebook is refused, but the one insert on the frozen one (above). What the gate cannot see: that a root sent twice lands
 once rests on the connector's landing one operation id once; a root made
 and never written into the key leaves the key unset; and which ids go into
 the key is `tools/ai_tab.py add`'s check, made without the live notebook.
@@ -145,7 +156,11 @@ occurs in it, in whatever shape it is written, with or without its hyphens;
 and where the field's trailing id, or any part of its last segment after a
 hyphen, is with its hyphens removed a beginning of at least `SHORTEST`
 characters of the notebook's id with its hyphens removed: an id written
-short, or without hyphens, is the notebook's all the same. Before any of
+short, or without hyphens, is the notebook's all the same. The short page
+address, `claude.ai/artifact/<id>`, holds the UUID in base 58 and is read as
+that UUID, in the notebook file and in a call. That short id in another
+case, or cut to its first `NEAR` letters or more, is refused as the
+notebook's (`near`), and lets no writer through. Before any of
 this a field is read as the id it spells: percent-encoding is decoded (to
 three levels), compatibility forms are folded (full-width letters and
 digits to their plain forms), every Unicode hyphen and dash to `-`, and
@@ -161,19 +176,25 @@ names a document.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import importlib.util
 import json
 import os
 import re
 import sys
+import time
 import unicodedata
 import urllib.parse
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(os.path.dirname(HERE), ".claude-plugin", "plugin.json")
 #: this plugin's own definitions, which a project's bare kind must match
 AGENTS = os.path.join(os.path.dirname(HERE), "agents")
+TOOLS = os.path.join(os.path.dirname(HERE), "tools")
+#: where the record is, and which notebook is frozen
+RECORD = os.path.join(TOOLS, "hypo", "record.py")
 
 
 def _sibling(name: str, file: str):
@@ -227,6 +248,8 @@ NAMING = tuple(p + "export" for p in PREFIXES) + ("Artifact", "ArtifactData",
                                                    "ArtifactComments")
 #: the connector's delete, which the recorder too is refused on the notebook
 DELETES = tuple(p + "delete" for p in PREFIXES)
+#: the connector's update, the one tool the frozen notebook's line is sent by
+UPDATES = tuple(p + "update" for p in PREFIXES)
 #: the fields of those tools that hold an address
 ADDRESSES = ("url", "from_url", "type_url")
 
@@ -237,6 +260,8 @@ TAIL = re.compile(r"(?:^|-)([0-9a-z_]{16,})$")
 
 #: the shortest notebook id the gate will look for inside another string
 SHORTEST = 8
+#: the letters of a short page address's id that are enough to refuse by
+NEAR = 12
 
 REFUSED = ("only the recorder writes the notebook; hand back the rows for a "
            "record job instead")
@@ -303,18 +328,60 @@ def plain(value) -> str:
     return INVISIBLE.sub("", text.translate(HYPHENS))
 
 
+#: the digits of the short page address
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def long_id(word):
+    """The UUID that one word spells in base 58, as the short page address
+    does; None where it spells none. hooks/docs-write-gate.py holds the same
+    function, since it must read an address where this file does not load; a
+    test holds the two alike."""
+    if not 16 <= len(word) <= 22 or not all(ch in B58 for ch in word):
+        return None
+    n = 0
+    for ch in word:
+        n = n * 58 + B58.index(ch)
+    return str(uuid.UUID(int=n)) if n < 1 << 128 else None
+
+
+def long_ids(text) -> set:
+    """Every UUID a text holds in the short form; case counts there, so the
+    text comes as it was given."""
+    return {i for i in map(long_id, re.split(r"[^0-9A-Za-z]+", text)) if i} if isinstance(text, str) else set()
+
+
+def near(text, doc) -> bool:
+    """Whether a text holds the short form of a document's UUID, whole or cut
+    to a beginning of ``NEAR`` letters or more, in any case. For refusing
+    alone. hooks/docs-write-gate.py holds the same function, as `long_id`."""
+    found = UUID.search(doc)
+    if not found or not isinstance(text, str):
+        return False
+    n, short = int(found.group(0).replace("-", ""), 16), ""
+    while n:
+        n, r = divmod(n, 58)
+        short = B58[r] + short
+    return any(len(w) >= NEAR and short.lower().startswith(w.lower()) for w in re.split(r"[^0-9A-Za-z]+", text))
+
+
 def doc_id(value) -> str:
     """The id a document is written as: the trailing id of the last path
-    segment, without a query or a fragment, in lower case."""
+    segment, without a query or a fragment, in lower case; the UUID, where
+    it is the short page address's id (`long_id`)."""
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         raise Unclear("an id that is not a string")
     text = plain(value).strip().split("#", 1)[0].split("?", 1)[0].rstrip("/")
-    segment = text.rsplit("/", 1)[-1].lower()
+    given = text.rsplit("/", 1)[-1]
+    segment = given.lower()
     if not segment:
         raise Unclear("an empty id")
     found = UUID.search(segment)
     if found:
         return found.group(0)
+    spelled_out = long_id(given.rsplit("-", 1)[-1])
+    if spelled_out:
+        return spelled_out
     found = TAIL.search(segment)
     return found.group(1) if found else segment
 
@@ -329,11 +396,11 @@ def _segment(value) -> str:
 def aimed(value, notebook: str) -> bool:
     """Whether an addressing field names the notebook: its trailing id is the
     notebook's, the notebook's id occurs anywhere in it with or without
-    hyphens, or its trailing id or a part of its last segment after a hyphen
+    hyphens or in the short form, or its trailing id or a part of its last segment after a hyphen
     is, hyphens removed, a beginning of at least ``SHORTEST`` characters of
     the notebook's id."""
     text = plain(value).lower()
-    if doc_id(value) == notebook or notebook in text:
+    if doc_id(value) == notebook or notebook in text or notebook in long_ids(plain(value)):
         return True
     flat = notebook.replace("-", "")
     if flat in text.replace("-", ""):
@@ -735,6 +802,39 @@ def made_root(tool_input, notebook: str) -> dict:
     return {}
 
 
+def _insert_shape(tool_input, notebook: str, tabs, ai_side: bool, keys) -> bool:
+    """Whether an `update` is one a writer held to a side may send: of the
+    notebook by its container, with no key but ``keys``, by a ref to one
+    node given as a plain id, on the AI's side (one of ``tabs``) or off it
+    as ``ai_side`` says, its operations all inserts. Raises Unclear where a
+    part of it cannot be read."""
+    if not isinstance(tool_input, dict):
+        raise Unclear("the input")
+    container = _object(tool_input.get("container"), "container")
+    if (container is None or container.get("kind") != "project"
+            or "create" in container or not _aimed(container.get("id"), notebook)):
+        return False
+    if any(key not in keys for key in tool_input):
+        # an `answering` naming a comment thread among them
+        return False
+    if tool_input.get("engine") not in (None, ENGINE):
+        return False
+    ref = _object(tool_input.get("ref"), "ref")
+    if ref is None or ref.get("object") != "node" or not isinstance(ref.get("id"), str):
+        return False
+    node = ref["id"]
+    if not PLAIN_ID.fullmatch(node) or plain(node) != node:
+        # a spelling the connector might fold to another node's id
+        return False
+    mine = {plain(t).strip().lower() for t in tabs}
+    if (node.lower() in mine) != ai_side:
+        return False
+    payload = _object(tool_input.get("payload"), "the payload")
+    if payload is None or any(key not in SIDED_PAYLOAD for key in payload):
+        return False
+    return all(_insert_only(op) for op in _ops(payload))
+
+
 def sided(kind: str, tool, tool_input, cwd, env) -> dict:
     """The decision for a writer held to a side: the AI's recorder to the
     tabs the notebook file's `ai_root` names, the comparer to every other
@@ -764,36 +864,160 @@ def sided(kind: str, tool, tool_input, cwd, env) -> dict:
         refusal = AI_SIDE if kind == AI_WRITER else USER_SIDE
         if not isinstance(tool, str) or tool.rsplit("__", 1)[-1] != "update":
             return _answer("deny", refusal)
-        if not isinstance(tool_input, dict):
-            raise Unclear("the input")
-        container = _object(tool_input.get("container"), "container")
-        if (container is None or container.get("kind") != "project"
-                or "create" in container or not _aimed(container.get("id"), notebook)):
-            return _answer("deny", refusal)
-        if any(key not in (COMPARER_CALL if kind == COMPARER else SIDED_CALL)
-               for key in tool_input):
-            # an `answering` naming a comment thread among them
-            return _answer("deny", refusal)
-        if tool_input.get("engine") not in (None, ENGINE):
-            return _answer("deny", refusal)
-        ref = _object(tool_input.get("ref"), "ref")
-        if ref is None or ref.get("object") != "node" or not isinstance(ref.get("id"), str):
-            return _answer("deny", refusal)
-        node = ref["id"]
-        if not PLAIN_ID.fullmatch(node) or plain(node) != node:
-            # a spelling the connector might fold to another node's id
-            return _answer("deny", refusal)
-        mine = {plain(t).strip().lower() for t in tabs}
-        if (node.lower() in mine) != (kind == AI_WRITER):
-            return _answer("deny", refusal)
-        payload = _object(tool_input.get("payload"), "the payload")
-        if payload is None or any(key not in SIDED_PAYLOAD for key in payload):
-            return _answer("deny", refusal)
-        if not all(_insert_only(op) for op in _ops(payload)):
+        if not _insert_shape(tool_input, notebook, tabs, kind == AI_WRITER,
+                             COMPARER_CALL if kind == COMPARER else SIDED_CALL):
             return _answer("deny", refusal)
     except (Unclear, TypeError, ValueError, RecursionError):
         return _answer("deny", UNCLEAR)
     return {}
+
+
+#: the minutes an opening stands, as hooks/docs-write-gate.py counts them
+MINUTES = 10
+#: the opening's name, and what every name it is given begins with
+OPENING = "line-open.json"
+#: how often the openings are looked for, and the seconds between: the other
+#: gate, run beside this one, may be renaming the file as it is looked for
+LOOKS, PAUSE = 4, 0.05
+
+
+def principal_home(env) -> str:
+    """The principal's home, as hooks/docs-write-gate.py finds it."""
+    where = env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal")
+    return os.path.abspath(os.path.expanduser(where))
+
+
+def frozen_flag(env):
+    """The flag where it can be read and names a document as frozen; None in
+    every other case."""
+    try:
+        if TOOLS not in sys.path:
+            sys.path.insert(0, TOOLS)
+        spec = importlib.util.spec_from_file_location("principal_record", RECORD)
+        record = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(record)
+        flag = record.read(principal_home(env))
+        return flag if flag.frozen and flag.freeze_id else None
+    except Exception:  # a RecordFault, or record.py itself: not to be told
+        return None
+
+
+def _opens(path: str, session: str, flag) -> bool:
+    """Whether one file holds an opening for this session and the frozen
+    document, made at most ``MINUTES`` ago; a file that cannot be read holds
+    none."""
+    from hypo import regular
+    try:
+        held = json.loads(regular.read_text(path) or "null")
+        age = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.datetime.fromisoformat(held["at"].replace("Z", "+00:00")))
+        return (held["session"] == session and held["doc"] == flag.frozen
+                and datetime.timedelta(0) <= age <= datetime.timedelta(minutes=MINUTES))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def opening(session, flag, env) -> bool:
+    """Whether an opening for the line on the frozen notebook stands for
+    this session: read by what the file holds, under any name the other gate
+    gave it, and none once the line of this freeze is done."""
+    if not isinstance(session, str) or not session:
+        return False
+    where = os.path.join(principal_home(env), "switch")
+    # as tools/store/frozen.py names it
+    done = "line-done-%s.json" % hashlib.sha256(flag.freeze_id.encode()).hexdigest()[:12]
+    for look in range(LOOKS):
+        if look:
+            time.sleep(PAUSE)
+        try:
+            names = os.listdir(where)
+        except OSError:
+            return False
+        if done in names:
+            return False
+        if any(_opens(os.path.join(where, n), session, flag) for n in names
+               if n == OPENING or n.startswith(OPENING + ".")):
+            return True
+    return False
+
+
+def _once(pairs) -> dict:
+    """An object read from text, where no key of it stands twice: which of
+    two equal keys the connector takes is not known."""
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise Unclear("a key given twice")
+    return dict(pairs)
+
+
+def _keys(part, *keys) -> bool:
+    return isinstance(part, dict) and set(part) == set(keys)
+
+
+def _the_shape(given, notebook: str, cwd, env) -> bool:
+    """Whether an `update` is one insert of inline markdown on one node of
+    the user's side, with no key beside those of that edit, the notebook
+    named by its whole id, bare or at the end of a page's address."""
+    given = {k: json.loads(v, object_pairs_hook=_once) if isinstance(v, str)
+             and k in ("container", "ref", "payload") else v for k, v in given.items()}
+    ops = _object(given.get("payload"), "the payload").get("ops")
+    if isinstance(ops, str):
+        ops = json.loads(ops, object_pairs_hook=_once)
+    ai = KINDS_MODULE.ai_tabs(cwd, env)
+    if not _insert_shape(given, notebook, ai, False, SIDED_CALL) or len(ops) != 1:
+        return False
+    container, ref, op = given["container"], given["ref"], ops[0]
+    if not (_keys(container, "kind", "id") and _keys(ref, "object", "id")
+            and _keys(op, "op", "target", "side", "source")
+            and _keys(op["source"], "as", "from") and _keys(op["source"]["from"], "kind", "content")
+            and op["source"]["from"]["kind"] == "inline"
+            and re.fullmatch(r"(https://[^/?#\s]+/(code/)?artifact/)?" + re.escape(notebook),
+                             container["id"], re.I)):
+        return False
+    # a tab of the AI's by its tab id, or by a longer or a shorter form of an id
+    node = ref["id"].lower()
+    ids = [plain(i).strip().lower() for i in ai | KINDS_MODULE.ai_parents(cwd, env)]
+    return not any(i.startswith(node) or node.startswith(i) for i in ids)
+
+
+def the_line(call: dict, notebook: str, flag, env) -> bool:
+    """Whether a call is the one edit the frozen notebook still takes: the
+    record at the store, the one shape, and an opening that stands."""
+    try:
+        return (flag.record == "store"
+                and _the_shape(call.get("tool_input"), notebook, call.get("cwd"), env)
+                and opening(call.get("session_id"), flag, env))
+    except (Unclear, TypeError, ValueError, KeyError, AttributeError, RecursionError):
+        return False
+
+
+def frozen_update(call: dict, kind: str, env):
+    """The decision for an `update` of the document the flag names as
+    frozen; None where the call is no such one or the flag cannot be told,
+    and the gate answers as it does with nothing frozen. The document is the
+    flag's and not the notebook file's: where that file is missing, cannot
+    be read or names another, the AI's tabs are not known, and no edit of the
+    frozen one is let by. ``kind`` is '' for a helper that is none of this
+    plugin's, None for the main thread."""
+    tool, cwd = call.get("tool_name"), call.get("cwd")
+    if tool not in UPDATES:
+        return None
+    try:
+        fields = addresses(tool, call.get("tool_input"))
+        flag = frozen_flag(env)
+        if flag is None:
+            return None
+        frozen = doc_id(flag.frozen)
+        if not any(_aimed(f, frozen) or near(plain(f), frozen) for f in fields):
+            return None
+    except (Unclear, TypeError, ValueError, RecursionError):
+        return None
+    try:
+        known = isinstance(cwd, str) and bool(cwd) and find_notebook(cwd, env) == frozen
+    except (Unclear, TypeError, ValueError, RecursionError):
+        known = False
+    if known and kind in (SPEAKER, None) and the_line(call, frozen, flag, env):
+        return {}
+    return _answer("deny", REFUSED)
 
 
 def writes(agent, plugin: str, cwd=None, env=None, own: str = AGENTS) -> bool:
@@ -832,7 +1056,7 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
                     return _answer("deny", FILES)
             notebook = find_notebook(cwd if isinstance(cwd, str) and cwd else None, env)
             parts = []
-            if notebook is not None and any(_aimed(f, notebook)
+            if notebook is not None and any(_aimed(f, notebook) or near(plain(f), notebook)
                                             for f in named(tool, call.get("tool_input"), parts)):
                 return _answer("deny", REFUSED)
             if parts and tool in DELETES and (
@@ -853,6 +1077,12 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
                 return _answer("deny", UNCLEAR)
         if tool in NAMING:
             return {}
+    # before the recorder and the main thread are let through: each holds the
+    # session's id, and could spend the opening on any edit
+    answer = frozen_update(call, None if agent in (None, "") else
+                           own_kind(agent, plugin, call.get("cwd"), env, own), env)
+    if answer is not None:
+        return answer
     if writes(agent, plugin, call.get("cwd"), env, own):
         return {}
     if isinstance(tool, str) and tool not in GUARDED:
@@ -877,7 +1107,7 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
             return {}
         parts = []
         fields = addresses(tool, call.get("tool_input"), parts)
-        if any(aimed(field, notebook) for field in fields):
+        if any(aimed(field, notebook) or near(plain(field), notebook) for field in fields):
             return _answer("deny", REFUSED)
         if parts and kind != SPEAKER:
             # a part of a document named by a ref the gate cannot place: the

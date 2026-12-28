@@ -50,6 +50,14 @@ class TWholeSide(unittest.TestCase):
         self.put("user", "thesis", {"node": self.r["u-water"], "ord": 4}, {"text": "ten made-up", "voice": "user"})
         self.assertGreater(self.counts()["whole_side"]["chars"], before["chars"])
 
+    def test_what_a_packet_cuts_is_not_counted(self):
+        before = self.counts()["whole_side"]["chars"]
+        self.put("note", "item", {"node": self.r["u-beds"], "kind": "note", "ord": 0},
+                 {"body": json.dumps("hit. sealed prediction (made up) " + "more words " * 50)})
+        got = self.counts()["whole_side"]["chars"]
+        self.assertEqual(got, len(self.packet().text))
+        self.assertEqual(got - before, len('\n  note: "hit. "'))
+
     def test_measured_where_the_packet_is_refused(self):
         self.put("forged", "thesis", {"node": self.r["u-beds"], "ord": 5}, {"text": "so <<< it goes", "voice": "user"})
         with self.assertRaises(Refused):

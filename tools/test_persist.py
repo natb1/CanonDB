@@ -12,9 +12,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-import store_testkit  # noqa: F401  (record is loaded before a test names a home)
+import store_testkit  # record is loaded before a test names a home
 from hypo import board, inhand, persist, record, state
-from store import core, paths
+from store import core, inhand_rows, paths
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 T0, T1, T2, T3 = ("2030-01-02T0%d:00:00Z" % n for n in range(3, 7))
@@ -229,7 +229,8 @@ class AtStoreTest(Base):
             files = state.lost(self.state["q"])
         self.assertIn("its rows (board) stand in the store: make the directory again", both)
         self.assertIn("first, for what was left on files (inhand, reach, smoke), tools/persist.py restore state", both)
-        self.assertNotIn("persist.py", one)
+        self.assertIn("then run tools/persist.py remade state", one)
+        self.assertNotIn("restore", one)
         self.assertIn("restore it (tools/persist.py restore)", files)
 
     def test_a_project_left_on_files_is_restored_as_before(self):
@@ -284,7 +285,9 @@ class AtStoreTest(Base):
         self.carried()
         before = self.tree()
         done = self.tool("restored", "state", code=1)
-        self.assertIn("REFUSED: the record is the store; `principal restore`", done.stderr)
+        self.assertIn("REFUSED: the record is the store: the board and the list are not files", done.stderr)
+        self.assertIn("run tools/persist.py remade state", done.stderr)
+        self.assertNotIn("principal restore", done.stderr)
         self.assertEqual(self.tree(), before)
         said = self.tool("restored", "state", project="q").stdout
         self.assertNotIn(board.RESTORED, said)
@@ -301,10 +304,248 @@ class AtStoreTest(Base):
             fault()
             before = self.tree()
             for args in (("backup",), ("restore", "state"), ("restore", "scratch"), ("restored", "state"),
-                         ("restored", "scratch"), ("restore", "config", "--destination", self.dest)):
+                         ("restored", "scratch"), ("remade", "state"), ("restore", "config", "--destination", self.dest)):
                 done = self.tool(*args, code=2)
                 self.assertEqual((done.stdout, done.stderr[:13]), ("", "RECORD-FAULT "), args)
             self.assertEqual(self.tree(), before)
+
+    def again(self, project="p", mode=0o700):
+        """`$STATE` lost, and made again by hand as the words say."""
+        shutil.rmtree(self.state[project])
+        os.mkdir(self.state[project], mode)
+
+    def lost_at_store(self):
+        """A copy made at `store`; `$STATE` lost and made again: the copy's files, with their times."""
+        self.flip()
+        self.carried()
+        self.write(os.path.join(self.tmp, "list.json"), json.dumps(inhand.empty()))
+        inhand_rows.import_file(store_testkit.actor("sitting"), os.path.join(self.tmp, "list.json"), self.home)
+        self.tool("backup", "--now", T0)
+        self.again()
+        return self.held(self.copy["p"])
+
+    def held(self, top):
+        return self.tree(top), {f: os.stat(os.path.join(top, f)).st_mtime_ns for f in self.tree(top)}
+
+    def asides(self, name="p"):
+        base = os.path.dirname(self.copy[name])
+        return [os.path.join(base, n) for n in sorted(os.listdir(base)) if n.startswith("state.aside-")]
+
+    def refused(self, words, *args, project="p"):
+        """`remade state` refused in `words`, nothing written or moved."""
+        before, dirs = self.tree(), self.asides(project)
+        done = self.tool("remade", "state", *args, project=project, code=1)
+        self.assertEqual(done.stdout, "")
+        self.assertTrue(done.stderr.startswith("REFUSED: "), done.stderr)
+        self.assertIn(words, done.stderr)
+        self.assertEqual((self.tree(), self.asides(project)), (before, dirs))
+        return done.stderr
+
+    def continuity(self, now=T1):
+        return subprocess.run([sys.executable, "-B", os.path.join(HERE, "continuity.py"), "check", "--state",
+                               self.state["p"], "--now", now], cwd=self.cwd["p"], env=self.env, capture_output=True,
+                              text=True, timeout=60).stdout
+
+    def test_remade_sets_the_old_copy_aside_and_begins_it_anew(self):
+        old = self.lost_at_store()
+        self.assertIn("FAULT", self.continuity())
+        said = self.tool("remade", "state", "--now", T1).stdout
+        aside = self.copy["p"] + ".aside-20300102T040000Z"
+        self.assertIn("set aside, whole and never removed: %s, %d file(s)\n" % (aside, len(old[0])), said)
+        self.assertEqual(self.held(aside), old)                      # byte for byte, and its times
+        self.assertEqual((self.read(aside + ".at"), self.read(self.copy["p"] + ".at")), (T0 + "\n", T1 + "\n"))
+        self.assertEqual(sorted(self.tree(self.state["p"])), [state.MARKER, "LAST-BACKUP"])
+        self.assertEqual(state.identity(self.copy["p"]), state.identity(self.state["p"]))
+        self.assertNotIn("FAULT", self.continuity())
+        self.tool("backup", "--now", T2)
+        self.assertEqual(self.held(aside), old)
+        self.refused("holds more than its marker (LAST-BACKUP)")     # a second one
+        shutil.rmtree(self.copy["p"])                                # and it can be put back
+        os.rename(aside, self.copy["p"])
+        self.assertEqual(self.held(self.copy["p"]), old)
+
+    def test_remade_twice_at_one_time_keeps_both_old_copies(self):
+        old = self.lost_at_store()
+        self.tool("remade", "state", "--now", T1)
+        self.again()
+        self.tool("remade", "state", "--now", T1)
+        aside = self.copy["p"] + ".aside-20300102T040000Z"
+        self.tool("backup", "--now", T2)
+        self.again()
+        self.tool("remade", "state", "--now", T1)
+        self.assertEqual(self.held(aside), old)
+        self.assertEqual(list(self.tree(aside + "-2")), [state.MARKER])   # one with its marker alone is kept too
+        self.assertIn("LAST-BACKUP", self.tree(aside + "-3"))
+        self.assertEqual(self.read(aside + "-3.at"), T2 + "\n")
+
+    def test_remade_cut_off_is_completed_and_loses_nothing(self):
+        for step in ("mirror", "stamp"):
+            with self.subTest(step=step):
+                old = self.lost_at_store()
+                with mock.patch.dict(os.environ, self.env, clear=True), \
+                        mock.patch.object(persist, step, side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        persist.remade({"destination": self.dest}, os.path.basename(os.path.dirname(self.copy["p"])),
+                                       self.state["p"], T1)
+                (aside,) = [p for p in self.asides() if not p.endswith(".at")]
+                self.assertEqual(self.held(aside), old)
+                self.assertIn("completed", self.tool("remade", "state", "--now", T2).stdout)
+                self.assertEqual(len(self.asides()), 2)              # the copy and its time, no other
+                self.assertEqual((self.held(aside), self.read(aside + ".at")), (old, T0 + "\n"))
+                self.tool("backup", "--now", T3)
+                self.doCleanups()
+                self.setUp()
+
+    def cut(self, at, now=T1, **patch):
+        """`remade` in this process, stopped where `patch` says."""
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(at, **patch):
+            return persist.remade({"destination": self.dest}, os.path.basename(os.path.dirname(self.copy["p"])),
+                                  self.state["p"], now)
+
+    def test_one_remade_at_a_time(self):
+        """N3: a second run while the first is between its rename and its end sets nothing aside."""
+        old = self.lost_at_store()
+        mirror, said = persist.mirror, []
+
+        def second(src, dst):
+            said.append(self.refused("another run of remade state is under way", "--now", T2))
+            return mirror(src, dst)
+        self.cut(persist, attribute="mirror", side_effect=second)
+        self.assertEqual(len(said), 1)
+        aside = self.copy["p"] + ".aside-20300102T040000Z"
+        self.assertEqual(self.asides(), [aside, aside + ".at"])
+        self.assertEqual(self.held(aside), old)
+        self.assertEqual(sorted(self.tree(self.state["p"])), [state.MARKER, "LAST-BACKUP"])   # no lock file in it
+
+    def test_the_time_a_cut_run_left_goes_with_the_copy(self):
+        """N3: cut before its rename, once and again: the time it left is the next run's, and none stands alone."""
+        old, rename = self.lost_at_store(), os.rename
+
+        def stop(src, dst):
+            if src == self.copy["p"]:
+                raise KeyboardInterrupt
+            return rename(src, dst)
+        for now in (T1, T2):
+            with self.assertRaises(KeyboardInterrupt):
+                self.cut(persist.os, now, attribute="rename", side_effect=stop)
+            self.assertEqual(len(self.asides()), 1)
+            self.assertEqual(self.held(self.copy["p"]), old)
+        self.tool("remade", "state", "--now", T2)                    # at the cut run's own time: its name, no second one
+        aside = self.copy["p"] + ".aside-20300102T050000Z"
+        self.assertEqual(self.asides(), [aside, aside + ".at"])
+        self.assertEqual((self.held(aside), self.read(aside + ".at")), (old, T0 + "\n"))
+
+    def test_a_time_that_is_not_the_copy_s_is_left(self):
+        self.lost_at_store()
+        other = self.copy["p"] + ".aside-20290101T000000Z.at"
+        self.write(other, "2029-01-01T00:00:00Z\n")
+        self.tool("remade", "state", "--now", T1)
+        aside = self.copy["p"] + ".aside-20300102T040000Z"
+        self.assertEqual(self.asides(), [other, aside, aside + ".at"])
+        self.assertEqual((self.read(other), self.read(aside + ".at")), ("2029-01-01T00:00:00Z\n", T0 + "\n"))
+
+    def test_an_older_aside_is_not_called_a_run_cut_off(self):
+        """N3: the copy a finished run made is gone, its time with it or not."""
+        for timed in (True, False):
+            with self.subTest(timed=timed):
+                old = self.lost_at_store()
+                self.tool("remade", "state", "--now", T1)
+                shutil.rmtree(self.copy["p"])
+                if not timed:
+                    os.remove(self.copy["p"] + ".at")
+                self.again()
+                said = self.tool("remade", "state", "--now", T2).stdout
+                aside = self.copy["p"] + ".aside-20300102T040000Z"
+                self.assertIn("no copy stands; an older aside does, and is left as it is: %s, %d file(s)\n"
+                              % (aside, len(old[0])), said)
+                self.assertNotIn("completed", said)
+                self.assertEqual((self.asides(), self.held(aside)), ([aside, aside + ".at"], old))
+                self.assertEqual(list(self.tree(self.copy["p"])), [state.MARKER])
+                self.doCleanups()
+                self.setUp()
+
+    def test_remade_is_refused_in_every_other_case(self):
+        self.tool("backup", "--now", T0)
+        self.again()
+        self.refused("the store holds no file of %s as rows" % self.state["p"])            # at `files`
+        self.carried()
+        os.chmod(self.state["p"], 0o755)
+        self.refused("is not private to this account")
+        os.chmod(self.state["p"], 0o700)
+        self.write(os.path.join(self.state["p"], "x"), "a new one\n")
+        self.refused("holds more than its marker (x)")
+        os.remove(os.path.join(self.state["p"], "x"))
+        os.mkdir(persist.restoring(self.state["p"]))
+        self.refused("move %s aside" % persist.restoring(self.state["p"]))
+        os.rmdir(persist.restoring(self.state["p"]))
+        self.write(os.path.join(self.state["p"], state.MARKER), "another word\n")
+        self.refused("is no marker of a state directory")
+        os.remove(os.path.join(self.state["p"], state.MARKER))
+        config = os.path.join(self.tmp, "other.json")
+        self.write(config, json.dumps({"destination": self.dest, "require_mount": self.tmp}))
+        self.refused("is not mounted", "--config", config)
+        self.write(config, json.dumps({"destination": os.path.join(self.tmp, "none")}))
+        self.refused("no copy stands", "--config", config)
+        self.refused("tools/state.py set %s" % self.state["p"], "--config", config + ".gone")
+        os.rmdir(self.state["p"])
+        self.assertIn("make the directory again", self.refused("is recorded and is gone"))
+
+    def test_remade_is_refused_where_a_file_was_left_on_files(self):
+        self.tool("backup", "--now", T0, project="q")
+        self.again("q")
+        self.carried()                                               # q: its board in the store, the rest on files
+        self.refused("holds what was left on files (inhand.json, reach-readings.json, smoke.json)", project="q")
+        os.rmdir(self.state["q"])                                    # the way the refusal names
+        self.tool("restore", "state", "--now", T1, project="q")
+        self.assertEqual(self.read(self.state["q"], inhand.NAME), "inhand.json of q\n")
+
+    def test_remade_is_refused_where_the_state_is_served(self):
+        self.lost_at_store()
+        core.merge_state({"served_root": os.path.join(self.tmp, "served")}, self.home)
+        there = os.path.join(self.tmp, "served", "state", "p")
+        os.makedirs(there, mode=0o700)
+        for d in (os.path.join(self.tmp, "served"), os.path.dirname(there)):
+            os.chmod(d, 0o700)
+        core.merge_state({"projects": {self.key["p"]: there, self.key["q"]: self.state["q"]}}, self.home)
+        self.refused("is served from ")
+        self.refused("tools/state.py set %s marks" % there)
+        self.tool("backup", "--now", T1)
+
+    def test_each_word_of_a_directory_made_again_names_remade(self):
+        """T5: at `store` no tool sends on to a restore, nor in a circle."""
+        name = "tools/persist.py remade state"
+        self.lost_at_store()
+
+        def said():
+            out = self.tool("backup", "--now", T1, code=1).stdout
+            line = next(x for x in out.splitlines() if x.startswith("state: skipped"))
+            self.assertIn(name, line)
+            self.assertNotIn("persist.py restore", line)
+            fault = next(x for x in self.continuity().splitlines() if x.startswith("FAULT"))
+            self.assertIn(name, fault)
+            self.assertNotIn("persist.py restore", fault)
+            return line, fault
+        line, fault = said()
+        self.assertIn("carries no marker", line)
+        self.assertIn("carries no marker", fault)
+        state.mark(self.state["p"], state.STATE_KIND)
+        line, fault = said()
+        self.assertIn("is empty", line)
+        self.assertIn("no LAST-BACKUP", fault)
+        self.write(os.path.join(self.state["p"], "x"), "x\n")
+        self.assertIn("their markers differ", said()[0])
+        shutil.rmtree(self.state["p"])
+        line, fault = said()
+        self.assertIn("missing", line)
+        self.assertIn("is lost: its rows", fault)
+        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "state.py"), "set", self.state["p"]],
+                              cwd=self.cwd["p"], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(name, done.stderr)
+        self.assertNotIn("restore", done.stderr)
+        os.mkdir(persist.restoring(self.state["p"]))
+        self.assertIn("move %s aside" % persist.restoring(self.state["p"]),
+                      self.tool("backup", "--now", T1, code=1).stdout)
 
 
 if __name__ == "__main__":

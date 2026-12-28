@@ -77,7 +77,21 @@ gate binds. So a kind that holds it is held here to its work:
   commands of the store, each alone in its call: `principal write --from
   FILE`, FILE a file that stands under a scratch root, held as above, no
   link and reached through none; `principal show ID [--whole]`; and
-  `principal find WORDS`;
+  `principal find WORDS`. The last three of them hold no tool that makes a
+  file, so they may also give the payload itself, in one form and no other:
+  the line `principal write --from - <<'NAME'`, the payload, and the line
+  `NAME`, which ends the call. The name stands in single quotes, so that the
+  shell changes nothing in the payload, and in no line of it;
+- the comparer and the reviewer run, besides, each alone: `principal rows
+  TABLE [ID] [--line L] [--all]`, `principal drawn` with a TURN or `--line L`
+  and `[--from N]`, and `principal reading TOOL` with `--project`,
+  `--price`, `--model`, `--propose`, `--json`, `--by-share`; the comparer
+  also `principal verdict SHA leak`, two words and no option, SHA the
+  whole sha of a question, 64 lower-case hexadecimal, and never another
+  verdict, which is the user's word; the reviewer
+  also `principal switch revs late --helper ID --node N [--from K]`, never
+  `--out` and no other act of `switch`. Each option once. Which table and
+  which reading are whose, the store's command says, not this gate;
 - the coordinator and the checker run, besides, `principal board …`: the
   coordinator in the shapes of `board.py` above, the checker in those that
   only read, `next`, `status`, `verify` and `show`; and `principal inhand
@@ -148,8 +162,16 @@ except BaseException:  # no rule is no decision: the call is blocked
 
 CHECKER = "checker"
 COORDINATOR = "coordinator"
-#: the kinds that run three commands of the store and nothing else
+#: the kinds that run commands of the store and nothing else
 STORE_HELPERS = ("ai-recorder", "comparer", "recorder", "reviewer")
+#: of these, the ones that may give a write's payload in the call itself
+PAYLOAD_HELPERS = ("ai-recorder", "comparer", "reviewer")
+#: of these, the ones that read the store's lists, draws and readings
+READING_HELPERS = ("comparer", "reviewer")
+#: the one that reads a late write of the AI's side
+LATE_HELPER = "reviewer"
+#: the one that marks a question it finds to give the user's answer away
+LEAK_HELPER = "comparer"
 #: the kinds that run nothing in the shell
 NO_SHELL = ("clean-reader", "fetcher", "grader", "import-fetcher", "question-reader")
 CONFINED = (CHECKER, COORDINATOR) + STORE_HELPERS + NO_SHELL
@@ -199,6 +221,12 @@ COORDINATOR_REASONS = ("refused", "error", "timeout", "helper")
 JOB_ID = re.compile(r"[a-z0-9]+-[a-z0-9]+-[a-z0-9]+-[a-z]+")
 #: a lease's token, as `board.py lease take` prints it
 TOKEN = re.compile(r"[0-9a-f]{16,64}")
+#: the first line of a write that gives its payload in the call
+HERE_LINE = re.compile(r"principal write --from - <<'([A-Za-z][A-Za-z0-9_]*)'")
+#: a question's whole sha256, as `principal drawn` gives it
+SHA = re.compile(r"[0-9a-f]{64}")
+#: a number of `--from`: an answer, a page
+WHOLE = re.compile(r"[1-9][0-9]{0,8}")
 VIEWS_PATHS = ("--doc", "--names")
 VIEWS_FLAGS = ("--list-only",)
 #: a helper's id, as `views.py --helper` takes it
@@ -222,8 +250,13 @@ SAYS = {
                   "jq, each alone, over paths under its own coordinator directory, and principal "
                   "board and inhand, each alone"),
 }
-SAYS.update({k: "this kind runs only principal write --from a file under the sitting's scratch, "
-                "principal show and principal find, each alone in its call" for k in STORE_HELPERS})
+SAYS.update({k: "this kind runs only principal write --from a file under the sitting's scratch%s, "
+                "principal show%s and principal find, each alone in its call" % (
+                    " (or --from - <<'NAME', the payload and a last line NAME)" if k in PAYLOAD_HELPERS else "",
+                    (", rows, drawn, reading" if k in READING_HELPERS else "")
+                    + (", verdict SHA leak" if k == LEAK_HELPER else "")
+                    + (", switch revs late with no --out" if k == LATE_HELPER else ""))
+             for k in STORE_HELPERS})
 NOTHING = "this kind runs nothing in the shell; its work is done with the tools it was given"
 
 
@@ -381,8 +414,78 @@ def no_store_path(args: list, cwd, env) -> None:
         raise Refused("a path of the store")
 
 
-def store_helper(command: str, cwd, env) -> None:
-    """`principal write --from FILE`, `show ID [--whole]` or `find WORDS`."""
+def payload_here(command: str) -> bool:
+    """Whether a command opens as a write that gives its payload in the call,
+    which is then held to its one form: the payload stands between the first
+    line and the first line that is the name alone, and nothing after it but
+    one line end. What the payload holds is the store's to judge."""
+    first, _, rest = command.partition("\n")
+    opens = HERE_LINE.fullmatch(first)
+    if not opens:
+        return False
+    if "\0" in command:             # a shell drops it: a line of the payload could become the name
+        raise Refused("a zero byte in the payload")
+    lines = rest.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    if opens.group(1) not in lines:
+        raise Refused("a payload with no last line %s" % opens.group(1))
+    if lines.index(opens.group(1)) != len(lines) - 1:
+        raise Refused("more after the payload's end")
+    return True
+
+
+def once(args: list, values=(), flags=()) -> tuple:
+    """`parse`, each option at most once and no option taken for a value:
+    the positionals, and the options by name."""
+    positional, options = parse(args, values=values, flags=flags)
+    if len(dict(options)) != len(options):
+        raise Refused("an option twice")
+    for name, value in options:
+        if value is not None and (not value or value.startswith("-")):
+            raise Refused("%s with no value" % name)
+    if "" in positional:
+        raise Refused("an empty word")
+    return positional, dict(options)
+
+
+def store_reader(name: str, args: list, kind: str) -> bool:
+    """The commands only some kinds have; False where ``name`` is none of
+    this kind's."""
+    if name == "rows" and kind in READING_HELPERS:
+        positional, _ = once(args, values=("--line",), flags=("--all",))
+        if len(positional) not in (1, 2):
+            raise Refused("principal rows other than one table and at most one id")
+    elif name == "drawn" and kind in READING_HELPERS:
+        positional, options = once(args, values=("--line", "--from"))
+        if (len(positional), "--line" in options) not in ((1, False), (0, True)):
+            raise Refused("principal drawn other than one turn or one --line, --from at most once")
+        if not WHOLE.fullmatch(options.get("--from", "1")):
+            raise Refused("--from other than a number from 1")
+    elif name == "reading" and kind in READING_HELPERS:
+        positional, _ = once(args, values=("--project", "--price", "--model"),
+                             flags=("--propose", "--json", "--by-share"))
+        if len(positional) != 1:
+            raise Refused("principal reading other than one reading and its options")
+    elif name == "verdict" and kind == LEAK_HELPER:
+        if len(args) != 2 or not SHA.fullmatch(args[0]) or args[1] != "leak":
+            raise Refused("principal verdict other than a question's whole sha and leak, with no option")
+    elif name == "switch" and kind == LATE_HELPER:
+        positional, options = once(args, values=("--helper", "--node", "--from"))
+        if positional != ["revs", "late"] or not {"--helper", "--node"} <= set(options):
+            raise Refused("principal switch other than revs late --helper ID --node N [--from K]")
+        if not HELPER_ID.fullmatch(options["--helper"]) or not WHOLE.fullmatch(options.get("--from", "1")):
+            raise Refused("--helper other than a helper's id, or --from other than a number from 1")
+    else:
+        return False
+    return True
+
+
+def store_helper(command: str, cwd, env, kind: str) -> None:
+    """`principal write --from FILE`, `show ID [--whole]` or `find WORDS`;
+    what `payload_here` and `store_reader` admit, for the kinds that have it."""
+    if kind in PAYLOAD_HELPERS and payload_here(command):
+        return
     scan(command)
     argv = shlex.split(command)
     if program(argv) != PRINCIPAL:
@@ -412,7 +515,7 @@ def store_helper(command: str, cwd, env) -> None:
         positional, _ = parse(args)
         if not positional:
             raise Refused("principal find with no words")
-    else:
+    elif not store_reader(name, args, kind):
         raise Refused("a command of the store it does not run")
 
 
@@ -669,13 +772,20 @@ def import_here(call, env, plugin, own, text) -> bool:
 
 def helper_init(call, env, plugin, own: str = AGENTS) -> dict:
     """G5 (item 42): a deny where a turn with an `agent_id` (a helper) runs a
-    command holding the init flag, wherever it stands in the command; else
+    command holding the init flag, wherever it stands in the command, save in
+    the payload of a `principal write` in the form `payload_here` admits; else
     None, and the kind dispatch runs after it. It never returns no-opinion
     itself. A turn with `agent_type` and no `agent_id` is a main thread
     (the confined speaker) and gets nothing from it."""
     if not call.get("agent_id"):
         return None
     tool_input = call.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    try:                                          # a payload given in the one form is data: its words run nothing
+        if isinstance(command, str) and payload_here(command):
+            tool_input = {**tool_input, "command": command.partition("\n")[0]}
+    except Refused:                               # not that form: every word counts
+        pass
     try:
         text = tool_input if isinstance(tool_input, str) else json.dumps(tool_input)
     except (TypeError, ValueError):
@@ -792,7 +902,10 @@ def decide(call, env=None, plugin=None, own: str = AGENTS) -> dict:
     try:
         if not isinstance(command, str) or not command.strip():
             raise Refused("no command")
-        {CHECKER: checker, COORDINATOR: coordinator}.get(kind, store_helper)(command, cwd, env)
+        if kind in STORE_HELPERS:
+            store_helper(command, cwd, env, kind)
+        else:
+            {CHECKER: checker, COORDINATOR: coordinator}[kind](command, cwd, env)
     except (Refused, ValueError, TypeError, KeyError) as exc:
         return _answer("deny", "%s; refused: %s" % (SAYS[kind], exc))
     return {}

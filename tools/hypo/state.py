@@ -42,7 +42,8 @@ A state directory is an absolute path outside every checkout and outside
 the project, made 0700 where it is new; one that stands already is taken
 only where it is private to this account. A recorded directory that is gone
 is lost: it is never made again here, and `tools/persist.py restore` copies
-it back. A sitting's scratch is a directory below `~/.claude/jobs/<id>/tmp/`,
+it back, or, where the store holds its files, it is made again by hand and
+`tools/persist.py remade state` begins its copy anew. A sitting's scratch is a directory below `~/.claude/jobs/<id>/tmp/`,
 `~` by `HOME` as the gates read it, the one root the gates recognise that no
 session's end clears, or, where a served root is set, below its `sittings/`,
 which the gates recognise too; never a session's scratchpad. The config is changed
@@ -259,21 +260,12 @@ def find(root: Optional[str], env) -> Optional[str]:
 def lost(found: str) -> str:
     """What to do about the recorded state directory ``found``, which is
     gone: where the store holds its files as rows, only the directory is
-    lost, and `persist.py restore state` would refuse; else, or where that
-    cannot be told, the copy is the way back."""
-    from . import persist, record as flag
-    try:
-        kept = persist.kept_files(persist.STATE_NAME, found)
-    except flag.RecordFault:
-        kept = {}
-    head = "the state directory %s is recorded and is gone: " % found
-    if not kept:
-        return head + ("it is lost, and is not made again empty; restore it (tools/persist.py "
-                       "restore)")
-    left = sorted(set(persist.CLASS_FILES) - set(kept))
-    return head + persist.make_again(kept) + (
-        "; first, for what was left on files (%s), tools/persist.py restore state, which refuses "
-        "where the copy holds none of it" % ", ".join(left) if left else "")
+    lost, and it is made again and its copy begun anew (`persist.py remade
+    state`); else, or where that cannot be told, the copy is the way back."""
+    from . import persist
+    return "the state directory %s is recorded and is gone: %s" % (
+        found, persist.way_back(found) or "it is lost, and is not made again empty; restore it "
+                                          "(tools/persist.py restore)")
 
 
 def where(root: Optional[str], env) -> str:
@@ -639,6 +631,9 @@ def record(root: str, directory: str, env) -> str:
         raise Refused("the state directory %s would stand in the checkout %s"
                       % (real, checkout))
     if recorded(root, env) == real and not os.path.isdir(real):
+        from . import persist
+        if persist.held(real):
+            raise Refused(lost(real))
         raise Refused("the state directory %s is recorded and is gone: it is lost, and is not "
                       "made again; restore it (tools/persist.py restore state)" % real)
     if os.path.isdir(real):

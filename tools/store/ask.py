@@ -147,6 +147,7 @@ def draft_question(actor, line, aim, dictated=None, runner=None, home=None) -> d
     try:
         _line_exists(conn, line)
         a = packets.parse_aim(conn, aim)
+        _stands(conn, _under(conn, a))
         if dictated is not None:
             question = _dictated_words(conn, dictated, line)
             origin, rows, judged, got, packet_sha, earlier = "dictated", [], None, None, None, None
@@ -182,6 +183,7 @@ def draft_question(actor, line, aim, dictated=None, runner=None, home=None) -> d
 
     def apply(t):
         _line_exists(t.c, line)
+        _stands(t.c, _under(t.c, a))
         if dictated is None:
             _redraft(t.c, line, a)
         else:
@@ -237,8 +239,30 @@ def _no_question(actor, line, a, home, why="answer") -> dict:
 
 # ---------------------------------------------------------------- answer and draw
 
+def _under(conn, a):
+    """The rid of the node an answer to a question of aim `a` hangs on: the parent of a new one, else the aim's first
+    node of the AI's side. None where there is none."""
+    if a.parent is not None:
+        return a.parent
+    for r in a.rids:
+        s = conn.execute("SELECT side FROM node WHERE rid=?", (r,)).fetchone()
+        if s and s[0] == "ai":
+            return r
+    return None
+
+
+def _stands(conn, node) -> None:
+    """Refused where `node` is withdrawn: `place` would refuse the answer by the same word."""
+    if node is None:
+        return
+    r = conn.execute("SELECT state FROM node WHERE rid=?", (node,)).fetchone()
+    if r and r[0] == "withdrawn":
+        raise Refused("no-parent: the node the question is drawn under is withdrawn; draw it under one that stands")
+
+
 def _bound(conn, draft_id) -> tuple:
-    """require_put, and an origin the answer may take (not `case`: B10). Returns (put, aim, node)."""
+    """require_put, an origin the answer may take (not `case`: B10), and a node that stands. Returns (put, aim, meta,
+    node)."""
     p = bound.require_put(conn, draft_id)
     m = _meta(p["turn"])
     if m.get("origin") == "case" or p["verdict"].get("origin") == "case":
@@ -248,15 +272,8 @@ def _bound(conn, draft_id) -> tuple:
     a = packets.parse_aim(conn, m["aim"])
     if a.origin == "case":                            # a dictated question on a case aim is the case draw too
         raise Refused("the case draw is built after its trial (B10); a case's question goes to seal-turn prior")
-    node = None
-    if a.parent is not None:
-        node = a.parent
-    else:
-        for r in a.rids:
-            s = conn.execute("SELECT side FROM node WHERE rid=?", (r,)).fetchone()
-            if s and s[0] == "ai":
-                node = r
-                break
+    node = _under(conn, a)
+    _stands(conn, node)
     return p, a, m, node
 
 
@@ -270,8 +287,10 @@ def _max_index(c, sha, node) -> int:
 
 
 def _answer_turns(t, draft_id, sha, node, b, pseq, m, kept, session, start=None) -> list:
-    """Inside apply: the binding again, no leak since the packet was read, then one answer turn per kept draw."""
+    """Inside apply: the binding again, the node still standing, no leak since the packet was read, then one answer turn
+    per kept draw."""
     bound.require_put(t.c, draft_id)
+    _stands(t.c, node)
     if t.c.execute("SELECT 1 FROM verdict WHERE state='leak' AND seq>? LIMIT 1", (pseq,)).fetchone():
         raise Stale("a question was marked leak while the answer was drawn; draw again")
     base = _max_index(t.c, sha, node) if start is None else start
@@ -451,18 +470,31 @@ def _reader_question(words) -> str:
     return q
 
 
+def _question_filtered(conn, q) -> None:
+    """The question goes through the packet's own last look (`upacket._packet`), whatever the packet's kind: a sealed
+    prediction's mark or an id of the other side's in it refuses the call, and no word of it is named."""
+    from . import upacket
+    try:
+        upacket._packet(conn, q, [])
+    except Refused as e:
+        if not str(e).startswith("packet-leak"):
+            raise
+        raise Refused("packet-leak: the question holds a sealed prediction's mark or an id of the other side's: not "
+                      "carried; word it anew without it") from None
+
+
 def _reader_anchor(conn, anchor):
-    """--anchor ID: a node's id (or its rid, a whole number) -> rid; the walk refuses a node not of the user's side."""
+    """--anchor ID -> rid, the word read as `show` reads it (`reads._node`): by id, alias or rid. A node of the AI's side
+    is refused to every kind in the words of a node that is not there, the walk never reading one."""
+    from . import reads, upacket
     if anchor is None:
         return None
     if not isinstance(anchor, str) or not anchor:
         raise Refused("--anchor names a node of the user's side by its id")
-    r = conn.execute("SELECT rid FROM node WHERE owner=? AND id=?", (core.DEFAULT_OWNER, anchor)).fetchone()
-    if r is None and anchor.isascii() and anchor.isdigit():
-        r = conn.execute("SELECT rid FROM node WHERE rid=?", (int(anchor),)).fetchone()
-    if r is None:
-        raise Refused(f"no node {anchor!r} to anchor the walk")
-    return r[0]
+    try:
+        return reads._node(conn, anchor, upacket.READ_SIDES)["rid"]
+    except Refused:
+        raise Refused(f"no node {anchor!r} to anchor the walk") from None
 
 
 def _seal_reader(actor, words, packet, anchor, runner, home) -> dict:
@@ -478,6 +510,7 @@ def _seal_reader(actor, words, packet, anchor, runner, home) -> dict:
     q = _reader_question(words)
     conn = _ro(home)
     try:
+        _question_filtered(conn, q)
         rid = _reader_anchor(conn, anchor) if packet == "walk" else None
         if packet != "walk" and anchor is not None:
             raise Refused(f"the {packet} packet takes no anchor")

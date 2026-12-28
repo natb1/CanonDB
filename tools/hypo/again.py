@@ -13,6 +13,11 @@ parses that line, the canon as plain text or as the page's link. Whether
 canon above a question has moved since the commit the hinge names is read
 off git by ``git_moved``, over the files under ``canon/``; a commit git does
 not know is reported as such and never read as current.
+
+An answer placed from the store's own draws is not landed, and its hinge names
+the line it came from and no commit. ``due(..., placed=True)`` lists those too:
+where no commit can be read the model alone judges, and the list it gives
+counts such questions in ``canon_unread``, listed or not.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ import subprocess
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
 
 from . import project, turn
-from .model import Graph
+from .model import Graph, Question
 
 #: a hinge's thesis half, as the renderer writes it and every tab spells it
 PROVENANCE = re.compile(
@@ -45,6 +50,12 @@ class Due(NamedTuple):
     reasons: List[str]
 
 
+class Placed(List[Due]):
+    """What is due among placed answers, and how many of the questions looked
+    at name a canon that is no commit here, so that the model alone judged."""
+    canon_unread = 0
+
+
 #: (question, the commit its hinge names, the questions above it) -> the
 #: questions above whose canon has moved since, or None where the commit
 #: cannot be read
@@ -61,14 +72,26 @@ def provenance(text: str) -> Optional[Provenance]:
     return Provenance(m.group("model").strip(), m.group("harness").strip(), canon)
 
 
-def due(graph: Graph, model: str, moved: Moved, of: Optional[str] = None) -> List[Due]:
+def answered(q: Question) -> bool:
+    """Whether a question of the AI's holds an answer, landed or not, and is
+    not withdrawn. A node of the store that names no answerer is on the AI's
+    side already, which is the graph ``placed`` is read over."""
+    return (q.state != "withdrawn" and q.answerer in ("", turn.AI)
+            and any(t.text.strip() for t in q.theses))
+
+
+def due(graph: Graph, model: str, moved: Moved, of: Optional[str] = None,
+        placed: bool = False) -> List[Due]:
     """Every landed question of the author's the AI answers whose answer is
     dated: by the model, by the canon above it, or by a hinge that names
     neither. Each with its reasons, by id. ``of`` names one project of a
-    notebook that holds several, whose canon is in its own repository."""
-    rows: List[Due] = []
+    notebook that holds several, whose canon is in its own repository. With
+    ``placed``, every question ``answered`` says is, landed or not, and the
+    list is a ``Placed``."""
+    rows: List[Due] = Placed() if placed else []
     for q in sorted(graph.questions, key=lambda q: q.id):
-        if q.tradition or q.answerer != turn.AI or not project.landed(q):
+        if q.tradition or not (answered(q) if placed else
+                               q.answerer == turn.AI and project.landed(q)):
             continue
         if of is not None and q.project != of:
             continue
@@ -82,7 +105,9 @@ def due(graph: Graph, model: str, moved: Moved, of: Optional[str] = None) -> Lis
             reasons.append("model: %s, now %s" % (prov.model, model))
         above = turn.above(graph, q.id)
         changed = moved(q.id, prov.canon, above)
-        if changed is None:
+        if changed is None and placed:
+            rows.canon_unread += 1
+        elif changed is None:
             reasons.append("canon %s is not a commit here, so whether canon above "
                            "has moved cannot be read" % prov.canon)
         elif changed:

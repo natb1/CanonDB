@@ -186,7 +186,7 @@ class T2Actor(Home):
             a = self.who(tree, **env)
             self.assertEqual((a.kind, a.terminal), (None, False))
             self.assertIn("descends from a Claude session", a.why)
-            self.assertIn("a new terminal or a new login", a.why)
+            self.assertIn("from a terminal no session started", a.why)
 
     def test_a_call_id_that_names_no_record_is_nobody_s(self):
         a = self.who(Tree(shell()), PRINCIPAL_CALL="c0123456789ab")
@@ -317,7 +317,33 @@ class T4Pty(Home):
 
 
 class T5Match(Home):
-    """What the hook takes for a run of `principal`."""
+    """What the hook takes for a run of `principal`, on a home held to the session's test."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(FORCE)
+
+    def test_where_the_program_does_not_tell_every_word_counts(self):
+        """A home of its own is not held to the test: a run the hook passed over would be the terminal's."""
+        read = "python3 -c \"import pty; pty.spawn(['principal', 'show', 'a'])\""
+        write = "python3 -c \"import os; os.system('principal undo 3')\""
+        self.assertEqual((self.pre(read), self.pre(write)), ({}, {}))
+        del self.env[session.FORCE]
+        self.assertFalse(session.guarded(self.h, self.env))
+        self.assertTrue(given(self.pre(read)))
+        self.assertTrue(denied(self.pre(write)))
+        with mock.patch.object(session, "guarded", return_value=True):
+            self.assertEqual((self.pre(read), self.pre(write)), ({}, {}))
+
+    def test_a_carrier_s_program_that_cannot_be_told(self):
+        for c in ("echo ssh | xargs -I{} {} -tt host principal restore x", "env $S -tt host principal restore x",
+                  "timeout 9 ${S:-/usr/bin/ssh} h principal undo 3", "env $(which ssh) h principal undo 3",
+                  "echo 'h principal undo 3' | xargs $S", "echo ssh | xargs -I{} sh -c '{} h principal undo 3'",
+                  "parallel {} h principal undo 3 ::: ssh", "watch -n 5 '$S h principal undo 3'"):
+            self.assertTrue(denied(self.pre(c)), c)
+        for c in ("timeout 9 $X f; echo 'principal write'", "eval \"$(ssh-agent -s)\"; git commit -m 'principal write'",
+                  "timeout 9 $HOME/bin/tool principal write", "xargs -I{} grep -c principal {}", "env $PY loan.py --principal 100"):
+            self.assertEqual(self.pre(c), {}, c)
 
     UNTOUCHED = (
         "python3 -c \"principal = 1000\"", "python3 -c \"print('the principal role of the fund')\"",
@@ -336,7 +362,8 @@ class T5Match(Home):
              "exec principal lines", "exec -a z principal lines", "echo a | xargs principal show", "xargs -I {} principal show {}",
              "timeout 9 principal lines", "timeout -s KILL 9 principal lines", "timeout -k 5 9s principal lines", "bash -c 'principal lines'",
              "bash -euo pipefail -c 'cd x && principal lines'", "sh -c 'pri\"ncip\"al lines'", "time -p principal lines", "nohup principal lines",
-             "setsid -f principal lines", "nice -n 5 principal lines", "stdbuf -oL principal lines", "flock /tmp/l principal lines",
+             "setsid -f principal lines", "setsid --fork --wait principal lines", "flock --wait 5 /tmp/l principal lines",
+             "env --argv0 x principal lines", "xargs --max-lines principal show","nice -n 5 principal lines", "stdbuf -oL principal lines", "flock /tmp/l principal lines",
              "flock /tmp/l -c 'principal lines'", "find . -exec principal show {} \\;", "find . -exec sh -c 'principal show \"$1\"' _ {} \\;",
              "watch -n 5 principal lines", "eval 'principal lines'", "echo 'principal lines' | sh", "echo principal lines | bash -s",
              "bash <<'EOF'\nprincipal lines\nEOF", "bash <<< 'principal lines'", "script -qc 'principal lines' /dev/null", "coproc principal lines",
@@ -419,11 +446,20 @@ class T6Record(Home):
                         ("principal write --retry a0123", "principal write --retry a0123"),
                         ("principal show x; principal role sitting; principal show y", "principal show; principal role"),
                         ("principal first-import --clean", "principal first-import"),
-                        ("principal view user all --out /a/b", "principal view"), ("principal write --from \"$X\"", "principal write")):
+                        ("principal view user all --out /a/b", "principal view"), ("principal write --from \"$X\"", "principal write --from $X"),
+                        ("principal write --from \"$SCRATCH/rows.json\"", "principal write --from $SCRATCH/rows.json"),
+                        ("principal write --from=${SCRATCH}/r.json", "principal write --from ${SCRATCH}/r.json"),
+                        ("principal write --from \"$(cat f)\"", "principal write"), ("principal write --from `cat f`", "principal write"),
+                        ("principal write --from \"${X:-owner words}\"", "principal write"),
+                        ("principal write --from \"$X/a b\"", "principal write")):
             self.assertEqual(hook.short(c), want)
             self.assertEqual(hook.short(want), want)
         long = hook.short("principal write --from /" + "a" * 400)
         self.assertEqual((len(long), hook.short(long)), (journal.COMMAND_MAX, long))
+        for n in range(125, 140):                                # cut anywhere in a `${NAME}`: the same again
+            cut = hook.short("principal write --from /%s${NAME}/x" % ("a" * n))
+            self.assertIn("--from /a", cut)
+            self.assertEqual(hook.short(cut), cut)
 
     def test_old_lines_are_shortened_at_a_start(self):
         old = {"principal role sitting": "principal role", "principal first-import --confirmed-in-chat h --jobs j": "principal first-import",
@@ -468,7 +504,7 @@ class T7Told(Home):
     def test_died_before_its_commit_and_the_stop_hold(self):
         p = os.path.join(self.work, "p.json")
         with open(p, "w") as fh:
-            json.dump({"ops": [{"op": "node", "id": "alpha", "root": True, "side": "user", "fields": {"question": "is alpha so"}}]}, fh)
+            json.dump({"ops": [{"op": "row", "table": "line", "key": {"id": "alpha"}, "fields": {"state": "open"}}]}, fh)
         cmd = self.call("principal write --from " + p, "t")
         env = {**self.env, "PRINCIPAL_FAULT": "kill_before_commit", "PATH": os.path.dirname(BIN) + ":" + os.environ["PATH"]}
         r = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, env=env, timeout=60)

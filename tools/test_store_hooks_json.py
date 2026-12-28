@@ -11,6 +11,10 @@ import unittest
 from test_store_hook_view import ROOT
 
 
+#: the server whose tools may stand in for ArtifactData (test_page_stand_in.py)
+PAGE_SERVER = "^mcp__(.*_)?[Cc]laude[-_][Aa]rtifacts__"
+
+
 class T6HooksJson(unittest.TestCase):
     def test_store_hooks_json(self):
         with open(os.path.join(ROOT, "hooks", "store-hooks.json")) as fh:
@@ -41,8 +45,22 @@ class T6HooksJson(unittest.TestCase):
             # by search, as a pattern may be read: a longer name of another connector starts no process
             for verb in ("read", "guide", "update_file", "create_event"):
                 self.assertFalse(re.search(gate[0], "mcp__%s__%s" % (server, verb)), (server, verb))
-        self.assertEqual(of("PostToolUse", "post"), {"Bash", "ArtifactData"})
+        self.assertEqual(of("PostToolUse", "post"), {"Bash", "ArtifactData", PAGE_SERVER})
         self.assertEqual(of("PostToolUseFailure", "failure"), {"Bash"})
+
+    def test_the_live_docs_gate_takes_the_page_tool(self):
+        """hooks.json itself: both servers' Docs tools and the page tool, by its whole name; read by search and by whole
+        match, as a pattern may be."""
+        with open(os.path.join(ROOT, "hooks", "hooks.json")) as fh:
+            live = json.load(fh)["hooks"]["PreToolUse"]
+        gate = [e["matcher"] for e in live for h in e["hooks"] if "docs-write-gate.py" in h["command"]]
+        self.assertEqual(len(gate), 1)
+        for how in (re.search, re.fullmatch):
+            for tool in ["Artifact"] + ["mcp__%s__%s" % (s, v) for s in ("Claude_Docs", "claude_ai_Claude_Docs")
+                                        for v in ("update", "batch", "create", "delete")]:
+                self.assertTrue(how(gate[0], tool), tool)
+            for tool in ("ArtifactData", "ArtifactComments", "XArtifact", "mcp__Claude_Docs__read", "Read", "Agent"):
+                self.assertFalse(how(gate[0], tool), tool)
 
     def test_live_files_hold_every_entry(self):
         """The switch, wave B: each entry stands in hooks.json as store-hooks.json keeps it, once, beside the others."""
@@ -85,7 +103,7 @@ class T6HooksJson(unittest.TestCase):
                     self.assertEqual((p.returncode, p.stdout.strip() in ("", "{}"), p.stderr), (0, True, ""),
                                      (event, h["command"], p.stdout))
                     ran += 1
-        self.assertEqual(ran, 7)
+        self.assertEqual(ran, 8)
         self.assertEqual(os.listdir(tmp), [])
 
 

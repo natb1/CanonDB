@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import types
@@ -22,8 +23,8 @@ sys.path.insert(0, HERE)
 HOOKS = os.path.join(os.path.dirname(HERE), "hooks")
 
 import store_testkit as K  # noqa: E402
-from hypo import record  # noqa: E402
-from store import cli, core, roles  # noqa: E402
+from hypo import lines, record  # noqa: E402
+from store import cli, core, paths, roles  # noqa: E402
 from store.roles import Actor  # noqa: E402
 
 TERMINAL = Actor(kind="principal", session="terminal", terminal=True)
@@ -36,11 +37,12 @@ FILLED = [
     (["switch", "unfreeze"], "switch", "unfreeze", {}),
     (["switch", "machine", "--way", "gated", "--proof", "p1"], "switch", "machine", {"way": "gated", "proof": "p1"}),
     (["switch", "machine", "--way", "off"], "switch", "machine", {"way": "off", "proof": None}),
-    (["switch", "flip"], "flip", "flip", {}),
+    (["switch", "flip"], "flip", "flip", {"with_left": False}),
     (["switch", "flip-back"], "flip", "flip_back", {"page_restored": False}),
     (["switch", "flip-back", "--page-restored"], "flip", "flip_back", {"page_restored": True}),
     (["switch", "discard"], "discard", "discard", {"with_written": False}),
     (["switch", "discard", "--with-written"], "discard", "discard", {"with_written": True}),
+    (["switch", "flip", "--with-left"], "flip", "flip", {"with_left": True}),
     (["switch", "discard", "--lacks"], "ids", "lacks_cmd", {"out": None}),
     (["switch", "discard", "--lacks", "--out", "f"], "ids", "lacks_cmd", {"out": "f"}),
     (["switch", "discard", "--account", "f"], "ids", "account", {"file": "f"}),
@@ -52,14 +54,51 @@ FILLED = [
     (["switch", "line", "done"], "frozen", "line", {"act": "done"}),
     (["switch", "revs", "save", "f"], "frozen", "revs", {"act": "save", "file": "f"}),
     (["switch", "revs", "compare", "f"], "frozen", "revs", {"act": "compare", "file": "f"}),
+    (["switch", "revs", "save", "--helper", "h1"], "frozen", "revs", {"act": "save", "helpers": ("h1",)}),
+    (["switch", "revs", "compare", "--helper", "h1", "--helper", "h2"], "frozen", "revs",
+     {"act": "compare", "helpers": ("h1", "h2")}),
+    (["switch", "revs", "late", "--helper", "h1", "--node", "n1"], "frozen", "late",
+     {"helper": "h1", "node": "n1", "out": None, "start": 1}),
+    (["switch", "revs", "late", "--helper", "h1", "--node", "n1", "--out", "f"], "frozen", "late",
+     {"helper": "h1", "node": "n1", "out": "f", "start": 1}),
+    (["switch", "revs", "late", "--helper", "h1", "--node", "n1", "--from", "3"], "frozen", "late",
+     {"helper": "h1", "node": "n1", "out": None, "start": 3}),
+    (["switch", "keys"], "switch", "keys", {"mark": False, "unmark": False, "roots": ()}),
+    (["switch", "keys", "--mark", "--root", "d1", "--root", "d2"], "switch", "keys",
+     {"mark": True, "unmark": False, "roots": ("d1", "d2")}),
+    (["switch", "keys", "--unmark"], "switch", "keys", {"mark": False, "unmark": True, "roots": ()}),
     (["check"], "checkcmd", "check", {"args": []}),
     (["check", "--since", "x", "y"], "checkcmd", "check", {"args": ["--since", "x", "y"]}),
     (["grade", "c1"], "grade", "grade", {"case": "c1", "by_draw": False, "runner": None}),
     (["grade", "c1", "--by-draw"], "grade", "grade", {"case": "c1", "by_draw": True, "runner": None}),
 ]
+CASES = {"sitting", "anticipate", "dictate", "consult", "bootstrap", "comparer", "reviewer", "principal"}
+SPEAKER = {"sitting", "principal"}
+# the commands beside `switch`: argv -> (module, function, the arguments it is called with, who may)
+NEW = [
+    (["rows", "case"], "rows", "rows", {"table": "case", "id": None, "line": None, "all": False},
+     CASES | {"interview", "ai-work"}),
+    (["rows", "round", "r1", "--line", "L1", "--all"], "rows", "rows",
+     {"table": "round", "id": "r1", "line": "L1", "all": True}, CASES | {"interview", "ai-work"}),
+    (["drawn", "t1"], "draws", "drawn", {"turn": "t1", "line": None, "start": 1}, {"comparer", "reviewer", "principal"}),
+    (["drawn", "--line", "L1", "--from", "4"], "draws", "drawn", {"turn": None, "line": "L1", "start": 4},
+     {"comparer", "reviewer", "principal"}),
+    (["reading", "shares", "--project", "p1", "-h"], "reading", "reading",
+     {"tool": "shares", "args": ["--project", "p1", "-h"]}, CASES),
+    (["seal-own", "--question", "q", "--prediction", "p", "--read", "abc"], "seal_own", "seal_own",
+     {"question": "q", "prediction": "p", "read": "abc"}, SPEAKER),
+    (["seal-own", "--give-up", "s1"], "seal_own", "give_up", {"seal": "s1"}, SPEAKER),
+    (["admit", "--n", "2", "--from", "f"], "admit", "admit", {"n": 2, "src": "f", "line": None, "new": False},
+     {"interview"}),
+    (["admit", "--n", "1", "--from", "f", "--new"], "admit", "admit", {"n": 1, "src": "f", "line": None, "new": True},
+     {"interview"}),
+    (["admit", "--n", "1", "--from", "f", "--line", "L1"], "admit", "admit",
+     {"n": 1, "src": "f", "line": "L1", "new": False}, {"interview"}),
+]
 TERMINAL_ONLY = (["restore", "f"], ["export", "--out", "f"], ["import", "g"], ["import-turns", "d"],
-                 ["compare", "a", "b"], ["switch", "discard", "--with-written"], ["switch", "discard", "--account", "f"],
-                 ["switch", "machine", "--way", "off"], ["page-word", "give", "https://example.invalid/p"],
+                 ["compare", "a", "b"], ["switch", "discard", "--with-written"], ["switch", "flip", "--with-left"], ["switch", "discard", "--account", "f"],
+                 ["switch", "machine", "--way", "off"],
+                 ["switch", "machine", "--way", "gated", "--proof", "p1"], ["page-word", "give", "https://example.invalid/p"],
                  ["page-word", "withdraw", "https://example.invalid/p"])
 
 
@@ -196,6 +235,475 @@ class Filled(Base):
                     self.assertEqual(self.run_(argv[:bare], who=TERMINAL)[0], 0)
 
 
+class NewCommands(Base):
+    """`rows`, `drawn`, `reading`, `seal-own`, `admit`; `done --left`; the new forms of `switch`."""
+    # `carry` is no session's kind: a record that names it gives none
+    KINDS = [k for k in sorted(roles.KINDS) if k != "carry"] + [None]
+
+    def test_every_kind_at_the_store(self):
+        for argv, module, func, kw, who in NEW:
+            calls = self.stub(module, **{func: 0 if module == "reading" else {"ok": True}})
+            for kind in self.KINDS:
+                with self.subTest(argv=argv, kind=kind):
+                    del calls[:]
+                    got = self.run_(argv, kind)
+                    if kind not in who:
+                        self.refused(got, "may not run " + argv[0])
+                        self.assertEqual(calls, [])
+                        continue
+                    self.assertEqual(got[0], 0, got[3])
+                    (name, args, given), = calls
+                    self.assertEqual((name, args[0].kind, len(args), given), (func, kind, 1, kw))
+
+    def test_every_kind_at_files(self):
+        record.set_made_up(self.h, "files")
+        for argv, module, func, _, who in NEW:
+            calls = self.stub(module, **{func: 0 if module == "reading" else {"ok": True}})
+            for kind in self.KINDS:
+                if kind != "principal":
+                    self.refused(self.run_(argv, kind), "record-files: the store is behind")
+            self.assertEqual(calls, [], argv)
+
+    def test_the_terminal_is_told_the_store_is_behind(self):
+        """`of` in the JSON and the same words on stderr, of what reads; `seal-own` is refused before its attempt."""
+        of = "the store, which is behind the notebook"
+        for flag in ("files", "store"):
+            record.set_made_up(self.h, flag)
+            late = flag == "files"
+            for argv, module, func, _, who in NEW:
+                if "principal" not in who:
+                    continue
+                calls = self.stub(module, **{func: 0 if module == "reading" else {"ok": True}})
+                with self.subTest(argv=argv, flag=flag):
+                    code, js, _, err = self.run_(argv, who=TERMINAL)
+                    if argv[0] == "seal-own" and late:
+                        self.refused((code, js, _, err), "record-files: the store is behind")
+                        self.assertEqual(calls, [])
+                        continue
+                    self.assertEqual(len(calls), 1)
+                    reads = late and argv[0] in ("rows", "drawn", "reading")
+                    self.assertEqual((code, err), (0, "of: %s\n" % of if reads else ""))
+                    if argv[0] != "reading":
+                        self.assertEqual(js, {"ok": True, **({"of": of} if reads else {})})
+
+    def test_a_seal_at_files_leaves_no_line(self):
+        from store import journal
+        K.seed(self.h)
+        record.set_made_up(self.h, "files")
+        for name in ("q", "p"):
+            with open(os.path.join(self.tmp, name), "w", encoding="utf-8") as fh:
+                fh.write("Made-up words of %s?" % name)
+        was = len(list(journal.lines()))
+        with mock.patch.object(roles, "scratch_file", lambda p, *a, **k: p):
+            self.refused(self.run_(["seal-own", "--give-up", "s1"], who=TERMINAL), "no prediction is sealed")
+        self.assertEqual(len(list(journal.lines())), was)
+
+    def test_a_reading_at_files(self):
+        """Its JSON object says it too; its other text and its exit stand as they are."""
+        record.set_made_up(self.h, "files")
+        of = "the store, which is behind the notebook"
+        for text, want in (("made-up text\n", None), ("[1, 2]\n", None), ('{\n  "count": 2\n}\n', {"of": of, "count": 2}),
+                           ('{"é": 1}\n', {"of": of, "é": 1})):
+            def reading(actor, tool, args):
+                print(text, end="")
+                print("WARN made-up", file=sys.stderr)
+                return 2
+            self.put_module("reading", types.SimpleNamespace(reading=reading))
+            code, _, out, err = self.run_(["reading", "crossing"], who=TERMINAL)
+            self.assertEqual((code, err), (2, "WARN made-up\nof: %s\n" % of))
+            self.assertEqual(out if want is None else json.loads(out), text if want is None else want)
+
+        def refuses(actor, tool, args):
+            raise roles.Refused("made up")
+        self.put_module("reading", types.SimpleNamespace(reading=refuses))
+        self.assertEqual(self.run_(["reading", "crossing"], who=TERMINAL)[3], "REFUSED made up\n")   # its first word
+
+    def test_hidden_is_not_built(self):
+        self.absent("rows", "draws", "reading", "seal_own", "admit")
+        for argv, *_, who in NEW:
+            self.refused(self.run_(argv, min(who)), "not-built: " + argv[0])
+
+    def test_a_reading_s_exit_and_text_are_its_own(self):
+        def reading(actor, tool, args):
+            print("made-up text")
+            return 2
+        self.put_module("reading", types.SimpleNamespace(reading=reading))
+        code, _, text, err = self.run_(["reading", "crossing"], "sitting")
+        self.assertEqual((code, text, err), (2, "made-up text\n", ""))
+
+    def test_a_module_s_own_usage(self):
+        def reading(actor, tool, args):
+            raise roles.Usage("no such option")
+        self.put_module("reading", types.SimpleNamespace(reading=reading))
+        code, js, _, err = self.run_(["reading", "shares", "--added"], "sitting")
+        self.assertEqual((code, js["code"], err), (64, 64, "USAGE no such option\n"))
+
+    def test_usage(self):
+        for m in ("rows", "draws", "reading", "seal_own", "admit", "frozen", "switch"):
+            self.stub(m)                                    # a form let through says not-built, exit 4
+        for argv in (["rows"], ["rows", "line"], ["rows", "case", "a", "b"], ["rows", "case", "--al"],
+                     ["drawn"], ["drawn", "t1", "--line", "L1"], ["drawn", "t1", "--from", "0"], ["reading"],
+                     ["reading", "frontier"], ["seal-own"], ["seal-own", "--question", "q", "--prediction", "p"],
+                     ["seal-own", "--give-up", "s1", "--read", "x"], ["seal-own", "--give", "s1"],
+                     ["switch", "keys", "--mark", "--unmark"], ["switch", "keys", "--ma"],
+                     ["switch", "revs", "save"], ["switch", "revs", "save", "f", "--helper", "h"],
+                     ["switch", "revs", "compare", "f", "--node", "n"], ["switch", "revs", "save", "f", "--out", "o"],
+                     ["switch", "revs", "save", "f", "--from", "1"], ["switch", "revs", "late", "--helper", "h"],
+                     ["switch", "revs", "late", "--node", "n"],
+                     ["switch", "revs", "late", "f", "--helper", "h", "--node", "n"],
+                     ["switch", "revs", "late", "--helper", "h", "--helper", "i", "--node", "n"],
+                     ["switch", "revs", "late", "--helper", "h", "--node", "n", "--out", "o", "--from", "2"],
+                     ["switch", "revs", "late", "--helper", "h", "--node", "n", "--from", "0"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.run_(argv, who=TERMINAL)[0], 64)
+        for argv in (["admit"], ["admit", "--n", "1"], ["admit", "--from", "f"], ["admit", "--n", "0", "--from", "f"],
+                     ["admit", "--n", "x", "--from", "f"], ["admit", "--n", "1", "--from", "f", "--line", "L", "--new"]):
+            self.assertEqual(self.run_(argv, "interview")[0], 64, argv)
+
+    def test_the_reviewer_runs_revs_late_and_no_other_form(self):
+        late = ["switch", "revs", "late", "--helper", "h1", "--node", "n1"]
+        others = [argv for argv, *_ in FILLED if argv[0] == "switch" and argv[:3] != late[:3]]
+        acts = next(a for a in commands()["switch"]._actions if isinstance(a, argparse._SubParsersAction)).choices
+        self.assertEqual({a[1] for a in others}, set(acts))             # an act added later is asked of here too
+        for m in ("switch", "flip", "ids", "carry"):
+            self.stub(m)
+        self.stub("discard", pending=None)
+        self.stub("frozen", late={"ok": True})
+        for flag in ("store", "files"):
+            record.set_made_up(self.h, flag)
+            self.assertEqual(self.run_(late, "reviewer", agent_id="a1")[0], 0)
+            self.assertEqual(self.run_(late + ["--from", "2"], "reviewer")[0], 0)
+            self.assertEqual(self.run_(late + ["--out", "f"], "reviewer")[0], 64)
+            self.assertEqual(self.run_(late + ["--out", "f"], "sitting")[0], 0)
+            for argv in others:
+                with self.subTest(argv=argv, flag=flag):
+                    self.refused(self.run_(argv, "reviewer"), "may not run switch")
+            for kind in self.KINDS:
+                if kind not in ("sitting", "reviewer", "principal"):
+                    self.refused(self.run_(late, kind), "may not run revs-late")
+                    self.refused(self.run_(["switch", "keys"], kind), "may not run switch")
+
+    def test_helpers_a_module_does_not_take_are_not_built(self):
+        def old(actor, act, file, home=None):
+            return {"ok": True}
+        self.put_module("frozen", types.SimpleNamespace(revs=old))
+        self.assertEqual(self.run_(["switch", "revs", "save", "f"], "sitting")[0], 0)
+        self.refused(self.run_(["switch", "revs", "save", "--helper", "h"], "sitting"), "not-built: switch revs save")
+
+    def test_marks_with_no_store_here_are_the_terminal_s(self):
+        self.stub("switch", keys={"ok": True})
+        for argv in (["switch", "keys", "--mark"], ["switch", "keys", "--unmark"]):
+            self.assertEqual(self.run_(argv, "sitting")[0], 0)
+        os.rename(os.path.join(self.h, "store", "principal.db"), os.path.join(self.h, "store", "aside"))
+        with open(os.path.join(self.h, "state.json"), "w") as fh:
+            fh.write("{}")
+        for argv in (["switch", "keys", "--mark"], ["switch", "keys", "--unmark"]):
+            self.refused(self.run_(argv, "sitting"), "own shell")
+            self.assertEqual(self.run_(argv, who=TERMINAL)[0], 0)
+        self.assertEqual(self.run_(["switch", "keys"], "sitting")[0], 0)
+
+    def test_done_left(self):
+        from store import doc_rows
+        with mock.patch.object(doc_rows, "done", lambda actor, id, home=None: {"ok": True, "id": id}):
+            self.assertEqual(self.run_(["done", "i1"], "sitting")[1], {"ok": True, "id": "i1"})
+            self.refused(self.run_(["done", "i1", "--left"], "sitting"), "not-built: done --left")
+        seen = []
+        with mock.patch.object(doc_rows, "done", lambda actor, id, left=False: seen.append(left) or {"ok": True}):
+            self.assertEqual(self.run_(["done", "i1", "--left"], "sitting")[0], 0)
+            self.assertEqual(self.run_(["done", "i1"], "dictate")[0], 0)
+            for kind in ("dictate", "ai-work", "comparer", None):
+                self.refused(self.run_(["done", "i1", "--left"], kind), "may not run done-left")
+        self.assertEqual(seen, [True, False])
+
+    def test_the_interview_reads_nothing_else(self):
+        for argv in (["show", "alpha"], ["find", "alpha"], ["near", "alpha"], ["lines"]):
+            self.refused(self.run_(argv, "interview"), "may not read")
+
+
+class NoStore(Base):
+    def test_a_lost_state_file_is_said(self):
+        os.remove(os.path.join(self.h, "state.json"))
+        for argv in (["show", "alpha"], ["write"], ["failed"], ["rows", "case"]):
+            code, js, _, err = self.run_(argv, "sitting")
+            self.assertEqual((code, js["ok"]), (2, False))
+            self.assertTrue(err.startswith("STORE-FAIL RECORD-FAULT state-lost: "), (argv, err))
+
+    def test_none_at_all(self):
+        os.remove(os.path.join(self.h, "state.json"))
+        os.rename(os.path.join(self.h, "store", "principal.db"), os.path.join(self.h, "store", "aside"))
+        self.assertEqual(self.run_(["show", "alpha"], "sitting")[3], "STORE-FAIL no store here\n")
+
+    def test_a_store_that_stands_keeps_its_own_words(self):
+        with mock.patch.object(core, "open_store", side_effect=core.StoreFail("store unreadable: locked")), \
+                mock.patch.object(record, "read", side_effect=record.RecordFault("store-unreadable", "made up")):
+            self.assertEqual(self.run_(["show", "alpha"], "sitting")[3], "STORE-FAIL store unreadable: locked\n")
+
+
+class Health(Base):
+    def on(self, **got):
+        self.where = []
+        self.put_module("branch", types.SimpleNamespace(
+            where=lambda home=None, cwd=None: self.where.append((home, cwd)) or dict(got)))
+        return self.run_(["health"], "sitting")
+
+    def test_without_the_module_as_it_was(self):
+        self.absent("branch")
+        code, js, _, err = self.run_(["health"], "sitting")
+        want = dict(core.health(), actor=js["actor"])
+        self.assertEqual((code, err, set(js)), (0, "", set(want)))
+        self.assertNotIn("branch", js)
+
+    def test_laid_over(self):
+        code, js, text, err = self.on(branch="store", ok=True, store=True, key="same", fault=None, exit=0, said=None)
+        self.assertEqual((code, err, js["branch"], js["key"], js["ok"], js["quick_check"]),
+                         (0, "", "store", "same", True, "ok"))
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertFalse({"exit", "said"} & set(js))
+        self.assertIn("actor", js)
+        self.assertEqual(self.where, [(self.h, os.getcwd())])
+
+    def test_the_branch_s_exit_with_every_field(self):
+        code, js, text, err = self.on(branch="elsewhere", ok=True, key="same", exit=2, said="STORE-FAIL no store here")
+        self.assertEqual((code, err), (2, "STORE-FAIL no store here\n"))
+        self.assertEqual((js["branch"], js["code"], js["error"], js["readback"]),
+                         ("elsewhere", 2, "STORE-FAIL no store here", True))
+        self.assertEqual(len(text.splitlines()), 1)
+
+    def test_a_sick_store_and_none(self):
+        with mock.patch.object(core, "health", return_value={"ok": False, "quick_check": "made up"}):
+            code, js, _, err = self.on(branch="files", ok=True, exit=0, said=None)
+        self.assertEqual((code, js["ok"], js["branch"], js["quick_check"]), (2, False, "files", "made up"))
+        self.assertTrue(err.startswith("STORE-FAIL health: "), err)
+        with mock.patch.object(core, "health", side_effect=core.StoreFail("no store here")):
+            code, js, _, err = self.on(branch="files", ok=False, store=False, exit=2, said=None)
+        self.assertEqual((code, js["ok"], js["branch"], err), (2, False, "files", "STORE-FAIL no store here\n"))
+
+
+class FromAFile(Base):
+    """§9a: words that a shell would eat arrive letter for letter."""
+    WORDS = "-it's \"so\" $(x) `y` = 1 \\\n\nand a second part"
+
+    def setUp(self):
+        super().setUp()
+        root = tempfile.mkdtemp(prefix="claude-", dir=os.path.realpath("/tmp"))
+        self.addCleanup(shutil.rmtree, root, True)
+        self.scratch = os.path.join(root, "made-up", "scratchpad")
+        os.makedirs(self.scratch)
+
+    def file(self, text, name="words.txt"):
+        path = os.path.join(self.scratch, name)
+        with open(path, "wb") as fh:
+            fh.write(text if isinstance(text, bytes) else text.encode())
+        return path
+
+    def tools(self, body):
+        d = tempfile.mkdtemp(dir=self.tmp)
+        for name in cli.OPS:
+            with open(os.path.join(d, name + ".py"), "w") as fh:
+                fh.write("import argparse, json, sys\n" + body)
+        p = mock.patch.object(cli, "TOOLS_DIR", d)
+        p.start()
+        self.addCleanup(p.stop)
+
+    ECHO = "def main(argv):\n    print(json.dumps(argv))\n"
+
+    def test_letter_for_letter_each_option_of_each_tool(self):
+        self.tools(self.ECHO)
+        f = self.file(self.WORDS + "\n")
+        want = {"inplace": "text body situation verdict reason question title anchor",
+                "lines": "sentence ground evidence by-user-word", "application": "what link note standing clause thesis",
+                "predictions": "lesson price text"}
+        self.assertEqual({k: set(v) for k, v in cli.FILED.items()}, {k: set(v.split()) for k, v in want.items()})
+        import application
+        self.assertEqual(set(cli.FILED["application"]), set(application.FIELDS))
+        calls = self.stub("reading", reading=0)
+        for name, options in cli.FILED.items():
+            for o in options:
+                for words in (["--%s-file" % o, f], ["--%s-file=%s" % (o, f)]):
+                    argv = ([] if name == "predictions" else ["a"]) + words + ["--after", "b"]
+                    code, js, _, err = self.run_((["reading", name] if name == "predictions" else ["ops", name]) + argv,
+                                                 "sitting")
+                    self.assertEqual(code, 0, err)
+                    got = calls[-1][2]["args"] if name == "predictions" else js
+                    self.assertEqual(got, argv[:-4 if len(words) == 2 else -3] + ["--%s=%s" % (o, self.WORDS),
+                                                                                "--after", "b"])
+
+    def test_one_newline_goes(self):
+        self.tools(self.ECHO)
+        for raw, want in (("a\n\n", "a\n"), ("a", "a"), ("a\r\n", "a\r"), (" a ", " a ")):
+            self.assertEqual(self.run_(["ops", "inplace", "--text-file", self.file(raw)], "sitting")[1], ["--text=" + want])
+
+    def test_the_real_tool_takes_them(self):
+        """argparse gives the words back whole, a leading dash and a line break too."""
+        self.tools("def main(argv):\n    p = argparse.ArgumentParser()\n    p.add_argument('--text')\n"
+                   "    print(json.dumps(p.parse_args(argv).text))\n")
+        for words in (self.WORDS, "--", "--text", "-h", "a\n-b"):
+            self.assertEqual(self.run_(["ops", "inplace", "--text-file", self.file(words)], "sitting")[1], words)
+
+    def test_an_anchor_twice(self):
+        self.tools(self.ECHO)
+        a, b = self.file("one", "a"), self.file("two", "b")
+        self.assertEqual(self.run_(["ops", "inplace", "--anchor-file", a, "--anchor-file", b], "sitting")[1],
+                         ["--anchor=one", "--anchor=two"])
+
+    def test_refused(self):
+        self.tools(self.ECHO)
+        good = self.file("marrow words", "good")
+        os.symlink(good, os.path.join(self.scratch, "link"))
+        os.mkdir(os.path.join(self.scratch, "dir"))
+        os.symlink(os.path.join(self.scratch, "dir"), os.path.join(self.scratch, "way"))
+        self.file("marrow words", "dir/in")
+        os.link(self.file("marrow words", "two-names"), os.path.join(self.scratch, "other-name"))
+        os.mkfifo(os.path.join(self.scratch, "pipe"))
+        outside = os.path.join(self.tmp, "outside")
+        shutil.copyfile(good, outside)
+        n = self.file("", "empty"), self.file("\n", "newline"), self.file(b"\xff", "bytes")
+        for f in [os.path.join(self.scratch, x) for x in ("link", "dir", "way/in", "two-names", "pipe", "none")] + [
+                outside, "", "-", os.path.join(self.scratch, "..", "..", "x")] + list(n):
+            for argv in (["ops", "inplace", "--text-file", f], ["intend", "--from", f], ["withdraw", "a1", "--from", f]):
+                with self.subTest(argv=argv):
+                    code, _, text, err = self.run_(argv, "sitting")
+                    self.assertEqual(code, 64, err)
+                    self.assertIn("--from: " if argv[0] != "ops" else "--text-file: ", err)
+                    self.assertFalse(len(f) > 1 and f in err + text)
+                    self.assertNotIn("marrow", err + text)
+        for more in (["--text", "x"], ["--text=x"], ["--te", "x"], ["--text-file", good]):
+            for argv in (["--text-file", good] + more, more + ["--text-file", good]):
+                code, _, text, err = self.run_(["ops", "inplace"] + argv, "sitting")
+                self.assertEqual(code, 64, argv)
+                self.assertIn("--text-file", err)
+                self.assertNotIn(good, err + text)
+        for argv in (["ops", "lines", "--text-file", good], ["ops", "inplace", "--bogus-file", good],
+                     ["ops", "inplace", "--text-file"], ["ops", "relink", "--text-file", good],
+                     ["reading", "shares", "--text-file", good]):
+            code, _, text, err = self.run_(argv, "sitting")
+            self.assertEqual(code, 64, argv)
+            self.assertNotIn(good, err + text)
+
+    def test_a_tool_s_refusal_says_none_of_the_words(self):
+        self.tools("def main(argv):\n    p = argparse.ArgumentParser(prog='made-up')\n    p.parse_args(argv)\n")
+        code, _, text, err = self.run_(["ops", "inplace", "--text-file", self.file(self.WORDS)], "sitting")
+        self.assertEqual(code, 2)
+        self.assertIn("unrecognized arguments: --text=(the file's words)", err)
+        self.assertNotIn("second part", err + text)
+        self.tools("def main(argv):\n    sys.stderr.write('REFUSED %r\\n' % argv[0][7:])\n    return 1\n")
+        self.assertEqual(self.run_(["ops", "inplace", "--text-file", self.file("a\nb's")], "sitting")[3],
+                         "REFUSED \"(the file's words)\"\n")
+
+    LONG = 'quagga walks by the "made-up" hedge in the *long* rain,\nand then über alles it rests\u2014twice'
+    TOLD = ("'%s'" % LONG[:60], repr(LONG[:33]), " ".join(LONG.split()), LONG.replace("*", ""), json.dumps(LONG[9:70]),
+            json.dumps(LONG, ensure_ascii=False), repr(LONG.split()), LONG.upper(), LONG.replace("*long*", "<b>long</b>"),
+            LONG.replace('"', "&quot;"), "%r..." % LONG[:9], "'%s'" % LONG[7:15], ascii(LONG), LONG[-30:])
+
+    def left(self, said):
+        """The longest run of letters of `said` that LONG holds, the mark that stands for the words apart."""
+        def bare(t):
+            return "".join(c for c in t.casefold() if c.isalnum())
+        s, w = [bare(p) for p in said.split(cli.THE_WORDS)], bare(self.LONG)
+        return max((j - i for p in s for i in range(len(p)) for j in range(i, len(p) + 1) if p[i:j] in w), default=0)
+
+    def test_the_words_cut_folded_or_quoted_anew(self):
+        for said in self.TOLD:
+            with self.subTest(said=said):
+                got = cli.none_of([self.LONG], "REFUSED the block no longer stands: %s (block b1)\n" % said)
+                self.assertTrue(got.startswith("REFUSED the block no longer stands: "), got)
+                self.assertTrue(got.endswith(" (block b1)\n"), got)
+                self.assertLess(self.left(got[36:-12]), 7, got)
+
+    def test_a_tool_s_own_words_stand(self):
+        for words, said in ((["no"], "nothing is not known here"), (["a hedge"], "hedges: 'text' is no heading"),
+                            ([self.LONG], "USAGE one of --text and --body, by 'b1'"), ([""], "x"), (["--"], "a-b")):
+            self.assertEqual(cli.none_of(words, said), said)
+
+    def test_a_tool_s_cut_anchor(self):
+        """By the command: a tool that says `anchor[:60]`, as tools/hypo/inplace.py does; and one that raises it."""
+        a = self.file(self.LONG, "a")
+        self.tools("def main(argv):\n    sys.stderr.write('REFUSED no longer: %r\\n' % argv[0][9:][:60])\n    return 1\n")
+        code, _, text, err = self.run_(["ops", "inplace", "--anchor-file", a], "sitting")
+        self.assertEqual((code, err), (1, "REFUSED no longer: '(the file's words) '\n"))      # the cut ends at a blank
+        self.tools("from store.roles import Refused\ndef main(argv):\n    raise Refused('no longer: %r' % argv[0][9:][:60])\n")
+        code, _, text, err = self.run_(["ops", "inplace", "--anchor-file", a], "sitting")
+        self.assertEqual(code, 4)
+        self.assertNotIn("quagga", err + text)
+        self.assertIn("no longer", err)
+
+    def test_intend_and_withdraw(self):
+        from store import doc_rows
+        f, seen = self.file(self.WORDS + "\n"), []
+        with mock.patch.object(doc_rows, "intend", lambda a, what: seen.append(what) or {"ok": True}), \
+                mock.patch.object(core, "withdraw", lambda i, why, a: seen.append((i, why)) or {"ok": True}):
+            for argv in (["intend", "--from", f], ["withdraw", "a1", "--from", f], ["withdraw", "--from", f, "a1"],
+                         ["intend", "x"], ["withdraw", "a1", "y"]):
+                self.assertEqual(self.run_(argv, "sitting")[0], 0, argv)
+            for argv in (["intend", "x", "--from", f], ["withdraw", "a1", "y", "--from", f], ["withdraw", "a1"]):
+                self.assertEqual(self.run_(argv, "sitting")[0], 64, argv)
+        self.assertEqual(seen, [self.WORDS, ("a1", self.WORDS), ("a1", self.WORDS), "x", ("a1", "y")])
+
+    def test_a_new_file(self):
+        there = self.file("x")
+        self.assertEqual(roles.scratch_file(there), there)
+        self.assertEqual(roles.scratch_file(there + ".new", new=True), there + ".new")
+        os.symlink(there + ".none", there + ".link")
+        os.mkfifo(there + ".pipe")
+        for path in (self.scratch, there + ".pipe", there + ".link"):       # each read as text fails too: asked here alone
+            self.assertRaises(roles.Refused, roles.scratch_file, path)
+        for path in (there, there + ".link", os.path.join(self.scratch, "no-dir", "x"), os.path.join(self.tmp, "x")):
+            with self.assertRaises(roles.Refused) as cm:
+                roles.scratch_file(path, new=True)
+            self.assertNotIn(path, str(cm.exception))
+
+
+class HelpersAtFiles(Base):
+    """§6: at `files` a helper gets nothing of the store, which is behind."""
+    # what goes on there, and why
+    NAMED = {"board": "its rows are not carried: it reads the board file there",
+             "inhand": "as the board", "progress": "as the board", "reach": "as the board", "smoke": "as the board",
+             "health": "says how the store is, no row of it", "init-check": "asks for a store, reads none",
+             "switch": "`revs late` alone: it asks for its own line's row, and lifts a fetch's text, not the store's"}
+    # forms of a command that takes words; every other is asked bare
+    FORMS = {"board": ["board status"], "inhand": ["inhand list %(d)s"], "show": ["show alpha", "show alpha --whole"],
+             "find": ["find alpha"], "write": ["write --from %(f)s", "write --from -", "write"], "near": ["near alpha"],
+             "names": ["names p1"], "rows": ["rows case", "rows case c1"], "drawn": ["drawn t1", "drawn --line L1"],
+             "reading": ["reading shares", "reading hinges"], "view": ["view both all --out %(f)s"],
+             "switch": ["switch revs late --helper h1 --node n1", "switch check", "switch flip"],
+             "role": ["role sitting"], "withdraw": ["withdraw a1 x"], "undo": ["undo 1"],
+             "draft-question": ["draft-question L1 aim"], "verdict": ["verdict x leak"], "answer": ["answer t1"],
+             "draw": ["draw t1"], "seal-turn": ["seal-turn reader --question %(f)s"], "project": ["project ordo d"],
+             "inbox": ["inbox add %(f)s"], "intend": ["intend x"], "done": ["done i1"], "grade": ["grade c1"],
+             "open-seal": ["open-seal s1 --answer %(f)s"], "opened-seal": ["opened-seal s1"],
+             "seal-own": ["seal-own --give-up s1"], "ops": ["ops lines list"], "compare": ["compare a b"],
+             "export": ["export --out %(f)s"]}
+
+    def test_every_helper_kind_by_what_its_gate_admits(self):
+        gate = load("kind-bash-gate")
+        root = tempfile.mkdtemp(prefix="claude-", dir=os.path.realpath("/tmp"))
+        self.addCleanup(shutil.rmtree, root, True)
+        d = os.path.join(root, "made-up", "scratchpad")
+        os.makedirs(d)
+        f = os.path.join(d, "ops.json")
+        with open(f, "w") as fh:
+            json.dump({"ops": []}, fh)
+        record.set_made_up(self.h, "files")
+        ran, unlisted = set(), []
+        for kind in gate.CONFINED:
+            for cmd in commands():
+                for form in self.FORMS.get(cmd, [cmd]):
+                    words = form % {"d": d, "f": f}
+                    said = gate.decide({"agent_type": "principal:" + kind, "tool_name": "Bash", "cwd": self.tmp,
+                                        "tool_input": {"command": "principal " + words}}, os.environ, "principal")
+                    if said:
+                        continue
+                    if cmd in self.NAMED:
+                        self.assertTrue(cmd != "switch" or (kind, words.split()[:3]) == ("reviewer", ["switch", "revs", "late"]))
+                        continue
+                    code, _, _, err = self.run_(words.split(), kind, agent_id="a1")
+                    ran.add(cmd)
+                    if code != 4 or "record-files: " not in err:
+                        unlisted.append((kind, words, code, err))
+        self.assertEqual(unlisted, [])
+        self.assertLessEqual({"write", "show", "find", "check"}, ran)       # the gate was asked in its own forms
+
+
 class Tools(Base):
     HEADS = [[t] for t in sorted(roles.STATE_TOOLS)] + [["ops", t] for t in cli.OPS]
 
@@ -311,9 +819,11 @@ class AtFiles(Base):
                     self.assertEqual(code, 2, err)
                     self.assertIn("RECORD-FAULT differs", err)
                     self.assertFalse(js["ok"])
-        with mock.patch.object(core, "health", return_value={"ok": True}) as health:
-            self.assertEqual(self.run_(["health"], "sitting")[0], 0)
-            health.assert_called_once_with()
+        with mock.patch.object(core, "health", side_effect=lambda home=None: {"ok": True}):
+            code, js, _, err = self.run_(["health"], "sitting")     # it answers, and says that the record is not to be told
+        self.assertEqual((code, js["branch"], js["ok"], js["store"]), (2, "untold", True, True))
+        self.assertTrue(js["fault"].startswith("RECORD-FAULT differs"), js)
+        self.assertTrue(err.startswith("STORE-FAIL RECORD-FAULT differs"), err)
         self.assertEqual(self.run_(["failed"], "sitting")[0], 0)
         self.stub("switch", check_cmd={"ok": True})
         self.assertEqual(self.run_(["switch", "check"], "sitting")[0], 0)
@@ -427,15 +937,73 @@ def commands():
     return sub.choices
 
 
+class ABodyNoObject(Base):
+    """A row the graph is made with whose body is no JSON object: each command that makes the graph refuses, exit 4, and says
+    which row; none of the row's words, no file, no traceback. A `row` op writes no such row."""
+    BODIES = ("[1,2]", "not json", "null", "3", '"umbrellas"', "[" * 100000, '{"umbrellas": "\\ud800"}')
+
+    def put(self, table, row):
+        with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, c:
+            c.execute("INSERT OR REPLACE INTO %s(%s) VALUES(%s)" % (table, ", ".join(row), ", ".join("?" * len(row))), tuple(row.values()))
+
+    def test_the_graph_s_top_row(self):
+        record.set_made_up(self.h, "store")
+        K.seed(self.h)
+        to = os.path.join(self.tmp, "g.json")
+        for body in self.BODIES:
+            self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top", "body": body, "seq": 1})
+            for argv, as_ in ((["export", "--out", to], {"who": TERMINAL}), (["reading", "shares"], {"kind": "sitting"}),
+                              (["reading", "crossing"], {"kind": "sitting"}), (["ops", "lines", "order", "--at", "2026-01-02T00:00:00Z"], {"kind": "sitting"}),
+                              (["ops", "lines", "check"], {"kind": "sitting"})):
+                with self.subTest(body=body[:14], argv=argv[:3]):
+                    code, _js, out, err = self.run_(argv, **as_)
+                    self.assertEqual(code, 4, err)
+                    self.assertRegex(err, "^REFUSED:? shape: doc graph/top, .* is not a JSON object")
+                    self.assertNotIn("umbrellas", out + err)
+                    self.assertFalse(os.path.exists(to))
+        self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top", "body": '{"artifact": 3}', "seq": 1})
+        self.assertNotEqual(self.run_(["reading", "shares"], "sitting")[0], 4)
+        self.assertEqual(self.run_(["export", "--out", to], who=TERMINAL)[0], 0)
+        with open(to, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["artifact"], 3)
+
+    def test_a_line_s_body_and_an_override_s(self):
+        """The lines' own read goes on over the others, the row named as a fault; an override that is none is refused."""
+        record.set_made_up(self.h, "store")
+        for body in ("[1,2]", "null", "3", '"umbrellas"'):   # the table takes JSON alone
+            with self.subTest(line=body):
+                self.put("line", {"owner": core.DEFAULT_OWNER, "id": "bad", "body": body, "state": "open", "seq": 1})
+                code, _js, out, err = self.run_(["ops", "lines", "check"], "sitting")
+                self.assertEqual(code, 1, err)
+                self.assertRegex(out, "(?m)^ERROR bad is not an object")
+                self.assertNotIn("umbrellas", out + err)
+        for body in self.BODIES:
+            with self.subTest(override=body[:14]):
+                self.put("doc", {"owner": core.DEFAULT_OWNER, "kind": lines.OVERRIDE_KIND, "id": "o1", "body": body, "seq": 1})
+                code, _js, out, err = self.run_(["ops", "lines", "report"], "sitting")
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, "REFUSED: the store's override 1 is not an override\n")
+
+    def test_no_row_op_writes_the_top_row(self):
+        for kind in ("sitting", "principal"):
+            who = TERMINAL if kind == "principal" else K.actor(kind)
+            with self.assertRaisesRegex(core.Refused, "^doc kind graph has its own path"):
+                core.write([{"op": "row", "table": "doc", "key": {"kind": "graph", "id": "top"}, "fields": {"body": "[1]"}}], who,
+                           home=self.h)
+
+
 class Rights(Base):
     USER = {"user", "tradition"}
     ROWS = {
-        "sitting": (USER, {"user", "line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
+        "sitting": (USER, {"line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
                            "report", "job"}),
         "dictate": (USER, {"user", "line", "line_round", "case", "case_node", "owed"}),
         "anticipate": (USER, {"user", "line", "line_round", "case", "case_node", "owed"}),
         "recorder": (USER, {"user", "line_round", "case", "case_node"}),
         "carry": (set(), {"job", "doc"}),
+        "comparer": (USER | {"ai", "both"}, {"line_round", "proposal", "report"}),
+        "reviewer": (USER | {"ai", "both"}, {"line_round", "proposal", "report"}),
+        "interview": (set(), set()),
     }
 
     def test_rows(self):
@@ -457,11 +1025,11 @@ class Rights(Base):
 
     def test_write_act(self):
         for cmd in ("write", "withdraw", "undo", "role", "restore", "import", "import-turns", "draft-question", "answer",
-                    "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade"):
+                    "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade", "seal-own", "admit"):
             self.assertEqual(roles.write_act([cmd, "x"]), "journaled", cmd)
         for cmd in ("init", "backup", "page-word", "board", "inhand", "progress", "reach", "smoke", "switch"):
             self.assertEqual(roles.write_act([cmd]), "alone", cmd)
-        for act in ("freeze", "unfreeze", "machine", "flip", "flip-back", "discard", "put-back", "carry", "line", "revs"):
+        for act in ("freeze", "unfreeze", "machine", "flip", "flip-back", "discard", "put-back", "carry", "line", "revs", "keys"):
             self.assertEqual(roles.write_act(["switch", act]), "alone", act)
         self.assertEqual(roles.write_act(["switch", "carry", "--check"]), "alone")
         self.assertIsNone(roles.write_act(["switch", "check", "--hours", "2"]))
@@ -471,7 +1039,7 @@ class Rights(Base):
         for more in ([], ["--plan", "f"], ["--clean"], ["--capture-open"], ["--capture-check"]):
             self.assertEqual(roles.write_act(said + more), "alone", more)
         for words in ([], ["show", "write"], ["health"], ["init-check"], ["check"], ["ops", "lines"], ["export"],
-                      ["view"], ["measure"], ["no-such"]):
+                      ["view"], ["measure"], ["rows"], ["drawn"], ["reading"], ["no-such"]):
             self.assertIsNone(roles.write_act(words), words)
 
 

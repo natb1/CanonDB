@@ -432,8 +432,9 @@ def _inbox_word(conn, r, sha, to):
 
 def verdict_cmd(actor, sha, to, by=None, home=None) -> dict:
     """`principal verdict SHA approved|refused|leak [--by ROW]`. approved and refused: kind sitting only, from held
-    only, citing the user's row. leak: from clear or approved; a sitting names its row, a comparer or reviewer may
-    not; a sitting's leak on a `clear` counts a miss, reports every `clear` of that spec since its last clean sample
+    only, citing the user's row. leak: a sitting's, naming its row, from clear or approved; a comparer's or reviewer's,
+    who may name none, from clear alone (`users-word`: what the user approved only the user's word marks). A sitting's
+    leak on a `clear` counts a miss, reports every `clear` of that spec since its last clean sample
     and samples every `clear` of that origin until ten in a row are clean. Nothing returns to clear."""
     if to in ("approved", "refused"):
         require_command(actor, "verdict-word")
@@ -443,6 +444,8 @@ def verdict_cmd(actor, sha, to, by=None, home=None) -> dict:
         require_command(actor, "verdict-leak")
         if actor.kind == "sitting" and not by:
             raise Refused("a sitting's leak names the row that carries the user's word (--by)")
+        if actor.kind != "sitting" and by:
+            raise Refused("users-word: only a sitting names the row of the user's word; mark it leak with no --by")
     else:
         raise Refused(f"a verdict is set to approved, refused or leak, not {to!r}")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
@@ -453,6 +456,9 @@ def verdict_cmd(actor, sha, to, by=None, home=None) -> dict:
         old = bound.verdict_of(t.c, sha)
         if old is None:
             raise Refused(f"question {sha[:12]} has no verdict (untriaged)")
+        if to == "leak" and actor.kind != "sitting" and old["state"] == "approved":
+            raise Refused("users-word: that question stands approved by the user; only a sitting, naming the row of the "
+                          "user's word, marks it leak")
         if by:
             r = bound.resolve_row(t.c, by)
             if r["form"] == "inbox":

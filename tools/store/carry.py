@@ -10,7 +10,10 @@ The flip and its way back ask here as well: `state_files` (every state file of t
 a state file. The state files are read without their locks (each is renamed into place whole), so a caller may hold them.
 
 Meta `carried` names, by class, the projects whose file the store holds. A project whose board came after the import is
-carried and added to it; a second project's in-hand list, readings or smoke record is never carried: its file stays."""
+carried and added to it, and so is the first in-hand list, readings or smoke record of a class of which the store holds
+none (`_adopted`). A second project's is never carried: its file stays, `carry` says so (`left_on_files`), and the flip is
+refused until the user lets it stay. The page shows the notebook's own list of work in hand: where the store holds another
+project's in its place, that is `not_carried`, and only a new import mends it."""
 from __future__ import annotations
 
 import collections
@@ -31,6 +34,8 @@ DOCS = ("reach", "smoke", "progress")
 CARRIED_DOCS = frozenset(DOCS) | {board_rows.DOC_KIND, inhand_rows.DOC_KIND}
 OTHER_TABLES = ("owed", "intent", "seal", "case", "prediction", "doc")
 OWNER = core.DEFAULT_OWNER
+LEFT = ("these state files are not in the store: they stay where they are, the page will not show them, and the flip is "
+        "refused while they stand so")
 
 
 # ---------------------------------------------------------------- what may run
@@ -67,14 +72,22 @@ def _state(home) -> tuple:
     return st, projects, sittings
 
 
-def _holders(projects, name) -> list:
+def _holders(projects, name, own=frozenset()) -> list:
     """[(project, path)] of the state file `name`, in the order the import looks for the one it takes."""
     out = []
     for p in sorted(projects):
         d = projects[p]
         if isinstance(d, str) and os.path.isfile(os.path.join(d, name)):
-            out.append((not os.path.isfile(os.path.join(d, BOARD)), p, os.path.join(d, name)))
+            out.append((s1local.takes_first(own, p, os.path.isfile(os.path.join(d, BOARD))), p, os.path.join(d, name)))
     return [(p, path) for _, p, path in sorted(out)]
+
+
+def _adopted(projects, carried, own) -> dict:
+    """{class: project} of the files to be carried though the import took none of their class: it stood in no project
+    then, or `carried` does not say whose was taken."""
+    first = {cls: next((p for p, _ in _holders(projects, name, own) if s1local.may_take(own, cls, p)), None)
+             for cls, name in SINGLE.items() if not carried.get(cls)}
+    return {cls: p for cls, p in first.items() if p is not None}
 
 
 def _taken(projects, carried, cls):
@@ -177,7 +190,7 @@ def _graph_bytes(conn, home) -> bytes:
 
 
 def _sweep(conn, home, carried) -> s1local.Sweep:
-    """`s1local.sweep` part by part, over the shadow of the state directories."""
+    """`s1local.sweep` part by part, over the shadow of the state directories; `carried` with what is adopted in it."""
     st, projects, sittings = _state(home)
     sw = s1local.Sweep()
     with tempfile.TemporaryDirectory(prefix="carry-") as tmp:
@@ -200,6 +213,7 @@ class _Diff:
     def __init__(self):
         self.differing, self.not_carried = collections.Counter(), collections.Counter()
         self.boards, self.new_boards, self.inhand, self.sessions, self.docs = [], [], False, [], []
+        self.adopted = {}
         self.sw = None
 
     def counts(self) -> dict:
@@ -230,7 +244,15 @@ def _differ(conn, home) -> _Diff:
     if not isinstance(seq, int):
         raise Refused("no-import: nothing was imported here; nothing to carry onto")
     carried = record.read(home).carried
+    _, projects, _ = _state(home)
+    own = s1local.own_of(projects, home)
     d = _Diff()
+    d.adopted = _adopted(projects, carried, own)
+    d.differing["meta"] += len(d.adopted)
+    carried = {**carried, **{cls: [p] for cls, p in d.adopted.items()}}
+    if any(p in own and not _has(carried, "inhand", p) for p, _ in _holders(projects, SINGLE["inhand"], own)) \
+            and not own & set(carried.get("inhand", [])):
+        d.not_carried["inhand"] += 1                            # the page would show the other list, or an old row
     sw = d.sw = _read(_sweep, conn, home, carried)
     want = collections.defaultdict(dict)                        # table -> key -> row, `doc` by its kind
     for tbl, key, full in sw.rows:
@@ -307,25 +329,35 @@ def _diff(home) -> _Diff:
 
 def compare(home=None) -> dict:
     """{"differing": {table: n}, "not_carried": {class: n}}: rows the carry would bring, and rows only a new import can.
-    A second project's in-hand list, readings or smoke record is in neither. `meta`: a board not yet in `carried`."""
+    A second project's in-hand list, readings or smoke record is in neither (`left`). `meta`: a project not yet in
+    `carried`."""
     return _diff(home).counts()
+
+
+def left(files) -> dict:
+    """{class: n} of the `state_files` given that the store does not hold."""
+    return dict(sorted(collections.Counter(cls for _, cls, _, carried in files if not carried).items()))
 
 
 # ---------------------------------------------------------------- the carry
 
-def _add_carried(actor, project, home):
+def _add_carried(actor, project, home, cls="board"):
     def apply(t):
         row = t.row("meta", {"k": "carried"})
         now = json.loads(row["v"]) if row and row["v"] else {}
-        now["board"] = sorted(set(now.get("board", [])) | {project})
+        if cls in SINGLE and now.get(cls):
+            raise Refused("carried-meanwhile (%s): the store took another file of this class; run it again" % cls)
+        now[cls] = sorted(set(now.get(cls, [])) | {project})
         t.put("meta", {"k": "carried"}, {"v": json.dumps(now, sort_keys=True)})
-    core.attempt("write", actor, board_rows.payload("carry.board", project=project), apply, home=home)
+    core.attempt("write", actor, board_rows.payload("carry." + cls, project=project), apply, home=home)
 
 
 def _write(actor, d: _Diff, home):
     """Each file in an attempt of its own: stopped between two, the same call brings the rest."""
     conn = core.open_store(home, "ro")
     try:
+        for cls, p in sorted(d.adopted.items()):                # named first: stopped here, its rows still differ
+            _add_carried(actor, p, home, cls)
         for p in d.boards:
             c = d.sw.boards[p]
             board_rows.commit(actor, board_rows.load(conn, p), hboard.Board(c["meta"], c["jobs"], c["rev"], []),
@@ -347,14 +379,21 @@ def _write(actor, d: _Diff, home):
 
 
 def carry(actor: Actor, home=None, check=False) -> dict:
-    """Bring what differs: {ok, carried, differing, not_carried}, `differing` as it stands after. With `check`, nothing
-    is written; nor where anything is `not_carried`. Frozen, and at `files`, only."""
+    """Bring what differs: {ok, carried, differing, not_carried, left_on_files}, `differing` as it stands after. With
+    `check`, nothing is written; nor where anything is `not_carried`. `left_on_files`: {class: n} of the files that the
+    store does not hold when this ends, which bar the flip; where it is not empty, `left_note` says so. Frozen, and at
+    `files`, only."""
     _may(home)
     d = _diff(home)
     before = d.counts()
     if check or before["not_carried"] or not before["differing"]:
-        return {"ok": check or not before["not_carried"], "carried": {}, **before}
+        return {"ok": check or not before["not_carried"], "carried": {}, **before, **_left(home)}
     me = Actor(kind="carry", session=actor.session, call=actor.call, agent_id=actor.agent_id, terminal=False)
     _write(me, d, home)
     after = compare(home)
-    return {"ok": not any(after.values()), "carried": before["differing"], **after}
+    return {"ok": not any(after.values()), "carried": before["differing"], **after, **_left(home)}
+
+
+def _left(home) -> dict:
+    n = left(state_files(home))
+    return {"left_on_files": n, **({"left_note": LEFT} if n else {})}

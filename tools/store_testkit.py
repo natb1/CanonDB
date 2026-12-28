@@ -2,7 +2,8 @@
 
 Stub: subprocess.run's signature, as test_clean_turn.Harness (that module is not imported): `auth status` gives a
 made-up email, each run an init event and a result of one turn whose text is the next answer (or a callable of
-system and stdin); `.prompts` keeps (system, stdin). A bin/principal subprocess never has a stub."""
+system and stdin); `.prompts` keeps (system, stdin). A bin/principal subprocess never has a stub: the test marker,
+set here at import and in every environment `call` builds, keeps it from the real program."""
 from __future__ import annotations
 
 import json
@@ -15,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import clean_turn  # noqa: E402
 from hypo import record  # noqa: E402  (loaded before any test names a home)
 from store import core, journal  # noqa: E402
 from store.roles import Actor  # noqa: E402
@@ -22,6 +24,7 @@ from store.roles import Actor  # noqa: E402
 EMAIL = "nobody.here@example.invalid"
 OTHER_KEYS = {"unrelated_one": {"kept": True}, "unrelated_two": "left alone"}
 GONE = object()
+os.environ[clean_turn.NO_REAL] = "1"
 
 
 class Done:
@@ -99,7 +102,7 @@ def call(h, kind, session="s1", agent_id=None) -> dict:
     cid = journal.record_call({"session": session, "kind": kind, "agent_id": agent_id, "tool_use_id": "t",
                                "agent_type": None, "command": "principal"}, home=h)
     env = {k: v for k, v in os.environ.items() if k != "PRINCIPAL_CALL"}
-    env.update(PRINCIPAL_HOME=h, PRINCIPAL_CALL=cid)
+    env.update({"PRINCIPAL_HOME": h, "PRINCIPAL_CALL": cid, clean_turn.NO_REAL: "1"})
     return env
 
 

@@ -8,6 +8,7 @@ never from the environment."""
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 
 from . import journal, paths, session as sessions
@@ -37,6 +38,12 @@ class CleanFail(StoreFail):
     word = "CLEAN-FAIL"
 
 
+class Usage(StoreFail):
+    """A form the command line does not take (exit 64); a module that reads its own words raises it."""
+    code = 64
+    word = "USAGE"
+
+
 @dataclass
 class Actor:
     kind: str | None
@@ -44,7 +51,7 @@ class Actor:
     call: str | None = None
     agent_id: str | None = None
     terminal: bool = False
-    why: str | None = None      # with no kind and no call record: what kept it from being the terminal
+    why: str | None = None      # with no kind and no call record found: what kept it from being the terminal
 
 
 SIDES = frozenset({"user", "ai", "tradition"})
@@ -62,9 +69,11 @@ def _k(read, write):
 
 _SPOKEN = frozenset({"user", "line", "line_round", "case", "case_node", "owed"})     # what a dictation leaves behind
 
-# PRIMING §1, the "graph" and "writes" columns. "through the recorder" is read as the kind's own write set.
+# PRIMING §1, the "graph" and "writes" columns. "through the recorder" is read as the kind's own write set,
+# but for a sitting's side `user`.
 KINDS: dict[str, dict] = {
-    "sitting": _k(USER, {"user", "line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
+    # no `user`: a recorder writes it for a sitting; a retry and an undo go with the recorder's right (core.attempt, undo)
+    "sitting": _k(USER, {"line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed",
                          "report", "job"}),
     "anticipate": _k(USER, _SPOKEN),
     "dictate": _k(USER, _SPOKEN),
@@ -75,11 +84,13 @@ KINDS: dict[str, dict] = {
     "prior": _k((), {"seal", "turn"}),
     "questioner": _k(ALL_READ, {"turn", "report"}),
     "ai-work": _k(AI, {"ai"}),
-    "comparer": _k(ALL_READ, {"line_round", "proposal", "ai"}),
-    "reviewer": _k(ALL_READ, {"line_round", "proposal", "ai"}),
+    # no `ai`: they read the user's side, and a word of theirs on the AI's would reach its blind answerer
+    "comparer": _k(ALL_READ, {"line_round", "proposal", "report"}),
+    "reviewer": _k(ALL_READ, {"line_round", "proposal", "report"}),
     "clean-reader": _k(USER, {"seal"}),
     "grader": _k((), {"prediction"}),
     "recorder": _k(USER, {"user", "line_round", "case", "case_node"}),
+    # `ai` for its undo alone: its ops are a list (core.py `_held_to_its_ops`)
     "ai-recorder": _k(AI, {"ai", "attenuation", "report"}),
     "structure-reader": _k(ALL_READ, {"proposal"}),
     "fetcher": _k(USER, ()),
@@ -102,6 +113,7 @@ KINDS: dict[str, dict] = {
 _PUT = frozenset({"sitting", "comparer", "reviewer", "principal"})
 _INTEND = frozenset({"sitting", "anticipate", "dictate", "bootstrap", "ai-work", "principal"})
 _SPEAKER = frozenset({"sitting", "principal"})
+_CASES = frozenset({"sitting", "anticipate", "dictate", "consult", "bootstrap", "comparer", "reviewer", "principal"})
 _HELD = frozenset({"sitting", "coordinator", "checker", "principal"})
 COMMANDS: dict[str, frozenset] = {
     "draft-question": frozenset({"sitting", "comparer", "reviewer", "bootstrap", "principal"}),
@@ -131,6 +143,14 @@ COMMANDS: dict[str, frozenset] = {
     "smoke": _SPEAKER,
     "reach": frozenset({"sitting", "recorder", "principal"}),
     "ops": frozenset({"sitting", "dictate", "anticipate", "bootstrap", "principal"}),
+    # the reads and writes the record's text needs; rows.py and reading.py narrow the first two by table and by tool
+    "rows": _CASES | {"interview", "ai-work"},
+    "reading": _CASES,
+    "drawn": frozenset({"comparer", "reviewer", "principal"}),
+    "seal-own": _SPEAKER,
+    "admit": frozenset({"interview"}),
+    "done-left": _SPEAKER,                      # `done ID --left`
+    "revs-late": _SPEAKER | {"reviewer"},       # `switch revs late`, and no other form of `switch`
 }
 
 # What the hooks hold a command line to. Every command of the parser is in one of the three sets, or is one of the two
@@ -138,10 +158,10 @@ COMMANDS: dict[str, frozenset] = {
 STATE_TOOLS = frozenset({"board", "inhand", "progress", "reach", "smoke"})
 JOURNALED = frozenset({"write", "withdraw", "undo", "role", "restore", "import", "import-turns", "draft-question",
                        "answer", "draw", "seal-turn", "verdict", "project", "inbox", "intend", "done", "grade",
-                       "open-seal"})
+                       "open-seal", "seal-own", "admit"})
 ALONE = STATE_TOOLS | {"init", "backup", "page-word"}
 PLAIN = frozenset({"init-check", "health", "failed", "show", "find", "near", "names", "lines", "owed", "view", "export",
-                   "compare", "measure", "check", "ops", "hook", "opened-seal"})
+                   "compare", "measure", "check", "ops", "hook", "opened-seal", "rows", "reading", "drawn"})
 
 
 # every command's word that may stand in the call record
@@ -200,17 +220,74 @@ def require_read(actor: Actor, sides):
             raise Refused(f"{_who(actor)} may not read {s}{_because(actor)}")
 
 
+def _instead(actor, sides):
+    """Who writes it now, where a sitting asks for the user's side."""
+    return "; a recorder writes it: give the ops to a record job" if (
+        actor and actor.kind == "sitting" and "user" in sides) else ""
+
+
 def require_write(actor: Actor, side: str):
     if not may_write(actor, side):
-        raise Refused(f"{_who(actor)} may not write {side}{_because(actor)}")
+        raise Refused(f"{_who(actor)} may not write {side}{_instead(actor, (side,))}{_because(actor)}")
 
 
 def require_any_write(actor: Actor, sides):
     if not any(may_write(actor, s) for s in sides):
-        raise Refused(f"{_who(actor)} may not write {' or '.join(sides)}{_because(actor)}")
+        raise Refused(f"{_who(actor)} may not write {' or '.join(sides)}{_instead(actor, sides)}{_because(actor)}")
+
+
+# ---------------------------------------------------------------- a file handed to a command
+
+NO_FILE = "no plain file under the sitting's scratch"
+
+
+def scratch_file(path, new=False, env=None) -> str:
+    """The resolved path of a plain file under a scratch root the gates recognise, no link in its path from there down;
+    with `new`, of one that is not there yet, in a directory that is. Else Refused, the path not said."""
+    from . import hook
+    env = os.environ if env is None else env
+    below = hook.kinds_mod().below_scratch
+    if not isinstance(path, str) or not path or "\0" in path:
+        raise Refused(NO_FILE)
+    here = os.path.abspath(path)
+    where = os.path.join(os.path.realpath(os.path.dirname(here)), os.path.basename(here))
+    if not below(where, env):
+        raise Refused(NO_FILE)
+    while here != os.path.dirname(here):
+        up = os.path.dirname(here)
+        if os.path.islink(here) and any(below(p, env) is not None for p in (
+                os.path.join(os.path.realpath(up), os.path.basename(here)), os.path.realpath(here))):
+            raise Refused(NO_FILE)
+        here = up
+    if new:
+        if os.path.lexists(where) or not os.path.isdir(os.path.dirname(where)):
+            raise Refused("no new file in a directory under the sitting's scratch")
+        return where
+    try:
+        st = os.lstat(where)
+    except OSError:
+        raise Refused(NO_FILE) from None
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise Refused(NO_FILE)
+    return where
+
+
+def scratch_text(path, env=None) -> str:
+    """The words of such a file, letter for letter but one last newline. Refused where it holds none."""
+    from hypo import regular
+    where = scratch_file(path, env=env)
+    try:
+        text = regular.read_text(where)
+    except (OSError, ValueError):
+        raise Refused("a file that cannot be read as text") from None
+    text = (text or "").removesuffix("\n")
+    if not text.strip():
+        raise Refused("an empty file")
+    return text
 
 
 NO_TERMINAL = "no call record and no terminal: run `principal ...` plainly, as the command itself"
+NO_RECORD = "the call id names no record"
 
 
 def _tty():
@@ -230,7 +307,7 @@ def resolve_actor(env=None, stdin_tty=None, home=None, read=None) -> Actor:
     try:
         rec = journal.find_call(call, home) if call else None
     except (OSError, ValueError):                   # a home with no record of calls, or none to be read: nobody's
-        return Actor(kind=None, session="unknown", call=call)
+        return Actor(kind=None, session="unknown", call=call, why=NO_RECORD)
     if rec:
         kind = rec.get("kind") or None
         if kind is not None and (kind not in KINDS or kind == "carry"):
@@ -238,7 +315,7 @@ def resolve_actor(env=None, stdin_tty=None, home=None, read=None) -> Actor:
         return Actor(kind=kind, session=rec.get("session") or "unknown", call=call,
                      agent_id=rec.get("agent_id"), terminal=False)
     if call:
-        return Actor(kind=None, session="unknown", call=call)
+        return Actor(kind=None, session="unknown", call=call, why=NO_RECORD)
     if not (_tty() if stdin_tty is None else stdin_tty):
         return Actor(kind=None, session="unknown", why=NO_TERMINAL)
     if sessions.guarded(paths.home(home, env), env):
@@ -261,4 +338,4 @@ def told_apart(env=None, stdin_tty=None, home=None, read=None) -> str:
         return "session (%s)%s" % ("; ".join(found), note)
     if a.terminal:
         return "terminal" + note
-    return "none (%s)" % ("the call id names no record" if a.call else "no terminal on stdin")
+    return "none (%s)" % (NO_RECORD if a.call else "no terminal on stdin")

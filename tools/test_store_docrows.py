@@ -11,6 +11,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -341,6 +342,93 @@ class T5Intents(Base):
                 with self.assertRaises(Refused):
                     doc_rows.done(who, a["id"], home=self.h)
         self.assertEqual(kit.txn_count(self.h), n)
+
+
+class T5Left(Base):
+    """`done ID --left`: an intent another session left open, closed by a sitting or the principal."""
+    WHAT = "words of a made-up aim of the other side"
+
+    def setUp(self):
+        super().setUp()
+        self.id = doc_rows.intend(kit.actor("ai-work", "s-gone"), self.WHAT, home=self.h)["id"]
+
+    def age(self, hours):
+        """Every write so far made `hours` old."""
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - hours * 3600)) + ".000Z"
+        c = core.open_store(self.h, "rw")
+        c.execute("UPDATE txn SET at=?", (at,))
+        c.close()
+
+    def called(self, session, hours):
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - hours * 3600)) + ".000Z"
+        journal.record_call({"session": session, "kind": "ai-work", "command": "principal", "at": at}, home=self.h)
+
+    def refused(self, actor, word, id=None, left=True):
+        n = kit.txn_count(self.h)
+        with self.assertRaises(Refused) as cm:
+            doc_rows.done(actor, id or self.id, home=self.h, left=left)
+        self.assertIn(word, str(cm.exception))
+        self.assertNotIn(self.WHAT, str(cm.exception))
+        self.assertEqual(kit.txn_count(self.h), n)
+        return str(cm.exception)
+
+    def test_refused_while_the_session_wrote_within_12_hours(self):
+        self.refused(SITTING, "intent-live: ")
+        self.age(11.9)
+        self.refused(SITTING, "intent-live: ")
+        self.age(12.1)
+        got = doc_rows.done(SITTING, self.id, home=self.h, left=True)
+        self.assertEqual(got, {"ok": True, "id": self.id, "seq": got["seq"]})
+        c = self.conn()
+        self.addCleanup(c.close)
+        self.assertEqual(c.execute("SELECT done_seq FROM intent WHERE id=?", (self.id,)).fetchone()[0], got["seq"])
+
+    def test_refused_while_a_call_of_the_session_is_recorded_within_12_hours(self):
+        self.age(20)
+        self.called("s-gone", 11.9)
+        self.refused(SITTING, "intent-live: ")
+
+    def test_another_sessions_acts_and_an_old_call_hold_nothing(self):
+        self.age(20)
+        doc_rows.intend(kit.actor("sitting", "s-other"), "a made-up aim", home=self.h)
+        self.called("s-gone", 12.1)
+        self.called("s-other", 0)
+        self.assertTrue(doc_rows.done(SITTING, self.id, home=self.h, left=True)["ok"])
+
+    def test_a_call_record_that_cannot_be_read_closes_nothing(self):
+        self.age(20)
+        p = paths.calls_bin(self.h)
+        os.rename(p, p + ".kept")
+        os.mkdir(p)
+        self.refused(SITTING, "cannot be told")
+
+    def test_not_left_for_ones_own_and_plain_done_still_closes_it(self):
+        own = doc_rows.intend(SITTING, "a made-up aim", home=self.h)["id"]
+        self.age(20)
+        self.refused(SITTING, "not-left: ", id=own)
+        self.assertTrue(doc_rows.done(SITTING, own, home=self.h)["ok"])
+
+    def test_without_left_another_sessions_stays_refused(self):
+        self.age(20)
+        self.refused(SITTING, "of session s-gone, not s1", left=False)
+
+    def test_one_done_or_unknown_is_refused_and_so_are_the_other_kinds(self):
+        self.age(20)
+        self.refused(kit.actor("ai-work", "s9"), "may not run done-left")
+        self.refused(SITTING, "no intent", id="i000000000000")
+        doc_rows.done(kit.actor("principal", "s2"), self.id, home=self.h, left=True)
+        self.refused(SITTING, "was done at seq")
+
+    def test_the_words_are_in_no_output_of_the_command(self):
+        for hours, want in ((1, 4), (20, 0)):
+            self.age(hours)
+            code, out, err = self.cli_main(["done", self.id, "--left"], "sitting")
+            self.assertEqual(code, want, err)
+            self.assertNotIn("made-up aim", out + err)
+            if not want:
+                self.assertEqual(set(json.loads(out)) - {"actor"}, {"ok", "id", "seq"})
+        with open(paths.journal_bin(self.h), "rb") as fh:
+            self.assertNotIn(b"made-up aim", fh.read())
 
 
 class T6State(Base):

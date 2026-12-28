@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The launch gate of the import fetch (build7 L2): who may start an import
-fetcher, and when.
+"""The launch gate: who may start an import fetcher, and when (build7 L2);
+what the interviewer may start (build11); and which kinds are started no more
+once the record is the store.
 
 A PreToolUse hook on Agent and Task, installed by the plugin and so fired on
-every launch of a helper in a project that has the plugin. It decides one
-thing: a launch whose `subagent_type` names `import-fetcher`, by any name
+every launch of a helper in a project that has the plugin. Its first rule: a
+launch whose `subagent_type` names `import-fetcher`, by any name
 (bare, or after any plugin's prefix), is denied unless the turn launching it
 carries an `agent_id` and is this plugin's coordinator, and the store's first
 import reads `offered` (`principal init-check`, tools/store/first_import.py
@@ -22,7 +23,16 @@ plugin's interviewer is denied unless its `subagent_type` is exactly this
 plugin's coordinator, `<plugin>:coordinator`, and every `subagent_type` its raw
 input names is that too. Input that does not parse and names the interviewer
 is denied. A helper's launches, and a session not started as the interviewer,
-are not touched by it. Every other launch gets no opinion.
+are not touched by it.
+
+A third rule holds where the record is the store, and where it cannot be told
+(tools/hypo/record.py; a machine with no store is told, `files`). This
+plugin's clean-reader, question-reader, grader and import-fetcher are then
+denied to every launcher: a `principal` command does each one's work, or it is
+done. Its fetcher is denied to every launcher but the coordinator. Another
+plugin's agent of the same bare name is not touched (`kind_of`), and at `files`
+nothing is. It is asked first, so that the reason given names the command. The
+rules above hold beside it. Every other launch gets no opinion.
 """
 
 from __future__ import annotations
@@ -41,6 +51,17 @@ TOOLS = os.path.join(ROOT, "tools")
 FETCHER = "import-fetcher"
 COORDINATOR = "coordinator"
 INTERVIEWER = "interviewer"
+READER = "fetcher"
+RECORD = os.path.join(TOOLS, "hypo", "record.py")
+#: the kinds no launcher starts once the record is the store, and what does their work
+RETIRED = {"clean-reader": "use `principal seal-turn`",
+           "question-reader": "use `principal draft-question`",
+           "grader": "use `principal grade`",
+           FETCHER: "the copy is done"}
+FAULT = ("where the record is cannot be told (`principal switch check` says why), so a %s is not "
+         "launched until that is mended")
+READS = ("the record is the store: a fetcher is launched by the sitting's coordinator alone; read "
+         "the record with `principal view`, `show` or `find`")
 REFUSED = ("an import fetcher is launched by the sitting's coordinator alone, for a copy "
            "job, while the store's first import is offered")
 SPEAKER = ("the interviewer starts the coordinator alone, by the plugin's name; the "
@@ -69,6 +90,46 @@ def _answer(decision: str, reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                    "permissionDecision": decision,
                                    "permissionDecisionReason": reason}}
+
+
+def record_is(env):
+    """`files` or `store`, as tools/hypo/record.py tells it; None where it
+    cannot be told, or that file does not load."""
+    try:
+        if TOOLS not in sys.path:
+            sys.path.insert(0, TOOLS)
+        spec = importlib.util.spec_from_file_location("principal_record", RECORD)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        got = module.read(KINDS.store_home(env)).record
+    except Exception:  # noqa: BLE001 - a RecordFault or none: not told
+        return None
+    return got if got in ("files", "store") else None
+
+
+def coordinator(call, env, plugin, own) -> bool:
+    return bool(call.get("agent_id")) and KINDS.kind_of(
+        call.get("agent_type"), (COORDINATOR,), plugin, call.get("cwd"), env, own) == COORDINATOR
+
+
+def retired_launch(call, target, env, plugin, own) -> dict:
+    """The third rule; {} where it does not deny."""
+    kinds = tuple(RETIRED) + (READER,)
+    name = target.strip().casefold() if isinstance(target, str) else ""
+    if not KINDS.named_any(name, kinds):
+        return {}
+    where = record_is(env)
+    if where == "files":
+        return {}
+    try:
+        kind = KINDS.kind_of(name, kinds, plugin.casefold(), call.get("cwd"), env, own)
+        if not kind or kind == READER and coordinator(call, env, plugin, own):
+            return {}
+    except Exception:  # noqa: BLE001 - whose agent it is cannot be read: taken for this plugin's
+        kind = name.rsplit(":", 1)[-1]
+    if where is None:
+        return _answer("deny", FAULT % kind)
+    return _answer("deny", READS if kind == READER else "retired-kind: %s, %s" % (kind, RETIRED[kind]))
 
 
 def offered(env, cwd) -> bool:
@@ -104,14 +165,16 @@ def decide(call, env=None, plugin=None, own: str = AGENTS, raw=None) -> dict:
     given = call.get("tool_input")
     target = given.get("subagent_type") if isinstance(given, dict) else None
     plugin = KINDS.plugin_name() if plugin is None else plugin
+    retired = retired_launch(call, target, env, plugin, own)
+    if retired:
+        return retired
     speaker = speaker_launch(call, target, raw, env, plugin, own)
     if speaker:
         return speaker
     if not isinstance(target, str) or not KINDS.named_any(target.strip().casefold(), (FETCHER,)):
         return {}
     cwd = call.get("cwd")
-    if not call.get("agent_id") or KINDS.kind_of(call.get("agent_type"), (COORDINATOR,), plugin,
-                                                 cwd, env, own) != COORDINATOR:
+    if not coordinator(call, env, plugin, own):
         return _answer("deny", REFUSED)
     if not offered(env, cwd if isinstance(cwd, str) and cwd else None):
         return _answer("deny", REFUSED + "; it is not offered now")
@@ -151,6 +214,11 @@ def unparsed(raw: bytes) -> dict:
     if found and KINDS.named_any(KINDS.spelled(found.group(1)).strip().casefold(), (FETCHER,)):
         return _answer("deny", "the call cannot be read; nothing is launched")
     if FETCHER.encode() in raw:
+        return _answer("deny", "the call cannot be read; nothing is launched")
+    kinds = tuple(RETIRED) + (READER,)               # the third rule: any of them the input may name
+    names = [KINDS.spelled(m).strip().casefold() for m in NAMED.findall(raw)]
+    if (any(KINDS.named_any(n, kinds) for n in names) if names
+            else any(k.encode() in raw for k in kinds)) and record_is(os.environ) != "files":
         return _answer("deny", "the call cannot be read; nothing is launched")
     return {}
 

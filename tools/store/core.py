@@ -22,7 +22,7 @@ from typing import Callable
 from hypo import record                      # tools/ is on the path wherever store is; it imports store in functions only
 
 from . import journal, paths
-from .roles import (Actor, Refused, ROW_TABLES, SIDES, Stale, StoreFail, may_write, require_any_write,
+from .roles import (Actor, KINDS, Refused, ROW_TABLES, SIDES, Stale, StoreFail, may_write, require_any_write,
                     require_write)
 
 __all__ = ["StoreFail", "Stale", "Refused", "Actor", "Txn", "open_store", "init", "attempt", "write", "withdraw",
@@ -36,8 +36,8 @@ FORBIDDEN = frozenset({"turn", "seal", "txn", "change", "meta", "view", "session
                        # wave 3: each has its own path (subject and log by hooks and the log step, ledger and
                        # projection by delivery and projection, job/inhand/session by board_rows and inhand_rows)
                        "subject", "log", "ledger", "projection", "job", "inhand", "session", "inbox"})
-# doc kinds written only through their own modules (doc_rows, board_rows, inhand_rows: WAVE W8)
-DOC_OWN_PATH = frozenset({"board", "inhand", "progress", "reach", "smoke", "conventions"})
+# doc kinds written only through their own modules (doc_rows, board_rows, inhand_rows: WAVE W8; graph: transfer's import)
+DOC_OWN_PATH = frozenset({"board", "inhand", "progress", "reach", "smoke", "conventions", "graph"})
 OLDEST_RW = 3                                   # wave 3: no migration (no store holds data before S1)
 NODE_FIXED = frozenset({"rid", "owner", "id", "side", "seq", "root", "loose"})
 now = journal.now
@@ -484,8 +484,42 @@ def _pk(c, tbl) -> frozenset:
     return frozenset(r[1] for r in c.execute(f'PRAGMA table_info("{tbl}")') if r[5] > 0)
 
 
+_AFFINITY: dict = {}
+
+
+def _as_kept(c, tbl, key: dict) -> dict:
+    """`key` as the row holds it: a number given for a text column is the text SQLite keeps, a text for a whole-number
+    column the number. `change.key` is what the writer rule (rows.py) and an undo tell a row by, so a row has one key there
+    however an op spells it."""
+    if tbl not in _AFFINITY:
+        _AFFINITY[tbl] = {r[1]: r[2].upper() for r in c.execute(f'PRAGMA table_info("{tbl}")')}
+    out = {}
+    for k, v in key.items():
+        kind, v = _AFFINITY[tbl].get(k), _val(v)
+        v = int(v) if isinstance(v, bool) else v
+        if v is not None and kind == "TEXT" and not isinstance(v, str):
+            v = c.execute("SELECT CAST(? AS TEXT)", (v,)).fetchone()[0]
+        elif kind == "INTEGER" and (isinstance(v, float) and v.is_integer() or isinstance(v, str) and re.fullmatch(r"-?[0-9]+", v)):
+            v = int(v)
+        out[k] = v
+    return out
+
+
 def _val(v):
     return _jdump(v) if isinstance(v, (dict, list)) else v
+
+
+INTERVIEW = "interview"
+
+
+def interview_lines(conn) -> set:
+    """{(owner, id)} of every line whose first change is by kind `interview`, of any session (admit.py `_own`)."""
+    first: dict = {}
+    for key, kind in conn.execute("SELECT c.key, t.actor FROM change c LEFT JOIN txn t ON t.seq=c.seq WHERE c.tbl='line'"
+                                  " ORDER BY c.seq, c.n"):
+        k = json.loads(key)
+        first.setdefault((k.get("owner"), k.get("id")), kind)
+    return {i for i, kind in first.items() if kind == INTERVIEW}
 
 
 class Txn:
@@ -494,6 +528,23 @@ class Txn:
     def __init__(self, conn, seq, actor: Actor | None = None):
         self.c, self.seq, self.actor, self.n, self.rows = conn, seq, actor, 0, []
         self.touched: set = set()
+        self._interviews = None
+
+    def not_an_interviews(self, tbl, key):
+        """Refused where the row is a line an interview opened, or a round of one: `admit` alone writes those."""
+        if tbl not in ("line", "line_round"):
+            return
+        if self._interviews is None:
+            self._interviews = interview_lines(self.c)
+        if (key.get("owner", DEFAULT_OWNER), key.get("line" if tbl == "line_round" else "id")) in self._interviews:
+            raise Refused("interview-line: that line is an interview's, and only `principal admit` of its own session "
+                          "writes on it")
+
+    def _held(self, tbl, key):
+        """`not_an_interviews` for every way to a row (an undo and a drafted question too), but for the interview itself
+        and for the terminal, whose undo is the one way to take an admission back."""
+        if self.actor is None or self.actor.kind not in (INTERVIEW, "principal"):
+            self.not_an_interviews(tbl, key)
 
     def _check(self, tbl, d):
         cols = _cols(self.c, tbl)
@@ -523,10 +574,11 @@ class Txn:
     def put(self, tbl, key: dict, vals: dict) -> bool:
         """Insert or update the one row of `key`; False (nothing recorded) when it changes nothing."""
         vals = {k: _val(v) for k, v in vals.items() if k not in key}
-        key = {k: _val(v) for k, v in key.items()}
         self._check(tbl, {**key, **vals})
+        key = _as_kept(self.c, tbl, key)
         if tbl == "prediction" and vals.get("target", key.get("target")) == "ai":
             raise Refused("prediction target 'ai' is refused until its trial")
+        self._held(tbl, key)
         old = self.row(tbl, key)
         if old is not None:
             vals = {k: v for k, v in vals.items() if old.get(k) != v}
@@ -545,7 +597,9 @@ class Txn:
         return True
 
     def drop(self, tbl, key) -> bool:
-        key = {k: _val(v) for k, v in key.items()}
+        self._check(tbl, key)
+        key = _as_kept(self.c, tbl, key)
+        self._held(tbl, key)
         old = self.row(tbl, key)
         if old is None:
             return False
@@ -615,14 +669,128 @@ def _fault(name):
     return paths.fault() == name
 
 
+def _not_own(line):
+    """Refused where the line is of the hook's own bookkeeping: no session retries it or gives it up."""
+    if line and line.get("own"):
+        raise Refused(f"line {line.get('id')}: that line is the hook's own, not a session's to retry or withdraw; "
+                      "nothing written")
+
+
+# whose write a sitting may send again as it stands (CODE-C §3): the kinds that write for it and cannot come back
+STOOD_FOR = ("recorder", "ai-recorder")
+# whose write, once judged and turned down, is of no more use to anyone: the helper is gone and nobody stands in for it. It
+# holds words of both records, so its payload file goes when its line turns `stale` or `refused` (`_unkept`)
+NOT_RESENT = ("comparer", "reviewer")
+
+
+def _unkept(aid, home) -> tuple[str, str]:
+    """The payload file of such a line removed: what its line says of it, and what the one who wrote is told."""
+    pf = paths.payload_file(aid, home)
+    if not os.path.lexists(pf):
+        return "none kept", ""
+    try:
+        os.unlink(pf)
+    except OSError as e:
+        return pf, f"; its payload file could not be removed: {e.strerror}"
+    return "removed: not to be sent again as it was", "; its payload file is removed"
+
+
+def _saved(aid, home) -> bytes | None:
+    """The payload kept for a line; None where none is."""
+    try:
+        with open(paths.payload_file(aid, home), "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise StoreFail(f"the payload kept for {aid} cannot be read: {e.strerror}; nothing written") from None
+
+
+def _resend(line, actor, payload, home) -> Actor:
+    """The actor a retry is judged as (CODE-C §3); refused before the line is claimed, so a refusal leaves it byte for
+    byte. A write is sent again by the kind that made it or by `principal`; a recorder's also, with no new words, by the
+    main thread of the sitting whose session the line is of, which then stands in for that kind. Whoever else holds the
+    line's id withdraws it, which asks no kind. With no payload the bytes kept are those the line was made with, unless
+    the write landed: then the line is only struck. The terminal's resend of the write of a kind that reads the AI's side
+    is judged as that kind and lands as its own: who is shown a row goes by who made its words (rows.py)."""
+    aid, bare = line["id"], not payload.strip()
+    made = journal.made(line)                            # a line of before `made_by`: the kind it names
+    as_, stand_in = actor, False
+    if actor.kind not in (made, "principal"):
+        stood = made in STOOD_FOR
+        known = actor.session not in (None, "", "unknown")
+        if not (stood and actor.kind == "sitting" and not actor.agent_id and known
+                and line.get("session") == actor.session):
+            raise Refused(f"resend-not-yours: line {aid} is of kind {made}; only that kind"
+                          + (", or the main thread of the sitting whose session it is of," if stood else "")
+                          + f" sends it again; nothing written; `withdraw {aid} REASON` clears it and says whether it landed")
+        if not bare:
+            raise Refused(f"resend-only: line {aid} is of kind {made}, and a sitting sends it again only as it stands: "
+                          f"`write --retry {aid}` with no payload, or withdraw it and give the job again; nothing written")
+        # `resend`: as when the helper wrote it: `log_writes` logs a recorder's write and not an ai-recorder's
+        as_, stand_in = Actor(kind=made, session=actor.session, call=actor.call, agent_id="resend"), True
+    if actor.kind == "principal" and "ai" in KINDS.get(made, {}).get("read", ()):
+        as_ = Actor(kind=made, session=actor.session, call=actor.call, agent_id="resend")
+    if not bare:
+        return as_
+    kept = _saved(aid, home)                             # before the look-up: a write landing between is found by it
+    try:
+        c = open_store(home, "ro")
+        try:
+            landed = c.execute("SELECT 1 FROM txn WHERE client_id=?", (aid,)).fetchone()
+        finally:
+            c.close()
+    except sqlite3.Error as e:
+        raise StoreFail(f"{e} (attempt {aid}); nothing written, the line as it was") from None
+    if landed:
+        return as_
+    if stand_in and line.get("state") == "withdrawn":
+        raise Refused(f"line {aid} is withdrawn; nothing written")
+    if stand_in and (kept is None or not line.get("psha")):
+        raise Refused(f"resend-unheld: line {aid} holds nothing its write could be sent again by; withdraw it and give "
+                      "the job again; nothing written")
+    if kept is not None and line.get("psha") and _sha(kept)[:PSHA] != line["psha"]:
+        raise Refused(_changed(aid, stand_in))
+    return as_
+
+
+PSHA = 32
+
+
+def _changed(aid, stand_in):
+    return (f"resend-changed: the payload kept for {aid} is not the one its line was made with; nothing written; withdraw "
+            + (f"{aid} and give the job again" if stand_in else f"{aid}, or write --retry {aid} with its payload"))
+
+
+def _bare_words(word, aid, seq):
+    """All that a sitting is told of an ai-recorder's write it sent again and that did not go: its class, its id and its
+    seq; the error's own text may hold a word of the AI's side."""
+    if word == "unconfirmed":
+        return (f"an ai-recorder's write sent again: landed at seq {seq}, not confirmed (attempt {aid}); "
+                f"write --retry {aid} settles it")
+    if word == "failed":
+        return f"an ai-recorder's write sent again: failed, nothing written (attempt {aid}); write --retry {aid} once more"
+    return (f"an ai-recorder's write sent again: {word}, nothing written (attempt {aid}); withdraw {aid} and give the "
+            "job again")
+
+
+class _Withdrawn(Refused):
+    """A retry whose line's withdrawal landed first."""
+
+
 def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], retry=None, sealed=False,
-            home=None, client_id=None, own=None) -> dict:
+            home=None, client_id=None, own=None, stand=None) -> dict:
     """DESIGN §5 steps 1-9. Returns the ack {ok, seq, client_id[, earlier, same_payload]}; raises StoreFail,
     Stale or Refused with the journal line left open (failed, stale, refused, unconfirmed). `client_id`: a first
     attempt's id given by the caller (`first-import` names it in its report before the attempt, item 43 B4.2).
     `own`: a write the hook makes for itself, in words; its line carries them and no payload file. Failed or
     unconfirmed, it stands for the hook to try again and bars nothing (journal.own_left); refused or stale, it could
-    never land and is struck."""
+    never land and is struck. Such a line is retried with `own` only: a session's retry of it is refused, the line as
+    it was. The line of a write neither the hook's own nor sealed says who made it (`made_by`) and which bytes (`psha`);
+    by them a retry is judged (`_resend`), and the kind it is judged as is `txn.actor` and the `actor` of the Txn that
+    `apply` gets, while the line names the process that runs. A comparer's or reviewer's line turned `stale` or `refused`
+    keeps no payload file; the error and the line's `payload` say so. `stand(conn)`: the actor this write is judged as, where
+    only the store can tell it (undo)."""
     _umask()
     if isinstance(payload, str):
         payload = payload.encode()
@@ -633,16 +801,26 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
     pid = os.getpid()
     me = {"session": actor.session, "pid": pid, "pstart": journal.pstart(pid), "at": now(), "call": actor.call,
           "actor": actor.agent_id or "main", "kind": actor.kind, "state": "open", "payload": None, "seq": None}
+    as_ = actor                                          # who the write is judged as and written by
+    maker = actor.kind                                   # whose words they are
     if own:
         me["own"] = own
     # 1. the line first (rule 6: a retry looks up its id first, then the payload)
     if retry:
         aid = retry
+        if not own:
+            line = j.find(aid)[1]
+            _not_own(line)
+            if line:
+                as_ = _resend(line, actor, payload, home)
+                maker = me["made_by"] = journal.made(line)    # said by a line of before `made_by` too, from here on
         slot = j.claim({**me, "id": aid}, reuse_id=aid)
         if slot is None:
             raise StoreFail(f"no journal line {aid} to retry")
     else:
         aid = client_id or "a" + uuid.uuid4().hex[:12]
+        if not own and not sealed:
+            me.update(made_by=actor.kind, psha=_sha(payload)[:PSHA])
         slot = j.claim({"id": aid, **me})
         if slot is None:
             raise StoreFail("journal full: no struck or withdrawn line to reuse")
@@ -651,10 +829,16 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if own:                                          # no attempt id in the words: it is none of the session's
             exc = type(exc)(str(exc).replace(f" (attempt {aid})", ""))
             state = "struck" if state in ("refused", "stale") else state
+        elif as_ is not actor and as_.kind == "ai-recorder" and actor.kind != "principal":
+            exc = type(exc)(_bare_words(state, aid, kw.get("seq")))
+        elif maker in NOT_RESENT and state in ("stale", "refused") and not sealed:
+            kw["payload"], said = _unkept(aid, home)
+            exc = type(exc)(str(exc) + said)
         j.set(slot, state=state, cause=str(exc)[:200], **kw)
         raise exc
 
     pf = paths.payload_file(aid, home)
+    bare = bool(retry) and not own and not payload.strip()
 
     def take_payload():
         if sealed:
@@ -663,11 +847,17 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
         if own:
             return payload
         if payload.strip():
-            j.set(slot, payload=_payload_save(aid, payload, home))
+            saved = _payload_save(aid, payload, home)
+            j.set(slot, payload=saved, **({"psha": _sha(payload)[:PSHA]} if retry else {}))    # it follows the bytes kept
             return payload
-        if retry and os.path.exists(pf):
-            with open(pf, "rb") as fh:
-                saved = fh.read()
+        try:
+            saved = _saved(aid, home) if retry else None
+        except StoreFail as e:
+            fail(StoreFail(f"{e} (attempt {aid})"), "failed")
+        if saved is not None:
+            held = (j.find(aid)[1] or {}).get("psha")    # read again: another retry may have saved others meanwhile
+            if held and _sha(saved)[:PSHA] != held:
+                fail(Refused(_changed(aid, as_ is not actor and actor.kind != "principal")), "refused")
             j.set(slot, payload=pf)
             return saved
         fail(Refused(f"no payload (attempt {aid})"), "refused")
@@ -703,19 +893,27 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             r = c.execute("SELECT seq, payload_sha FROM txn WHERE client_id=?", (aid,)).fetchone()
             if r:                                        # only an explicit retry racing another reaches here
                 c.execute("ROLLBACK")
+                if bare:                                 # as `_landed`: struck, whatever the saved bytes are
+                    return _landed(j, slot, aid, r, b"", pf, fail)
                 if r[1] != psha:
                     raise Refused(f"attempt {aid} landed earlier at seq {r[0]} with another payload; nothing written")
                 j.set(slot, state="struck", seq=r[0], by="retry found it landed")
                 _rm(pf)
                 return {"ok": True, "seq": r[0], "client_id": aid, "earlier": True, "same_payload": True}
+            # a withdrawal that landed since the line was taken: under this lock it is either seen here or finds this landed
+            if retry and c.execute("SELECT 1 FROM txn JOIN change USING(seq) WHERE kind='withdraw' AND tbl='journal'"
+                                   " AND key=? LIMIT 1", (_jdump({"id": aid}),)).fetchone():
+                raise _Withdrawn(journal.GIVEN_UP % aid)
+            if stand:
+                as_ = stand(c) or actor
             # 4. the txn row, client_id the attempt id
             seq = c.execute("INSERT INTO txn(at, actor, session, kind, client_id, payload_sha) VALUES(?,?,?,?,?,?)",
-                            (now(), actor.kind, actor.session, kind, aid, psha)).lastrowid
-            t = Txn(c, seq, actor)
+                            (now(), as_.kind, as_.session, kind, aid, psha)).lastrowid
+            t = Txn(c, seq, as_)
             t.payload = payload
             # 5, 6. guards and rows
             apply(t)
-            record.guard_content(t, kind, actor)         # guard 2: at `files` no content goes into the store
+            record.guard_content(t, kind, as_)         # guard 2: at `files` no content goes into the store
             if t.n == 0:
                 raise Refused("the attempt changes no row")
             want = _sha(_jdump(t.rows).encode())
@@ -724,13 +922,24 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
             c.execute("COMMIT")                          # 7. synchronous=FULL
         except Stale as e:
             _rollback(c)
-            fail(Stale(f"{e}; read again, then write --retry {aid}"), "stale")
+            again = (f"withdraw {aid} and give the job again"    # a stand-in has no words to mend it by
+                     if as_ is not actor and actor.kind != "principal" else f"read again, then write --retry {aid}"
+                     + (" with its ops made anew" if maker in NOT_RESENT else ""))
+            fail(Stale(f"{e}; {again}"), "stale")
+        except _Withdrawn:                               # the line as the withdrawal leaves it, whichever ends first
+            _rollback(c)
+            j.set(slot, state="withdrawn", by="a retry found it withdrawn")
+            _rm(pf)
+            raise
         except Refused as e:
             _rollback(c)
             fail(Refused(f"{e} (attempt {aid})"), "refused")
         except StoreFail as e:                           # a fault of the flag: the line is closed, never left `open`
             _rollback(c)
             fail(StoreFail(f"{e} (attempt {aid})"), "failed")
+        except OverflowError:
+            _rollback(c)
+            fail(Refused(f"number-range: a number the store cannot hold (attempt {aid})"), "refused")
         except (sqlite3.IntegrityError, LookupError, ValueError, TypeError) as e:
             _rollback(c)
             fail(Refused(f"{type(e).__name__}: {e} (attempt {aid})"), "refused")
@@ -761,20 +970,32 @@ def attempt(kind, actor: Actor, payload: bytes, apply: Callable[[Txn], None], re
 
 
 def _landed(j, slot, aid, r, payload, pf, fail) -> dict:
-    """A retry whose id landed: struck with its seq. The payload compared is the one given, else the saved one;
-    a different one given is refused and the saved payload is kept, so a retry with it still settles the line."""
+    """A retry whose id landed: struck with its seq. A different payload given is refused and the saved one is kept, so
+    a retry with it still settles the line. With none given the line is struck whatever the saved one says; one that is
+    not what landed is no copy of it, so its file is kept and the ack says so (`same_payload` false, `kept` true)."""
     seq, sha = r
     given = payload if payload.strip() else None
-    if given is None and os.path.exists(pf):
-        with open(pf, "rb") as fh:
-            given = fh.read()
-    if given is not None and _sha(given) != sha:
+    if given is None:
+        same = None
+        try:
+            with open(pf, "rb") as fh:
+                same = _sha(fh.read()) == sha
+        except FileNotFoundError:
+            pass
+        except OSError:
+            same = False
+        j.set(slot, state="struck", seq=seq, by="retry found it landed")
+        ack = {"ok": True, "seq": seq, "client_id": aid, "earlier": True, "same_payload": same}
+        if same is False:
+            return {**ack, "kept": True}
+        _rm(pf)
+        return ack
+    if _sha(given) != sha:
         fail(Refused(f"attempt {aid} landed earlier at seq {seq} with another payload; nothing written; "
                      f"retry with no payload, or withdraw {aid}, settles the line"), "refused", seq=seq)
     j.set(slot, state="struck", seq=seq, by="retry found it landed")
     _rm(pf)
-    return {"ok": True, "seq": seq, "client_id": aid, "earlier": True,
-            "same_payload": None if given is None else True}
+    return {"ok": True, "seq": seq, "client_id": aid, "earlier": True, "same_payload": True}
 
 
 def _rollback(c):
@@ -797,7 +1018,25 @@ def _fields(op, forbid=frozenset()):
     bad = [k for k in f if k in forbid]
     if bad:
         raise Refused(f"fields may not set {', '.join(bad)}")
+    halves = [str(k) for k in f if _half(f[k])]
+    if halves:                                           # it would land as an escape, and no check or export be made after
+        _shape("shape", "half a surrogate pair is no word, and no file could hold it", halves)
     return f
+
+
+def _half(v) -> bool:
+    """Whether a value holds half a surrogate pair, as itself or as the escape that `transfer.dec` reads back."""
+    from . import transfer                               # it imports this module
+    try:
+        _udump(v).encode("utf-8")
+        _udump(transfer.dec(v) if isinstance(v, str) else v).encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _udump(v) -> str:
+    return json.dumps(v, ensure_ascii=False, default=str)
 
 
 def _need(op, *names):
@@ -809,6 +1048,132 @@ def _need(op, *names):
 def _next_ord(t, tbl, where: dict, col="ord"):
     w, a = t._where(where)
     return t.c.execute(f'SELECT coalesce(max("{col}"), -1) + 1 FROM "{tbl}" WHERE {w}', a).fetchone()[0]
+
+
+# What the check's reader asks of every node: with one of them null it cannot read the node (hypo/model.py)
+NODE_ASKED = ("question", "kind", "state", "body", "pressure")
+NODE_WORDS = ("question", "kind", "state", "project", "party", "answerer")     # its columns kept as the words they are
+
+
+def _shape(word, why, names):
+    """A write that would leave a row the check cannot read, refused by its class word; fields and keys, never a value."""
+    raise Refused(f"{word}: {why} ({', '.join(names)})")
+
+
+def _empty(v):
+    return v is None or (isinstance(v, str) and not v.strip())
+
+
+def _nulled(fields, old, names):
+    """Of `names`, those the op gives as null where the row does not hold null already."""
+    return [k for k in names if k in fields and fields[k] is None and (old is None or old.get(k) is not None)]
+
+
+def _words(word, fields, old, names, plain=()):
+    """`fields` with the words of `names` as the import keeps them (transfer.enc): one that would read back as a number,
+    a null or a list is kept encoded, so that an answer of `42` is words. What is no string is refused; null is judged
+    by `_nulled`, and what stands already is given back as it is. `plain`: columns an export reads as they are."""
+    from . import transfer                               # it imports this module
+    out, bad = dict(fields), []
+    for k in (*names, *plain):
+        v = fields.get(k)
+        if v is None or (old is not None and old.get(k) == v):
+            continue
+        if not isinstance(v, str):
+            bad.append(k)
+        elif k in names and not isinstance(transfer.dec(v), str):
+            out[k] = transfer.enc(v)
+    if bad:
+        _shape(word, "not given as words", bad)
+    return out
+
+
+def _wholes(fields, old):
+    """`pressure` and `rev`, which the reader asks as whole numbers; a null is judged by `_nulled`."""
+    from . import transfer
+    bad = []
+    for k in ("pressure", "rev"):
+        v = fields.get(k)
+        if v is None or (old is not None and old.get(k) == v):
+            continue
+        v = transfer.dec(v) if isinstance(v, str) else v
+        if isinstance(v, bool) or not isinstance(v, int):
+            bad.append(k)
+    if bad:
+        _shape("node-shape", "not a whole number", bad)
+
+
+def _edge_vals(kind, relation, fields, old):
+    """The columns of an edge as the import keeps them, or `edge-shape` where the reader could not read it."""
+    from . import transfer
+    fields = _words("edge-shape", fields, old, ("title", "cue", "counter", "note", "suspended"))
+    a = _val(fields.get("anchor"))
+    if a is not None and (old is None or old["anchor"] != a):
+        got = transfer.dec(a) if isinstance(a, str) else a
+        if not isinstance(got, list) or not all(isinstance(x, str) for x in got):
+            _shape("edge-shape", "not a list of runs of words", ["anchor"])
+    if old is None and kind == "tradition" and _empty(relation):
+        _shape("edge-shape", "a tradition edge needs its", ["relation"])
+    return fields
+
+
+def _faults(key, value) -> int:
+    """How many faults hypo's reader finds in a node whose `extra` holds `key` alone, `value` None being its lack."""
+    from hypo import model
+    from . import transfer
+    q = {"id": "x", "tab": "x", "body": "x", "question": "x", "state": "held", "kind": "x", "pressure": 0}
+    if value is None:
+        pass
+    elif key != transfer.THESES_KEY:
+        q[key] = value
+    else:                                                # an export opens this one by its shape, before any reader does
+        kinds = dict(transfer.EDGE_KINDS + (("application", "applications"),))
+        if not isinstance(value, dict):
+            return 1 << 30
+        q["theses"] = []
+        for s in value.values():
+            s = s if isinstance(s, dict) else {"absent": 0}
+            absent, more, fields = s.get("absent", []), s.get("extra", {}), s.get("fields", {})
+            if not (isinstance(absent, list) and all(k in transfer.THESIS_LISTS for k in absent)
+                    and isinstance(more, dict) and isinstance(fields, dict)
+                    and all(isinstance(f, dict) and at.partition(":")[0] in kinds for at, f in fields.items())):
+                return 1 << 30
+            t = {"title": "x", "text": "x", "state": "held"}
+            for at, f in fields.items():
+                t.setdefault(kinds[at.partition(":")[0]], []).append(
+                    {"to": "x", "title": "x", "relation": "x", "name": "x", "what": "x", "standing": "x", **f})
+            q["theses"].append({**t, **more})
+    r = model._Reader()
+    model.Question.read(r, q, "x")
+    return len(r.problems)
+
+
+def _extra(given, stands):
+    """The new `extra`: an object or its JSON text. Every key that stands is given back or dropped on purpose, as null;
+    a key that stands as null (an import keeps such) stays."""
+    if isinstance(given, str):
+        try:
+            given = json.loads(given)
+        except (ValueError, RecursionError):
+            given = None
+    if not isinstance(given, dict):
+        _shape("node-shape", "not an object, nor the JSON text of one", ["extra"])
+    lost = sorted(k for k in stands if k not in given)
+    if lost:
+        _shape("extra-dropped", "keys that stand are not given back; one is dropped on purpose by giving it as null", lost)
+    if given.get("tab") is None and stands.get("tab") is not None:
+        _shape("node-shape", "a node keeps its", ["extra.tab"])
+    new = {k: v for k, v in given.items() if v is not None or (k in stands and stands[k] is None)}
+    moved = [k for k in sorted(new) if k not in stands or _jdump(stands[k]) != _jdump(new[k])]   # 1 is not true
+    from . import transfer
+    own = transfer.NODE_SKIP | set(transfer.RAW_COLS + transfer.ENC_COLS)     # in `extra` it would hide what stands there
+    shadow = [k for k in moved if k in own]
+    if shadow:
+        _shape("node-shape", "kept in a place of its own, not in extra", ["extra." + k for k in shadow])
+    bad = [k for k in moved if _faults(k, new[k]) > _faults(k, stands.get(k))]     # an old fault does not bar an edit
+    if bad:
+        _shape("node-shape", "not of a shape the check can read", ["extra." + k for k in bad])
+    return new
 
 
 def _op_node(t, op, actor):
@@ -828,6 +1193,8 @@ def _op_node(t, op, actor):
         raiser = t.node(owner, op["raiser"])
         if raiser is None:
             raise Refused(f"no raiser {op['raiser']}")
+        if raiser["state"] == "withdrawn":
+            raise Refused(f"withdrawn-raiser: {raiser['id']} is withdrawn, and raises nothing")
         side = raiser["side"]
         if op.get("side") not in (None, side):
             raise Refused(f"a new node takes its raiser's side ({side})")
@@ -836,29 +1203,58 @@ def _op_node(t, op, actor):
     require_write(actor, side)
     if fields.get("state") == "withdrawn":
         raise Refused("a new node is not withdrawn")
+    if _empty(fields.get("question")):
+        _shape("node-shape", "a new node needs its", ["question"])
+    nulled = _nulled(fields, None, NODE_ASKED)
+    if nulled:
+        _shape("node-shape", "given as null", nulled)
+    if not isinstance(nid, str):
+        _shape("node-shape", "not given as words", ["id"])
+    of_edge = [k for k in ("title", "anchor") if k in op]
+    if raiser is None and of_edge:
+        _shape("node-shape", "a root has no edge to take", of_edge)
     _pressure_by(fields, None)
-    t.put("node", {"owner": owner, "id": nid}, {**fields, "side": side, "seq": t.seq, "root": 1 if op.get("root") else 0})
+    _wholes(fields, None)
+    fields = _words("node-shape", fields, None, ("body",), NODE_WORDS)
+    from . import transfer
+    made = {"kind": "root" if raiser is None else "definitional", "state": "held", "pressure": transfer.enc(0),
+            "body": transfer.enc(nid), **fields, "extra": {"tab": nid, **_extra(fields.get("extra", {}), {})}}
+    t.put("node", {"owner": owner, "id": nid}, {**made, "side": side, "seq": t.seq, "root": 1 if op.get("root") else 0})
     t.touched.add((owner, nid))
     if raiser is not None:
         dst = t.node(owner, nid)["rid"]
-        th = int(op.get("thesis", 0))
-        t.put("edge", {"src": raiser["rid"], "thesis": th, "kind": op.get("edge_kind", "term"), "dst": dst,
-                       "relation": op.get("relation", "")},
-              {"ord": _next_ord(t, "edge", {"src": raiser["rid"], "thesis": th})})
+        th, kind, rel = int(op.get("thesis", 0)), op.get("edge_kind", "term"), op.get("relation", "")
+        title = transfer.enc(fields["question"]) if _empty(op.get("title")) else op["title"]
+        t.put("edge", {"src": raiser["rid"], "thesis": th, "kind": kind, "dst": dst, "relation": rel},
+              {"ord": _next_ord(t, "edge", {"src": raiser["rid"], "thesis": th}),
+               **_edge_vals(kind, rel, {"anchor": op.get("anchor"), "title": title}, None)})
         t.touch(owner, raiser["id"])
 
 
 def _pressure_by(fields, n):
     """A change of `pressure` (set or lifted) carries `pressure_by`, the row stating the user's priority, or is
-    refused (STRUCTURE §4 table; PRIMING §5 test Pressure). Which rows it may cite is checked by a later package."""
+    refused (STRUCTURE §4 table; PRIMING §5 test Pressure). A new node's 0 is no priority and needs none. Which rows it
+    may cite is checked by a later package."""
     if "pressure" not in fields:
         return
-    if n is None and fields["pressure"] is None:
+    if n is None and (fields["pressure"] == "0" or (type(fields["pressure"]) is int and fields["pressure"] == 0)):
         return
     if n is not None and n.get("pressure") == _val(fields["pressure"]):
         return
     if fields.get("pressure_by") in (None, ""):
         raise Refused("a change of pressure names no pressure_by (the row stating the priority)")
+
+
+def _state_moved(actor, n, to):
+    """A node is withdrawn by the op that keeps the reason, and no `set` puts back what `unplace` set aside. Whether one
+    put back has a raiser, `_left_sound` judges."""
+    from .draws import REASONS, UNPLACERS
+    if to == "withdrawn":
+        raise Refused("set-withdrawn: a node is withdrawn by the op withdraw_node, which names the reason")
+    if n["state"] == "withdrawn" and n["side"] == "ai" and actor.kind not in UNPLACERS:
+        aside = json.loads(n["extra"] or "{}").get("withdrawn")
+        if isinstance(aside, dict) and aside.get("reason") in REASONS:
+            raise Refused(f"undo-unplace: only {', '.join(UNPLACERS)} undo the setting aside of a node of the AI's")
 
 
 def _op_set(t, op, actor):
@@ -868,9 +1264,22 @@ def _op_set(t, op, actor):
     fields = _fields(op, NODE_FIXED)
     if not fields:
         raise Refused("set names no field")
+    nulled = _nulled(fields, n, NODE_ASKED)
+    if nulled:
+        _shape("node-shape", "given as null", nulled)
+    if "extra" in fields:
+        fields = {**fields, "extra": _extra(fields["extra"], json.loads(n["extra"] or "{}"))}
+    extra = fields["extra"] if "extra" in fields else json.loads(n["extra"] or "{}")
+    hides = [k for k in fields if k in extra and extra[k] is None and fields[k] is not None]
+    if hides:                                            # a null an import kept there would hide the column given now
+        fields = {**fields, "extra": {k: v for k, v in extra.items() if k not in hides}}
     if all(n.get(k) == _val(v) for k, v in fields.items()):
         return                                           # changes nothing; an attempt changing no row is refused
+    if fields.get("state", n["state"]) != n["state"]:
+        _state_moved(actor, n, fields["state"])
     _pressure_by(fields, n)
+    _wholes(fields, n)
+    fields = _words("node-shape", fields, n, ("body",), NODE_WORDS)
     t.put("node", {"owner": n["owner"], "id": n["id"]}, {**fields, "seq": t.seq})
     t.touched.add((n["owner"], n["id"]))
 
@@ -887,11 +1296,44 @@ def _op_thesis(t, op, actor):
     for s in sides:                                      # an AI answer on a user's node carries side on its thesis
         require_write(actor, s)
     if op.get("drop"):
+        _nothing_at(t, n, key["ord"])
         if not t.drop("thesis", key):
             raise Refused(f"no thesis {op['ord']} on {n['id']}")
+        extra = json.loads(n["extra"] or "{}")           # how the import found it (transfer.py), as `_drop_fields`
+        if isinstance(extra.get("~theses"), dict) and extra["~theses"].pop(str(key["ord"]), None) is not None:
+            t.put("node", {"owner": n["owner"], "id": n["id"]}, {"extra": extra})
     else:
-        t.put("thesis", key, fields)
+        if old is None:                                  # without a title or a text the check cannot read it either
+            lacks = [k for k in ("state", "assent") if _empty(fields.get(k))]
+            lacks += [k for k in ("title", "text") if fields.get(k) is None]
+            if lacks:
+                _shape("thesis-shape", "a new thesis needs its", lacks)
+        nulled = _nulled(fields, old, ("state", "assent", "title", "text"))
+        if nulled:
+            _shape("thesis-shape", "given as null", nulled)
+        if old is not None and _nulled(fields, old, ("side",)):     # without it an AI's answer reads as the user's words
+            _shape("thesis-shape", "given as null", ["side"])
+        t.put("thesis", key, _words("thesis-shape", fields, old, ("title", "text", "state", "assent")))
     t.touch(n["owner"], n["id"])
+
+
+def _nothing_at(t, n, ord_):
+    """Refused while an edge or an application stands at that thesis: the next one written at its number would take it
+    over. Nothing of them is said but how many."""
+    e, a = (t.c.execute(f"SELECT count(*) FROM {tbl} WHERE {col}=? AND thesis=?", (n["rid"], ord_)).fetchone()[0]
+            for tbl, col in (("edge", "src"), ("application", "node")))
+    if e or a:
+        raise Refused(f"thesis-stands-under: {e} edge(s) and {a} application(s) stand at thesis {ord_} of {n['id']}; "
+                      "each is taken off or moved first, by an op of its own")
+
+
+def _drop_fields(t, n, thesis, kind, ord_):
+    """What a removed edge or application had beside its columns (`node.extra`, by kind:ord; transfer.py) goes with it, or
+    the next one to take its ord would be exported with it. `n`: the node's row, read in this op."""
+    extra = json.loads(n["extra"] or "{}")
+    shape = (extra.get("~theses") or {}).get(str(thesis)) or {}
+    if (shape.get("fields") or {}).pop(f"{kind}:{ord_}", None) is not None:
+        t.put("node", {"owner": n["owner"], "id": n["id"]}, {"extra": extra})
 
 
 def _edge_key(t, op, src):
@@ -908,10 +1350,13 @@ def _op_edge(t, op, actor):
     src = t.guard(_owner(op), op["src"], op.get("if_seq"))
     require_write(actor, src["side"])
     key = _edge_key(t, op, src)
-    fields = _fields(op, set(key))
-    if "ord" not in fields and t.row("edge", key) is None:
+    fields, old = _fields(op, set(key)), t.row("edge", key)
+    if key["kind"] in ("term", "mention") and _empty(fields.get("title")) and (
+            old is None or ("title" in fields and old["title"] is not None)):
+        _shape("edge-shape", f"a {key['kind']} needs its", ["title"])
+    if "ord" not in fields and old is None:
         fields["ord"] = _next_ord(t, "edge", {"src": key["src"], "thesis": key["thesis"]})
-    t.put("edge", key, fields)
+    t.put("edge", key, _edge_vals(key["kind"], key["relation"], fields, old))
     t.touch(src["owner"], src["id"])
 
 
@@ -919,9 +1364,20 @@ def _op_unedge(t, op, actor):
     _need(op, "src")
     src = t.guard(_owner(op), op["src"], op.get("if_seq"))
     require_write(actor, src["side"])
-    if not t.drop("edge", _edge_key(t, op, src)):
+    key = _edge_key(t, op, src)
+    old = t.row("edge", key)
+    if old is None:
         raise Refused("no such edge")
+    at = (key["src"], key["thesis"], key["kind"], old["ord"])
+    first = t.c.execute("SELECT dst, relation FROM edge WHERE src=? AND thesis=? AND kind=? AND ord=? ORDER BY rowid",
+                        at).fetchone()                   # of two at one ord the fields are the first's, as an export reads
+    t.drop("edge", key)
+    if first == (key["dst"], key["relation"]):
+        _drop_fields(t, src, *at[1:])
     t.touch(src["owner"], src["id"])
+
+
+APPLICATION_ASKED = ("name", "what", "standing")         # what the check's reader asks of every application
 
 
 def _op_application(t, op, actor):
@@ -940,24 +1396,65 @@ def _op_application(t, op, actor):
     if op.get("drop"):
         if not t.drop("application", key):
             raise Refused("no such application")
+        _drop_fields(t, n, th, "application", key["ord"])
     else:
-        t.put("application", key, fields)
+        old = t.row("application", key)
+        lacks = [k for k in APPLICATION_ASKED if fields.get(k) is None] if old is None else []
+        if lacks:
+            _shape("application-shape", "a new application needs its", lacks)
+        nulled = _nulled(fields, old, APPLICATION_ASKED)
+        if nulled:
+            _shape("application-shape", "given as null", nulled)
+        t.put("application", key, _words("application-shape", fields, old, (*APPLICATION_ASKED, "link", "note")))
     t.touch(n["owner"], n["id"])
+
+
+ITEMS = ("note", "work", "definition")
+
+
+def _item_body(kind, body) -> str:
+    """`item.body`, the JSON of whatever the op gives, or `item-shape` naming the fields hypo's reader cannot read."""
+    from hypo import model
+    r = model._Reader()
+    {"note": model.Note, "work": model.Work, "definition": model.Definition}[kind].read(r, body, "body")
+    if r.problems:
+        bad = set()
+        for where, said in (p.split(": ", 1) for p in r.problems):
+            name = re.search(r"'(\w+)'", said)            # the reader quotes a field's name and never a value
+            bad.add(f"{where}.{name[1]}" if name else where)
+        _shape("item-shape", f"not a {kind} the check can read", sorted(bad) if isinstance(body, dict) else ["body"])
+    return _jdump(body)
+
+
+def _is_reading(t, op, actor, n, key) -> bool:
+    """The one thing written on the side `tradition` without the right to write that side: a new note, by a recorder, on
+    a node that stands. Nothing there is edited or dropped by it."""
+    return (actor.kind == "recorder" and n["side"] == "tradition" and n["state"] != "withdrawn"
+            and key["kind"] == "note" and not op.get("drop") and t.row("item", key) is None)
 
 
 def _op_item(t, op, actor):
     _need(op, "node", "kind")
     n = t.guard(_owner(op), op["node"], op.get("if_seq"))
-    require_write(actor, n["side"])
+    if not isinstance(op["kind"], str) or op["kind"] not in ITEMS:
+        require_write(actor, n["side"])
+        _shape("item-shape", "none of " + ", ".join(ITEMS), ["kind"])
     key = {"node": n["rid"], "kind": op["kind"],
            "ord": int(op["ord"]) if op.get("ord") is not None else _next_ord(t, "item", {"node": n["rid"], "kind": op["kind"]})}
+    if not _is_reading(t, op, actor, n, key):
+        require_write(actor, n["side"])
     fields = _fields(op, set(key))
-    if "body" in fields:                                 # item.body is JSON of whatever the op gives
-        fields["body"] = _jdump(fields["body"])
     if op.get("drop"):
         if not t.drop("item", key):
             raise Refused("no such item")
     else:
+        old = t.row("item", key)
+        if old is None and "body" not in fields:
+            _shape("item-shape", "a new item needs its", ["body"])
+        fields = _words("item-shape", fields, old, (), ("lead",))
+        if "body" in fields:
+            as_it_is = bool(old and old["body"]) and _jdump(json.loads(old["body"])) == _jdump(fields["body"])
+            fields["body"] = old["body"] if as_it_is else _item_body(key["kind"], fields["body"])
         t.put("item", key, fields)
     t.touch(n["owner"], n["id"])
 
@@ -974,13 +1471,82 @@ def _op_withdraw_node(t, op, actor):
     t.touched.add((n["owner"], n["id"]))
 
 
+# The kinds that read the AI's side and report to a session that does not: their report is a kind and numbers (CODE-C §1)
+SHAPED = frozenset({"comparer", "reviewer", "ai-recorder"})
+REPORT_MAX, REPORT_NUMBERS = 400, 20
+REPORT_ID = re.compile(r"o[0-9a-f]{12}|report-([a-z-]+)-[0-9a-f]{1,64}")
+
+
+def _once(pairs):
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("a key twice")
+    return dict(pairs)
+
+
+def _report_shape(t, op):
+    """Refused `report-shape` unless the report is `{kind, rid?, rids?, n?}` and nothing else; its words are never
+    said back. A `case` report asks for a case of the user's side: each row it names is a node of that side."""
+    from . import view
+    kinds = set(view.REPORT_KINDS) | {"case", "late"}
+
+    def whole(v):
+        return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2 ** 63
+
+    def no(why):
+        raise Refused(f"report-shape: {why}; a report of this kind is JSON {{kind, rid?, rids?, n?}}, at most "
+                      f"{REPORT_NUMBERS} whole numbers and {REPORT_MAX} characters")
+    text = _val(op["text"])
+    if not isinstance(text, str) or len(text) > REPORT_MAX:
+        no("no text, or too long")
+    try:
+        b = json.loads(text, object_pairs_hook=_once)
+    except (ValueError, RecursionError):
+        b = None
+    if not isinstance(b, dict) or set(b) - {"kind", "rid", "rids", "n"}:
+        no("not that object")
+    if not isinstance(b.get("kind"), str) or b["kind"] not in kinds:
+        no("no kind of report")
+    if "rids" in b and not isinstance(b["rids"], list):
+        no("rids is no list")
+    rids = b.get("rids", []) + ([b["rid"]] if "rid" in b else [])
+    numbers = rids + ([b["n"]] if "n" in b else [])
+    if len(numbers) > REPORT_NUMBERS or not all(whole(v) for v in numbers):
+        no("not so many whole numbers")
+    if op.get("id"):
+        m = REPORT_ID.fullmatch(op["id"]) if isinstance(op["id"], str) else None
+        if not m or (m[1] and m[1] not in kinds):
+            no("an id that is not a report's")
+    if b["kind"] == "case":
+        for rid in rids:
+            n = t.row("node", {"rid": rid})
+            if n is None or n["side"] == "ai":
+                no("a case is asked for by rows of the user's side only")
+
+
 def _op_owed(t, op, actor):
     _need(op, "kind", "text")
     require_write(actor, "report" if op["kind"] == "report" else "owed")
+    if op["kind"] == "report" and actor.kind in SHAPED:
+        _report_shape(t, op)
     oid = op.get("id") or "o" + uuid.uuid4().hex[:12]
     if t.row("owed", {"id": oid}) is not None:
         raise Refused(f"owed {oid} exists")
     t.put("owed", {"id": oid}, {"kind": op["kind"], "text": op["text"], "opened": now()})
+
+
+# who closes any report: whom it is made to, the terminal and the import. Any other kind that may write one, its own alone
+CLOSERS = frozenset({"sitting", "principal", "import"})
+
+
+def _its_own_report(t, oid, op, actor):
+    """Refused unless this kind opened the report in this session, and `closed_to` is a seq or nothing: no words."""
+    by = t.c.execute("SELECT t.actor, t.session FROM change c JOIN txn t ON t.seq=c.seq WHERE c.tbl='owed' AND c.op='ins'"
+                     " AND c.key=? ORDER BY c.seq DESC LIMIT 1", (_jdump({"id": oid}),)).fetchone()
+    if by is None or actor.session in (None, "", "unknown") or tuple(by) != (actor.kind, actor.session):
+        raise Refused(f"report-not-yours: a {actor.kind} closes a report of its own and no other; the speaker closes the rest")
+    to = op.get("closed_to")
+    if to is not None and (isinstance(to, bool) or not isinstance(to, int) or not 0 <= to < 2 ** 63):
+        raise Refused("report-shape: closed_to is the seq that settled it, a whole number, or nothing")
 
 
 def _op_close_owed(t, op, actor):
@@ -989,9 +1555,57 @@ def _op_close_owed(t, op, actor):
     if r is None:
         raise Refused(f"no owed {op['id']}")
     require_write(actor, "report" if r["kind"] == "report" else "owed")
+    if r["kind"] == "report" and actor.kind not in CLOSERS:
+        _its_own_report(t, r["id"], op, actor)
     if r["closed"]:
         raise Refused(f"owed {op['id']} is closed")
     t.put("owed", {"id": op["id"]}, {"closed": now(), "closed_to": op.get("closed_to")})
+
+
+PROPOSAL_ID = re.compile(r"p[0-9a-f]{12}")              # neutral: a sitting reads it, and its maker reads both sides
+PROPOSAL_SET = ("open", "made", "refused", "undone")     # what a sitting makes of one; `withdrawn` is its maker's
+
+
+def _proposal_state(t, op):
+    """A sitting's one write on a proposal: the state of one it is shown (rows.py `_proposals`). That there is one with an
+    end it may not read is told in no way: such a row is refused in the words of a row that is not there, and before any
+    word on its seq."""
+    key = op.get("key")
+    if not isinstance(key, dict) or set(key) != {"id"} or not isinstance(key["id"], str):
+        raise Refused("row proposal: the key is the whole primary key (id)")
+    old = t.row("proposal", key) if PROPOSAL_ID.fullmatch(key["id"]) else None
+    ends = [_cited_node(t, DEFAULT_OWNER, old[e]) for e in ("a", "b")] if old else [None]
+    if not all(n is not None and n["side"] in ("user", "tradition") for n in ends):
+        raise Refused(f"no-proposal: no proposal {key['id']} that a sitting may write on")
+    if old["state"] == "withdrawn":
+        raise Refused("proposal-withdrawn: its maker took that proposal back")
+    fields = _fields(op)
+    if set(fields) != {"state"} or not isinstance(fields["state"], str) or fields["state"] not in PROPOSAL_SET:
+        raise Refused(f"proposal-state: a sitting writes the state of a proposal and no other field, one of "
+                      f"{', '.join(PROPOSAL_SET)}")
+    _unseen(op, "proposal", key, old)
+    t.put("proposal", key, {"state": fields["state"], "seq": t.seq})
+
+
+def _unseen(op, tbl, key, old):
+    """Rule 4: no unseen overwrite."""
+    if op.get("if_seq") is None:
+        raise Refused(f"an edit of {tbl} {key} names no if_seq")
+    if int(op["if_seq"]) != old["seq"]:
+        raise Stale(f"{tbl} {key} at seq {old['seq']}, read at {op['if_seq']}")
+
+
+def _round_fields(t, actor, fields, old):
+    """The columns of a round a `row` op may give. A round's `turn` is printed to whoever reads the round, and the writer rule
+    judges the body alone (rows.py `writers`): so it names a turn of the store or is refused, and the kinds that read both
+    sides give `state` and `body` and nothing else. The value is never said back."""
+    if actor.kind in SHAPED and set(fields) - {"state", "body"}:
+        raise Refused(f"round-fields: a {actor.kind} writes the state and the body of a round, and no other field")
+    turn = fields.get("turn")
+    if turn is None or (old is not None and old["turn"] == turn):
+        return
+    if not isinstance(turn, str) or t.row("turn", {"id": turn}) is None:
+        raise Refused("round-turn: the turn of a round is the id of a turn of the store, and no words")
 
 
 def _op_row(t, op, actor):
@@ -1000,6 +1614,8 @@ def _op_row(t, op, actor):
         raise Refused(f"{tbl} is not written through write; it has its own path")
     if tbl not in ROW_TABLES:
         raise Refused(f"row: no table {tbl!r} (page_doc, doc, line, line_round, intent, case, case_node, alias, proposal)")
+    if tbl == "proposal" and actor.kind == "sitting" and not actor.agent_id:
+        return _proposal_state(t, op)
     require_write(actor, tbl)
     key = op.get("key")
     if not isinstance(key, dict) or not key:
@@ -1018,27 +1634,112 @@ def _op_row(t, op, actor):
     if set(key) != pk:                                   # a part of a key would reach every row it matches
         raise Refused(f"row {tbl}: the key is the whole primary key ({', '.join(sorted(pk))}), "
                       f"not {', '.join(sorted(key))}")
+    key = _as_kept(t.c, tbl, key)
+    t.not_an_interviews(tbl, key)
     fields = _fields(op, set(key) | {"seq"})
     old = t.row(tbl, key)
-    if old is not None:                                  # rule 4: no unseen overwrite
-        if op.get("if_seq") is None:
-            raise Refused(f"an edit of {tbl} {key} names no if_seq")
-        if int(op["if_seq"]) != old["seq"]:
-            raise Stale(f"{tbl} {key} at seq {old['seq']}, read at {op['if_seq']}")
+    if tbl == "line_round":
+        _round_fields(t, actor, fields, old)
+    if tbl == "proposal" and old is None and not (isinstance(key["id"], str) and PROPOSAL_ID.fullmatch(key["id"])):
+        raise Refused("proposal-id: a proposal's id is `p` and 12 of 0-9a-f, and no words")
+    if old is not None:
+        _unseen(op, tbl, key, old)
     if tbl == "alias" and old is None:
         if t.node(key["owner"], key["old"]) is not None:
             raise Refused(f"alias {key['old']} names a node in use")
     t.put(tbl, key, {**fields, "seq": t.seq})
 
 
+def _of_draws(name, t, op, actor) -> dict:
+    """The op `name` of draws.py, for a kind that writes the AI's side; returns its part of the ack."""
+    require_write(actor, "ai")
+    try:
+        draws = importlib.import_module(__package__ + ".draws")
+    except ModuleNotFoundError as e:
+        if e.name != __package__ + ".draws":
+            raise StoreFail(f"{name}: {e}") from None
+        draws = None
+    if not hasattr(draws, name):
+        raise Refused(f"not-built: {name}")
+    return getattr(draws, name)(t, op, actor)
+
+
+def _op_place(t, op, actor) -> dict:
+    """A drawn answer made a node of the AI's side, its words copied by the store."""
+    return _of_draws("place", t, op, actor)
+
+
+def _op_unplace(t, op, actor) -> dict:
+    """A placed node set aside, with its raiser's term, in one write; draws.py narrows who may."""
+    return _of_draws("unplace", t, op, actor)
+
+
 OPS = {"node": _op_node, "set": _op_set, "thesis": _op_thesis, "edge": _op_edge, "unedge": _op_unedge,
        "application": _op_application, "item": _op_item, "withdraw_node": _op_withdraw_node, "owed": _op_owed,
-       "close_owed": _op_close_owed, "row": _op_row}
+       "close_owed": _op_close_owed, "row": _op_row, "place": _op_place, "unplace": _op_unplace}
 
 
-def apply_ops(t: Txn, ops, actor: Actor):
+def _held_to_its_ops(k, op, actor):
+    """An ai-recorder's rows are composed by a session that reads the user's side: no free word of them goes on the AI's.
+    It keeps the side in its write set, which `undo` asks for."""
+    if actor.kind == "ai-recorder" and not (k in ("place", "unplace") or (k == "owed" and op.get("kind") == "report")):
+        raise Refused(f"ai-recorder-op: an ai-recorder writes place, unplace and an owed of kind report, not this {k}")
+
+
+def _to_withdrawn(c) -> dict:
+    """{one edge, or one pointer of a definition, from a node that stands to a withdrawn one: (that node's id, its side)}:
+    what the check counts as `withdrawn-raised` (checkcmd.py `_raising_withdrawn`)."""
+    out = {}
+    for sql in ("SELECT 'edge', e.thesis, e.kind, e.relation, d.rid, s.rid, s.id, s.side FROM node d JOIN edge e ON"
+                " e.dst=d.rid JOIN node s ON s.rid=e.src",
+                "SELECT 'definition', i.ord, '', '', d.rid, s.rid, s.id, s.side FROM node d JOIN item i ON"
+                " i.kind='definition' AND d.id IN (json_extract(i.body, '$.question'),"
+                " json_extract(i.body, '$.tradition.to'))"
+                " JOIN node s ON s.rid=i.node"):
+        for *at, nid, side in c.execute(sql + " WHERE d.state='withdrawn' AND s.state IS NOT 'withdrawn'"):
+            out[tuple(at)] = (nid, side)
+    return out
+
+
+@contextlib.contextmanager
+def _none_left_raised(t, actor):
+    """No write and no undo leaves a node that stands leading to a withdrawn one, in whatever order its ops stand; one
+    that led to it before is no bar. The ids named are of the sides the actor reads."""
+    was = _to_withdrawn(t.c)
+    yield
+    new = {v for k, v in _to_withdrawn(t.c).items() if k not in was}
+    if new:
+        ids = sorted(nid for nid, side in new if side in KINDS[actor.kind]["read"])
+        raise Refused("withdrawn-raised: a node that stands would lead to a withdrawn one by an edge or a definition, which "
+                      "goes in the same write" + (f" ({', '.join(ids)})" if ids else ""))
+
+
+@contextlib.contextmanager
+def _left_sound(t, actor):
+    """No write and no undo lands that adds a structural ERROR to what `principal check` says of the graph (sound.py),
+    whatever its ops and their order: refused by the first such rule's word. One that stood before is no bar."""
+    from . import sound
+    was = sound.faults(t.c)[0]
+    with _none_left_raised(t, actor):
+        yield
+    now_, side = sound.faults(t.c)
+    new = [k for k in now_ if k not in was]
+    if new:
+        rule = min((k[0] for k in new), key=list(sound.SAID).index)
+        ids = sorted({i for k in new if k[0] == rule for i in now_[k] if side.get(i) in KINDS[actor.kind]["read"]})
+        raise Refused(f"{rule}: {sound.SAID[rule]}; nothing is written" + (f" ({', '.join(ids)})" if ids else ""))
+
+
+def apply_ops(t: Txn, ops, actor: Actor) -> list:
+    """Every op in its order; returns what the ops have to say in the ack (`place` and `unplace` alone have)."""
     if not isinstance(ops, list) or not ops:
         raise Refused("no ops")
+    with _left_sound(t, actor):
+        return _apply_each(t, ops, actor)
+
+
+def _apply_each(t, ops, actor) -> list:
+    said = []
     for op in ops:
         if not isinstance(op, dict):
             raise Refused("an op is an object")
@@ -1047,7 +1748,11 @@ def apply_ops(t: Txn, ops, actor: Actor):
             raise Refused(f"op {k} is not written through write")
         if k not in OPS:
             raise Refused(f"unknown op {k!r}")
-        OPS[k](t, op, actor)
+        _held_to_its_ops(k, op, actor)
+        part = OPS[k](t, op, actor)
+        if part is not None:
+            said.append(part)
+    return said
 
 
 CITE = re.compile(r"\[([A-Za-z0-9][\w.:\-]*)\]")
@@ -1107,10 +1812,13 @@ def _log_subject(t, session) -> int:
 
 def log_writes(t, ops, actor: Actor) -> int:
     """The log of writes (RELEVANCE §4), in the write's own transaction: `written` for each node the ops touched,
-    `cited` for each existing `[id]` in written text. A main session's write only. The log's rows and an `unknown`
-    subject are not `change` rows (undo leaves them; they are acts, not graph state). Returns the rows that failed
+    `cited` for each existing `[id]` in written text. Of a main session's write, and of a `recorder`'s, a helper's or one
+    a sitting sent again in its stead: it is the sitting's, and goes under its session's subject. The log's rows and an
+    `unknown` subject are not `change` rows (undo leaves them; they are acts, not graph state). Returns the rows that failed
     to land (0 when all did): a log failure never fails the write."""
-    if actor is None or actor.agent_id or not actor.session or actor.session == "unknown":
+    if actor is None or not actor.session or actor.session == "unknown":
+        return 0
+    if actor.agent_id and actor.kind != "recorder":
         return 0
     rows: list = []
     try:
@@ -1142,13 +1850,15 @@ def log_writes(t, ops, actor: Actor) -> int:
 
 def write(ops, actor: Actor, retry=None, home=None) -> dict:
     """`principal write`: many ops in one attempt, whole or not at all. With retry and ops None, the saved payload.
-    A main session's write logs its acts in the same transaction (log_writes); the ack says `log_failed: n` when
-    the log's rows did not land."""
+    A main session's write, and a recorder's, logs its acts in the same transaction (log_writes); the ack says
+    `log_failed: n` when the log's rows did not land, and `placed` holds what each `place` and `unplace` answered. A
+    retry is judged as `attempt` says; a sitting that sent an ai-recorder's write again is told `ok`, the seq and the id alone."""
     payload = b"" if ops is None else json.dumps({"ops": ops}, separators=(",", ":")).encode()
-    failed = {"n": 0}
+    failed = {"n": 0, "placed": []}
 
     def run(t):
-        if actor is None or actor.kind is None:
+        by = t.actor
+        if by is None or by.kind is None:
             raise Refused("an actor with no kind writes nothing")
         try:
             d = json.loads(t.payload)
@@ -1156,12 +1866,15 @@ def write(ops, actor: Actor, retry=None, home=None) -> dict:
             raise Refused(f"payload is not JSON: {e}")
         if not isinstance(d, dict) or "ops" not in d:
             raise Refused("payload has no ops")
-        apply_ops(t, d["ops"], actor)
-        failed["n"] = log_writes(t, d["ops"], actor)
+        placed = apply_ops(t, d["ops"], by)
+        failed["n"] = log_writes(t, d["ops"], by)
+        failed["placed"] = placed if by is actor or by.kind != "ai-recorder" or actor.kind == "principal" else []
 
     ack = attempt("write", actor, payload, run, retry=retry, home=home)
     if failed["n"]:
         ack["log_failed"] = failed["n"]
+    if failed["placed"]:
+        ack["placed"] = failed["placed"]
     return ack
 
 
@@ -1177,6 +1890,7 @@ def withdraw(attempt_id, reason, actor: Actor, home=None) -> dict:
     i, line = j.find(attempt_id)
     if line is None:
         raise Refused(f"no journal line {attempt_id}")
+    _not_own(line)
     if line.get("state") in journal.REUSABLE:
         raise Refused(f"line {attempt_id} is {line['state']}")
     if journal.alive(line):
@@ -1220,13 +1934,83 @@ def _side_token(t, tbl, img):
     return tbl
 
 
+def _readings_of(t, seq, rows) -> set:
+    """The numbers `n` of the rows of `seq` that are a recorder's readings (`_is_reading`): notes put on nodes of side
+    `tradition`, or taken off again where `seq` is itself an undo, and those nodes' own rows changed in `seq` and `rev`
+    alone. Whatever stands beside them in the write is not of them, and is judged by its own side."""
+    by, undoes = t.c.execute("SELECT actor, undoes FROM txn WHERE seq=?", (seq,)).fetchone() or (None, None)
+    if by != "recorder":
+        return set()
+    ways = ("ins",) if undoes is None else ("ins", "del")
+    notes, own = {}, {}
+    for n, tbl, _key, op, old, new in rows:
+        old, new = old and json.loads(old), new and json.loads(new)
+        it = new or old
+        if tbl == "item" and op in ways and it["kind"] == "note" and _side_token(t, tbl, it) == "tradition":
+            notes[n] = it["node"]
+        elif tbl == "node" and op == "upd" and old["side"] == new["side"] == "tradition" and all(
+                old[k] == new[k] for k in old if k not in ("seq", "rev")):
+            own[n] = old["rid"]
+    return set(notes) | {n for n, rid in own.items() if rid in notes.values()}
+
+
+def _undoes_anothers_act(t, seq, rows):
+    """What the user wrote from the terminal is the user's own act, and no session takes it back; nor one session what
+    another holds in hand (`intent`), which `done` asks too."""
+    if t.actor.kind == "principal":
+        return
+    by = t.c.execute("SELECT actor FROM txn WHERE seq=?", (seq,)).fetchone()
+    if by and by[0] == "principal":
+        raise Refused(f"undo-the-user-s: seq {seq} was written from the user's own terminal, and is undone there alone")
+    for _, tbl, _key, _op, old, new in rows:
+        if tbl == "intent" and json.loads(new or old)["session"] != t.actor.session:
+            raise Refused(f"undo-another-s: seq {seq} is of another session's intent")
+
+
+def _not_anothers_unplace(t, seq, rows):
+    """What `unplace` set aside, or an undo of that put back, by a kind that may, is so left by every other kind. It is told
+    by its reason, a word of `unplace`'s list: a withdrawal for a reason in free words is undone as any other."""
+    from .draws import REASONS, UNPLACERS
+    by = t.c.execute("SELECT actor FROM txn WHERE seq=?", (seq,)).fetchone()
+    if t.actor.kind in UNPLACERS or by is None or by[0] not in UNPLACERS:
+        return
+    for _, tbl, _key, _op, old, new in rows:
+        if tbl == "node" and old and new:
+            old, new = json.loads(old), json.loads(new)
+            if new["side"] != "ai" or (old["state"] == "withdrawn") == (new["state"] == "withdrawn"):
+                continue
+            aside = json.loads((new if new["state"] == "withdrawn" else old)["extra"] or "{}").get("withdrawn")
+            if isinstance(aside, dict) and aside.get("reason") in REASONS:
+                raise Refused(f"undo-unplace: only {', '.join(UNPLACERS)} undo the setting aside of a node of the AI's")
+
+
+def _later_rev(now_, old):
+    """The higher of two `node.rev`, which are kept as text and compared as the numbers they are; one that is none is lowest."""
+    from . import transfer
+
+    def number(v):
+        v = transfer.dec(v)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else float("-inf")
+    return old if now_ is None or number(old) > number(now_) else now_
+
+
 def undo(seq, actor: Actor, home=None) -> dict:
     """DESIGN §12: write the old images of seq as a new write; refused when a later seq touched the same row.
-    `rev` only rises; a node row is never deleted (an inserted node is withdrawn instead, by withdraw_node)."""
+    `rev` only rises; a node row is never deleted (an inserted node is withdrawn instead, by withdraw_node).
+    The main thread of a sitting undoes a recorder's seq by the recorder's right, and as `recorder` (CODE-C §3): it
+    carries no new words, and an undo so made can be undone the same way. Any other seq by its own right. A recorder's
+    reading on a node of side `tradition` is taken back, and put back, by that right too, whatever else of its own the seq
+    holds. A seq of the terminal's is undone at the terminal alone."""
     if actor is None or actor.kind is None:
         raise Refused("an actor with no kind undoes nothing")
     seq = int(seq)
     payload = _jdump({"undo": seq}).encode()
+
+    def stand(c):
+        r = c.execute("SELECT actor FROM txn WHERE seq=?", (seq,)).fetchone()
+        if r and r[0] == "recorder" and actor.kind == "sitting" and not actor.agent_id:
+            return Actor(kind="recorder", session=actor.session, call=actor.call, agent_id="resend")
+        return None
 
     def run(t):
         rows = t.c.execute("SELECT n, tbl, key, op, old, new FROM change WHERE seq=? ORDER BY n DESC", (seq,)).fetchall()
@@ -1236,14 +2020,23 @@ def undo(seq, actor: Actor, home=None) -> dict:
                             "AND b.seq<>? WHERE a.seq=?", (t.seq, seq)).fetchone()[0]
         if later:
             raise Refused(f"a later write touched a row of seq {seq}")
-        for n, tbl, key, op, old, new in rows:
+        for n, tbl, *_ in rows:
             if tbl in FORBIDDEN or tbl == "journal":
                 raise Refused(f"seq {seq} touched {tbl}, which undo does not restore")
-            key, old, new = json.loads(key), old and json.loads(old), new and json.loads(new)
-            img = old if old is not None else new
-            tok = _side_token(t, tbl, img)
-            if tok is not None:
-                require_write(actor, tok)
+        readings = _readings_of(t, seq, rows) if t.actor.kind == "recorder" else ()     # all judged before the first write
+        for n, tbl, key, op, old, new in rows:
+            tok = _side_token(t, tbl, json.loads(old or new))
+            if tok is not None and n not in readings:
+                require_write(t.actor, tok)
+        _not_anothers_unplace(t, seq, rows)
+        _undoes_anothers_act(t, seq, rows)
+        with _left_sound(t, t.actor):
+            put_back(t, rows)
+        t.c.execute("UPDATE txn SET undoes=? WHERE seq=?", (seq, t.seq))
+
+    def put_back(t, rows):
+        for n, tbl, key, op, old, new in rows:
+            key, old = json.loads(key), old and json.loads(old)
             if op == "ins":
                 if tbl == "node":
                     raise Refused("undo would delete a node; withdraw it instead")
@@ -1254,13 +2047,12 @@ def undo(seq, actor: Actor, home=None) -> dict:
                     cur = t.row("node", key)
                     vals["seq"] = t.seq
                     if cur is not None:
-                        vals["rev"] = cur["rev"] if (cur["rev"] or "") >= (old.get("rev") or "") else old.get("rev")
+                        vals["rev"] = _later_rev(cur["rev"], old.get("rev"))
                     if op == "del":
                         raise Refused("a node row is never deleted, so never restored")
                 t.put(tbl, key, vals)
-        t.c.execute("UPDATE txn SET undoes=? WHERE seq=?", (seq, t.seq))
 
-    return attempt("undo", actor, payload, run, home=home)
+    return attempt("undo", actor, payload, run, home=home, stand=stand)
 
 
 # ---------------------------------------------------------------- epochs

@@ -29,6 +29,7 @@ HOOK = Actor(kind=None, session="hook", call=None, agent_id=None, terminal=False
 INBOX_BODY = {"tick": ("day", "key", "v"), "ack": ("name", "at"), "verdict": ("question_sha", "word")}
 VERDICT_WORDS = ("approved", "refused")
 MAX_STR = 64
+MAX_KEY = 80                                       # a tick's key alone: a mark's key reaches 70
 
 
 def _iso() -> str:
@@ -96,10 +97,12 @@ def _top_seq(conn) -> int:
     return conn.execute("SELECT coalesce(max(seq), 0) FROM txn").fetchone()[0]
 
 
-def _land(files: dict, d: str, rows, payload: dict, home, prune=None) -> dict:
+def _land(files: dict, d: str, rows, payload: dict, home, prune=None, awaited=True) -> dict:
     """Temp files first, then the one store write of `projection` rows, then the renames. Any failure before the
     renames leaves no file of this call behind. With `prune` (a name prefix), the `projection` rows and the files
-    under it not in this projection are removed (JUDGE S0-3 R7: a closed line leaves nothing standing)."""
+    under it not in this projection are removed (JUDGE S0-3 R7: a closed line leaves nothing standing). A row that stands waits for the page's ack; not
+    `awaited`: no hook can see these files published, so no row is left standing, and the write's own change rows alone
+    say what was given out and when."""
     tmps: list = []
     try:
         for rel, data in files.items():
@@ -108,6 +111,8 @@ def _land(files: dict, d: str, rows, payload: dict, home, prune=None) -> dict:
         def apply(t):
             for name, (seq, at) in rows.items():
                 t.put("projection", {"name": name}, {"seq": seq, "at": at})
+                if not awaited:
+                    t.drop("projection", {"name": name})
             if prune:
                 for (name,) in t.c.execute("SELECT name FROM projection WHERE name LIKE ? ORDER BY name",
                                            (prune + "%",)).fetchall():
@@ -253,11 +258,18 @@ def _queue(conn) -> list:
                       "ops lines` names them); nothing written")
 
 
-def _session_doc(conn, at) -> dict | None:
-    """`ordo/session` from the work in hand on its rows, where it stands on rows; else None (the stored copy goes)."""
+def _session_doc(conn, at, home) -> dict | None:
+    """`ordo/session` from the work in hand on its rows, where it stands on rows; else None (the stored copy goes).
+    Refused where it stands in a file of this notebook's project in place of the rows: the stored copy would be old."""
     from hypo import inhand as hinhand
     from . import inhand_rows
     if not inhand_rows.export(conn):
+        from . import carry, s1local
+        own = s1local.own_of(carry._state(home)[1], home)
+        if any(cls == "inhand" and not carried and s1local.may_take(own, cls, key)
+               for _, cls, key, carried in carry.state_files(home)):
+            raise Refused("session-on-files: the work in hand stands in its file and not in the store, so the page would "
+                          "show an old one; nothing written. `switch flip-back`, `switch carry` and the flip again bring it")
         return None
     return hinhand.export(inhand_rows.load(conn), at)["data"]
 
@@ -280,7 +292,7 @@ def project_ordo(actor: Actor, dirpath, home=None, page_now=None) -> dict:
                           (core.DEFAULT_OWNER,)).fetchall()
         lines = c.execute(f"SELECT id, body, seq FROM line WHERE owner=? AND ({OPEN_LINE}) ORDER BY id",
                           (core.DEFAULT_OWNER,)).fetchall()
-        queue, session = _queue(c), _session_doc(c, at)
+        queue, session = _queue(c), _session_doc(c, at, home)
         top = _top_seq(c)
     finally:
         c.close()
@@ -417,7 +429,8 @@ def require_owner_alone(access, home=None) -> str:
 
 def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
     """`principal project explore DIR --access FILE`: DIR/explore.json for web/explore.html, behind
-    `require_owner_alone`. Returns {ok, seq, path, sha256, nodes, access}, `access` saying what the access rests on."""
+    `require_owner_alone`. Returns {ok, seq, path, sha256, nodes, access, published}, `access` saying what the access
+    rests on. The page tool publishes the file, which no hook reads: no ack is waited for, and none is claimed."""
     require_command(actor, "project")
     require_read(actor, ("user", "tradition"))
     d = check_dir(dirpath)
@@ -431,17 +444,18 @@ def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
     at = _iso()
     data = _dump({"nodes": nodes, "_projection": _stamp(top, at, None, home)})
     ack = _land({"explore.json": data}, d, {"explore": (top, at)},
-                {"_actor": actor, "project": "explore", "at": at}, home)
+                {"_actor": actor, "project": "explore", "at": at}, home, awaited=False)
     return {"ok": True, "seq": ack["seq"], "path": os.path.join(d, "explore.json"),
             "sha256": hashlib.sha256(data).hexdigest(), "nodes": len(nodes),
-            "access": f"on the user's word of {word} that they alone can open the page; not on a reading"}
+            "access": f"on the user's word of {word} that they alone can open the page; not on a reading",
+            "published": "not known here: the page tool sends this file, no hook sees it, and no ack is waited for"}
 
 
 # ---------------------------------------------------------------- the inbox: acts only (item 25)
 
-def _check_str(where, v, spaces):
-    if len(v) > MAX_STR:
-        raise Refused(f"{where} is longer than {MAX_STR} characters; the inbox takes acts, never words (item 25)")
+def _check_str(where, v, spaces, most=MAX_STR):
+    if len(v) > most:
+        raise Refused(f"{where} is longer than {most} characters; the inbox takes acts, never words (item 25)")
     if not spaces and re.search(r"\s", v):
         raise Refused(f"{where} holds a space; the inbox takes acts, never words (item 25)")
 
@@ -459,7 +473,8 @@ def check_inbox(rec) -> tuple[str, str, dict]:
         raise Refused(f"a {kind} body holds exactly {', '.join(INBOX_BODY[kind])}")
     for k, v in body.items():
         if isinstance(v, str):
-            _check_str(f"{kind} {k}", v, spaces=(kind == "ack"))
+            _check_str(f"{kind} {k}", v, spaces=(kind == "ack"),
+                       most=MAX_KEY if (kind, k) == ("tick", "key") else MAX_STR)
         elif v is not None and not isinstance(v, (bool, int, float)):
             raise Refused(f"{kind} {k} must be a short string, a number, true, false or null")
     if kind == "verdict":

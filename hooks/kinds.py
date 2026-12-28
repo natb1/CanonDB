@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -209,6 +210,29 @@ def kind_of(agent, kinds, plugin: str, cwd, env, own: str = AGENTS) -> str:
         if agent == kind and (defined_here(kind, cwd, env, own) or consumer(cwd, env)):
             return kind
     return ""
+
+
+#: the server whose tools a session may hold in `ArtifactData`'s place, under any prefix the harness gives it. The same
+#: pattern stands in hooks/hooks.json's matchers
+PAGE_SERVER = re.compile(r"^mcp__(.*_)?[Cc]laude[-_][Aa]rtifacts__")
+#: the words a tool of it is named by where it is plainly a read: one of the first, and beside it only the second
+READ_WORDS = frozenset({"read", "get", "list", "query", "search"})
+THING_WORDS = frozenset({"db", "doc", "docs", "document", "documents", "file", "files", "page", "artifact", "artifacts"})
+#: the inputs of a write; a call that gives one is no plain read
+WRITE_INPUTS = frozenset({"writes", "files", "data", "ifVersion", "if_version", "new_str", "file_path"})
+
+
+def page_stand_in(tool, given) -> str:
+    """What a call of a tool standing in `ArtifactData`'s place is: `read` where its name and its input plainly say so,
+    else `write`, what cannot be told among them; '' for every other tool. No live shape of these tools is known, so
+    none of their arguments is read for what it means."""
+    found = PAGE_SERVER.match(tool) if isinstance(tool, str) else None
+    if not found:
+        return ""
+    words = set(tool[found.end():].split("_"))
+    plain = words & READ_WORDS and words <= READ_WORDS | THING_WORDS
+    act = given.get("action", "read") if isinstance(given, dict) else None
+    return "read" if plain and isinstance(act, str) and act in READ_WORDS and not WRITE_INPUTS & set(given) else "write"
 
 
 def spelled(captured: bytes) -> str:
@@ -655,8 +679,17 @@ def under(where: str, name: str, env, last: bool = False) -> bool:
 # The principal store (tools/store): its home is PRINCIPAL_HOME, else
 # ~/.claude/principal, and its database lives in <home>/store/. No agent
 # session reads or writes there, the speaker too (DESIGN §5 binding rule 5),
-# nor the call record <home>/calls.bin; the store's own Pre hook
+# nor the call record <home>/calls.bin, the journal <home>/journal.bin and the
+# saved payloads <home>/payload/; the store's own Pre hook
 # (tools/store/hook.py) asks `in_store` of every path a call names.
+
+#: what of the store's home is no session's: a directory with all in it, or a file
+STORE_LEAVES = ("store", "payload", "calls.bin", "journal.bin")
+#: what a gate reads to let the frozen notebook's one insert pass, by the beginning of its name in the home: the
+#: opening, under each name a gate gives it, and the mark that the line is done. Held as the store's own files are
+SWITCH_MARKS = ("line-open.json", "line-done-")
+#: what a session may read and never change: the flag of the record, and the directory that holds those marks
+KEPT_LEAVES = ("state.json", "switch")
 
 def store_home(env) -> str:
     """The store's home, resolved: PRINCIPAL_HOME, else ~/.claude/principal."""
@@ -665,14 +698,11 @@ def store_home(env) -> str:
     return _real(os.path.abspath(os.path.expanduser(h)))
 
 
-def in_store(path, env, cwd=None) -> bool:
-    """Whether ``path`` is the store's directory or under it, or the call
-    record (<home>/calls.bin, which holds every call's id): `~` and
-    `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
-    resolved and case folded (refusing a little more, admitting nothing
-    more). Not a string, or empty: False."""
+def _in_home(path, env, cwd):
+    """(the homes, as resolved and as given; ``path``, absolute) for `in_store` and `in_kept`: `~` and
+    `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``. None where it is no path, or relative to nowhere."""
     if not isinstance(path, str) or not path:
-        return False
+        return None
     env = os.environ if env is None else env
     home = store_home(env)
     p = path
@@ -683,12 +713,42 @@ def in_store(path, env, cwd=None) -> bool:
     p = os.path.expanduser(p)
     if not os.path.isabs(p):
         if not cwd:
-            return False
+            return None
         p = os.path.join(cwd, p)
     raw = os.path.abspath(os.path.expanduser(
         env.get("PRINCIPAL_HOME") or os.path.join("~", ".claude", "principal")))
-    for h in {home, raw}:
-        for root in (os.path.join(h, "store"), os.path.join(h, "calls.bin")):
+    return {home, raw}, p
+
+
+def in_store(path, env, cwd=None) -> bool:
+    """Whether ``path`` is the store's directory or under it, the call record
+    (<home>/calls.bin, which holds every call's id), the journal
+    (<home>/journal.bin), the directory of saved payloads
+    (<home>/payload) or under it, or one of the `SWITCH_MARKS` of
+    <home>/switch: `~` and `$PRINCIPAL_HOME` expanded, a relative path read from ``cwd``, links
+    resolved and case folded (refusing a little more, admitting nothing
+    more). Not a string, or empty: False."""
+    got = _in_home(path, env, cwd)
+    if got is None:
+        return False
+    homes, p = got
+    for h in homes:
+        for root in (os.path.join(h, leaf) for leaf in STORE_LEAVES):
             if within_folded(_real(p), _real(root)) or within_folded(os.path.normpath(p), root):
                 return True
+        switch = os.path.join(h, "switch")
+        for where, top in ((_real(p), _real(switch)), (os.path.normpath(p), switch)):
+            if where.casefold().startswith(tuple((top.rstrip(os.sep) + os.sep + m).casefold() for m in SWITCH_MARKS)):
+                return True
     return False
+
+
+def in_kept(path, env, cwd=None) -> bool:
+    """Whether ``path``, read as `in_store` reads it, is one of `KEPT_LEAVES`: a session may read it, and the
+    `principal` program alone changes it."""
+    got = _in_home(path, env, cwd)
+    if got is None:
+        return False
+    homes, p = got
+    return any(where.casefold() == top.casefold() for h in homes for leaf in KEPT_LEAVES
+               for where, top in ((_real(p), _real(os.path.join(h, leaf))), (os.path.normpath(p), os.path.join(h, leaf))))

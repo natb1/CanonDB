@@ -861,9 +861,13 @@ def _window_of(home, session, freeze_id):
 
 
 def carried_by(sw) -> dict:
-    """meta `carried`: which projects' state files this import took, by class, so that the flip moves those alone."""
+    """meta `carried`: which projects' state files this import took, by class, so that the flip moves those alone. Where no
+    list of work in hand stood, the notebook's own project all the same: a list begun later is then the store's, and the
+    page shows it."""
     out = {"board": sorted(sw.boards)}
     out.update({c: [sw.taken[c]] if c in sw.taken else [] for c in ONE_TAKEN})
+    if not out["inhand"] and len(sw.own) == 1:
+        out["inhand"] = sorted(sw.own)
     out.update({c: ["*"] for c in KEYED_BY_RUN})
     return out
 

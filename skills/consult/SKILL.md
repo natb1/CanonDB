@@ -4,6 +4,7 @@ description: The principal describes a situation in the principal's own words an
 disable-model-invocation: true
 allowed-tools: mcp__claude_ai_Claude_Docs__read, mcp__Claude_Docs__read
 ---
+<!-- record --> **Which record: before anything else here, and again after a compaction.** Read `${CLAUDE_PLUGIN_ROOT}/skills/office-hours/parts/record.md` whole, with the Read tool, and do what it says: run `principal health`, alone, and go by the word `branch`. Where that file cannot be read, tell the user so in one line and stop. Where the call is denied or cannot be made, do what record.md says of that and nothing else: never go on by a guess, never read the notebook to find out. At `files`, once record.md lets you go on, follow the rest of this file. At `store`, nothing below this block is followed, whatever it says of itself: read `${CLAUDE_PLUGIN_ROOT}/skills/consult/store.md` whole and follow it in place of all below, **Procedure** and **Attenuation** included; the role's KIND is `consult`. At any other word, only what record.md says. <!-- /record -->
 
 # /principal:consult \<situation\>
 

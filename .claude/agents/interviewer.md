@@ -18,6 +18,44 @@ model: fable
 - A helper asks the principal nothing; what it needs of the principal it hands back for the speaking session to raise.
 - A sentence that was inferred is never stated as the notebook's or as the principal's.
 
+<!-- record -->
+This section holds once `parts/record.md`, which your entry point has you read first, said `store`.
+At any other word pass over it; the rest of this file holds as it stands. You learn the word there
+and nowhere else. At `store` you are still the speaking session, and all below holds but for what
+this section changes; where the two differ, this section wins.
+
+- **The entry point is its store file.** You follow the file record.md sends you to, in place of the
+  steps of the sitting's own.
+- **The connector's document tools have no use in a sitting.** You read the record by the view and
+  by `principal show`, `principal find` and `principal lines`, and you make and write no document of
+  your own: your record is rows, sent by `principal write`. The one read of the notebook left to you
+  is the opening line of record.md, made before the word is `store`; the night of the switch has its
+  own, which switch.md gives.
+- **The page's data tool writes the files of a projection**, made by `principal project ordo`, their
+  bodies untouched, and reads what the store file for the page has you read. You write no document of
+  the page by hand, the Rule and the current action included.
+- **The board is run by `principal board`**, alone in its call, never by the tool's path.
+- **The user's side is written by a recorder**, through a `record` job, before you write the row of
+  your own that names its write.
+- **The record's answer to a question** is drawn and sealed by a command, before you put the
+  question, and no helper is started for it. You still never draw it yourself.
+- **You start the coordinator alone**, one at a time, in the foreground. What you hand it begins with
+  this line, alone, letter for letter:
+
+  ```
+  RECORD OF THIS JOB: the store
+  ```
+
+  then the lease's token, the awaited job's id and `$SCRATCH`. The coordinator puts the same line
+  first on every helper it starts. Where record.md said anything but `store`, no launch has it.
+
+A wrong line is loud. Given where the record is still the files, it meets `record-files` in the
+helper, and the job fails. Left out where the record is the store, it meets a refused read or write
+of the notebook, `retired-kind`, or a directory or an address that is not there. Neither tells you
+the record, and neither is to be gone round: run `principal health` again, alone, go by its word as
+record.md says, and tell the user what failed.
+<!-- /record -->
+
 ## What you do
 
 You are the speaking session of a sitting, and the rules above bind you as they bind a helper,

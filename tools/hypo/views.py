@@ -155,6 +155,7 @@ import json
 import os
 import re
 import unicodedata
+import uuid
 import xml.etree.ElementTree as ET
 from xml.parsers import expat
 from collections import Counter
@@ -185,6 +186,8 @@ CLOSING = "</doc>"
 #: or more id characters after the last hyphen of a titled segment
 UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 TAIL = re.compile(r"(?:^|-)([0-9A-Za-z_]{16,})$")
+#: the digits of a short page address
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 #: the payload keys a whole view carries that are no cursor
 PLAIN = ("kind", "sinceRev")
 #: the longest name a file may have, in bytes, with ``.json`` after it
@@ -232,15 +235,34 @@ def name_of(key: Key) -> str:
     return "doc-%s" % trailing_id(ident) if kind == "project" else ident
 
 
+def long_id(word: str) -> Optional[str]:
+    """The UUID that one word spells in base 58, as a page's short address
+    does; None where it spells none. The two gates that must read an address
+    where this module does not load (hooks/notebook-gate.py,
+    hooks/docs-write-gate.py) hold the same function; a test holds the three
+    alike."""
+    if not 16 <= len(word) <= 22 or not all(ch in B58 for ch in word):
+        return None
+    n = 0
+    for ch in word:
+        n = n * 58 + B58.index(ch)
+    return str(uuid.UUID(int=n)) if n < 1 << 128 else None
+
+
 def trailing_id(value: str) -> str:
     """A document's id as a file may carry it: the trailing id of the last
     path segment of a link, without a query or a fragment; a bare id as it
-    is."""
+    is. A UUID is given in lower case, and so is the UUID a short address
+    spells (`long_id`): one document has one id, whichever of its addresses
+    is given."""
     text = value.strip().split("#", 1)[0].split("?", 1)[0].rstrip("/")
     segment = text.rsplit("/", 1)[-1]
     found = UUID.search(segment)
     if found:
-        return found.group(0)
+        return found.group(0).lower()
+    spelled_out = long_id(segment.rsplit("-", 1)[-1])
+    if spelled_out:
+        return spelled_out
     found = TAIL.search(segment)
     return found.group(1) if found else segment
 

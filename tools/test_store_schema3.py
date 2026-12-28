@@ -12,12 +12,14 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
-from store import cli, core, paths, roles  # noqa: E402
+from hypo import record  # noqa: E402
+from store import cli, core, journal, paths, rank, roles  # noqa: E402
 from store.roles import Actor, Refused, StoreFail  # noqa: E402
 
 BIN = os.path.join(os.path.dirname(HERE), "bin", "principal")
@@ -42,6 +44,8 @@ NEW_COMMANDS = {
 }
 SITTING = Actor(kind="sitting", session="s1", call=None, agent_id=None)
 HELPER = Actor(kind="sitting", session="s1", call=None, agent_id="agent-7")
+RECORDER = Actor(kind="recorder", session="s1", call=None, agent_id="agent-8")
+SPEAKER = Actor(kind="dictate", session="s1", call=None, agent_id=None)      # a main session that writes side `user`
 
 
 class Base(unittest.TestCase):
@@ -74,7 +78,8 @@ class Base(unittest.TestCase):
         os.environ["PRINCIPAL_CALL"] = env["PRINCIPAL_CALL"]
         o, e = io.StringIO(), io.StringIO()
         try:
-            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+            with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e), \
+                    mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin or b""))):
                 code = cli.main(argv)
         finally:
             if old is None:
@@ -101,7 +106,7 @@ class Base(unittest.TestCase):
 
     def thesis_op(self, nid, text, ord_=5):
         return {"op": "thesis", "node": nid, "ord": ord_, "if_seq": self.node_seq(nid),
-                "fields": {"title": "a made-up title", "text": text, "voice": "user"}}
+                "fields": {"title": "a made-up title", "text": text, "voice": "user", "state": "held", "assent": "none"}}
 
 
 class T1Version(Base):
@@ -189,10 +194,12 @@ class T2Forbidden(Base):
 
 
 class T3Log(Base):
+    """A main session's write of the user's side is a dictation's: a sitting's is its recorder's, a helper."""
+
     def test_main_session_logs_written_and_cited(self):
         subj = self.open_subject()
         before = kit.log_rows(self.h)
-        ack = core.write([self.thesis_op("alpha", "see [beta] and [trad], not [nosuch]")], SITTING, home=self.h)
+        ack = core.write([self.thesis_op("alpha", "see [beta] and [trad], not [nosuch]")], SPEAKER, home=self.h)
         self.assertNotIn("log_failed", ack)
         got = {(s, n, a, side) for s, n, a, _, side, seal, _ in kit.log_rows(self.h)} - \
               {(s, n, a, side) for s, n, a, _, side, seal, _ in before}
@@ -208,29 +215,40 @@ class T3Log(Base):
         core.write([{"op": "row", "table": "alias", "key": {"old": "old-gamma"}, "fields": {"new": "gamma"}}],
                    kit.actor("principal"), home=self.h)
         core.write([{"op": "item", "node": "alpha", "kind": "note", "if_seq": self.node_seq("alpha"),
-                     "fields": {"lead": "of [old-gamma]", "body": {"x": "and [beta]"}}}], SITTING, home=self.h)
+                     "fields": {"lead": "of [old-gamma]", "body": {"section": "thesis", "body": "and [beta]"}}}], SPEAKER, home=self.h)
         acts = {(n, a) for s, n, a, *_ in kit.log_rows(self.h) if s == subj}
         self.assertIn((self.r["gamma"], "cited"), acts)
         self.assertIn((self.r["beta"], "cited"), acts)
         core.write([{"op": "set", "node": "beta", "if_seq": self.node_seq("beta"),
-                     "fields": {"question": "what of [gamma]?"}}], SITTING, home=self.h)
+                     "fields": {"question": "what of [gamma]?"}}], SPEAKER, home=self.h)
         acts = {(n, a) for s, n, a, *_ in kit.log_rows(self.h) if s == subj}
         self.assertIn((self.r["beta"], "written"), acts)
 
     def test_no_open_subject_goes_to_unknown(self):
         self.open_subject("an old subject", closed=core.now())
-        core.write([self.thesis_op("alpha", "plain")], SITTING, home=self.h)
+        core.write([self.thesis_op("alpha", "plain")], SPEAKER, home=self.h)
         unk = self.q("SELECT rid FROM subject WHERE session='s1' AND text='unknown'")
         self.assertEqual(len(unk), 1)
         self.assertEqual({r[0] for r in kit.log_rows(self.h)}, {unk[0][0]})
-        core.write([self.thesis_op("beta", "plain", ord_=6)], SITTING, home=self.h)     # reused, not made twice
+        core.write([self.thesis_op("beta", "plain", ord_=6)], SPEAKER, home=self.h)     # reused, not made twice
         self.assertEqual(len(self.q("SELECT rid FROM subject WHERE session='s1' AND text='unknown'")), 1)
+
+    def test_a_recorder_s_write_is_logged_under_its_sitting_s_subject(self):
+        subj = self.open_subject()
+        ack = core.write([self.thesis_op("alpha", "see [beta]")], RECORDER, home=self.h)
+        self.assertEqual({(r[0], r[1], r[2], r[3], r[6]) for r in kit.log_rows(self.h)},
+                         {(subj, self.r["alpha"], "written", "recorder", ack["seq"]),
+                          (subj, self.r["beta"], "cited", "recorder", ack["seq"])})
+        c = sqlite3.connect(paths.db(self.h))
+        self.addCleanup(c.close)
+        self.assertEqual(rank.log_order(c, ("user",)), sorted([self.r["alpha"], self.r["beta"]]))
 
     def test_helper_and_unknown_session_log_nothing(self):
         self.open_subject()
-        core.write([self.thesis_op("alpha", "see [beta]")], HELPER, home=self.h)
+        core.write([self.thesis_op("alpha", "see [beta]")], Actor(kind="dictate", session="s1", agent_id="agent-9"),
+                   home=self.h)
         core.write([self.thesis_op("alpha", "see [beta]", ord_=7)],
-                   Actor(kind="sitting", session="unknown"), home=self.h)
+                   Actor(kind="dictate", session="unknown"), home=self.h)
         self.assertEqual(kit.log_rows(self.h), [])
         self.assertEqual(self.q("SELECT count(*) FROM subject WHERE text='unknown'"), [(0,)])
 
@@ -238,7 +256,7 @@ class T3Log(Base):
         self.open_subject()
         self.raw("DROP TABLE log")
         n = kit.txn_count(self.h)
-        ack = core.write([self.thesis_op("alpha", "see [beta]")], SITTING, home=self.h)
+        ack = core.write([self.thesis_op("alpha", "see [beta]")], SPEAKER, home=self.h)
         self.assertTrue(ack["ok"])
         self.assertEqual(ack["log_failed"], 2)
         self.assertEqual(kit.txn_count(self.h), n + 1)
@@ -247,9 +265,9 @@ class T3Log(Base):
 
     def test_same_write_twice_one_row_per_key(self):
         self.open_subject()
-        core.write([self.thesis_op("alpha", "see [beta]")], SITTING, home=self.h)
+        core.write([self.thesis_op("alpha", "see [beta]")], SPEAKER, home=self.h)
         first = kit.log_rows(self.h)
-        core.write([self.thesis_op("alpha", "see [beta] again")], SITTING, home=self.h)
+        core.write([self.thesis_op("alpha", "see [beta] again")], SPEAKER, home=self.h)
         self.assertEqual(kit.log_rows(self.h), first)          # same keys: no new row, seq of the first kept
         self.assertEqual(len(first), 2)
 
@@ -257,7 +275,7 @@ class T3Log(Base):
         self.open_subject()
         with self.assertRaises(Refused):
             core.write([self.thesis_op("alpha", "see [beta]"), {"op": "row", "table": "job", "key": {"id": "j"}}],
-                       SITTING, home=self.h)
+                       SPEAKER, home=self.h)
         self.assertEqual(kit.log_rows(self.h), [])
 
 
@@ -266,11 +284,170 @@ class T4OneTxn(Base):
         self.open_subject()
         n = kit.txn_count(self.h)
         core.write([self.thesis_op("alpha", "see [beta]"), self.thesis_op("beta", "see [alpha]", ord_=3)],
-                   SITTING, home=self.h)
+                   SPEAKER, home=self.h)
         self.assertEqual(kit.txn_count(self.h), n + 1)
         with self.assertRaises(Refused):                       # a refused call adds none
-            core.write([{"op": "row", "table": "log", "key": {}}], SITTING, home=self.h)
+            core.write([{"op": "row", "table": "log", "key": {}}], SPEAKER, home=self.h)
         self.assertEqual(kit.txn_count(self.h), n + 1)
+
+
+WHO_NOW = "kind 'sitting' may not write %s; a recorder writes it: give the ops to a record job"
+
+
+class TUserSide(Base):
+    """A sitting has no right to write side `user` (CODE-C-DESIGN section 3): a recorder of its session writes there, and
+    the sitting's main thread sends that write again, gives it up, and takes it back."""
+
+    #: what a sitting wrote through `write` before the right went
+    BEFORE = {"user", "line_round", "line", "page_doc", "case", "case_node", "intent", "doc", "owed", "report", "job"}
+
+    def ops(self):
+        """One of each op that writes the user's side, each as the store then stands."""
+        def at(op, node, **more):
+            return {"op": op, "node": node, "if_seq": self.node_seq(node), **more}
+        yield {"op": "node", "id": "delta", "raiser": "alpha", "fields": {"question": "is delta so?"}}
+        yield {"op": "node", "id": "eps", "root": True, "side": "user", "fields": {"question": "is eps so?"}}
+        yield at("set", "beta", fields={"body": "reworded"})
+        yield self.thesis_op("beta", "made-up words")
+        yield {"op": "edge", "src": "beta", "if_seq": self.node_seq("beta"), "kind": "mention", "dst": "gamma",
+               "fields": {"title": "a title"}}
+        yield {"op": "unedge", "src": "beta", "if_seq": self.node_seq("beta"), "kind": "mention", "dst": "gamma"}
+        yield at("item", "beta", kind="note", fields={"lead": "a note", "body": {"section": "thesis", "body": "y"}})
+        yield at("application", "beta", fields={"name": "one", "what": "a made-up file", "standing": "derived"})
+        yield {"op": "unedge", "src": "alpha", "if_seq": self.node_seq("alpha"), "kind": "term", "dst": "delta"}
+        yield at("withdraw_node", "delta", reason="made up")
+
+    def stands(self):
+        return [self.q("SELECT count(*), max(seq) FROM %s" % t) for t in ("txn", "change", "node")]
+
+    def body(self):
+        return self.q("SELECT body FROM node WHERE id='beta'")[0][0]
+
+    def set_op(self, body):
+        return [{"op": "set", "node": "beta", "if_seq": self.node_seq("beta"), "fields": {"body": body}}]
+
+    def left(self, body="held"):
+        """The id of a recorder's write that a held lock kept out."""
+        ops = self.set_op(body)
+        c = sqlite3.connect(paths.db(self.h), isolation_level=None)
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            with mock.patch.object(paths, "busy_ms", lambda *a, **k: 50), self.assertRaises(StoreFail):
+                core.write(ops, RECORDER, home=self.h)
+        finally:
+            c.execute("ROLLBACK")
+            c.close()
+        return journal.lines(home=self.h)[-1]["id"]
+
+    def test_the_right_as_it_stands(self):
+        self.assertEqual({k for k, v in roles.KINDS.items() if "user" in v["write"]},
+                         {"recorder", "dictate", "anticipate", "principal", "import"})
+        self.assertEqual(roles.KINDS["sitting"]["write"], self.BEFORE - {"user"})
+        self.assertEqual(roles.KINDS["sitting"]["read"], {"user", "tradition"})
+
+    def test_each_op_is_refused_a_sitting_and_lands_by_a_recorder(self):
+        seen = set()
+        for op in self.ops():
+            seen.add(op["op"])
+            was = self.stands()
+            for who in (SITTING, HELPER):
+                with self.subTest(op["op"], agent=who.agent_id), self.assertRaises(Refused) as cm:
+                    core.write([op], who, home=self.h)
+                side = "user or application" if op["op"] == "application" else "user"
+                self.assertIn(WHO_NOW % side, str(cm.exception))
+                self.assertEqual(self.stands(), was)
+            self.assertTrue(core.write([op], RECORDER, home=self.h)["ok"])
+        self.assertEqual(seen, set(core.OPS) - {"row", "owed", "close_owed", "place", "unplace"})
+
+    def test_beside_a_row_of_its_own_nothing_lands(self):
+        was = self.stands()
+        with self.assertRaisesRegex(Refused, "a recorder writes it"):
+            core.write([{"op": "row", "table": "line", "key": {"id": "L7"}, "fields": {"state": "open"}}] +
+                       self.set_op("slipped in"), SITTING, home=self.h)
+        self.assertEqual(self.stands(), was)
+
+    def test_at_the_command_line(self):
+        was = self.stands()
+        code, out, err = self.cli_main(["write", "--from", self.payload(self.set_op("mine"))], "sitting")
+        self.assertEqual((code, self.stands()), (4, was))
+        self.assertIn("REFUSED " + WHO_NOW % "user", err)
+
+    def test_the_words_are_no_other_kind_s(self):
+        """Only a sitting has a recorder to give the ops to; and only of the user's side."""
+        for kind, side in (("consult", "user"), ("comparer", "user"), (None, "user"), ("sitting", "ai"), ("sitting", "tradition")):
+            with self.subTest(kind=kind, side=side), self.assertRaises(Refused) as cm:
+                roles.require_write(Actor(kind=kind, session="s1"), side)
+            self.assertNotIn("recorder", str(cm.exception))
+
+    def test_nothing_it_wrote_is_left_with_no_writer(self):
+        """Every right the sitting had is its own still or its recorder's; and what one printed write of the user's side
+        holds together (a case's node, its row and its join) is one kind's whole."""
+        mine, its = roles.KINDS["sitting"]["write"], roles.KINDS["recorder"]["write"]
+        self.assertEqual(self.BEFORE - mine - its, set())
+        self.assertLessEqual({"user", "case", "case_node"}, its)
+        core.write(self.set_op("with its case") + [
+            {"op": "row", "table": "case", "key": {"id": "c9"}, "fields": {"situation": "a made-up errand", "state": "open"}},
+            {"op": "row", "table": "case_node", "key": {"case": "c9", "node": "beta"}, "fields": {}}], RECORDER, home=self.h)
+        a = core.undo(self.q("SELECT max(seq) FROM txn")[0][0], SITTING, home=self.h)
+        self.assertTrue(a["ok"])
+        self.assertEqual(self.q('SELECT count(*) FROM "case" WHERE id=?', "c9"), [(0,)])
+
+    def test_a_recorder_s_write_left_is_sent_again_by_no_other(self):
+        aid = self.left()
+        J = journal.journal(self.h)
+        was, line = self.stands(), J.find(aid)[1]
+        others = [HELPER] + [Actor(kind=k, session="s1") for k in roles.KINDS if k not in ("sitting", "recorder", "principal")]
+        for who in others:
+            with self.subTest(who.kind, agent=who.agent_id), self.assertRaisesRegex(Refused, "^resend-not-yours"):
+                core.write(None, who, retry=aid, home=self.h)
+        with self.assertRaisesRegex(Refused, "^resend-only"):
+            core.write(self.set_op("the sitting's words"), SITTING, retry=aid, home=self.h)
+        self.assertEqual((self.stands(), J.find(aid)[1]), (was, line))
+        ack = core.write(None, SITTING, retry=aid, home=self.h)
+        self.assertEqual((self.body(), self.q("SELECT actor, session FROM txn WHERE seq=?", ack["seq"])),
+                         ("held", [("recorder", "s1")]))
+
+    def test_one_left_can_be_given_up(self):
+        aid = self.left()
+        J = journal.journal(self.h)
+        J.set(J.find(aid)[0], pid=1, pstart="0")               # its writer is gone
+        self.assertEqual(core.withdraw(aid, "a made-up reason", SITTING, home=self.h)["withdrawn"], aid)
+        self.assertEqual((journal.lines(home=self.h), self.body()), ([], None))
+
+    def test_a_landed_one_is_taken_back(self):
+        seq = core.write(self.set_op("written"), RECORDER, home=self.h)["seq"]
+        with self.assertRaisesRegex(Refused, "a recorder writes it"):
+            core.undo(seq, HELPER, home=self.h)
+        self.assertEqual(self.body(), "written")
+        back = core.undo(seq, SITTING, home=self.h)["seq"]
+        self.assertEqual((self.body(), self.q("SELECT actor, undoes FROM txn WHERE seq=?", back)), (None, [("recorder", seq)]))
+        core.undo(back, SITTING, home=self.h)
+        self.assertEqual(self.body(), "written")
+
+    def test_a_dictation_s_is_not(self):
+        """The design's: a new write through the recorder, and the refusal says so."""
+        seq = core.write(self.set_op("dictated"), SPEAKER, home=self.h)["seq"]
+        with self.assertRaisesRegex(Refused, "a recorder writes it"):
+            core.undo(seq, SITTING, home=self.h)
+        core.write(self.set_op("mended"), RECORDER, home=self.h)
+        self.assertEqual(self.body(), "mended")
+
+    def test_at_files_nothing_changes(self):
+        """What a sitting is told by each command that writes, with the right it had and without it, is one and the same."""
+        own = {"op": "row", "table": "line", "key": {"id": "L7"}, "fields": {"state": "open"}}
+        aid, seq = self.left(), self.q("SELECT max(seq) FROM txn")[0][0]
+        calls = [["write", "--from", self.payload(self.set_op("x"))], ["write", "--from", self.payload([own])],
+                 ["write", "--retry", aid], ["undo", str(seq)], ["show", "beta"], ["failed", "--all"], ["ops", "lines", "queue"]]
+        record.set_made_up(self.h, "files")
+        now = roles.KINDS["sitting"]
+        was, told = self.stands(), []
+        for rights in (now, {**now, "write": now["write"] | {"user"}}):
+            with mock.patch.dict(roles.KINDS, sitting=rights):
+                told.append([self.cli_main(argv, "sitting") for argv in calls])
+        self.assertEqual(told[0], told[1])
+        for code, _, err in told[0][:4]:
+            self.assertEqual((code, err.split(":")[0]), (4, "REFUSED record-files"))
+        self.assertEqual(self.stands(), was)
 
 
 class T5Commands(Base):

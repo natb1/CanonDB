@@ -161,6 +161,14 @@ class Base(unittest.TestCase):
         self.assertEqual(got.returncode, rc if rc is not None else (-9 if fault else 0), got.stderr[-2000:])
         return json.loads(got.stdout) if got.returncode == 0 else got.stderr
 
+    def health(self):
+        """What `principal health` says of a swap, whether the store stands or not."""
+        got = subprocess.run([sys.executable, "-B", "-m", "store.cli", "health"], capture_output=True, text=True,
+                             cwd=os.path.dirname(os.path.abspath(__file__)), env=dict(os.environ, PRINCIPAL_HOME=self.h))
+        js = json.loads(got.stdout)
+        self.assertEqual(got.returncode, 0 if js["ok"] else 2, got.stderr[-2000:])
+        return {k: js[k] for k in ("swap_pending", "swap_begun") if k in js}
+
     def child(self):
         """Another process with the store open (the write connection every command opens); it takes orders."""
         p = subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "child", paths.db(self.h)],
@@ -346,9 +354,16 @@ class Refusals(Base):
         self.assertEqual(D.would_refuse(self.h), {})             # at files no file is aside: the flag comes back last
         record.set_flag(TERMINAL, record="store", home=self.h)
         self.assertEqual(self.words(D.discard, who()), ["flip-pending", "not-files"])
+        flag = record.read(self.h)
+        self.assertEqual(D.flip_begun(self.h, flag), "flip")
+        for said, begun in ((json.dumps({"done": True, "back": True}), "flip-back"), ("{half", "unknown"), ("[]", "unknown")):
+            with open(os.path.join(d, "flip-2.json"), "w") as fh:
+                fh.write(said)
+            self.assertEqual((D.flip_begun(self.h, flag), D.would_refuse(self.h)), (begun, {"flip-pending": 1, "not-files": 1}))
         with open(os.path.join(d, "flip-2.json"), "w") as fh:
             json.dump({"done": True}, fh)
         self.assertEqual(D.would_refuse(self.h), {"not-files": 1})
+        self.assertIsNone(D.flip_begun(self.h, flag))
 
     def test_record_fault(self):
         core.merge_state({"freeze_id": "0" * 16}, self.h)
@@ -566,6 +581,8 @@ class Kills(Base):
                     self.assertEqual(self.words(D.discard, who(agent_id="h1")), ["swap-pending"])
                     self.assertEqual(self.words(D.put_back, who()), ["swap-pending"])
                     self.assertEqual(D.would_refuse(self.h), {"swap-pending": 1})
+                    if step > 4:                                 # at 4 its own probe row would go into the store looked at below
+                        self.assertEqual(self.health(), {"swap_pending": True, "swap_begun": "discard"})
                 if n in ("5", "5a", "5b", "5c", "6"):
                     with self.assertRaises(record.RecordFault) as cm:
                         record.read(self.h)
@@ -576,6 +593,7 @@ class Kills(Base):
                     c.close()
                 if step == 10:
                     self.assertEqual(self.words(D.discard, who(kind=None)), ["no-import"])
+                    self.assertEqual(self.health(), {})
                     name = begun[0]
                 else:
                     name = self.run_("discard")["kept"]
@@ -667,6 +685,7 @@ class Kills(Base):
         self.run_("discard", "discard-5")
         with open(os.path.join(D.kept_dir(self.h), D.PENDING), "w") as fh:
             fh.write("{")
+        self.assertEqual(self.health(), {"swap_pending": True, "swap_begun": None})
         for fn in (lambda: D.discard(who()), lambda: D.put_back(who()), lambda: D.would_refuse(self.h)):
             with self.assertRaises(StoreFail) as cm:
                 fn()

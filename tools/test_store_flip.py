@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -19,10 +20,10 @@ sys.path.insert(0, HERE)
 
 import store_testkit as kit  # noqa: E402
 import test_store_carry as made  # noqa: E402
-from hypo import atomic, board as hboard, record  # noqa: E402
+from hypo import atomic, board as hboard, inhand as hinhand, record  # noqa: E402
 from store import board_rows, carry, cli, core, discard, first_import, flip, ids, inhand_rows, paths  # noqa: E402
 from store import project, roles, s1local, switch, turns  # noqa: E402
-from store.roles import Actor, Refused  # noqa: E402
+from store.roles import Actor, Refused, StoreFail  # noqa: E402
 
 NOW, LATER, ME, USER = made.NOW, made.LATER, made.ME, made.USER
 DOC = "doc-made-up-1"
@@ -146,6 +147,11 @@ class Base(made.Base):
             c.close()
         board_rows.commit(ME, old, hboard.claim(old, sorted(old.jobs)[0], "c1", LATER), LATER, home=self.h, sitting="pB")
 
+    def projected(self, name="ordo/current"):
+        """A page document projected, no ack of it."""
+        core.attempt("project", ME, b"made up", lambda t: t.put("projection", {"name": name}, {"seq": 1, "at": NOW}),
+                     home=self.h)
+
     def put(self, tbl, key, vals):
         core.attempt("write", ME, os.urandom(6).hex().encode(), lambda t: t.put(tbl, key, {**vals, "seq": t.seq}),
                      home=self.h)
@@ -178,11 +184,26 @@ class Flip(Base):
     def test_a_second_project_s_file_is_left(self):
         path = self.inhand(self.a, "the other project's work", NOW)
         was = self.read(path)
-        got = self.flip()
+        said = self.bars("left-on-files")                              # never without the user's word, and theirs alone
+        self.assertIn("inhand 1", said)
+        self.bars("switch flip --with-left", fn=lambda: flip.flip(ME, self.h, with_left=True))
+        got = flip.flip(USER, self.h, with_left=True)
         self.assertEqual((got["moved"], got["left_on_files"]), (CLASSES, {"inhand": 1}))
         self.assertEqual(self.read(path), was)
         self.assertEqual(self.back()["returned"], CLASSES)
         self.assertEqual(self.read(path), was)
+
+    def test_each_class_left_bars_it(self):
+        for n, cls in (("smoke.json", "smoke"), ("reach-readings.json", "reach")):
+            self.write((self.a, n), {"records": {}} if cls == "smoke" else {"readings": []})
+            self.assertIn(cls + " 1", self.bars("left-on-files"))
+            os.rename(os.path.join(self.a, n), os.path.join(self.tmp, n))
+        self.write((self.h, "brief", "q", "sessions", "sess1", "launches.json"), [])
+        self.assertIn("launches 1", self.bars("left-on-files"))
+
+    def test_the_user_s_word_goes_over_nothing_else(self):
+        self.launch("sess7", ["late"])
+        self.bars("differing", fn=lambda: flip.flip(USER, self.h, with_left=True))
 
     def test_every_file_is_locked_through_all_of_it(self):
         real, seen = record.set_flag, []
@@ -371,27 +392,38 @@ class Refuses(Base):
 class Stale(Base):
     """The three stale flips: the import that stands is not of this freeze."""
 
+    def tonight(self):
+        """What `switch check` says of the import that stands."""
+        return switch.check_cmd(ME, home=self.h)["import_this_freeze"]
+
     def test_imported_before_the_freeze(self):
+        self.assertIs(self.tonight(), True)
         self.unfreeze()
+        self.assertIsNone(self.tonight())                              # nothing is frozen: there is no "this"
         core.attempt("write", USER, b"made up", lambda t: t.drop("meta", {"k": "import_freeze"}), home=self.h)
         self.freeze()
+        self.assertIs(self.tonight(), False)
         self.machine()
         self.bars("import-not-of-this-freeze")
 
     def test_frozen_anew_after_it(self):
         self.unfreeze()
         self.freeze()
+        self.assertIs(self.tonight(), False)
         self.bars("import-not-of-this-freeze, second-machine")
         self.machine()
         self.bars("import-not-of-this-freeze")
 
     def test_a_kept_store_put_back(self):
         name = discard.discard(ME, self.h)["kept"]
+        self.assertIs(self.tonight(), False)                           # set aside: none stands
         self.unfreeze()
         self.freeze()
         self.import_()
         self.machine()
+        self.assertIs(self.tonight(), True)
         discard.put_back(ME, name, self.h)
+        self.assertIs(self.tonight(), False)
         self.bars("import-not-of-this-freeze")
 
 
@@ -620,6 +652,149 @@ class Back(Base):
                     self.bars("page-projected", self.back)
                 self.assertTrue(self.back(page_restored=stops)["ok"])
 
+    def test_a_page_document_with_no_ack_stops_it(self):
+        """Projected and set in the page while the store is locked, or cannot be opened: no ack is kept."""
+        db = paths.db(self.h)
+
+        def locked():
+            c = sqlite3.connect(db, isolation_level=None)
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                with self.assertRaises(StoreFail):
+                    project.ack("ordo/session", LATER, self.h)
+            finally:
+                c.execute("ROLLBACK")
+                c.close()
+
+        def not_there():
+            os.rename(db, db + ".away")
+            try:
+                with self.assertRaises(StoreFail):
+                    project.ack("ordo/session", LATER, self.h)
+            finally:
+                os.rename(db + ".away", db)
+        for n, fault in enumerate((locked, not_there)):
+            with self.subTest(fault.__name__):
+                self.flip()
+                d = os.path.join(self.tmp, "page%d" % n)
+                os.mkdir(d, 0o700)
+                with mock.patch.object(project, "_require_page_unmoved"):
+                    self.assertIn("ordo/session.json", project.project_ordo(ME, d, self.h)["files"])
+                fault()
+                self.assertEqual(self.conn().execute("SELECT acked_at FROM projection WHERE name='ordo/session'")
+                                 .fetchone(), (None,))
+                self.assertIn("page documents 1", self.bars("page-projected", self.back))
+                self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_projection_of_an_earlier_flip_stops_it(self):
+        """Its file may be set in the page after the later flip and the ack lost: no row tells, so it is not passed."""
+        self.flip()
+        self.projected()
+        self.back(page_restored=True)
+        self.flip()
+        self.assertIn("page documents of before this flip 1", self.bars("page-projected", self.back))
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_projection_of_a_store_set_aside_stops_it(self):
+        self.flip()
+        self.projected()
+        self.back(page_restored=True)
+        name = discard.discard(ME, self.h)["kept"]
+        self.import_()
+        self.flip()
+        self.assertEqual(self.conn().execute("SELECT count(*) FROM projection").fetchone(), (0,))
+        self.assertIn("page documents of before this flip 1", self.bars("page-projected", self.back))
+        kept = os.path.join(discard.kept_dir(self.h), name)
+        for what in (os.path.join(kept, "store.db"), kept):              # it cannot be read; it is not there
+            with self.subTest(os.path.basename(what) == name):
+                os.rename(what, self.tmp + "/away")
+                self.assertIn("not readable 1", self.bars("page-projected", self.back))
+                os.rename(self.tmp + "/away", what)
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_store_set_aside_that_projected_nothing_does_not_stop_it(self):
+        discard.discard(ME, self.h)
+        self.import_()
+        self.flip()
+        self.assertTrue(self.back()["ok"])
+
+    def test_a_restored_store_stops_it(self):
+        """The rows after its backup are gone, a projection's among them."""
+        self.flip()
+        copy = os.path.join(self.tmp, "copy.db")
+        with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, contextlib.closing(sqlite3.connect(copy)) as d:
+            c.backup(d)
+        self.projected()
+        core.restore(copy, self.h)
+        self.assertEqual(self.conn().execute("SELECT count(*) FROM projection").fetchone(), (0,))
+        self.assertIn("stores restored", self.bars("page-projected", self.back))
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def set_aside(self, act=None):
+        """A store set aside, `act` done in it before, and a new one flipped; the kept store's database."""
+        if act:
+            act()
+        name = discard.discard(ME, self.h)["kept"]
+        self.import_()
+        self.flip()
+        self.assertEqual(self.conn().execute("SELECT (SELECT count(*) FROM projection), (SELECT count(*) FROM txn WHERE "
+                                             "kind='restore')").fetchone(), (0, 0))
+        return os.path.join(discard.kept_dir(self.h), name, "store.db")
+
+    def test_a_restore_inside_a_store_set_aside_stops_it(self):
+        """N2: what it projected after the backup is in no row of it, nor of the store after it."""
+        def act():
+            copy = os.path.join(self.tmp, "copy.db")
+            with contextlib.closing(sqlite3.connect(paths.db(self.h))) as c, \
+                    contextlib.closing(sqlite3.connect(copy)) as d:
+                c.backup(d)
+            core.restore(copy, self.h)
+        self.set_aside(act)
+        self.assertIn("(stores restored or not readable 1)", self.bars("page-projected", self.back))
+        self.assertTrue(self.back(page_restored=True)["ok"])
+
+    def test_a_store_set_aside_with_rows_not_folded_in_stops_it(self):
+        """N6: a projection that stands in the -wal alone, which an immutable read does not see."""
+        db = self.set_aside()
+        with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            old = self.read(db)
+            c.execute("INSERT INTO change (seq, n, tbl, key, op) VALUES (1, 999, 'projection', "
+                      "'{\"name\": \"ordo/current\"}', 'ins')")
+            wal = self.read(db + "-wal")
+        self.assertTrue(wal)
+        with open(db, "wb") as fh:
+            fh.write(old)
+        with contextlib.closing(core._ro_immutable(db)) as k:
+            self.assertEqual(flip._projected(k, 0), set())
+        for suffix, there, stops in (("-wal", wal, True), ("-wal", b"", False), ("-journal", b"x", True)):
+            with self.subTest(suffix, stops=stops):
+                with open(db + suffix, "wb") as fh:
+                    fh.write(there)
+                if stops:
+                    self.assertIn("(stores restored or not readable 1)", self.bars("page-projected", self.back))
+                    os.unlink(db + suffix)
+        self.assertTrue(self.back()["ok"])
+
+    def test_kept_stores_that_cannot_be_listed_stop_it(self):
+        self.set_aside()
+        with mock.patch.object(flip.ids, "kept_dirs", side_effect=PermissionError(13, "made up")):
+            self.assertIn("stores restored or not readable", self.bars("page-projected", self.back))
+        self.assertTrue(self.back()["ok"])
+
+    def test_the_refusal_for_the_page_names_its_way_through(self):
+        """N1: the flag, and whose word passing it is; not where the page is not what stops it."""
+        self.flip()
+        self.put("line", {"owner": core.DEFAULT_OWNER, "id": "L-made-up"}, {"state": "open"})
+        self.assertNotIn("--page-restored", self.bars("record-written", self.back))
+        self.projected()
+        said = self.bars("page-projected, record-written", self.back)
+        for words in ("--page-restored passes page-projected:", "the owner has looked at the page and it is as it was "
+                      "before the flip", "the owner's word", "wanted at every flip-back once anything was projected or a "
+                      "store restored"):
+            self.assertIn(words, said)
+
     def test_a_stranger_is_kept(self):
         was = self.tree()
         self.flip()
@@ -656,7 +831,7 @@ class KilledBack(Base):
         self.flip()
         self.claim()
         want = carry.export_state(self.conn(), "board", "pB")
-        for point in ["flipback-move"] + ["flipback-move-%d" % i for i in range(2, 7)] + ["flipback-moved", "flag-between"]:
+        for point in ["flipback-list", "flipback-move"] + ["flipback-move-%d" % i for i in range(2, 7)] + ["flipback-moved", "flag-between"]:
             with self.subTest(point):
                 self.killed("back", point)
                 self.kept(was)
@@ -665,7 +840,11 @@ class KilledBack(Base):
                         self.flip()
                 else:
                     self.assertEqual(self.record(), "store")
+                    got = switch.check_cmd(ME)                           # a way back that was cut off is told as one
+                    self.assertEqual((got["flip_pending"], got["flip_begun"]), (True, "flip-back"))
                 self.assertTrue(self.back()["ok"])
+                got = switch.check_cmd(ME)
+                self.assertEqual((got["flip_pending"], got["flip_begun"]), (False, None))
                 self.assertEqual(self.record(), "files")
                 live = {p: b for p, b in self.tree().items() if ".aside-" not in p}
                 self.assertEqual(live, {**was, self.board_path(): want})
@@ -730,6 +909,64 @@ class KilledBack(Base):
             self.back()
         self.assertEqual(self.record(), "store")
         self.bars("page-projected", self.back)
+
+    def test_a_projection_between_the_files_and_the_flag(self):
+        self.flip()
+        real = record.set_flag
+
+        def between(*a, **kw):
+            self.projected()
+            return real(*a, **kw)
+        with mock.patch.object(record, "set_flag", between), self.assertRaisesRegex(Refused, "written-meanwhile"):
+            self.back()
+        self.assertEqual(self.record(), "store")
+        self.bars("page-projected", self.back)
+
+
+class ListBegunLater(Base):
+    """The notebook's own project had no list of work in hand at the import: whenever one is begun, it is the store's."""
+    OWN = "notebook:%s#mine" % DOC
+
+    def imported(self):
+        core.merge_state({"projects": {"pA": self.a, self.OWN: self.b}}, self.h)
+        self.aside = os.path.join(self.tmp, "inhand.json")
+        os.rename(os.path.join(self.b, "inhand.json"), self.aside)
+        super().imported()
+
+    def sent(self):
+        """The page's row of the session, as it would be projected now."""
+        return project._session_doc(self.conn(), NOW, self.h)
+
+    def test_before_the_flip(self):
+        os.rename(self.aside, os.path.join(self.b, "inhand.json"))
+        self.bars("differing")
+        self.assertTrue(carry.carry(ME, self.h)["ok"])
+        self.assertEqual(self.flip()["left_on_files"], {})
+        self.assertIn("a made-up piece of work", json.dumps(self.sent()))
+
+    def test_after_the_flip(self):
+        self.assertEqual(self.flip()["left_on_files"], {})
+        self.assertIsNone(self.sent())
+        with mock.patch.dict(os.environ, {"PRINCIPAL_HOME": self.h}):
+            self.assertTrue(hinhand.kept(self.b))                      # its tool writes the rows, no file
+        new = hinhand.empty()
+        hinhand.add(new, "begun at the store", LATER)
+        inhand_rows.save(ME, {}, new, home=self.h)
+        self.assertIn("begun at the store", json.dumps(self.sent()))
+        got = self.back()
+        self.assertEqual(got["rewritten"], {"inhand": 1})
+        self.assertIn(b"begun at the store", self.read(os.path.join(self.b, "inhand.json")))
+
+    def test_a_list_left_on_its_file_is_never_an_old_row_on_the_page(self):
+        self.flip()
+        os.rename(self.aside, os.path.join(self.b, "inhand.json"))
+        c = core._connect(paths.db(self.h), "rw", 1000)
+        c.execute("UPDATE meta SET v=json_set(v, '$.inhand', json('[]')) WHERE k='carried'")
+        c.commit()
+        c.close()
+        with self.assertRaisesRegex(Refused, "^session-on-files: ") as e:
+            self.sent()
+        self.assertNotIn(self.tmp, str(e.exception))
 
 
 def _run(op):

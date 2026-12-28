@@ -15,7 +15,15 @@ from . import paths
 SLOT, NSLOT = paths.SLOT, paths.NSLOT
 JOURNAL_STATES = ("open", "failed", "stale", "refused", "unconfirmed", "struck", "withdrawn")
 REUSABLE = ("struck", "withdrawn")
+# the refusal of a retry of a line that was withdrawn; core.py says it too, where the withdrawal landed meanwhile
+GIVEN_UP = ("resend-withdrawn: line %s is withdrawn and is not sent again; nothing written; what is still to be written is a "
+            "new write")
+# what is said of the attempt a line held, and so not of the retry that takes the line over: why it did not land, who
+# settled it, and that the hook has spoken of it (`told` carried over, a retry that died would never be said)
+OF_ITS_ATTEMPT = ("cause", "by", "told")
 COMMAND_MAX = 160
+# what a line is found and judged by: never cut to make it fit (a `made_by` or `psha` cut short would refuse a resend)
+WHOLE = ("id", "state", "kind", "made_by", "psha")
 
 
 def now() -> str:
@@ -45,14 +53,30 @@ def own_left(rec: dict) -> bool:
                 and (rec.get("state") != "open" or not alive(rec)))
 
 
+#: the kinds whose lines' cause may name a node of the AI's side: it is not said (whoever hears it may be of the user's)
+CAUSE_UNSAID = ("ai-recorder", "comparer", "reviewer", "ai-work")
+
+
+def made(rec: dict):
+    """The kind that made the write: after another's resend `kind` is the resender's."""
+    return rec.get("made_by") or rec.get("kind")
+
+
+def cause_unsaid(rec: dict) -> bool:
+    """Whether a line's cause is kept from a session: the one rule of the hook's words and of `principal failed`. Of a
+    write judged and turned down alone (`stale`, `refused`), whose words are of its rows; what else fails is a fault of
+    the store, and its cause is said whoever's write it was."""
+    return made(rec) in CAUSE_UNSAID and rec.get("state") in ("stale", "refused")
+
+
 def encode(rec: dict) -> bytes:
-    """The slot's bytes: JSON, ASCII-escaped, its longest string fields cut until it fits."""
+    """The slot's bytes: JSON, ASCII-escaped, its longest string fields cut until it fits, those of WHOLE never."""
     rec = dict(rec)
     b = json.dumps(rec, separators=(",", ":")).encode()
     while len(b) > SLOT:
-        strs = [(len(json.dumps(v)), k) for k, v in rec.items() if isinstance(v, str) and v]
+        strs = [(len(json.dumps(v)), k) for k, v in rec.items() if isinstance(v, str) and v and k not in WHOLE]
         if not strs:
-            rec = {k: rec[k] for k in ("id", "call", "state") if k in rec}
+            rec = {k: rec[k] for k in (*WHOLE, "call") if k in rec}
             rec["cut"] = 1
             b = json.dumps(rec, separators=(",", ":")).encode()
             break
@@ -123,7 +147,10 @@ class Slots:
             os.close(fd)
 
     def claim(self, rec: dict, reuse_id=None):
-        """Write `rec` into a slot; return its index. With reuse_id, the line of that id is taken over (None if none).
+        """Write `rec` into a slot; return its index. With reuse_id, the line of that id is taken over, what
+        `rec` does not name (`made_by`, `psha`) as it was, but for OF_ITS_ATTEMPT (None if there is none). A line that
+        was withdrawn is given up for good, whoever asks: Refused, the line as it was. It is judged here, under the lock
+        the line is taken with, so that a withdrawal made while a retry was starting holds too.
         When full: the oldest reusable slot (journal: struck|withdrawn, then the hook's own left lines; calls: any);
         None if there is none."""
         fd = self._open(fcntl.LOCK_EX)
@@ -134,8 +161,11 @@ class Slots:
                 if i is None:
                     return None
                 old = S[i]
+                if old.get("state") == "withdrawn":
+                    from .roles import Refused           # here: roles imports this module
+                    raise Refused(GIVEN_UP % reuse_id)
                 fresh = rec
-                rec = {k: v for k, v in old.items() if k not in ("cause", "by")}
+                rec = {k: v for k, v in old.items() if k not in OF_ITS_ATTEMPT}
                 rec.update(fresh)
                 rec[self.key] = reuse_id
                 rec["tries"] = int(old.get("tries", 1)) + 1
@@ -152,13 +182,17 @@ class Slots:
         finally:
             os.close(fd)
 
-    def set(self, i: int, only=None, **kw):
-        """`only`: the line's key as it was read; another line in that slot by now is left as it is."""
+    def set(self, i: int, only=None, of=None, **kw):
+        """`only`: the line's key as it was read; another line in that slot by now is left as it is. `of`: the whole
+        line as it was read, where `kw` is said of that attempt alone; a later attempt of the same line (its `tries`) is
+        left as it is too."""
         fd = self._open(fcntl.LOCK_EX)
         try:
             raw = os.pread(fd, SLOT, i * SLOT)
             r = decode(raw) or {}
             if only is not None and r.get(self.key) != only:
+                return
+            if of is not None and (r.get(self.key), r.get("tries", 1)) != (of.get(self.key), of.get("tries", 1)):
                 return
             r.update(kw)
             self._put(fd, i, r)

@@ -126,7 +126,9 @@ class PartsTest(unittest.TestCase):
         with open(SKILL, encoding="utf-8") as fh:
             core = fh.read()
         self.assertLessEqual(len(core.splitlines()), 250)
-        self.assertEqual(sorted(f[:-3] for f in os.listdir(PARTS) if f.endswith(".md")),
+        # record.md is read before the core and is no part of its index
+        self.assertEqual(sorted(f[:-3] for f in os.listdir(PARTS)
+                                if f.endswith(".md") and f != "record.md"),
                          sorted(PART_ORDER))
         index = core[core.index("## The parts"):]
         self.assertEqual(re.findall(r"^\| `([\w-]+)\.md` \|", index, re.M), PART_ORDER)

@@ -5,7 +5,7 @@ and graded against the answer's file. Here one write sets `seal.opened_at` and `
 are, the columns the first import fills for old seals), and `principal grade` then takes the seal. The answer is
 written with the opening or not at all: a seal is never opened without one, nor given one twice. An opened seal
 stays as it is: neither this command nor `undo` changes it again. So a seal is opened only once the answer stands:
-an answer revised after the opening reaches no grade.
+an answer revised after the opening reaches no grade. A seal given up (seal_own.py) is never opened.
 
 The prediction's words are returned by the call that opened it, and again by `principal opened-seal SEAL`, a read, for
 a call whose output was lost; never those of a seal still closed, and never a prior's: the prior is the AI's own, drawn
@@ -34,6 +34,20 @@ def _answer(path) -> str:
     return text
 
 
+def turn_of(conn, sid) -> tuple:
+    """(id, meta) of the turn that drew the seal; (None, {}) where none names it (an old one)."""
+    r = conn.execute("SELECT id, meta FROM turn WHERE kind='seal' AND json_extract(meta, '$.seal')=? ORDER BY seq, id"
+                     " LIMIT 1", (sid,)).fetchone()
+    return (r[0], json.loads(r[1])) if r else (None, {})
+
+
+def _given_up(conn, sid) -> None:
+    """Refused where the seal was given up (`principal seal-own --give-up`): it is never opened."""
+    at = turn_of(conn, sid)[1].get("given_up")
+    if at:
+        raise Refused(f"given-up: seal {sid} was given up at {at}: it is never opened")
+
+
 def _closed(conn, sid) -> str:
     """The body of a seal that stands unopened, as it was sealed; else Refused."""
     r = conn.execute("SELECT body, sha256, answer, opened_at FROM seal WHERE id=?", (sid,)).fetchone()
@@ -42,6 +56,7 @@ def _closed(conn, sid) -> str:
     body, sha, answer, opened_at = r
     if opened_at or answer is not None:
         raise Refused(f"seal {sid} is open already: it is opened once, and its answer stands as it was given")
+    _given_up(conn, sid)
     if hashlib.sha256(body.encode("utf-8")).hexdigest() != sha:
         raise Refused(f"seal {sid} is not as it was sealed: its words and their sha256 differ")
     return body
@@ -84,6 +99,7 @@ def opened_seal(actor, seal, home=None) -> dict:
             raise Refused(f"no seal {seal!r} (the whole id)")
         body, answer, opened_at = r
         if not opened_at and answer is None:
+            _given_up(conn, seal)
             raise Refused(f"seal {seal} is not open: its words are read once the answer is in (principal open-seal)")
         return {"ok": True, "seal": seal, "opened_at": opened_at, "body": None if _is_prior(conn, seal) else body}
     finally:

@@ -101,6 +101,7 @@ proposed, since the weight then says nothing of the line.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -147,6 +148,16 @@ OVERRIDE_KIND = "line-override"
 #: bar it from being asked
 ROUND_STATES = ("open", "drafted", "asked", "answered", "closed")
 ROUND_BARRED = ("held", "refused", "leak")
+#: the block of an anchor at the store, a thesis's row by its number
+#: (``store.owing.ANCHOR_BLOCK``); any other is a page's, from before it
+STORE_BLOCK = re.compile(r"thesis:[0-9]+")
+#: what a compare of the notebook's tabs holds, and each of its rows
+LATE = ("changed", "gone", "new")
+LATE_KEYS = {"node", "side", "name", "rev_was", "rev", "line", "open"}
+#: the sides whose tab names a compare says; of any other it says none
+LATE_NAMED = ("user", "tradition")
+LATE_SIDES = LATE_NAMED + ("ai", "unknown")
+LATE_LINE = re.compile(r"late-[0-9a-f]{12}")
 DROP_AFTER = 3
 CHUNK = 5
 MIN_DAYS = 6
@@ -606,6 +617,59 @@ def open_op(lines: Lines, doc, at: str) -> dict:
     return _row("line", {"id": lid}, {"state": OPEN, "body": doc})
 
 
+def _late_rows(got) -> List[Tuple[str, dict]]:
+    """Each row of a compare with what it says of its tab; ValueError where
+    it is of another shape, a name on a side that has none among them."""
+    if not isinstance(got, dict) or got.get("ok") is not True:
+        raise ValueError
+    out = []
+    for change in LATE:
+        if not isinstance(got.get(change), list):
+            raise ValueError
+        for row in got[change]:
+            if not (isinstance(row, dict) and set(row) == LATE_KEYS and _str(row["node"])
+                    and row["side"] in LATE_SIDES and isinstance(row["open"], bool)
+                    and isinstance(row["line"], str) and LATE_LINE.fullmatch(row["line"])
+                    and (row["rev_was"] is None if change == "new" else _str(row["rev_was"]))
+                    and (row["rev"] is None if change == "gone" else _str(row["rev"]))
+                    and (row["name"] is None
+                         or row["side"] in LATE_NAMED and isinstance(row["name"], str))):
+                raise ValueError
+            out.append((change, row))
+    if len({row["line"] for _, row in out}) != len(out):
+        raise ValueError
+    return out
+
+
+def late_ops(lines: Lines, got, at: str) -> Tuple[List[dict], Dict[str, int]]:
+    """The ops opening a line for each tab a compare (``switch revs
+    compare``) found changed, gone or new that has none, the session's work,
+    under the id the compare gives it; and how many of each it printed, and
+    how many have their line already (``open``). ValueError where ``got`` is
+    no compare."""
+    _time(at)
+    rows = _late_rows(got)
+    out, count = [], dict.fromkeys(LATE + ("open",), 0)
+    for change, row in rows:
+        if row["open"]:
+            count["open"] += 1
+            continue
+        if "%s/%s" % (COLLECTION, row["line"]) in lines.versions:
+            raise Refused(["%s stands and the compare says it does not: compare again"
+                           % row["line"]])
+        moved = {"changed": "changed, revision %s to %s" % (row["rev_was"], row["rev"]),
+                 "gone": "is gone, last at revision %s" % row["rev_was"],
+                 "new": "is new, at revision %s" % row["rev"]}[change]
+        name = " (%s)" % row["name"] if row["name"] else ""
+        late = {"change": change, **{k: row[k] for k in ("node", "side", "rev_was", "rev")}}
+        out.append(open_op(lines, {
+            "id": row["line"], "kind": "work", "owed_by": SESSION, "state": OPEN,
+            "title": "Late write: the tab %s%s, side %s, %s" % (row["node"], name, row["side"], moved),
+            "late": late}, at))
+        count[change] += 1
+    return out, count
+
+
 def round_op(lines: Lines, rounds: Dict[str, dict], lid: str, state: str,
              rid: Optional[str] = None, body: Optional[dict] = None) -> dict:
     """The op of one round of a line: a new round, named ``r<n>`` where no
@@ -700,19 +764,68 @@ def blocks_of_outlines(directory: str) -> List[dict]:
     return out
 
 
+def ground_of_rows(nodes: Iterable[tuple], theses: Iterable[tuple],
+                   aliases: Iterable[tuple]) -> Tuple[List[dict], set]:
+    """The store's blocks, ``[{tab, block, h}]``, a tab being a node's id or
+    an alias of it and a block ``thesis:N`` with the sha256 of its text; and
+    what is there and is no ground, the ids of the AI's nodes and each
+    ``(tab, block)`` marked as the AI's. ``nodes`` are ``(rid, id, side,
+    state)``, ``theses`` ``(rid, ord, side, text)``, ``aliases`` ``(old,
+    new)``. A node withdrawn stands with no block, so what was anchored to
+    it reads as gone."""
+    by_id = {nid: (rid, side, state) for rid, nid, side, state in nodes}
+    of: Dict[int, List[tuple]] = {}
+    for rid, n, side, text in theses:
+        of.setdefault(rid, []).append(("thesis:%d" % n, side, text))
+    tabs = {nid: nid for nid in by_id}
+    new = dict(aliases)
+    for old in new:
+        to, seen = old, set()
+        while to in new and to not in by_id and to not in seen:
+            seen.add(to)
+            to = new[to]
+        if to in by_id:
+            tabs[old] = to
+    out, aside = [], set()
+    for tab, nid in tabs.items():
+        rid, side, state = by_id[nid]
+        if side == "ai":
+            aside.add(tab)
+            continue
+        out.append({"tab": tab})
+        for block, mark, text in of.get(rid, []) if state != "withdrawn" else []:
+            if mark == "ai":
+                aside.add((tab, block))
+            else:
+                out.append({"tab": tab, "block": block,
+                            "h": hashlib.sha256((text or "").encode()).hexdigest()})
+    return out, aside
+
+
+def _no_ground(anchor: dict, aside: Optional[set]) -> bool:
+    """At the store (``aside`` not None): an anchor of a page's block, or to
+    what is no ground."""
+    if aside is None:
+        return False
+    tab, block = anchor.get("tab"), anchor.get("block")
+    return not STORE_BLOCK.fullmatch(block or "") or tab in aside or (tab, block) in aside
+
+
 def moved_anchors(rec: dict, blocks: Dict[str, Dict[str, Optional[str]]],
-                  whole: bool = False) -> Tuple[List[dict], int]:
+                  whole: bool = False, aside: Optional[set] = None) -> Tuple[List[dict], int]:
     """The anchors of a line whose block is gone from a tab the blocks read
     (or, the read being ``whole``, whose tab is gone), or whose fingerprint
     differs from the block's now; and how many anchors could not be judged:
     those with no block, and those on a tab a partial read does not hold.
-    An anchor already read as gone is not judged again."""
+    An anchor already read as gone is not judged again. At the store,
+    ``aside`` what is no ground there, an anchor to it, one of a page's
+    block and one with no fingerprint could not be judged either."""
     out, blind = [], 0
     for a in rec.get("anchors") or []:
         tab, block = a.get("tab"), a.get("block")
         if a.get("gone"):
             continue
-        if not block:
+        if not block or _no_ground(a, aside):
             blind += 1
             continue
         if tab not in blocks:
@@ -724,13 +837,16 @@ def moved_anchors(rec: dict, blocks: Dict[str, Dict[str, Optional[str]]],
             continue
         if block not in blocks[tab]:
             out.append({"tab": tab, "block": block, "was": a.get("h"), "now": None})
+        elif aside is not None and not a.get("h"):
+            blind += 1
         elif a.get("h") and blocks[tab][block] and blocks[tab][block] != a.get("h"):
             out.append({"tab": tab, "block": block, "was": a.get("h"),
                         "now": blocks[tab][block]})
     return out, blind
 
 
-def moved(lines: Lines, blocks, at: str, whole: bool = False) -> Tuple[List[dict], List[dict], int]:
+def moved(lines: Lines, blocks, at: str, whole: bool = False,
+          aside: Optional[set] = None) -> Tuple[List[dict], List[dict], int]:
     """Each live line with an anchor that moved, the writes flagging it
     ``ground-moved``, and the count of anchors that could not be judged; a
     line already flagged for the same anchors is listed and not written
@@ -743,7 +859,7 @@ def moved(lines: Lines, blocks, at: str, whole: bool = False) -> Tuple[List[dict
         rec = lines.records[lid]
         if not live(rec):
             continue
-        anchors, n = moved_anchors(rec, current, whole)
+        anchors, n = moved_anchors(rec, current, whole, aside)
         blind += n
         if not anchors:
             continue
@@ -775,12 +891,14 @@ def orphans(lines: Lines, at: str, gone: Iterable[str] = ()) -> Tuple[List[dict]
     return found, writes
 
 
-def unflag(lines: Lines, lid: str, kind: str, at: str, blocks=None) -> List[dict]:
+def unflag(lines: Lines, lid: str, kind: str, at: str, blocks=None,
+           aside: Optional[set] = None) -> List[dict]:
     """The write clearing one kind of flag once it has been read, the other
     kinds left standing. Clearing ``ground-moved`` with the notebook's
     blocks, each anchor whose block still stands takes its fingerprint now,
     and each whose block (or tab) is gone is kept as read gone, so that the
-    same move is not flagged again."""
+    same move is not flagged again. At the store (``aside`` given) the blocks
+    are all there are, and an anchor that is not judged there is left as it is."""
     sound(lines)
     _time(at)
     rec = lines.get(lid)
@@ -797,7 +915,11 @@ def unflag(lines: Lines, lid: str, kind: str, at: str, blocks=None) -> List[dict
         for a in rec.get("anchors") or []:
             a = dict(a)
             tab, block = a.get("tab"), a.get("block")
-            if block and tab in current:
+            if _no_ground(a, aside):
+                pass
+            elif aside is not None and tab not in current:
+                a["gone"] = True
+            elif block and tab in current:
                 if block in current[tab]:
                     if current[tab][block]:
                         a["h"] = current[tab][block]
@@ -1394,7 +1516,7 @@ def overrides_of(bodies: Iterable[str]) -> List[dict]:
     for n, text in enumerate(bodies, 1):
         try:
             entry = json.loads(text)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             entry = None
         if not _entry(entry):
             raise Refused(["the store's override %d is not an override" % n])

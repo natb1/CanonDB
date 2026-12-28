@@ -1,4 +1,181 @@
 #!/bin/sh
 # The store's CLI: launches tools/store/cli.py next to this file's real path.
+#
+# The gate before a tool call (`hook pre`) lets by no call that could reach the store and that it did not judge: the
+# harness runs the call after any exit but 2. Where the program could not start, or ended in a fault, this file judges in
+# its place, in plain sh, with no python: where the store's home does not stand every call passes; where it stands, only a
+# call that plainly cannot reach it; what cannot be told is refused, exit 2. Each answer says what broke and how the user
+# mends it. The program reads the call only once it has started, so after a fault at the start the call is still on stdin.
 here=$(dirname "$(readlink -f "$0")")
-exec python3 "$here/../tools/store/cli.py" "$@"
+case "$1 $2" in "hook pre"|"hook start") ;; *) exec python3 "$here/../tools/store/cli.py" "$@" ;; esac
+
+nl='
+'
+# what the program printed, a line that parts, its exit, the line again, and what it said on stderr
+mark="$nl-- principal hook --$nl"
+all=$( { err=$(python3 "$here/../tools/store/cli.py" "$@" 2>&1 >&3 3>&-); printf '%s' "$mark$?$mark$err."; } 3>&1 )
+err=${all##*"$mark"} err=${err%.} all=${all%"$mark"*}
+code=${all##*"$mark"} all=${all%"$mark"*}
+if [ "$code" = 0 ]; then
+  printf '%s' "$all"
+  [ -z "$err" ] || printf '%s\n' "$err" >&2
+  exit 0
+fi
+
+# killed at a session's start: it had begun, so this ends as it did and says nothing of its own
+[ "$2" = pre ] || [ "$code" -le 128 ] || kill -$((code - 128)) $$
+
+LC_ALL=C
+set -f
+# the fault's first line; of a traceback the last, which names the fault
+case $err in *"Traceback (most recent call last)"*) err=${err##*"$nl"} ;; *) err=${err%%"$nl"*} ;; esac
+IFS='"\'                                          # what would break the notice's JSON goes
+set -- "$2" $err
+event=$1
+shift
+IFS=" "
+err="$*"
+case $err in "") err="it said nothing" ;; *[!\ -~]*) err="its words cannot be shown here" ;; esac
+broke="the store's guard could not start (exit $code: $(printf '%.300s' "$err"))"
+mend="The user repairs it from a terminal outside a session: run \`principal health\` there to see the fault, then reinstall or reload the principal plugin, or turn the plugin off"
+
+notice() {                                        # the call passes, and the user is told
+  printf '{"systemMessage": "STORE FAULT: %s. %s. %s."}\n' "$broke" "$1" "$mend"
+  exit 0
+}
+refuse() {
+  printf '%s\n' "STORE FAULT: $broke, and this call is refused: $1. Until it is mended only a call that plainly cannot reach the store's files passes: a file tool's on a plain path elsewhere, or a shell command that names only things under the directory it runs in, with no \`cd\`, pattern, variable or backslash. $mend." >&2
+  exit 2
+}
+
+[ "$event" = pre ] || notice "Until it is mended, a call that could reach a store on this machine is refused, and no other is watched"
+
+# The store's home as the program finds it (tools/hypo/confdir.py store_home): PRINCIPAL_HOME, else ~/.claude/principal.
+# PRINCIPAL_CONFIG_DIR is honoured only where it is that same directory, and CLAUDE_CONFIG_DIR never moves the store.
+[ -n "${HOME+set}" ] || HOME=~
+home=${PRINCIPAL_HOME:-$HOME/.claude/principal}
+case $home in "~") home=$HOME ;; "~/"*) home=$HOME/${home#"~/"} ;; esac
+case $home in /*|"~"*) ;; *) home=$PWD/$home ;; esac
+case "$home/" in "~"*|*/../*) refuse "where the store is cannot be told" ;; esac
+[ -e "$home" ] || [ -L "$home" ] || notice "There is no store on this machine, so the call passes"
+# The plugin keeps its own state in the home on every machine; only one that made a store has `store` under it.
+[ -e "$home/store" ] || [ -L "$home/store" ] || notice "There is no store on this machine, so the call passes"
+real=$(readlink -f "$home")
+[ -n "$real" ] && [ -d "$real" ] && [ / -ef / ] || refuse "where the store is cannot be told"
+
+apart() {                                         # whether the path $1 is plainly not the home, in it or above it
+  p=$1
+  case $p in /*) ;; *) return 1 ;; esac
+  case "$p/" in *[\$~\\]*|*/../*|/proc/*) return 1 ;; esac
+  new=                                            # a name not there yet, in a directory that is
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; p=${p:-/}; new=1; done
+  p=$(readlink -f "$p") && [ -n "$p" ] || return 1
+  q=$p
+  while :; do
+    [ ! "$q" -ef "$real" ] || return 1
+    [ "$q" != / ] || break
+    q=${q%/*}; q=${q:-/}
+  done
+  [ -z "$new" ] || return 0
+  for q in "$home" "$real"; do
+    while [ ! "$q" -ef "$p" ]; do
+      [ "$q" != / ] || continue 2
+      q=${q%/*}; q=${q:-/}
+    done
+    return 1
+  done
+}
+
+# The call's JSON, split at its quotes. Of its text values only these are kept, as written, and one given twice, or that
+# is no text, or too long to be plain, is not read.
+odd="the call could not be read"
+tool= cwd= command= file_path= notebook_path= path= pattern= seen=" "
+in= key= last= s= t=
+all=$(cat 2>/dev/null)
+# Past these two bounds the reading below could outlast the harness's time for a hook, and the call would run unjudged:
+# 1,000,000 characters in all, and 63 backslashes in a row (the loop that pairs them reads the text again for each pair).
+[ ${#all} -le 1000000 ] || refuse "$odd"
+long='\\\\\\\\' long=$long$long$long$long long=$long$long
+case $all in *"$long"*) refuse "$odd" ;; esac
+IFS='"'
+set -- $all
+for t do
+  if [ -z "$in" ]; then
+    key=
+    case $t in
+      :|": ") key=$last ;;
+      :*) case $last in tool_name|cwd|command|file_path|notebook_path|path|pattern) refuse "$odd" ;; esac ;;
+    esac
+    case $key in ""|tool_name|cwd|command|file_path|notebook_path|path|pattern) keep=1 ;; *) keep= ;; esac
+    in=1 last= s=
+    continue
+  fi
+  [ -z "$keep" ] || [ ${#s} -gt 10000 ] || s=$s$t
+  while :; do case $t in *\\\\) t=${t%??} ;; *) break ;; esac; done
+  case $t in *\\) [ -z "$keep" ] || s=$s\"; continue ;; esac      # an escaped quote: the text goes on
+  in=
+  [ -n "$keep" ] || continue
+  if [ -z "$key" ]; then last=$s; continue; fi
+  [ ${#s} -le 10000 ] || refuse "$odd"
+  case $seen in *" $key "*) refuse "$odd" ;; esac
+  seen="$seen$key "
+  case $key in
+    tool_name) tool=$s ;; cwd) cwd=$s ;; command) command=$s ;; file_path) file_path=$s ;;
+    notebook_path) notebook_path=$s ;; path) path=$s ;; pattern) pattern=$s ;;
+  esac
+done
+IFS=
+case $in$t in 1*"}") ;; *) refuse "$odd" ;; esac                   # it ends outside a text, with the call's own brace
+
+could="it could reach the store's files, or that cannot be told"
+under() { [ -n "$cwd" ] || return 1; case $1 in /*) apart "$1" ;; *) apart "$cwd/$1" ;; esac; }
+case $tool in
+  Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob)
+    case $tool in NotebookEdit) f=$notebook_path ;; Grep|Glob) f=${path:-$cwd} ;; *) f=$file_path ;; esac
+    [ -n "$f" ] && under "$f" || refuse "$could"
+    if [ "$tool" = Glob ]; then                   # its pattern too: under the root, by no link on its plain way down
+      case "/$pattern/" in //*|*/../*|*[{,]/*|*..[,}]*|*[\$~\\]*) refuse "$could" ;; esac
+      p=${pattern%%[*?[{]*}
+      under "$f/${p%/*}" || refuse "$could"
+    fi
+    notice "This call plainly cannot reach the store's files, so it passes" ;;
+  Bash|Monitor) ;;
+  *) refuse "$odd" ;;
+esac
+
+# A shell command: only words under the directory it runs in, read with the quotes taken out.
+cwd=${cwd%/}
+[ -n "$command" ] && apart "$cwd" || refuse "$could"
+IFS=\\
+set -- $command
+IFS=
+command=$1
+shift
+for t do
+  case $t in \"*) command=$command${t#?} ;; [nt]*) command="$command ${t#?}" ;; *) refuse "$could" ;; esac
+done
+IFS=\'
+set -- $command
+IFS=
+command="$*"
+case $command in *[\$\`~*?[{]*|*..*) refuse "$could" ;; esac
+IFS=" ,;:|&<>()=@"
+set -- $command
+IFS=
+for w do
+  case $w in "$cwd"|"$cwd"/*) w=.${w#"$cwd"} ;; esac
+  case $w in
+    /*|*[!A-Za-z0-9_.-]/*|-*/*) refuse "$could" ;;                 # a path from the root, bare or behind an option
+    cd|pushd|popd|xargs|parallel|eval|ssh|su|sudo|runuser|systemd-run|HOME|OLDPWD) refuse "$could" ;;   # elsewhere with no path named
+  esac
+  at=$cwd w=$w/
+  while [ -n "$w" ]; do
+    c=${w%%/*} w=${w#*/}
+    [ -n "$c" ] || continue
+    case $c in *[Pp][Rr][Ii][Nn][Cc][Ii][Pp][Aa][Ll]*|*.[Cc][Ll][Aa][Uu][Dd][Ee]*) refuse "$could" ;; esac
+    case "$home/$real/" in *"/$c/"*) refuse "$could" ;; esac       # a part of the home's path
+    at=$at/$c
+    [ ! -L "$at" ] || apart "$at" || refuse "$could"
+  done
+done
+notice "This command names only things under the directory it runs in, so it passes"

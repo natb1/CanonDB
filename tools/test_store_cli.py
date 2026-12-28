@@ -72,15 +72,19 @@ class Base(unittest.TestCase):
         s = self.w({"op": "node", "id": "alpha", "root": True, "side": "user",
                     "fields": {"project": "p1", "question": "what does alpha hold"}})
         self.w({"op": "thesis", "node": "alpha", "if_seq": s, "ord": 0,
-                "fields": {"title": "alpha holds firmly", "text": "plain words of alpha", "voice": "user"}})
+                "fields": {"title": "alpha holds firmly", "text": "plain words of alpha", "voice": "user", "state": "held",
+                           "assent": "none"}})
         self.w({"op": "node", "id": "beta", "raiser": "alpha", "fields": {"project": "p1", "question": "is beta near"}})
         self.w({"op": "node", "id": "trad", "root": True, "side": "tradition",
-                "fields": {"project": "p1", "question": "an old reading"}})
+                "fields": {"project": "p1", "party": "a made-up party", "question": "an old reading"}})
         s = self.w({"op": "node", "id": "gamma", "root": True, "side": "ai",
-                    "fields": {"project": "p1", "question": "zeta machine question"}})
+                    "fields": {"project": "p2", "question": "zeta machine question"}})
         self.w({"op": "thesis", "node": "gamma", "if_seq": s, "ord": 0,
-                "fields": {"title": "zeta machine answer", "voice": "draft"}})
-        self.w({"op": "node", "id": "delta", "raiser": "gamma", "fields": {"project": "p1", "question": "zeta two"}})
+                "fields": {"title": "zeta machine answer", "text": "", "voice": "draft", "state": "held", "assent": "none"}})
+        self.w({"op": "node", "id": "delta", "raiser": "gamma", "fields": {"project": "p2", "question": "zeta two"}})
+        # two roots of one project, which no write leaves: as an older store may hold them
+        core.attempt("write", ME, b"{}", lambda t: [t.put("node", {"owner": core.DEFAULT_OWNER, "id": n}, {"project": "p1"})
+                                                    for n in ("gamma", "delta")], home=self.h)
 
     def node_seq(self, nid):
         c = sqlite3.connect("file:%s?mode=ro" % os.path.join(self.h, "store", "principal.db"), uri=True)
@@ -97,7 +101,16 @@ class T1Store(Base):
         self.assertTrue(self.js(r)["ok"])
 
     def test_no_store_here(self):
-        os.remove(os.path.join(self.h, "state.json"))
+        """A state file lost beside a store that carries the flag is said to be that; no store at all, no store."""
+        for said in ("STORE-FAIL RECORD-FAULT state-lost", "STORE-FAIL no store here"):
+            self.no_store(said)
+            db = os.path.join(self.h, "store", "principal.db")
+            if os.path.exists(db):
+                os.rename(db, db + ".aside")
+
+    def no_store(self, said):
+        if os.path.exists(os.path.join(self.h, "state.json")):
+            os.remove(os.path.join(self.h, "state.json"))
         c = self.call("sitting")
         for args in (["health"], ["failed"], ["role", "sitting"], ["show", "alpha"], ["find", "alpha"],
                      ["near", "alpha"], ["names", "p1"], ["lines"], ["owed"], ["write"], ["withdraw", "a1", "x"],
@@ -105,13 +118,13 @@ class T1Store(Base):
                      ["export", "--out", os.path.join(self.tmp, "e")], ["backup"]):
             r = self.cli(*args, stdin=b'{"ops":[]}', call=c)
             self.assertEqual(r.returncode, 2, (args, r.stderr))
-            self.assertTrue(r.stderr.decode().startswith("STORE-FAIL no store here"), (args, r.stderr))
+            self.assertTrue(r.stderr.decode().startswith(said), (args, r.stderr))
 
 
 class T2Write(Base):
     def test_write_stdin_and_file(self):
-        c = self.call("sitting")
-        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps"}}]}
+        c = self.call("recorder", agent_id="a1")
+        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps", "project": "p1"}}]}
         r = self.cli("write", stdin=json.dumps(ops).encode(), call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
         ack = self.js(r)
@@ -119,9 +132,18 @@ class T2Write(Base):
         self.assertIn("seq", ack)
         f = os.path.join(self.tmp, "ops.json")
         with open(f, "w") as fh:
-            json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha"}]}, fh)
+            json.dump({"ops": [{"op": "node", "id": "zed", "raiser": "alpha",
+                                "fields": {"question": "zed", "project": "p1"}}]}, fh)
         r = self.cli("write", "--from", f, call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_dash_is_standard_input(self):
+        """A helper with no Write tool hands its payload so."""
+        c = self.call("recorder", agent_id="a1")
+        ops = {"ops": [{"op": "node", "id": "eps", "raiser": "alpha", "fields": {"question": "eps", "project": "p1"}}]}
+        r = self.cli("write", "--from", "-", stdin=json.dumps(ops).encode(), call=c)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.cli("write", "--from", "-", stdin=b"no", call=c).returncode, 64)
 
     def test_stale_refused_usage(self):
         c = self.call("sitting")
@@ -305,10 +327,10 @@ class T4View(Base):
 class T5Journal(Base):
     def test_failed_lists_stale_not_struck(self):
         c = self.call("sitting")
-        ok = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=c)
+        ok = self.cli("write", stdin=b'{"ops":[{"op":"row","table":"line","key":{"id":"eps"},"fields":{"state":"open"}}]}', call=c)
         self.assertEqual(ok.returncode, 0, ok.stderr)
         struck = self.js(ok)["client_id"]
-        bad = self.cli("write", stdin=b'{"ops":[{"op":"set","node":"alpha","if_seq":0,"fields":{"question":"q"}}]}',
+        bad = self.cli("write", stdin=b'{"ops":[{"op":"row","table":"line","key":{"id":"eps"},"if_seq":0,"fields":{"state":"x"}}]}',
                        call=c)
         self.assertEqual(bad.returncode, 3)
         d = self.js(self.cli("failed", call=c))
@@ -318,17 +340,62 @@ class T5Journal(Base):
         self.assertEqual(self.js(self.cli("failed", call=self.call("sitting", session="other")))["lines"], [])
         self.assertTrue(self.js(self.cli("failed", "--all", call=self.call("sitting", session="other")))["lines"])
 
+    def test_failed_keeps_an_ai_side_s_cause(self):
+        """By the hook's one rule (`journal.cause_unsaid`): of these the list says that a cause is withheld, never it."""
+        from store import journal
+        rows = [("ai-recorder", None), ("sitting", "ai-recorder"), ("comparer", None), ("reviewer", None), ("ai-work", None),
+                ("sitting", None), ("recorder", None), ("ai-recorder", "sitting")]
+        J, planted = journal.journal(self.h), "node zeta-hidden moved"
+        for state in ("stale", "refused"):
+            for n, (kind, made) in enumerate(rows):
+                J.claim({"id": "%s-%d" % (state, n), "session": "s1", "state": state, "kind": kind, "cause": planted,
+                         **({"made_by": made} if made else {})})
+        J.claim({"id": "fault", "session": "s1", "state": "failed", "kind": "ai-recorder", "cause": "the disk is full"})
+        for kind in ("sitting", "ai-recorder"):
+            for more in ((), ("--all",)):
+                got = {r["id"]: r for r in self.js(self.cli("failed", *more, call=self.call(kind, session="s1")))["lines"]}
+                self.assertEqual(len(got), 17)
+                for i, r in got.items():
+                    if i == "fault":
+                        self.assertEqual(r["cause"], "the disk is full")
+                    elif int(i[-1]) < 5:
+                        self.assertNotIn("zeta-hidden", json.dumps(r), (kind, i))
+                        self.assertTrue(r["cause"].startswith("withheld"), r)
+                    else:
+                        self.assertEqual(r["cause"], planted, (kind, i))
+        self.assertEqual(self.as_owner_reads(), 16)
+
+    def as_owner_reads(self):
+        """How many causes the owner's own terminal is shown whole."""
+        import contextlib
+        import io
+        from unittest import mock
+        from store import cli
+        from store.roles import Actor
+        o = io.StringIO()
+        with mock.patch.dict(os.environ, {"PRINCIPAL_HOME": self.h}), contextlib.redirect_stdout(o), \
+                mock.patch.object(cli, "actor", return_value=Actor(kind="principal", session="terminal", terminal=True)):
+            self.assertEqual(cli.main(["failed", "--all"]), 0)
+        return o.getvalue().count("zeta-hidden")
+
     def test_undo(self):
-        c = self.call("sitting")
+        """What a recorder wrote of the user's side, taken back by the sitting's own session; so too its own row."""
+        c, rec = self.call("sitting"), self.call("recorder", agent_id="a1")
         s = self.node_seq("beta")
         r = self.cli("write", stdin=json.dumps({"ops": [{"op": "thesis", "node": "beta", "if_seq": s, "ord": 3,
-                                                         "fields": {"title": "beta later"}}]}).encode(), call=c)
+                                                         "fields": {"title": "beta later", "text": "",
+                                                                    "state": "held", "assent": "none"}}]}).encode(), call=rec)
         seq = self.js(r)["seq"]
+        r = self.cli("undo", str(seq), call=self.call("sitting", agent_id="a2"))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertEqual(len(self.js(self.cli("show", "beta", call=c))["theses"]), 1)
         r = self.cli("undo", str(seq), call=c)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.js(self.cli("show", "beta", call=c))["theses"], [])
         r = self.cli("undo", "99999", call=c)
         self.assertEqual(r.returncode, 4, r.stderr)
+        r = self.cli("write", stdin=b'{"ops":[{"op":"row","table":"line","key":{"id":"L9"},"fields":{"state":"open"}}]}', call=c)
+        self.assertEqual(self.cli("undo", str(self.js(r)["seq"]), call=c).returncode, 0)
 
     def test_backup_by_the_speaker_restore_terminal_only(self):
         for c in (self.call("recorder"), self.call(None), None):
@@ -370,9 +437,10 @@ class T6Turn(Base):
                    {"op": "turn", "id": "t1"}):
             r = self.cli("write", stdin=json.dumps({"ops": [op]}).encode(), call=c)
             self.assertEqual(r.returncode, 4, r.stderr)
-        c = self.call("sitting")
-        r = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha"}]}', call=c)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        for kind, code in (("sitting", 4), ("recorder", 0)):                    # and of the user's side, a recorder's alone
+            r = self.cli("write", stdin=b'{"ops":[{"op":"node","id":"eps","raiser":"alpha",'
+                                        b'"fields":{"question":"eps"}}]}', call=self.call(kind))
+            self.assertEqual(r.returncode, code, (kind, r.stderr))
 
 
 class T7Transfer(Base):

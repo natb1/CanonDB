@@ -10,7 +10,7 @@ module's own loader (it reads only a file, so the body is handed to it in a temp
 conventions has no old checker and is checked by type only.
 At `store` (hypo.record) the old modules read their row by `read` and write it by `change`.
 
-`intend` and `done` keep the batch's intents in table `intent` (`principal intend WHAT | done ID`)."""
+`intend` and `done` keep the batch's intents in table `intent` (`principal intend WHAT | done ID [--left]`)."""
 from __future__ import annotations
 
 import hashlib
@@ -21,9 +21,10 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import uuid
 
-from . import core, roles
+from . import core, journal, roles
 from .roles import Actor, Refused, Stale
 
 _TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +39,7 @@ WRITERS = {
     "conventions": frozenset({"principal"}),
 }
 WHAT_MAX = 200
+LEFT_AFTER_S = 12 * 3600        # a session silent this long has left its intents (`done ID --left`)
 TRIES = 3                                            # of a change another write came before
 SITTING_ID = re.compile(r"^[A-Za-z0-9][\w.\-]{0,63}$")
 INTENT_ID = re.compile(r"^i[0-9a-f]{12}$")
@@ -255,9 +257,26 @@ def intend(actor: Actor, what, home=None) -> dict:
     return {"ok": True, "id": iid, "seq": ack["seq"]}
 
 
-def done(actor: Actor, id, home=None) -> dict:
-    """The intent `id` of the actor's session marked done: {ok, id, seq}."""
+def _session_live(conn, session, home) -> bool:
+    """Whether `session` wrote to the store, or had a call of `principal` recorded by the hook, within LEFT_AFTER_S."""
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - LEFT_AFTER_S))
+    if conn.execute("SELECT 1 FROM txn WHERE session=? AND at>=? LIMIT 1", (session, since)).fetchone():
+        return True
+    try:
+        calls = journal.calls(home).read()
+    except OSError as e:
+        raise Refused("the call record cannot be read (%s): whether that session still runs cannot be told"
+                      % type(e).__name__)
+    return any(r and r.get("session") == session and str(r.get("at") or "") >= since for r in calls)
+
+
+def done(actor: Actor, id, home=None, left=False) -> dict:
+    """The intent `id` of the actor's session marked done: {ok, id, seq}. `left` (`done ID --left`): an intent that
+    another session left open, closed for it once that session has been silent LEFT_AFTER_S; its words are in no
+    answer and no refusal, for the asker may be one who may not see them."""
     roles.require_command(actor, "done")
+    if left:
+        roles.require_command(actor, "done-left")
     if not (isinstance(id, str) and INTENT_ID.match(id)):
         raise Refused(f"{id!r} is not an intent's id")
 
@@ -265,13 +284,19 @@ def done(actor: Actor, id, home=None) -> dict:
         r = t.row("intent", {"id": id})
         if r is None:
             raise Refused(f"no intent {id}")
-        if r["session"] != actor.session:
+        if left and r["session"] == actor.session:
+            raise Refused(f"not-left: intent {id} is of this session: principal done {id}")
+        if not left and r["session"] != actor.session:
             raise Refused(f"intent {id} is of session {r['session']}, not {actor.session}")
         if r["done_seq"] is not None:
             raise Refused(f"intent {id} was done at seq {r['done_seq']}")
+        if left and _session_live(t.c, r["session"], home):
+            raise Refused(f"intent-live: the session of intent {id} wrote or called within "
+                          f"{LEFT_AFTER_S // 3600} hours; it is not left")
         t.put("intent", {"id": id}, {"done_seq": t.seq, "seq": t.seq})
 
-    ack = core.attempt("done", actor, _jdump({"done": id}).encode(), apply, home=home)
+    payload = {"done": id, "left": True} if left else {"done": id}
+    ack = core.attempt("done", actor, _jdump(payload).encode(), apply, home=home)
     return {"ok": True, "id": id, "seq": ack["seq"]}
 
 

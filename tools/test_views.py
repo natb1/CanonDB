@@ -685,6 +685,15 @@ class CommandTest(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout), (0, "1 saved: doc-p1\n"))
             self.assertEqual(os.listdir(os.path.join(tmp, "out")), ["doc-p1.json"])
 
+    def test_one_document_has_one_id_by_each_of_its_addresses(self):
+        long, short = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa", "WkDgykNX5Knm7Hzv1BMgxy"
+        for given in (long, long.upper(), short, "https://example.invalid/artifact/" + short, "a-title-" + short,
+                      "https://example.invalid/artifact/A-title-%s/?t=1#x" % short,
+                      "https://example.invalid/code/artifact/A-title-" + long.upper()):
+            self.assertEqual(views.trailing_id(given), long, given)
+        for word in (short.lower(), short + "1", "z" * 22, "madeupdocument0001", "doc-made-up-1", "Notes"):    # no UUID's
+            self.assertEqual(views.trailing_id(word), word)
+
     def test_a_tab_list_read_by_its_link_is_named_by_its_trailing_id(self):
         uuid = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
         for given in ("https://example.invalid/code/artifact/" + uuid,

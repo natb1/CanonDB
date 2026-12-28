@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 
 import store_testkit as K  # noqa: E402
 from hypo import record  # noqa: E402
-from store import cli, core, journal, paths, rank, view  # noqa: E402
+from store import cli, core, journal, paths, project, rank, view  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
 
 SUBJECT = "garden letters"
@@ -318,6 +318,90 @@ class T4PartA(Base):
             self.assertIn(f"[ow-many-{i:03d}]", joined)                # never cut
 
 
+class T4Owing(Base):
+    """Part A's counts of what is owing (owing.py), and a report's numbers."""
+    KEYS = ("owing:intents", "owing:cases", "owing:seals", "owing:anchors")
+
+    def items(self):
+        return view.a_items(self.conn())
+
+    def owing(self):
+        return {x["key"]: x["text"] for x in self.items() if x["key"].startswith("owing:")}
+
+    def put(self, apply, actor=K.actor("sitting")):
+        self.n = getattr(self, "n", 0) + 1
+        core.attempt("write", actor, json.dumps({"test": self.n}).encode(), apply, home=self.h)
+
+    def seal(self, sid, kind="reader", opened=None):
+        def apply(t):
+            t.put("seal", {"id": sid}, {"body": "words under seal", "sha256": "0", "sealed_at": "2026-01-01T00:00:00Z",
+                                        "opened_at": opened, "answer": opened and "yes"})
+            t.put("turn", {"id": "t-" + sid}, {"kind": "seal", "seq": t.seq, "meta": {"seal": sid, "kind": kind}})
+        self.put(apply)
+
+    def case(self, cid, seal, actor=K.actor("sitting")):
+        self.put(lambda t: t.put("case", {"owner": core.DEFAULT_OWNER, "id": cid}, {"seal": seal, "seq": t.seq}), actor)
+
+    def test_the_lines_come_and_go(self):
+        before = self.items()
+        self.assertEqual(self.owing(), {})
+        intent = lambda i, done: self.put(lambda t: t.put("intent", {"id": i}, {  # noqa: E731
+            "session": "s-x", "what": "a private aim", "done_seq": done, "seq": t.seq}))
+        line = lambda block: self.put(lambda t: t.put("line", {"owner": core.DEFAULT_OWNER, "id": "L-x"}, {  # noqa: E731
+            "state": "open", "body": {"anchors": [{"tab": "u-beds", "block": block}] * 3}, "seq": t.seq}))
+        intent("i-1", None)
+        intent("i-2", None)
+        line("b-1")
+        self.seal("sl-1")
+        self.seal("sl-2", opened="2026-01-02T00:00:00Z")
+        self.seal("sl-p", "prior")
+        self.case("cs-1", "sl-2")
+        now = self.items()
+        self.assertEqual(self.owing(), {"owing:intents": "[owing:intents] intents left open: 2",
+                                        "owing:cases": "[owing:cases] cases owing a grade: 1",
+                                        "owing:seals": "[owing:seals] seals with no case: 1",
+                                        "owing:anchors": "[owing:anchors] anchors not judged: 3"})
+        self.assertEqual([x for x in now if not x["key"].startswith("owing:")], before)
+        self.assertEqual([x["key"] for x in now if x["key"].startswith("owing:")], list(self.KEYS))
+        text = self.text(self.parts())
+        for x in self.owing().values():
+            self.assertIn(x, text)
+        intent("i-1", 1)
+        self.assertEqual(self.owing()["owing:intents"], "[owing:intents] intents left open: 1")
+        intent("i-2", 1)
+        line("thesis:0")
+        self.case("cs-2", "sl-1")
+        self.put(lambda t: t.put("seal", {"id": "sl-1"}, {"opened_at": "2026-01-02T00:00:00Z", "answer": "yes"}))
+        for i, (cid, sid) in enumerate((("cs-1", "sl-2"), ("cs-2", "sl-1"))):
+            self.put(lambda t: t.put("prediction", {"id": 90 + i}, {"owner": core.DEFAULT_OWNER, "case": cid,
+                                                                    "target": "user", "seal": sid, "verdict_ok": 1}))
+        self.assertEqual(self.items(), before)                         # byte for byte what it was
+
+    def test_an_imported_ungraded_case_raises_none(self):
+        before = self.items()
+        self.case("cs-old", "seal-v1", K.IMPORTER)
+        self.assertEqual(self.items(), before)
+
+    def report(self, oid, body):
+        self.put(lambda t: t.put("owed", {"id": oid}, {"kind": "report", "opened": "2026-01-03T00:09:00Z",
+                                                       "text": json.dumps(body)}))
+        return next(x["text"] for x in self.items() if x["key"] == oid)
+
+    def test_a_report_of_a_case_or_a_late_write_says_its_rids_and_count(self):
+        self.assertEqual(self.report("r-1", {"kind": "case", "rids": [11, 12, 13], "note": "secret words"}),
+                         "[r-1] report case rids 11, 12, 13")
+        self.assertEqual(self.report("r-2", {"kind": "late", "rid": 7, "n": 4}), "[r-2] report late rid 7 count 4")
+        self.assertEqual(self.report("r-3", {"kind": "late", "rids": ["secret", True, 5, None, 1.5], "n": "many"}),
+                         "[r-3] report late rids 5")
+        self.assertEqual(self.report("r-4", {"kind": "case", "rids": "secret", "n": True}), "[r-4] report case")
+
+    def test_no_rid_is_cut_in_two(self):
+        rids = [10 ** 11 + i for i in range(23)]
+        self.assertEqual(self.report("r-5", {"kind": "case", "rids": rids[:20], "n": 20}),
+                         "[r-5] report case rids " + ", ".join(map(str, rids[:20])) + " count 20")
+        self.assertTrue(self.report("r-6", {"kind": "case", "rids": rids}).endswith(f"{rids[19]} and 3 more"))
+
+
 class T5PartB(Base):
     def test_indentation_by_raiser_and_traditions(self):
         b = self.by(self.parts())["B-001"]["text"].splitlines()
@@ -394,6 +478,25 @@ class T5PartB(Base):
         self.assertLessEqual(len(body), view.LEAD_CHARS)
         self.assertTrue(body.endswith("rain."), body)
         self.assertGreater(len(body), view.LEAD_CHARS - 70)
+
+    def test_a_sitting_s_view_is_not_a_packet_s(self):
+        """What a packet leaves out (upacket.py) the view still shows, by the same lines as before."""
+        r = self.s["u-water"]
+
+        def apply(t):
+            t.put("thesis", {"node": r, "ord": 0}, {"title": "asked", "text": "a. sealed prediction (b)",
+                                                     "voice": "draft", "side": "ai"})
+            t.put("node", {"rid": r}, {"extra": json.dumps({"dictated": {"0": "line-1"}})})
+        _put(self.h, apply)
+        name = "    [u-water] asked (open 0, pending 0, traditions 0) voice draft"
+        lead = ("[u-water] how often is the garden watered voice draft\n  a. sealed prediction (b)\n"
+                "  up: u-garden trad: -")
+        c = self.conn()
+        self.assertEqual(view.render_name(c, r, 2), name)
+        self.assertEqual(view.render_lead(c, r), lead)
+        got = self.by(self.parts(subject=SUBJECT))
+        self.assertIn("\n" + name + "\n", got["B-001"]["text"])
+        self.assertIn(lead, got["C-001"]["text"])
 
     def test_hard_cut_without_sentence_end(self):
         self.assertTrue(view._lead_text("w " * 400).endswith("\u2026"))
@@ -644,6 +747,54 @@ class T9Standing(Base):
     def test_an_ack_older_than_the_projection_is_behind(self):
         self.page("ordo/again", 300, acked=900)
         self.assertIn("ordo/again", self.a()["page:behind"])
+
+    def project(self, name, ago):
+        """A projection as project.py writes it."""
+        K._attempt(self.h, "project", {"test": name}, lambda t: t.put(
+            "projection", {"name": name}, {"seq": t.seq, "at": self.iso(ago)}))
+
+    def ack(self, name, ago):
+        project.ack(name, self.iso(ago), home=self.h)
+
+    def test_a_page_projected_again_and_never_acked_is_behind(self):
+        for ago in (400, 300, 200, 100, 5):
+            self.project("ordo/busy", ago)
+        first = self.conn().execute("SELECT json_extract(new, '$.at') FROM change WHERE tbl='projection'"
+                                    " ORDER BY seq LIMIT 1").fetchone()[0]
+        said = self.a()["page:behind"]
+        self.assertIn("1 projected and not acked, the first ordo/busy at " + first, said)
+        self.project("ordo/busy", 1)
+        self.assertEqual(self.a()["page:behind"], said)                # the line stands as it was: said once
+
+    def test_behind_is_counted_from_the_first_after_the_last_ack(self):
+        self.project("ordo/busy", 900)
+        self.ack("ordo/busy", 890)
+        for ago in (100, 50, 5):
+            self.project("ordo/busy", ago)
+        self.assertNotIn("page:behind", self.a())                      # what stood before the ack is acked
+        self.ack("ordo/busy", 4)
+        self.assertNotIn("page:behind", self.a())
+        self.project("ordo/other", 900)
+        self.ack("ordo/other", 890)
+        for ago in (300, 5):
+            self.project("ordo/other", ago)
+        self.assertIn("1 projected and not acked, the first ordo/other", self.a()["page:behind"])
+
+    def test_a_projection_removed_and_made_again_is_counted_from_the_new_one(self):
+        self.project("lines/back", 900)
+        K._attempt(self.h, "project", {"test": "drop"}, lambda t: t.drop("projection", {"name": "lines/back"}))
+        self.project("lines/back", 30)
+        self.assertNotIn("page:behind", self.a())
+
+    def test_a_journal_that_cannot_be_read_is_said(self):
+        self.assertNotIn("journal:unreadable", self.a())
+        path = paths.journal_bin(self.h)
+        if os.path.exists(path):
+            os.rename(path, path + ".kept")
+        os.mkdir(path)                                                 # opening it fails, whoever runs the test
+        self.assertEqual(self.a()["journal:unreadable"],
+                         "[journal:unreadable] failed: the journal cannot be read")
+        self.assertIn("the journal cannot be read", self.text(self.parts()))
 
     def test_a_dead_open_line_is_failed_unless_it_landed(self):
         landed = self.conn().execute("SELECT client_id FROM txn ORDER BY seq LIMIT 1").fetchone()[0]

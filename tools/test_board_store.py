@@ -106,6 +106,14 @@ class Place:
         finally:
             c.close()
 
+    def carry(self, jobs, name="p"):
+        """The board of `name` in the store with `jobs` on it, as the flip carries one."""
+        with self.inside():
+            old = board.load(self.path[name])
+            meta = old.meta or dict(META, jobs=0)
+            board_rows.commit(kit.actor("carry"), old, board.Board(meta, {j["id"]: j for j in jobs}, old.rev, []),
+                              meta["stamp"], home=self.home, sitting=self.keys[name], rev=old.rev + 1)
+
     def open_lines(self):
         return [r for r in journal.journal(self.home).read()
                 if r and r.get("state") not in journal.REUSABLE]
@@ -296,8 +304,9 @@ hb.store_board = race
         for done in (h.run("status"), inhand("add", "sweep the made-up shed")):
             said = done.stdout + done.stderr
             self.assertEqual(done.returncode, 1, said)
-            self.assertIn("stand in the store: make the directory again, empty, mode 0700", said)
-            self.assertNotIn("persist.py", said)
+            self.assertIn("stand in the store: make the directory again, empty, mode 0700, then run "
+                          "tools/persist.py remade state", said)
+            self.assertNotIn("restore", said)
         self.assertFalse(os.path.lexists(state))
         os.mkdir(state, 0o700)
         self.assertIn("queued 2", h.run("status").stdout)
@@ -386,11 +395,182 @@ hb.store_board = race
             found, restored = tool._board(with_mark=True)
         self.assertEqual((sorted(found.jobs), found.problems, restored), ([A["id"], B["id"]], [], None))
         question = job(row="q1", kind="lead", inputs={"question": "a" * 64})
-        self.assertEqual(h.run("add", "--jobs", h.file("lead.json", [given(question)])).returncode, 0)
+        h.carry([A, B, question])                       # a lead is added at the store no more
         with h.inside():
             found = tool._board()[0]
         self.assertEqual(found.jobs[question["id"]]["kind"], "lead")
         self.assertTrue(callable(lead.record))
+
+
+INSTEAD = {"seal": "principal seal-turn", "lead": "principal draft-question", "grade": "principal grade",
+           "copy": "principal view", "fetch": "principal view"}
+PURPOSES = ("revs", "late")
+
+
+class RetiredTest(unittest.TestCase):
+    """CODE-C-DESIGN §9e: the kinds a command of the store does now, on the board."""
+
+    def begun(self, at, jobs=None, **kw):
+        h = Place(self, at, **kw)
+        if jobs is None:
+            self.assertEqual(h.run("init", "--notebook", META["notebook"]).returncode, 0)
+        elif at == "store" and not kw:
+            h.carry(jobs)
+        else:
+            with open(h.path["p"], "w") as fh:
+                json.dump(content(jobs), fh)
+        return h
+
+    def add(self, h, *jobs):
+        return h.run("add", "--jobs", h.file("some.json", [given(j) for j in jobs]))
+
+    def refused(self, done, *starts):
+        self.assertEqual((done.returncode, done.stderr), (1, ""), done.stdout)
+        lines = done.stdout.splitlines()
+        self.assertEqual(len(lines), len(starts), lines)
+        for line, start in zip(lines, starts):
+            self.assertTrue(line.startswith("REFUSED: retired-kind: %s, use %s" % (start, INSTEAD[start])), line)
+
+    def test_the_commands_named_are_the_stores(self):
+        from store import cli
+        import argparse
+        self.assertEqual(board.RETIRED, INSTEAD)
+        subs = [a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction)]
+        for command in INSTEAD.values():
+            self.assertIn(command.split()[1], subs[0].choices)
+
+    def test_each_kind_at_files_as_ever(self):
+        h = self.begun("files")
+        jobs = [job(row=k, kind=k) for k in ("seal", "lead", "grade", "fetch")]
+        jobs += [job(row="p%d" % n, kind="fetch", inputs={"purpose": p}) for n, p in enumerate(PURPOSES + ("graph",))]
+        done = self.add(h, *jobs)
+        self.assertEqual((done.returncode, done.stdout),
+                         (0, "".join("added %s\n" % i for i in sorted(j["id"] for j in jobs))))
+        for j in jobs:
+            done = h.run("claim", j["id"], "--by", "s1")
+            self.assertEqual((done.returncode, done.stdout), (0, "claimed %s\n" % j["id"]))
+        # a copy is held to the first import's offer alone, in its own words
+        done = self.add(h, job(kind="copy"))
+        self.assertEqual(done.returncode, 1)
+        self.assertTrue(done.stdout.startswith("REFUSED: a copy job is added only while"), done.stdout)
+
+    def test_each_kind_at_store_is_refused_by_add_and_by_claim(self):
+        jobs = [job(row=k, kind=k) for k in INSTEAD]
+        h = self.begun("store", jobs)
+        before = h.rows()
+        for j in jobs:
+            with self.subTest(kind=j["kind"]):
+                self.refused(self.add(h, dict(j, id="s1-b1-new-" + j["kind"], row="new")), j["kind"])
+                self.refused(self.add(h, j), j["kind"])                     # carried, the same fields
+                done = h.run("claim", j["id"], "--by", "s1")
+                self.refused(done, j["kind"])
+                self.assertIn("job %s is queued: fail it with the reason superseded" % j["id"], done.stdout)
+        self.assertEqual((h.rows(), h.open_lines(), h.left()), (before, [], []))
+
+    def test_every_other_kind_at_store_is_taken(self):
+        h = self.begun("store")
+        jobs = [job(row=k, kind=k) for k in board.KINDS if k not in INSTEAD]
+        self.assertEqual(self.add(h, *jobs).returncode, 0)
+        for j in jobs:
+            self.assertEqual(h.run("claim", j["id"], "--by", "s1").returncode, 0)
+
+    def test_a_fetch_at_store_by_its_purpose(self):
+        h = self.begun("store")
+        for n, purpose in enumerate(PURPOSES):
+            j = job(row="y%d" % n, kind="fetch", inputs={"purpose": purpose, "tabs": 2})
+            self.assertEqual(self.add(h, j).returncode, 0)
+            self.assertEqual(h.run("claim", j["id"], "--by", "s1").returncode, 0)
+        for n, inputs in enumerate(({}, {"purpose": "graph"}, {"purpose": 1}, {"purpose": "Revs"}, {"why": "revs"})):
+            done = self.add(h, job(row="n%d" % n, kind="fetch", inputs=inputs))
+            self.refused(done, "fetch")
+            self.assertIn("inputs.purpose is revs or late", done.stdout)
+        self.refused(self.add(h, job(row="s", inputs={"purpose": "revs"})), "seal")     # a fetch's word alone
+        self.assertEqual(len(h.rows()["jobs"]), 2)
+
+    def test_a_fault_is_the_records(self):
+        for at in ("files", "store"):
+            jobs = [job(row=k, kind=k) for k in INSTEAD]
+            h = self.begun(at, jobs)
+            core.merge_state({"record": "store" if at == "files" else "files"}, h.home)
+            for j in jobs:
+                for done in (self.add(h, dict(j, id="s1-b1-new-" + j["kind"], row="new")),
+                             h.run("claim", j["id"], "--by", "s1")):
+                    self.assertEqual((done.returncode, done.stdout), (2, ""))
+                    self.assertTrue(done.stderr.startswith("RECORD-FAULT "), done.stderr)
+
+    def test_a_carried_seal_is_failed_and_nothing_runnable_is_left(self):
+        seal, grade = job(), job(kind="grade", waits_on=[job()["id"]])
+        held = job(row="r2", kind="lead", state="waiting")
+        h = self.begun("store", [seal, grade, held])
+        self.assertEqual(h.run("next").stdout, seal["id"] + "\n")
+        self.refused(h.run("claim", seal["id"], "--by", "s1"), "seal")
+        for j in (seal, grade, held):
+            done = h.run("fail", j["id"], "--by", "s1", "--reason", "superseded")
+            self.assertEqual((done.returncode, done.stdout), (0, "failed %s: superseded\n" % j["id"]))
+        done = h.run("next", "--json")
+        self.assertEqual(json.loads(done.stdout), {"runnable": [], "withheld": []})
+        self.assertIn("queued 0", h.run("status").stdout)
+        # said no more of a job there is nothing left to clear of
+        done = h.run("claim", seal["id"], "--by", "s1")
+        self.refused(done, "seal")
+        self.assertTrue(done.stdout.endswith("job %s is failed\n" % seal["id"]), done.stdout)
+
+    def test_a_carried_claim_is_done_under_its_lease(self):
+        seal = job()
+        h = self.begun("files", [seal])
+        took = h.run("lease", "take", "--by", "s1", "--for", "coordinator")
+        token = took.stdout.splitlines()[-1].split()[1]
+        self.assertEqual(h.run("claim", seal["id"], "--by", "coordinator", "--lease", token).returncode, 0)
+        with open(h.path["p"]) as fh:
+            carried = json.load(fh)
+        s = self.begun("store", list(carried["jobs"].values()))
+        with s.inside(s.called()):
+            old = board.load(s.path["p"])
+            board.store_board(s.path["p"], old, old._replace(meta=dict(old.meta, lease=carried["meta"]["lease"])),
+                              old.meta["stamp"])
+        done = s.run("claim", seal["id"], "--by", "s1")
+        self.refused(done, "seal")
+        self.assertNotIn("fail it", done.stdout)                            # its claimant holds it
+        done = s.run("fail", seal["id"], "--by", "coordinator", "--reason", "error", "--lease", token)
+        self.assertEqual((done.returncode, done.stdout), (0, "failed %s: error\n" % seal["id"]), done.stderr)
+        self.assertEqual(s.run("lease", "drop", "--by", "coordinator", "--lease", token).returncode, 0)
+        self.assertIn("fail it with the reason superseded", s.run("claim", seal["id"], "--by", "s1").stdout)
+        mine = job(row="r3", state="claimed", claimed_by="s1")
+        s = self.begun("store", [mine])
+        self.assertEqual(s.run("done", mine["id"], "--by", "s1", "--result", s.result).returncode, 0)
+
+    def test_one_retired_job_among_good_ones_adds_none(self):
+        h = self.begun("store")
+        before = h.rows()
+        self.refused(self.add(h, A, job(row="r7", kind="grade"), B, job(row="r8")), "grade", "seal")
+        self.assertEqual(h.rows(), before)
+        self.assertEqual(self.add(h, A, B).returncode, 0)
+
+    def test_a_board_the_flip_left_in_its_file(self):
+        """The record is the store all the same: its helpers are not started."""
+        seal = job()
+        h = self.begun("store", [seal], carried={"board": ["notebook:made-up-q#"]})
+        self.refused(self.add(h, job(row="r2")), "seal")
+        self.refused(h.run("claim", seal["id"], "--by", "s1"), "seal")
+        self.assertEqual(h.run("fail", seal["id"], "--by", "s1", "--reason", "superseded").returncode, 0)
+
+    def test_what_is_no_job_is_refused_as_ever(self):
+        h = self.begun("store")
+        for said in ({}, ["seal"], [{"kind": ["seal"]}], [None]):
+            done = h.run("add", "--jobs", h.file("bad.json", said))
+            self.assertEqual((done.returncode, done.stderr), (1, ""))
+            self.assertNotIn("retired-kind", done.stdout)
+        done = h.run("add", "--jobs", h.file("bad.json", [{"kind": "seal", "id": "two words", "state": "queued"}]))
+        self.refused(done, "seal")
+        self.assertNotIn("two words", done.stdout)
+        self.assertNotIn("fail it", done.stdout)
+        self.assertIn("no job", h.run("claim", "s1-b1-r1-seal", "--by", "s1").stdout)
+
+
+class PurposeTest(unittest.TestCase):
+    def test_a_purpose_is_a_word_like_another(self):
+        for word in PURPOSES + ("graph",):
+            self.assertEqual(board.inputs_problems({"purpose": word}), [])
 
 
 if __name__ == "__main__":

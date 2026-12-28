@@ -38,6 +38,12 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(entry["op_id"], ai_tab.root(UNSET, "other", "a0")["op_id"])
         self.assertEqual(entry["op_id"], ai_tab.op_id("root", NOTEBOOK))
 
+    def test_the_short_address_names_the_same_notebook(self):
+        long, short = "f0e1d2c3-aaaa-4bbb-8ccc-0000000000aa", "WkDgykNX5Knm7Hzv1BMgxy"
+        want = ai_tab.root({"artifact": "https://example.invalid/code/artifact/" + long}, "ai-root", "z0")
+        for given in (short, "https://example.invalid/artifact/A-title-%s?x=1" % short):
+            self.assertEqual(ai_tab.root({"artifact": given}, "ai-root", "z0"), want)
+
     def test_the_root_is_made_once(self):
         named, _ = ai_tab.add(UNSET, ai_tab.root(UNSET, "ai-root", "a0"),
                               answer("t-root", "n-root"))

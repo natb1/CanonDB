@@ -42,6 +42,8 @@ import os
 import re
 from typing import List, Optional, Tuple
 
+from . import views
+
 KEY = "ai_root"
 NOTEBOOK = os.path.join(".principal", "notebook.json")
 
@@ -92,9 +94,14 @@ def load(path: str) -> dict:
 
 
 def document(named: dict) -> str:
-    """The notebook's id, the trailing id of its address."""
+    """The notebook's id, the trailing id of its address; the UUID, where that
+    is the short one (`views.long_id`: case counts in it)."""
     text = str(named["artifact"]).strip().split("#", 1)[0].split("?", 1)[0].rstrip("/")
-    segment = text.rsplit("/", 1)[-1].lower()
+    given = text.rsplit("/", 1)[-1]
+    spelled_out = views.long_id(given.rsplit("-", 1)[-1])
+    if spelled_out:
+        return spelled_out
+    segment = given.lower()
     found = UUID.search(segment) or TAIL.search(segment)
     if not found:
         raise Refused("the notebook's address holds no id")

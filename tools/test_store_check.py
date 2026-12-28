@@ -20,7 +20,7 @@ from unittest import mock
 
 import store_testkit as kit
 from hypo import model, readings, record, state
-from store import checkcmd, core, doc_rows, roles, transfer
+from store import checkcmd, cli, core, doc_rows, roles, transfer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BEFORE = "82c7f19"                                       # the code before the switch
@@ -154,7 +154,31 @@ class SameTest(Base):
     def test_it_runs_at_files_too(self):
         self.load(self.fixture())
         record.set_made_up(self.home, "files")
+        self.assertNotIn("of", checkcmd.check(TERMINAL, ["--list"]))
+        for who in (kit.actor("sitting"), TERMINAL):
+            got = checkcmd.check(who, ["--no-readings"])
+            self.assertEqual((got["exit"], got["of"]), (0, "the store, which is behind the notebook"))
+        with mock.patch.object(record, "at_store", return_value=True):
+            for who in (kit.actor("sitting"), TERMINAL):
+                self.assertNotIn("of", checkcmd.check(who, ["--no-readings"]))
+
+    def test_a_helper_at_files_checks_its_views(self):
+        """By the kind `checker`, or by any call of a helper; at the store both check it."""
+        self.load(self.fixture())
+        helper = roles.Actor(kind="sitting", session="s1", agent_id="a1")
+        self.assertEqual(checkcmd.check(kit.actor("checker"), ["--no-readings"])["exit"], 0)
+        self.assertEqual(checkcmd.check(helper, ["--no-readings"])["exit"], 0)
+        record.set_made_up(self.home, "files")
+        for who in (kit.actor("checker"), helper):
+            for words in ([], ["--list"]):
+                with self.assertRaises(roles.Refused) as cm:
+                    checkcmd.check(who, words)
+                self.assertEqual(str(cm.exception),
+                                 "record-files: the store is behind; check the views you were handed")
+        core.merge_state({"record": "store"}, self.home)                    # the two places differ
         self.assertEqual(checkcmd.check(kit.actor("sitting"), ["--no-readings"])["exit"], 0)
+        with self.assertRaises(record.RecordFault):
+            checkcmd.check(helper, ["--no-readings"])
 
     def test_options(self):
         self.load(self.fixture())
@@ -173,6 +197,20 @@ class SameTest(Base):
         self.assertEqual((got["ok"], got["exit"], got["errors"]), (True, 0, 0))
         self.assertEqual(self.left(), [])
 
+    def test_the_command_s_exit_is_check_py_s(self):
+        """Exit 1 with an error, 0 without, for the terminal and for a kind; the JSON is printed once either way."""
+        for G, code in ((self.fixture(), 0), (self.fixture("invalid-reach"), 1)):
+            home = os.path.join(self.tmp, "exit%d" % code)
+            shutil.copytree(self.home, home, symlinks=True)
+            self.load(G, home)
+            for who in (TERMINAL, kit.actor("sitting")):
+                said = io.StringIO()
+                with mock.patch.dict(os.environ, PRINCIPAL_HOME=home), mock.patch.object(cli, "actor", lambda: who), \
+                        contextlib.redirect_stdout(said):
+                    got = cli.main(["check", "--no-readings"])
+                d = json.loads(said.getvalue())
+                self.assertEqual((got, d["exit"], d["ok"], bool(d["errors"])), (code, code, not code, bool(code)))
+
 
 SLOW = """
 import os, sys, time
@@ -181,7 +219,8 @@ from store import checkcmd, roles
 real = checkcmd._run
 def slow(*a):
     print("up", flush=True)
-    time.sleep(60)
+    for _ in range(600):                 # a signal just before one long sleep would wait for its end
+        time.sleep(0.1)
     return real(*a)
 checkcmd._run = slow
 if %r:
@@ -232,7 +271,12 @@ class GoneTest(Base):
         with mock.patch.object(checkcmd, "_run", side_effect=OSError("made up")):
             self.assertRaises(OSError, checkcmd.check, TERMINAL)
         self.assertEqual(self.left(), [])
-        with mock.patch.object(transfer, "counts", side_effect=OSError("made up")):      # the file written, then a fault
+        real = transfer.write_private
+
+        def full(out, obj):                                      # the file written, then a fault
+            real(out, obj)
+            raise OSError("made up")
+        with mock.patch.object(transfer, "write_private", full):
             self.assertRaises(OSError, checkcmd.check, TERMINAL)
         self.assertEqual(self.left(), [])
         for words in (["another.json"], ["--no-such"], ["--only", "no-such-check"]):
@@ -242,6 +286,36 @@ class GoneTest(Base):
         with self.assertRaisesRegex(roles.Refused, "may not run check"):
             checkcmd.check(kit.actor("recorder"))
         self.assertEqual(self.left(), [])
+
+    def test_filled_by_the_caller(self):
+        """`_export(home, write)`: its own words in the same private place, gone after a return and a raise."""
+        def write(path):
+            os.umask(0o022)
+            with open(path, "w") as fh:
+                fh.write("made up")
+            with open(os.path.join(os.path.dirname(path), "beside.json"), "w") as fh:
+                fh.write("[]")
+        self.addCleanup(os.umask, os.umask(0o077))
+        with mock.patch.object(transfer, "export_graph", side_effect=AssertionError("the whole export")):
+            with checkcmd._export(None, write) as path:
+                with open(path) as fh:
+                    self.assertEqual(fh.read(), "made up")
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+                self.assertEqual(os.stat(os.path.dirname(path)).st_mode & 0o777, 0o700)
+                self.assertEqual(self.left(), ["check-%d" % os.getpid()])
+            self.assertEqual(self.left(), [])
+            with self.assertRaises(OSError):
+                with checkcmd._export(None, write):
+                    raise OSError("made up")
+            self.assertEqual(self.left(), [])
+
+            def bad(path):
+                write(path)
+                raise ValueError("made up")
+            with self.assertRaises(ValueError):
+                with checkcmd._export(None, bad):
+                    self.fail("not filled")
+            self.assertEqual(self.left(), [])
 
     def test_gone_after_a_signal(self):
         for s in (signal.SIGTERM, signal.SIGHUP):
@@ -339,6 +413,182 @@ class SideTest(Base):
         self.assertEqual(view.listed(["canon", AI]), "canon, 1 not named")
         got = checkcmd.check(kit.actor("sitting"), ["--no-readings", "--scope", "canon", AI])
         self.assertNotIn(AI, got["text"])
+
+
+class Kept(Base):
+    """valid.json with a sound node of the machine's side, and rows put beside it."""
+    def setUp(self):
+        super().setUp()
+        G = self.fixture()
+        q = copy.deepcopy(G["questions"][3])                     # a sound node of the machine's side, raised by none
+        q.update(id=AI, tab="tab-of-the-machine", kind="root", question="what do " + AI_WORDS, theses=[], project="apart")
+        G["questions"].append(q)
+        self.load(G)
+        self.was = self.check()
+
+    def check(self, who=TERMINAL, *more):
+        return checkcmd.check(who, ["--no-readings", *more])
+
+    def put(self, *rows):
+        def apply(t):
+            for table, key, vals in rows:
+                key = {k: t.node(core.DEFAULT_OWNER, v)["rid"] if k in ("node", "src", "dst") else v for k, v in key.items()}
+                t.put(table, key, {**vals, **({"seq": t.seq} if table == "node" else {})})
+        kit._attempt(self.home, "import", repr(rows), apply)
+
+    def withdraw(self, nid="late-one", side="user"):
+        self.put(("node", {"owner": core.DEFAULT_OWNER, "id": nid},
+                  {"side": side, "state": "withdrawn", "question": "what was asked too soon"}))
+
+    def raised(self, src, dst="late-one", kind="term", thesis=0):
+        self.put(("edge", {"src": src, "thesis": thesis, "kind": kind, "dst": dst, "relation": ""},
+                  {"title": "words of the clause", "ord": 9}))
+
+    def found(self, got, check="withdrawn-raised"):
+        return [f["question"] for f in json.loads(got["text"])["findings"] if f["check"] == check]
+
+
+class WithdrawnTest(Kept):
+    """A withdrawn node is left out, and a live one that still leads to it is an error of its own."""
+    LINE = "withdrawn nodes left out of the check: 1"
+
+    def test_with_its_term_off_it_adds_no_error(self):
+        self.assertNotIn("withdrawn", self.was["text"])
+        self.withdraw()
+        got = self.check()
+        self.assertEqual([got[k] for k in ("errors", "warnings", "exit")], [self.was[k] for k in ("errors", "warnings", "exit")])
+        self.assertEqual(got["text"], self.was["text"] + self.LINE + "\n")
+        self.assertEqual(json.loads(self.check(TERMINAL, "--json")["text"])["withdrawn_left_out"], 1)
+        self.assertNotIn("withdrawn_left_out", json.dumps(self.was))
+        out = os.path.join(self.tmp, "whole.json")
+        transfer.export_graph(out)                               # `principal export` keeps it
+        self.assertIn("late-one", [q["id"] for q in json.load(open_(self, out))["questions"]])
+
+    def test_an_edge_left_on_is_one_error(self):
+        self.withdraw()
+        for kind in ("term", "mention"):
+            self.raised("canon", kind=kind)
+            got = self.check()
+            self.assertEqual((got["errors"], got["exit"]), (self.was["errors"] + 1, 1))
+            line, = [x for x in got["text"].splitlines() if "withdrawn-raised" in x]
+            self.assertIn("ERROR withdrawn-raised", line)
+            self.assertIn(" canon ", line)
+            self.assertNotRegex(line, "late-one|asked too soon|words of the clause")
+        self.assertEqual(self.found(self.check(kit.actor("sitting"), "--json")), ["canon"])
+
+    def test_a_definition_that_points_there(self):
+        self.withdraw()
+        for i, d in enumerate(({"word": "w", "body": "b", "question": "late-one"}, {"word": "v", "tradition": {"to": "late-one"}})):
+            self.put(("item", {"node": "party", "kind": "definition", "ord": 90}, {"body": json.dumps(d)}))
+            got = self.check(TERMINAL, "--json")
+            self.assertEqual((self.found(got), got["exit"]), (["party"], 1), d)
+
+    def test_a_withdrawn_node_that_leads_to_one_is_no_error(self):
+        self.withdraw()
+        self.withdraw("late-two")
+        self.raised("late-two")
+        self.assertEqual(self.check()["errors"], self.was["errors"])
+
+    def test_since_an_earlier_check_it_stood(self):
+        self.withdraw()
+        self.raised("canon")
+        path = os.path.join(self.tmp, "earlier.json")
+        with open(path, "w") as fh:
+            fh.write(self.check(TERMINAL, "--json")["text"])
+        got = self.check(TERMINAL, "--since", path)
+        self.assertEqual(got["exit"], 0)
+        self.assertRegex(got["text"], "stood ERROR withdrawn-raised")
+        self.raised("party")
+        self.assertEqual(self.check(TERMINAL, "--since", path)["exit"], 1)
+
+    def test_on_the_ai_side_a_number_to_all_but_the_terminal(self):
+        self.put(("thesis", {"node": AI, "ord": 0}, {"title": "a", "text": "b", "state": "held", "assent": "none"}))
+        self.withdraw("gone-of-theirs", "ai")
+        before = self.check(kit.actor("sitting"))["side_ai"]["errors"]
+        self.raised(AI, "gone-of-theirs")
+        self.assertIn(AI, self.found(self.check(TERMINAL, "--json")))
+        for more in ((), ("--json",)):
+            got = self.check(kit.actor("sitting"), *more)
+            self.assertNotRegex(json.dumps(got), AI + "|gone-of-theirs|umbrellas|withdrawn-raised")
+            self.assertEqual((got["side_ai"]["errors"], got["exit"]), (before + 1, 1))
+
+
+class ShapeTest(Kept):
+    """A question the reader cannot read is one error, and every other is still checked."""
+
+    def test_two_it_cannot_read(self):
+        for nid, side in (("broken-one", "user"), ("broken-theirs", "ai")):
+            self.put(("node", {"owner": core.DEFAULT_OWNER, "id": nid}, {"side": side, "question": "what " + nid}))
+            self.raised("canon", nid)
+        self.put(("node", {"owner": core.DEFAULT_OWNER, "id": "party"}, {"kind": "no such kind"}),      # a fault elsewhere
+                 ("item", {"node": "attenuation", "kind": "definition", "ord": 90},
+                  {"body": json.dumps({"word": "w", "body": "b", "question": "broken-one"})}))
+        got = self.check(TERMINAL, "--json")
+        d = json.loads(got["text"])
+        self.assertEqual(self.found(got, "shape"), ["broken-one", "broken-theirs"])
+        self.assertEqual(d["questions"], 6)
+        self.assertTrue([f for f in d["findings"] if f["question"] == "party" and "no such kind" in f["message"]])
+        self.assertEqual((d["errors"], got["errors"], got["exit"]),
+                         (len([f for f in d["findings"] if f["severity"] == "ERROR"]),) * 2 + (1,))
+        self.assertNotIn("withdrawn-raised", got["text"])        # an edge dropped so is no such error
+        self.assertEqual(len([f for f in d["findings"] if "broken-" in json.dumps(f)]), 2)         # nor a dangling one
+        for more in ((), ("--json",)):
+            got = self.check(kit.actor("sitting"), *more)
+            self.assertNotIn("broken-theirs", json.dumps(got))
+            self.assertIn("broken-one", got["text"])
+            self.assertGreaterEqual(got["side_ai"]["errors"], 1)
+            self.assertEqual(got["errors"], d["errors"])
+
+    def test_an_edge_with_no_title_leaves_its_own_question_out_alone(self):
+        self.put(("edge", {"src": "canon", "thesis": 0, "kind": "term", "dst": "party", "relation": ""}, {"ord": 9}))
+        got = self.check(TERMINAL, "--json")
+        self.assertEqual((self.found(got, "shape"), json.loads(got["text"])["questions"]), (["canon"], 5))
+        line, = [x for x in self.check()["text"].splitlines() if " shape " in x]
+        self.assertIn("missing 'title'", line)
+        self.assertNotIn("questions[", line)
+
+    def test_a_problem_of_no_question_is_the_tools(self):
+        got = self.check(TERMINAL)
+        self.put(("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top"}, {"body": json.dumps({"artifact": 3})}))
+        got = self.check(TERMINAL, "--json")
+        self.assertEqual((self.found(got, "shape"), got["exit"]), ([None], 1))
+
+    def test_a_top_row_that_is_no_object_is_one_error(self):
+        """The row of the graph's other top-level keys: any body can stand in it, and the rest is checked all the same."""
+        whole = self.check(TERMINAL, "--json")
+        for body in ("[1,2]", "not json", "null", "3", '"%s"' % AI_WORDS, "[" * 100000,
+                     '{"title": "\\ud800"}'):              # an object, and no file can hold it
+            self.put(("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top"}, {"body": body}))
+            with self.subTest(body[:20]):
+                got = self.check(TERMINAL, "--json")
+                self.assertEqual((self.found(got, "shape"), got["exit"]), ([None], 1))
+                self.assertEqual(json.loads(got["text"])["questions"], json.loads(whole["text"])["questions"])
+                line, = [x for x in self.check()["text"].splitlines() if " shape " in x]
+                self.assertRegex(line, "ERROR shape .*doc graph/top.* is not a JSON object")
+                got = self.check(kit.actor("sitting"))           # said to every kind that may check, and no word of the row's
+                self.assertIn("doc graph/top", got["text"])
+                self.assertNotIn("umbrellas", json.dumps(got))
+                with self.assertRaisesRegex(roles.Refused, "^shape: doc graph/top.* nothing exported"):
+                    with checkcmd._export(None):
+                        self.fail("exported")
+                self.assertEqual(self.left(), [])
+        with contextlib.closing(core.open_store(self.home, "ro")) as c:  # the row itself is as it was written
+            self.assertEqual(c.execute("SELECT body FROM doc WHERE kind = 'graph' AND id = 'top'").fetchone(), (body,))
+        self.put(("doc", {"owner": core.DEFAULT_OWNER, "kind": "graph", "id": "top"}, {"body": "{}"}))
+        self.assertEqual(self.found(self.check(TERMINAL, "--json"), "shape"), [])
+
+    def test_a_left_out_node_of_the_ai_side_is_still_known_as_theirs(self):
+        G = {"questions": [{"id": "mine", "question": "a b c d e f"}]}
+        theirs = {"id": AI, "tab": "t.zz9", "question": AI_WORDS}
+        s = checkcmd.Shown(G, {"mine": "user", AI: "ai"}, {"questions": G["questions"] + [theirs]})
+        for m, seen in (("plain", True), ("leads to ?tab=t.zz9#b", False), ("quotes " + AI_WORDS, False)):
+            self.assertEqual(s.finding({"check": "c", "question": "mine", "message": m}), seen, m)
+
+
+def open_(test, path):
+    fh = open(path, encoding="utf-8")
+    test.addCleanup(fh.close)
+    return fh
 
 
 class ShownTest(unittest.TestCase):
