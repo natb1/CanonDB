@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,9 +33,10 @@ import test_progress  # noqa: E402
 import test_store_discard as old  # noqa: E402
 import test_store_frozen as frozen_made  # noqa: E402
 import test_store_import_fetch as fetch  # noqa: E402
+import test_store_switch as harness_made  # noqa: E402
 import test_text_store as S  # noqa: E402
 from hypo import model, record, render  # noqa: E402
-from store import core, first_import, hook, s1local, s1page, view as view_  # noqa: E402
+from store import core, discard, first_import, hook, s1local, s1page, view as view_  # noqa: E402
 from test_text_dictate_line import filled, flat  # noqa: E402
 
 TEXT = S._read(S.ROOT, S.SWITCH)
@@ -147,7 +149,8 @@ class Notebook:
     def insert(self, call):
         """The edit of step 14, taken as the service takes it: only at the revision the tab stands at."""
         tab, p = self.tabs[call["ref"]["id"]], call["payload"]
-        assert p["ifRev"] == str(tab[1]), "a revision that is not the tab's"
+        assert type(p["ifRev"]) is int, "bad_request: ifRev is the integer doc rev"
+        assert p["ifRev"] == tab[1], "a revision that is not the tab's"
         op, = p["ops"]
         if op["op"] == "insert":
             assert op["side"] == "before" and op["target"]["ids"] == ["b-" + tab[0]]
@@ -231,9 +234,10 @@ class Rig(test_progress.Base):
         for d in ("subagents", "tool-results"):
             os.makedirs(os.path.join(self.sess, d))
         self.subagents = os.path.join(self.sess, "subagents")
+        self.harness = harness_made.Harness(self, os.path.join(self.env["HOME"], ".claude"))
         self.alive(SESSION)
         plugins = os.path.join(self.env["HOME"], ".claude", "plugins")
-        os.makedirs(plugins)
+        os.makedirs(plugins, exist_ok=True)
         with open(os.path.join(plugins, "installed_plugins.json"), "w", encoding="utf-8") as fh:
             json.dump({"plugins": {"principal@made-up": [{"installPath": "/made/up/plugins/cache/made-up/principal/2.0"}]}}, fh)
         with open(os.path.join(self.h, "persist.json"), "w", encoding="utf-8") as fh:
@@ -245,12 +249,17 @@ class Rig(test_progress.Base):
             json.dump({"artifact": ART, "ai_root": [{"tab": "t3", "node": "n3"}, {"tab": "t4", "node": "n4"}], "page": PAGE,
                        "conventions": "wording", **more}, fh, indent=2)
 
-    def alive(self, session, version="2.0", ago=0):
-        """A session's transcript, that names the plugin's version."""
-        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=ago)
+    def alive(self, session, version="2.0"):
+        """A session that runs in the project with that version of the plugin; what its transcript says of versions is
+        none of it. Its process, for `harness.end`."""
         with open(os.path.join(os.path.dirname(self.sess), session + ".jsonl"), "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"timestamp": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "cwd": self.project,
-                                 "said": "/made/up/plugins/cache/made-up/principal/%s/bin" % version}) + "\n")
+            fh.write(json.dumps({"cwd": self.project, "said": "/made/up/plugins/cache/made-up/principal/1.9./bin"}) + "\n")
+        p = self.harness.process()
+        start = harness_made.journal.pstart(p.pid)
+        self.harness.put("sessions/%d.json" % p.pid,
+                         {"pid": p.pid, "sessionId": session, "cwd": self.project, "procStart": start})
+        self.harness.loaded(p, version)
+        return p
 
     # -- the harness
     def ev(self, event, **call):
@@ -457,21 +466,27 @@ class Steps(Rig):
         self.assertEqual(go("principal health")["branch"], "files")
         go("principal role sitting")                                    # at the head, before the table
         self.assertTrue(self.next().startswith("step 1"))               # not before it: `FirstLook`, below
-        again = go("principal role sitting", 4)
-        self.assertIn("already took a role in epoch", again)
-        go('principal withdraw ID "the role stands already"', ID=re.search(r"\ba[0-9a-f]{12}\b", again)[0],
-           **{'"the': ["the role stands already"], "role": [], "stands": [], 'already"': []})
-        self.assertIn("path", go("principal backup"))
+        self.stands()
+        self.assertEqual(go("principal switch check --hours 24")["plugin_versions"], {"2.0": 1})     # the one just loaded
+        path = go("principal backup")["path"]
+        with open(path, "rb") as fh:
+            self.first_backup = os.path.basename(path), fh.read()
         self.sh(shell(step(1), "python3 ${CLAUDE_PLUGIN_ROOT}/tools/persist.py backup").replace("${CLAUDE_PLUGIN_ROOT}", S.ROOT))
         go('principal inhand add STATE "WORDS"', STATE=self.state, **{'"WORDS"': [
             "the switch night is under way and goes by store/switch.md until its step 15 is done"]})
         self.note[1] = T
 
+    def stands(self):
+        """The role stands: the act is refused, and the line it leaves is withdrawn, as the head of the text says."""
+        again = self.go("principal role sitting", 4)
+        self.assertIn("already took a role in epoch", again)
+        self.go('principal withdraw ID "the role stands already"', ID=re.search(r"\ba[0-9a-f]{12}\b", again)[0],
+                **{'"the': ["the role stands already"], "role": [], "stands": [], 'already"': []})
+
     def s2(self):
         got = self.go("principal switch check --hours 24")
         self.assertEqual([got[k] for k in ("sessions_older", "transcripts_unread", "open_lines")], [0, 0, 0])
-        self.assertLessEqual(got["sessions_alive"], 1)
-        self.assertNotIn("unknown", got["plugin_versions"])
+        self.assertEqual((got["sessions_alive"], got["sessions_elsewhere"], got["plugin_versions"]), (1, 0, {"2.0": 1}))
 
     def s3(self):
         """The baseline, of the made-up notebook: the graph that the old order is read with."""
@@ -499,6 +514,8 @@ class Steps(Rig):
         top = os.path.join(self.tmp, "second")
         if not os.path.isdir(top):
             shutil.copytree(self.project, os.path.join(top, "project"))
+            key = Path(top, "project", ".principal", "notebook.json")       # this machine's mark did not travel yet
+            key.write_text(json.dumps({k: v for k, v in json.loads(key.read_text()).items() if k != "frozen"}, indent=2))
             os.makedirs(os.path.join(top, "home"))
         env = {k: v for k, v in self.env.items() if k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR")}
         return {"env": dict(env, HOME=os.path.join(top, "home")), "cwd": os.path.join(top, "project")}
@@ -509,6 +526,8 @@ class Steps(Rig):
             self.assertTrue(self.owner("principal switch machine --way off")["ok"])
         else:
             proof = self.owner("principal switch freeze --code CODE", CODE=self.note["code"], **there)
+            self.assertIs(proof["key_file"], False)                     # the freeze there marks nothing: the next line does
+            self.assertIn("It marks no checkout, so `key_file` may be false", flat(step(5)))
             self.assertEqual([k["marked"] for k in self.owner("principal switch keys --mark", **there)["keys"]], [True])
             self.assertIn("wrong-proof", self.owner("principal switch machine --way gated --proof WORDS", 4, WORDS="made-up"))
             self.owner("principal switch machine --way gated --proof WORDS", WORDS=proof["proof"])
@@ -613,17 +632,28 @@ class Steps(Rig):
 
     def s10(self):
         copy = self.go("principal backup")["path"]
-        out, back, there = (os.path.join(self.tmp, "%s-%d" % (n, self.n)) for n in ("out", "back", "restored"))
-        os.makedirs(there, mode=0o700)
-        self.owner("principal export --out OUTFILE", OUTFILE=out)
+        out, back, there = (os.path.join(self.tmp, "%s-%d-" % (n, self.n)) for n in ("out", "back", "restored"))
         block = next(b.lines for b in S.pieces(step(10))[0] if b.lines[0].startswith("owner"))
-        self.assertIn("export PRINCIPAL_HOME=DIR", block)
-        self.assertLess(block.index("export PRINCIPAL_HOME=DIR"), block.index("principal restore FILE"))
-        env = dict(self.env, PRINCIPAL_HOME=there)
-        self.owner("principal restore FILE", env=env, FILE=copy)
-        self.owner("principal export --out BACKFILE", env=env, BACKFILE=back)
-        got = self.owner("principal compare OUTFILE BACKFILE", env=env, OUTFILE=out, BACKFILE=back)
-        self.assertEqual((got["ok"], got["differing"]), (True, 0))
+        for i, more in enumerate(({}, {"PRINCIPAL_CONFIG_DIR": self.h})):       # a terminal without the variable, and one with it
+            env, got = dict(self.env, **more), None
+            place = {"DIR": there + str(i), "OUTFILE": out + str(i), "BACKFILE": back + str(i), "FILE": copy}
+            os.makedirs(place["DIR"], mode=0o700)
+            for line in block[1:]:                                      # each as it is printed, in its order
+                m = re.fullmatch(r"export (\w+)=(\w+)|unset (\w+)", line)
+                if not m:
+                    got = self.owner(line, env=env, **place)
+                elif m[3]:
+                    env.pop(m[3], None)
+                else:
+                    env[m[1]] = place[m[2]]
+            self.assertEqual((got["ok"], got["differing"]), (True, 0))
+
+        # the backup of step 1, whose name this one took, is as it was: in the kept store, or under its own day
+        name, was = self.first_backup
+        places = [os.path.dirname(copy)] + [d for d, _, _ in os.walk(discard.kept_dir(self.h))]
+        held = [p for p in (os.path.join(d, name) for d in places) if os.path.exists(p)]
+        self.assertIn(was, [Path(p).read_bytes() for p in held])
+        self.assertIn("that backup was copied first into the kept store NAME", flat(step(10)))
 
     def s11(self):
         self.go("principal switch carry --check")
@@ -650,15 +680,39 @@ class Steps(Rig):
         self.sh("ls " + shell(step(12), "ls ").split()[1].replace("HOME", self.go("principal init-check")["home"]))
         return flip, one, two
 
-    def flip(self):
+    def flip(self, view=True):
         got = self.go("principal switch flip")
         self.assertEqual((got["ok"], got["record"], got.get("late"), got.get("gone")), (True, "store", None, None), got)
         health = self.go("principal health")
         self.assertEqual((health["branch"], health["docs_frozen"]), ("store", True))
+        if view:
+            self.view()
         return got
 
+    def view(self):
+        """The view, by the text's own line after the flip: the role that stands is filled, and no prompt says any more
+        that it is not loaded; nor is a role taken twice."""
+        words = step(12)
+        self.assertLess(words.index("\nprincipal switch flip\n"), words.index("**The view.**"))
+        self.assertIn("VIEW NOT LOADED", json.dumps(self.ev("prompt", prompt="made up")))
+        self.assertTrue(self.go(shell(words, "principal role "))["parts"])
+        self.assertNotIn("VIEW NOT LOADED", json.dumps(self.ev("prompt", prompt="made up")))
+        c = core.open_store(self.h, "ro")
+        try:
+            self.assertEqual(c.execute("SELECT count(*) FROM session_role WHERE session=?", (SESSION,)).fetchone()[0], 1)
+        finally:
+            c.close()
+
+    def made(self, name) -> str:
+        """A new directory, made by step 13's own line."""
+        path = self.new(name)
+        os.rmdir(path)
+        self.sh(re.sub(r"\bDIR\b", path, shell(step(13), "mkdir ")))
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o700)
+        return path
+
     def project(self, now, **kw):
-        out = self.new("projection")
+        out = self.made("projection")
         return out, self.go("principal project ordo DIR --page-now DIR_COPY", DIR=out, DIR_COPY=now, **kw)
 
     def s13(self):
@@ -702,6 +756,11 @@ class Steps(Rig):
         self.assertTrue(self.update(self.edit()))                       # no opening stands
         self.go("principal switch line open")
         self.assertIn("line-open", self.go("principal switch line open", 4))
+        quoted = self.edit()
+        quoted["payload"] = dict(quoted["payload"], ifRev=str(quoted["payload"]["ifRev"]))
+        self.assertEqual(self.update(quoted), {"docs-write-gate"})      # and the opening still stands
+        for said in (self.words, flat(step(14)).replace("`ifRev`'s own words, that it `must", "must")):
+            self.assertIn("must be the tab's revision as a bare integer", said)
         self.assertEqual(self.update(self.edit()), set(), self.words)
         self.assertEqual(self.book.first("n1"), SENTENCE)
         self.go("principal switch line done")
@@ -712,7 +771,7 @@ class Steps(Rig):
     def explore(self):
         """Step 13, 5: refused before the user's own word, and given after it."""
         address = "https://page.invalid/artifact/EXPLORE"
-        out, held = self.new("explore"), self.file("address", address + "\n")
+        out, held = self.made("explore"), self.file("address", address + "\n")
         self.assertIn("access-no-word", self.go("principal project explore DIR --access FILE", 4, DIR=out, FILE=held))
         self.assertIs(self.owner("principal page-word give ADDRESS", ADDRESS=address)["ok"], True)
         self.go("principal project explore DIR --access FILE", DIR=out, FILE=held)
@@ -743,7 +802,8 @@ class Steps(Rig):
         self.note[14] = T
 
     def s15(self):
-        self.assertIn("parts", json.dumps(self.go("principal role sitting")))           # at the store it sends the view
+        self.assertIn("no role is taken here, and the line would be refused", flat(step(15)))
+        self.assertNotIn("VIEW NOT LOADED", json.dumps(self.ev("prompt", prompt="made up")))     # loaded at step 12
         rows_ = next("\n".join(b.lines) for b in S.pieces(step(15))[0] if b.lines[0].startswith('{"ops"'))
         got = self.go("principal write --from FILE", FILE=self.file("first.json", rows_))
         self.assertIs(got["ok"], True)
@@ -768,9 +828,9 @@ class Night(Steps):
     def test_the_steps_in_order(self):
         """From the first line to the last; before each step, the table names it."""
         self.s1()
-        self.alive("s-other")
+        other = self.alive("s-other")
         self.assertEqual(self.next(), "step 2")
-        os.remove(os.path.join(os.path.dirname(self.sess), "s-other.jsonl"))
+        self.harness.end(other)                                         # closed a moment ago; its transcript stays
         self.s2()
         for i in range(3, 16):
             self.assertRegex(self.next(), r"^step %d\b" % self.TABLE[i], "before step %d" % i)
@@ -818,6 +878,12 @@ class Ways(Steps):
             getattr(self, "s%d" % i)()
         self.dead("principal switch flip", "flip-move", "step 12")
         self.flip()
+        # the flip taken back and made again with no import between: the view stands, and the line is not run
+        self.assertEqual(self.go("principal switch flip-back")["record"], "files")
+        self.flip(view=False)
+        self.assertNotIn("VIEW NOT LOADED", json.dumps(self.ev("prompt", prompt="made up")))
+        self.assertIn("the view stands already, and the line is not run", flat(step(12)))
+        self.stands()
         # Again 2: the way back from the flip first, itself cut off; then 4 and 5
         self.note["back"] = T                                           # "before its first command"
         self.dead("principal switch flip-back", "flipback-move", "that section")
@@ -1058,6 +1124,15 @@ def raised(name) -> set:
 
 class Words(unittest.TestCase):
     """The tables of refusals against the code."""
+
+    def test_every_revision_of_a_payload_is_a_bare_number(self):
+        """The service takes `ifRev` as an integer alone, in every text of the store."""
+        seen, texts = 0, os.path.join(S.ROOT, "skills", "office-hours", "store")
+        for name in sorted(os.listdir(texts)):
+            for value in re.findall(r'"ifRev"\s*:\s*([^,}]*)', S._read(texts, name)):
+                seen += 1
+                self.assertRegex(value, r"^(?:REV|\d+)$", name)
+        self.assertGreaterEqual(seen, 3)
 
     def test_every_word_of_a_table_is_one_its_code_says(self):
         for at, files in TABLES.items():

@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "^(mcp__.*__(update|batch|create|delete)|Artifact)$",
+        "matcher": "^(mcp__.*__(update|batch|create|delete)|mcp__(.*_)?[Cc]laude[-_][Aa]rtifacts__.*|Artifact)$",
         "hooks": [
           {
             "type": "command",
@@ -26,6 +26,16 @@
     "PostToolUse": [
       {
         "matcher": "Bash|ArtifactData",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/principal\" hook post",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__(.*_)?[Cc]laude[-_][Aa]rtifacts__",
         "hooks": [
           {
             "type": "command",

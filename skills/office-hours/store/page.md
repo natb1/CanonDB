@@ -140,6 +140,12 @@ Nothing was written, in the store or in DIR.
 principal project ordo DIR --page-now DIR2
 ```
 
+**`page-tool-unjudged`** is a refusal of the sending, not of the projection. The session was given a
+`claude-artifacts` tool in place of `ArtifactData`, and the gates cannot read what of the projection that tool sends,
+or what it answers. Nothing was sent, and no other name or shape of the call changes that. Where the session has
+`ArtifactData`, every document of the projection is sent with it. Where it has not, the sitting stops here: say so to
+the user, and go on in a new session that has it.
+
 ## The order of actions
 
 The order comes from the lines' ranks (`open-lines.md`), a share computed and never judged, and it is not written on the

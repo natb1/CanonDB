@@ -526,8 +526,9 @@ def step14():
         lines = [x.strip() for x in fh if x.startswith('{"ref"') and '"op":"insert"' in x]
     assert len(lines) == 1, "the payload of step 14 is not to be found once"
     text = lines[0]
-    for name, value in (("BODY", BODY), ("DOC", DOC), ("REV", "r-7"), ("FIRST", "b-1")):
+    for name, value in (("BODY", BODY), ("DOC", DOC), ("FIRST", "b-1")):
         text = text.replace('"%s"' % name, '"%s"' % value)
+    text = text.replace('"ifRev":REV,', '"ifRev":7,')
     return json.loads(text)
 
 
@@ -645,6 +646,22 @@ class Line(LineBase):
                 self.assertEqual(self.alone(ti), self.n.REFUSED)
         self.write()
         self.assertEqual(self.deniers(), set())
+
+    def test_a_revision_that_is_no_integer_does_not_spend_the_opening(self):
+        """The service fails such a call, so the gate says what is wrong before the one opening is gone."""
+        p = step14()["payload"]
+        self.write()
+        for bad in ("7", "REV", 7.0, True, None, [7], ...):
+            ti = dict(step14(), payload={k: v for k, v in dict(p, ifRev=bad).items() if v is not ...})
+            for sent in (ti, dict(ti, payload=json.dumps(ti["payload"]))):
+                self.assertIsNone(self.alone(sent))                  # the notebook's gate has nothing against it
+                out = self.g.decide(self.call(sent), self.env)
+                self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], self.g.LINE_REV, bad)
+                self.assertTrue(os.path.exists(self.path), bad)
+        self.assertEqual(self.deniers(dict(step14(), payload=json.dumps(p))), set())      # and as text, bare, it passes
+        self.assertFalse(os.path.exists(self.path))
+        out = self.g.decide(self.call(dict(step14(), payload=dict(p, ifRev="7"))), self.env)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecisionReason"], self.g.FROZEN)     # no opening stands
 
     def test_no_other_tool_is_let_through_or_takes_the_opening(self):
         self.open()

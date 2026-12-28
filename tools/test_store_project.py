@@ -4,6 +4,7 @@ Each guard is gone round: another kind, a kindless actor, bin/principal's own ac
 with no gate record; a home whose state.json holds other keys; one store write per call (txn rows counted)."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
@@ -22,7 +23,7 @@ if HERE not in sys.path:
 
 import store_testkit as kit  # noqa: E402
 from hypo import inhand as hinhand, record  # noqa: E402
-from store import core, inhand_rows, project  # noqa: E402
+from store import core, inhand_rows, project, view  # noqa: E402
 from store.roles import Actor, Refused  # noqa: E402
 
 PAGE = os.path.join(os.path.dirname(HERE), "web", "explore.html")
@@ -498,7 +499,13 @@ class T3Explore(Base):
         self.assertEqual(len(byid["u-water"]["theses"]), 2)                # R5: every thesis on it, voice shown
         self.assertEqual(byid["u-water"]["theses"][1], {"title": "an AI reading", "text": ON_USER, "voice": "draft"})
         self.assertEqual(set(data["_projection"]), STAMP)
-        self.assertIn("explore", self.projection())
+        self.assertNotIn("explore", self.projection())                    # no hook can give the ack a row would wait for
+        self.assertIn("no ack is waited for", r["published"])
+        with contextlib.closing(core.open_store(self.h, "ro")) as c:
+            now = datetime.datetime.now(datetime.timezone.utc).timestamp() + 10 * view.PAGE_LATE_S
+            self.assertEqual(view._page_items(c, now), [])
+            kept = [json.loads(n) for n, in c.execute("SELECT new FROM change WHERE tbl='projection' AND new IS NOT NULL")]
+        self.assertIn(("explore", None), [(k["name"], k["acked_at"]) for k in kept])          # when it was given out
 
     def test_explore_refused_in_checkout(self):
         subprocess.run(["git", "init", "-q", self.d], check=True)

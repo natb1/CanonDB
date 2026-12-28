@@ -41,9 +41,16 @@ is read and written as a row of the store and no file is; run it there as
 is read anew, three times in all, then exits 3; a record that cannot be told
 is one `RECORD-FAULT` line and exit 2.
 
+Where the record is the store and the readings are still a file, since the
+import found none of this project to take, the forms below that name no graph
+run all the same, on the store's graph, and the readings stay in that file,
+which `principal check` reads too. So it is only where the project's notebook
+is the one the store took over; a graph that is named is read as at the files.
+
 There the graph is the store's own, the one `principal check` reads (every
 side, withdrawn nodes left out, so the uses are those the check prints), and
-no graph is named: `--graph`, or a graph as a word, is `USAGE` and exit 64.
+no graph is named: where the store holds the readings, `--graph`, or a graph
+as a word, is `USAGE` and exit 64.
 A reading of a use the check has stands, always. One it has not stands too
 where only a withdrawal took its use away: it holds again if the node does.
 
@@ -62,6 +69,7 @@ graph is read from is gone before anything is printed or written.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
 import os
@@ -279,6 +287,28 @@ def _at_store(argv) -> bool:
     return readings.kept(_file(args))
 
 
+def _names_graph(argv) -> bool:
+    """Whether the words are a whole call in the forms of the files, with its graph."""
+    with open(os.devnull, "w", encoding="utf-8") as null, contextlib.redirect_stdout(null), \
+            contextlib.redirect_stderr(null):
+        try:
+            return _parser().parse_args(argv).graph is not None
+        except SystemExit:
+            return False
+
+
+def _own_graph(argv) -> bool:
+    """Whether a call at the store, whose readings are this project's file, is over the store's own graph: it names no
+    graph and no file, and the project's notebook is the one the store took over. Where that is not so, or is not
+    said, a graph is to be named, as at the files."""
+    flag = record.read()
+    if flag.record != record.STORE or not flag.frozen or any(a.startswith("--f") for a in argv) or _names_graph(argv):
+        return False
+    root = brief.project_root(os.getcwd(), os.environ)
+    path = os.path.join(root, ".principal", "notebook.json") if root else ""
+    return os.path.lexists(path) and record.document_id(record.key_says(path).get("artifact")) == flag.frozen
+
+
 def _parser(store: bool = False) -> argparse.ArgumentParser:
     ap = (_StoreParser(prog="principal reach", description=__doc__.splitlines()[0]) if store
           else argparse.ArgumentParser(description=__doc__.splitlines()[0]))
@@ -320,7 +350,7 @@ def main(argv=None) -> int:
         return 1
     argv = sys.argv[1:] if argv is None else list(argv)
     try:
-        store = _at_store(argv)
+        store = _at_store(argv) or _own_graph(argv)
     except (record.RecordFault, readings.Refused) as exc:
         if {"-h", "--help"} & set(argv):
             _parser(True).parse_args(argv)

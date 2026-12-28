@@ -24,6 +24,8 @@ written, and no file but `window.json` is read before the window holds.
   helper's read (`agent_id` truthy) writes a `d-` record `helper`; a main
   thread that is not the plugin's interviewer (an absent `agent_type`
   included) a `d-` record `not-interviewer`; neither is captured.
+- A tool that stands in `ArtifactData`'s place (`page_stand_in` of kinds.py) is refused before it runs unless it is a
+  plain read. One that ran all the same as no plain read is a write of "*"; its reads are not captured.
 - An accepted read writes a `c-` record (PACKAGES.md "The seam"). A list with
   `out_dir` reads each file the tool saved, bound to the payload's id,
   version and size and to the window's `out_dir`, and copies its bytes to
@@ -434,7 +436,10 @@ def run(raw: bytes, env=None) -> None:
     env = os.environ if env is None else env
     kinds = _sibling("principal_kinds", "kinds.py")
     call = json.loads(raw.decode("utf-8"))
-    if not isinstance(call, dict) or call.get("tool_name") != TOOL:
+    if not isinstance(call, dict):
+        return
+    unjudged = kinds.page_stand_in(call.get("tool_name"), call.get("tool_input")) == "write"
+    if call.get("tool_name") != TOOL and not unjudged:
         return
     session = call.get("session_id")
     if not isinstance(session, str) or not SESSION.match(session):
@@ -450,12 +455,12 @@ def run(raw: bytes, env=None) -> None:
     h = _name(call.get("tool_use_id"), raw)
     tid = call.get("tool_use_id") if isinstance(call.get("tool_use_id"), str) else None
     failed = call.get("hook_event_name") == FAILURE
-    if not (isinstance(action, str) and action in READS):          # a write, whoever made it
+    if unjudged or not (isinstance(action, str) and action in READS):          # a write, whoever made it
         if not 0 <= age <= WRITE_AGE or recorded(d, h):
             return
         put_record(d, "w-%s.json" % h, {"v": 1, "kind": "write", "at": at, "tool_use_id": tid,
                                         "action": action if isinstance(action, str) else None,
-                                        "collections": ["*"] if failed else collections_of(tool_input),
+                                        "collections": ["*"] if failed or unjudged else collections_of(tool_input),
                                         "failed": failed})
         return
     if failed or not 0 <= age <= AGE:

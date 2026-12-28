@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import glob
 import hashlib
 import hmac
 import json
@@ -29,7 +30,7 @@ from .carry import no_swap
 from .roles import Actor, Refused, StoreFail, Usage, require_command
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-UNKNOWN = "unknown"                                  # a session whose transcript names no version of the plugin
+UNKNOWN = "unknown"                                  # a session the harness lists under no version of the plugin
 
 
 def _terminal(actor) -> bool:
@@ -252,16 +253,7 @@ def machine(actor: Actor, way, proof=None, home=None) -> dict:
     return {"ok": True, "second_machine": way, "already": False, "seq": ack["seq"]}
 
 
-# ---------------------------------------------------------------- the sessions, by their transcripts
-
-def _when(line):
-    """The line's own time, or None."""
-    try:
-        at = datetime.datetime.fromisoformat(json.loads(line)["timestamp"].replace("Z", "+00:00"))
-        return at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return None
-
+# ---------------------------------------------------------------- the sessions, by the harness's own lists
 
 def _transcripts(projects):
     """(session id, path) of every session's transcript and of its helpers'."""
@@ -296,46 +288,148 @@ def _installed(base, name) -> set:
     return out
 
 
-def sessions(hours=24, env=None) -> dict:
-    """The sessions of this machine that wrote their transcript within `hours`, this one too, and the plugin's versions
-    each named in that time (the last before it where none). Ids, times and versions are read, and nothing else kept.
-    A session may be closed and still count; another machine's are not seen. `sessions_older`: those naming a version
-    that is not installed now; None where that cannot be told. A session naming none is under `unknown`."""
+def _lives(pid, start) -> bool:
+    """Whether the process of that number, begun at `start`, still runs; where no start can be compared, whether one of
+    that number does."""
+    if os.path.isdir("/proc/self"):
+        now = journal.pstart(pid)
+        return now is not None and (start is None or str(start) == now)
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except OSError:                                  # another account's: it runs
+        pass
+    return True
+
+
+def _by_pid(path):
+    """(pid, object) of one file that the harness keeps for a process and names by its number, where the process still
+    runs; the object is {} where the file cannot be read. None where it runs no more, or the file is of no process."""
+    name = os.path.basename(path).split(".")[0]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+    except FileNotFoundError:                        # taken away meanwhile: the process has ended
+        return None
+    except (OSError, ValueError, RecursionError):
+        d = None
+    d = d if isinstance(d, dict) else {}
+    pid = d.get("pid") if type(d.get("pid")) is int else int(name) if re.fullmatch(r"[0-9]{1,18}", name) else None
+    return (pid, d) if pid and _lives(pid, d.get("procStart")) else None
+
+
+def _live(base, name):
+    """{pid: [session id, directory, {versions}]} of the sessions that run now, by two lists the harness keeps under its
+    own directory: `sessions/PID.json`, one for each session, and `.in_use/PID` in the directory of each version of a
+    plugin that a session has loaded. A process that only the second names is a session too. None where the first list
+    cannot be read."""
+    try:
+        listed = sorted(os.listdir(os.path.join(base, "sessions")))
+    except OSError:
+        return None
+    out = {}
+    for n in listed:
+        got = _by_pid(os.path.join(base, "sessions", n)) if n.endswith(".json") else None
+        if got:
+            pid, d = got
+            out[pid] = [d.get("sessionId"), d.get("cwd"), set()]
+    marks = os.path.join(glob.escape(base), "plugins", "cache", "*", glob.escape(name), "*", ".in_use", "*")
+    for path in sorted(glob.glob(marks)):
+        got = _by_pid(path)
+        if got:
+            out.setdefault(got[0], [None, None, set()])[2].add(path.split(os.sep)[-3])
+    return out
+
+
+def _of_notebook(dirs, docs) -> bool:
+    """Whether a session that works in `dirs` could write one of the notebooks `docs`: one of them is under a notebook
+    file that names it. True too where that cannot be told: no directory known, one that is gone, a file not to be read."""
+    if not docs or not dirs:
+        return True
+    from . import branch
+    for d in dirs:
+        try:
+            path = branch.key_path(d)
+            if path is None:
+                if not os.path.isdir(d):
+                    return True
+            elif record.document_id(branch.key_says(path).get("artifact")) in docs:
+                return True
+        except (OSError, ValueError, record.RecordFault):
+            return True
+    return False
+
+
+def _docs(home) -> set:
+    """The notebook this is asked of: the one frozen, and this directory's own."""
+    out = set()
+    for get in (lambda: record.read(home).frozen, lambda: _key()[2]):
+        try:
+            out.add(get())
+        except (record.RecordFault, StoreFail, OSError, ValueError):
+            pass
+    return {record.document_id(d) for d in out if d} - {None}
+
+
+def sessions(hours=24, env=None, home=None) -> dict:
+    """The sessions of this machine that run now, this one too, and the version of the plugin each has loaded, by the
+    lists the harness keeps (`_live`); never by what a transcript says. Another machine's are not seen.
+
+    `sessions_alive`: those that could write this notebook: their directory, or one their transcript or a helper's gives
+    as its own, is under a notebook file that names it, or that cannot be told. `sessions_elsewhere`: the others that
+    run. `sessions_older` and `plugin_versions` are of the first alone: how many have loaded a version that is not
+    installed now (one that changed its version while it ran counts, since the older stays listed), and {version: n},
+    `unknown` for one whose version the harness did not list. `sessions_closed`: those that run no more, with a transcript
+    changed within `hours`; no other number has them. `transcripts_unread`: of those that run.
+    All are None where the harness's list cannot be read, or lists nobody though this is run in a session;
+    `sessions_older` too where what is installed cannot be told."""
     from . import hook
+    env = os.environ if env is None else env
     name = hook.kinds_mod().plugin_name() or "principal"
     base = confdir.config_home(env)
-    since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
-    pattern = _version_pattern(name)
-    alive, inside, before, unread = set(), collections.defaultdict(set), {}, 0
+    live = _live(base, name)
+    if live is None or not live and env.get("CLAUDE_CODE_SESSION_ID"):
+        return dict.fromkeys(SESSION_KEYS)
+    since = datetime.datetime.now().timestamp() - hours * 3600
+    theirs, closed, ids = collections.defaultdict(list), set(), {s[0] for s in live.values() if isinstance(s[0], str)}
     for sid, path in _transcripts(os.path.join(base, "projects")):
-        try:
-            if os.path.getmtime(path) < since.timestamp():
-                continue
-            tail = collections.deque(maxlen=5)
-            with open(path, "rb") as fh:
-                for line in fh:
-                    if b'"timestamp"' in line:
-                        tail.append(line)
-                    found = pattern.findall(line)
-                    if found:
-                        at = _when(line)
-                        if at is None or at >= since:
-                            inside[sid].update(found)
-                        elif sid not in before or at >= before[sid][0]:
-                            before[sid] = (at, found[-1])
-        except OSError:
-            unread += 1
+        if sid in ids:
+            theirs[sid].append(path)
             continue
-        last = next((at for at in map(_when, reversed(tail)) if at is not None), None)
-        if last is None or last >= since:            # no time of its own: the file's, which is within
-            alive.add(sid)
-    now, versions, older = _installed(base, name), collections.Counter(), 0
-    for sid in alive:
-        said = {v.decode() for v in inside.get(sid) or ({before[sid][1]} if sid in before else set())}
-        versions.update(said or {UNKNOWN})
-        older += bool(said - now)
-    return {"sessions_alive": len(alive), "sessions_older": older if now else None, "plugin_versions": dict(versions),
-            "transcripts_unread": unread}
+        try:
+            if os.path.getmtime(path) >= since:
+                closed.add(sid)
+        except OSError:
+            pass
+    docs, now = _docs(home), _installed(base, name)
+    alive = elsewhere = older = unread = 0
+    versions = collections.Counter()
+    for pid, (sid, cwd, loaded) in live.items():
+        dirs, lost = {cwd} if isinstance(cwd, str) and os.path.isabs(cwd) else set(), 0
+        if not dirs:
+            try:
+                dirs = {os.readlink("/proc/%d/cwd" % pid)}
+            except OSError:
+                pass
+        known = bool(dirs)
+        for path in theirs.get(sid, ()) if isinstance(sid, str) else ():
+            got = _own_dirs(path)
+            lost += got is None
+            dirs |= got or set()
+        unread += lost
+        if known and not lost and not _of_notebook(dirs, docs):
+            elsewhere += 1
+            continue
+        alive += 1
+        versions.update(loaded or {UNKNOWN})
+        older += bool(loaded - now)
+    return {"sessions_alive": alive, "sessions_elsewhere": elsewhere, "sessions_closed": len(closed),
+            "sessions_older": older if now else None, "plugin_versions": dict(versions), "transcripts_unread": unread}
+
+
+SESSION_KEYS = ("sessions_alive", "sessions_elsewhere", "sessions_closed", "sessions_older", "plugin_versions",
+                "transcripts_unread")
 
 
 # ---------------------------------------------------------------- the key files of this machine
@@ -357,30 +451,35 @@ def _git(where, *words):
     return p.stdout if p.returncode == 0 else None
 
 
+def _own_dirs(path):
+    """The directories a transcript's lines name as their own, or None where it cannot be read. Nothing else is kept."""
+    dirs, seen = set(), set()
+    try:
+        with open(path, "rb") as fh:
+            for line in fh:
+                for raw in _CWD.findall(line):
+                    if raw in seen:
+                        continue
+                    try:                             # a line's own `cwd`, not one inside what a tool said
+                        d = json.loads(line).get("cwd")
+                        if isinstance(d, str) and os.path.isabs(d):
+                            dirs.add(d)
+                            if json.loads(b'"' + raw + b'"') == d:
+                                seen.add(raw)
+                    except (ValueError, AttributeError, RecursionError):
+                        pass
+    except OSError:
+        return None
+    return dirs
+
+
 def _worked_in(projects) -> tuple:
-    """(every directory the transcripts name as a line's own, how many transcripts named none or could not be read).
-    Nothing else of a transcript is kept."""
+    """(every directory the transcripts name as a line's own, how many transcripts named none or could not be read)."""
     dirs, unread = set(), 0
     for _, path in _transcripts(projects):
-        seen, some = set(), False
-        try:
-            with open(path, "rb") as fh:
-                for line in fh:
-                    for raw in _CWD.findall(line):
-                        if raw in seen:
-                            continue
-                        try:                         # a line's own `cwd`, not one inside what a tool said
-                            d = json.loads(line).get("cwd")
-                            if isinstance(d, str) and os.path.isabs(d):
-                                some = True
-                                dirs.add(d)
-                                if json.loads(b'"' + raw + b'"') == d:
-                                    seen.add(raw)
-                        except (ValueError, AttributeError, RecursionError):
-                            pass
-        except OSError:
-            pass
-        unread += not some
+        got = _own_dirs(path)
+        dirs |= got or set()
+        unread += not got
     return dirs, unread
 
 
@@ -544,8 +643,7 @@ def check_cmd(actor: Actor, hours=24, home=None) -> dict:
         fault = str(e)
     out = {"ok": fault is None, "record": flag and flag.record, "frozen": flag and flag.frozen is not None,
            "fault": fault}
-    out.update(_or_none(sessions, hours) or dict.fromkeys(
-        ("sessions_alive", "sessions_older", "plugin_versions", "transcripts_unread")))
+    out.update(_or_none(lambda: sessions(hours, home=home)) or dict.fromkeys(SESSION_KEYS))
     lines = _or_none(lambda: journal.lines(open_only=True, home=home))
     out["open_lines"] = None if lines is None else len(lines)
     out["second_machine"] = _or_none(_way, home) if flag and flag.store else None

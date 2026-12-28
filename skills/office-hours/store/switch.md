@@ -88,10 +88,12 @@ Read the rows from the top, and take the first that fits.
 
 ## 1. What must stand before the night
 
-Who: the session. The user reloads the plugin first, if a newer one is merged.
+Who: the session. If a newer plugin is merged, the user loads it first, and the night is held by a session started
+after that: one that changed its plugin while it ran still counts as older.
 
 `principal health`, read again now: `ok` true, `branch` `files`, `fault` null. The plugin's versions, by
-the command above: `plugin_versions` names one version, the one just loaded, and no `unknown`.
+the command above: `plugin_versions` names one version, the one just loaded, and no `unknown`. More than one, or an
+`unknown`, is a session that step 2 closes.
 
 The role is the one taken above, before the table. It is not taken again here.
 
@@ -153,8 +155,15 @@ session reads:
 principal switch check --hours 24
 ```
 
-What must be seen: `sessions_older` 0; `sessions_alive` counts this session at most; `transcripts_unread` 0;
-`open_lines` 0. An `unknown` among `plugin_versions` counts as an old plugin.
+What must be seen: `sessions_older` 0; `sessions_alive` 1, which is this session; `transcripts_unread` 0;
+`open_lines` 0. An `unknown` among `plugin_versions` counts as an old plugin. Where these are null, the harness's list of
+its sessions could not be read: stop, and tell the user.
+
+- `sessions_alive` counts the sessions that run now and could write this notebook, `sessions_older` those of them with
+  another plugin than the installed one.
+- `sessions_elsewhere` counts those that run in projects that do not name this notebook. It is best 0; tell the user the number,
+  and that each stays unprompted until step 12 has ended.
+- `sessions_closed` counts those that have ended. It bars nothing.
 
 The same command is run again before step 6 and before step 12, with the same result. From step 6 to
 the end of step 12 no other session is started and none is prompted, in any project: tell the user so now.
@@ -211,7 +220,7 @@ The trial write: one Docs `update` that could change nothing, since no revision 
 id in `artifact` of `.principal/notebook.json`, NODE the body of any tab:
 
 ```
-{"ref":{"object":"node","id":"NODE"},"container":{"kind":"project","id":"DOC"},"engine":"prose","payload":{"ifRev":"0","ops":[]}}
+{"ref":{"object":"node","id":"NODE"},"container":{"kind":"project","id":"DOC"},"engine":"prose","payload":{"ifRev":0,"ops":[]}}
 ```
 
 What must be seen: `principal health` says `moving`, and the trial is denied with the words `The notebook is
@@ -240,10 +249,11 @@ version, or is switched off. CODE is the freeze's.
 
 owner, in the terminal: `principal switch freeze --code CODE`
 
-"Run it on the other machine, in the notebook's project. It marks that machine's checkout as frozen, and
-makes no store. It should print one line with `frozen` true and a `proof`. Tell me that it did."
+"Run it on the other machine, in the notebook's project. It stops the writing of the notebook on that machine, and
+makes no store. It marks no checkout, so `key_file` may be false. It should print one line with `frozen` true and a `proof`. Tell
+me that it did."
 
-Then, in that order and not before, for the other checkouts there:
+Then, in that order and not before, the marks in the checkouts there, this one too:
 
 owner, in the terminal: `principal switch keys --mark`
 
@@ -481,7 +491,11 @@ Who: the session makes the backup; the user does the rest, as root and at the te
 principal backup
 ```
 
-It prints `path`. The user now starts the offsite job of this store by hand, sees it end well, and brings the
+It prints `path`. On the same day it has the name of step 1's backup and takes its place under it. Nothing is lost by that:
+where step 6 set the store aside, that backup was copied first into the kept store NAME; where it set nothing aside, all that
+the backup held is in the store still.
+
+The user now starts the offsite job of this store by hand, sees it end well, and brings the
 copy of today back from it into a new directory. FILE is the file brought back, DIR a new, empty, private
 directory, OUTFILE and BACKFILE two new files beside it. In one fresh terminal, in this order, and not in the window that runs
 the plugin:
@@ -489,14 +503,15 @@ the plugin:
 ```
 owner, in the terminal:
 principal export --out OUTFILE
+unset PRINCIPAL_CONFIG_DIR
 export PRINCIPAL_HOME=DIR
 principal restore FILE
 principal export --out BACKFILE
 principal compare OUTFILE BACKFILE
 ```
 
-"The first writes out the store of now. The second makes this terminal look at an empty home. The third
-puts the copy there, the fourth writes that out, and the last compares the two. It should print `ok` true and
+"The first writes out the store of now. The next two make this terminal look at an empty home, and at no other.
+Then the copy is put there, that is written out, and the last compares the two. It should print `ok` true and
 `differing` 0. Tell me what the last one printed."
 
 Then the user closes that terminal, so that nothing later looks at the wrong home, and removes OUTFILE,
@@ -560,6 +575,16 @@ aside. It prints `record` `store`, `moved` and `left_on_files`.
 What must be seen: `ok` true, no `late` and no `gone`; then `principal health`: `branch` `store`, `docs_frozen` true, `left_on_files` empty or named to
 the user.
 
+**The view.** The role that was taken while the record was the files has no view, and until it has one each prompt says `VIEW NOT
+LOADED`. At once after `health`, once:
+
+```
+principal role sitting
+```
+
+It is the same role, no second one: it prints `parts`, and the hook sends them, as `record.md` says under **The role**. After a
+way back and a second flip of this same store the view stands already, and the line is not run.
+
 **The order, after**, before any line is written, its output sent to a file, NEWFILE:
 
 ```
@@ -616,7 +641,12 @@ DIR_COPY that is in no git tree. Write its path in the note. Nothing is ever cha
 where the page is not yet of the plugin's version, the user has an ordinary session publish `web/ordo.html` of the plugin
 to the page's own address, says that it opens, and closes that session.
 
-**3. The projection.** DIR is a new, empty directory in no git tree; DIR_COPY must be under 15 minutes old:
+**3. The projection.** DIR is a new, empty directory in no git tree, made first, since the command makes none; DIR_COPY must be
+under 15 minutes old:
+
+```
+mkdir -m 700 DIR
+```
 
 ```
 principal project ordo DIR --page-now DIR_COPY
@@ -634,6 +664,8 @@ owner, in the terminal: `principal page-word give ADDRESS`
 
 "It records your word that you alone can open that page; look at its Share menu first. It should print `ok`
 true and a date. Tell me what it printed."
+
+DIR is another new directory, made by the same `mkdir`:
 
 ```
 principal project explore DIR --access FILE
@@ -676,7 +708,7 @@ BODY is the body of the tab whose `order` is lowest.
 {"ref":{"object":"node","id":"BODY"},"engine":"prose","container":{"kind":"project","id":"DOC"},"payload":{"projection":"outline"}}
 ```
 
-Its first block's id is FIRST, its revision REV: write BODY and REV in the note.
+Its first block's id is FIRST, the tab's revision REV, a whole number: write BODY and REV in the note.
 
 **Three checks**, before the opening, since each would stop the edit:
 
@@ -703,14 +735,17 @@ It must print `{}` and nothing else. It sends nothing. Anything else is what the
 principal switch line open
 ```
 
-**3. The edit**, one Docs `update`, a heading of level 1 before the first block:
+**3. The edit**, one Docs `update`, a heading of level 1 before the first block. REV is put in as the bare number, with no
+quotes around it, the only form the service takes:
 
 ```
-{"ref":{"object":"node","id":"BODY"},"container":{"kind":"project","id":"DOC"},"engine":"prose","payload":{"ifRev":"REV","ops":[{"op":"insert","target":{"kind":"blocks","ids":["FIRST"]},"side":"before","source":{"from":{"kind":"inline","content":"# THE RECORD HAS MOVED TO THE STORE. Nothing is to be written here."},"as":"markdown"}}]}}
+{"ref":{"object":"node","id":"BODY"},"container":{"kind":"project","id":"DOC"},"engine":"prose","payload":{"ifRev":REV,"ops":[{"op":"insert","target":{"kind":"blocks","ids":["FIRST"]},"side":"before","source":{"from":{"kind":"inline","content":"# THE RECORD HAS MOVED TO THE STORE. Nothing is to be written here."},"as":"markdown"}}]}}
 ```
 
 What came of it:
 
+- **Refused** with `ifRev`'s own words, that it `must be the tab's revision as a bare integer`: nothing was sent, and the opening
+  still stands. Take the quotes off, and send it again.
 - **Refused** with `only the recorder writes the notebook` or `The notebook is frozen and is not written any more`:
   nothing was sent, and the opening still stands. The call was not this one, letter for letter, its four names filled in; or
   a check above no longer holds; or no opening of this session's stands, its 10 minutes being over. Mend that and send
@@ -736,7 +771,7 @@ RECORD OF THIS JOB: the store
 ```
 
 Every tab the tab list names is read once in outline, the lease's tab among them. LISTFILE is the DOCLIST of step 7, DIR a new directory of
-`$SCRATCH`; it writes one file for each 40 tabs, one node id a line and nothing more, and prints how many tabs there are:
+`$SCRATCH`, made first; it writes one file for each 40 tabs, one node id a line and nothing more, and prints how many tabs there are:
 
 ```
 python3 -c 'import json,sys; t=sorted(f["content"]["id"] for f in json.load(open(sys.argv[1]))["files"]); [open("%s/revs-%d.txt" % (sys.argv[2], i//40+1), "w").write("".join(n+"\n" for n in t[i:i+40])) for i in range(0, len(t), 40)]; print(len(t))' LISTFILE DIR
@@ -795,7 +830,9 @@ both take the sentence off first.
 store is the record, and the notebook, the copy of the page, the files set aside and the kept store are what was before
 it. Go on only on their word.
 
-Who: the session. `principal role sitting` again: it sends the view, as `record.md` says under **The role**.
+Who: the session. The role stands, and its view was loaded at step 12: no role is taken here, and the line would be refused. Only
+where a prompt since then said `VIEW NOT LOADED` is it run now, once, `principal role sitting`, which loads it. Where a part of
+the view has not come yet, `record.md` says what is done, under **The role**.
 
 The first write is what the store itself is owed, four rows in one file, FILE, in `$SCRATCH/speaker/`:
 
@@ -918,10 +955,11 @@ what it printed."
 Where a mark was committed, the commit is undone and pushed too.
 
 **4. The sentence**, only where the edit of step 14 was made: it is taken off again by one update, else every machine without a store
-stops for ever. The two reads of step 14 give BODY, the heading's block id ID, its hash and the revision REV:
+stops for ever. The two reads of step 14 give BODY, the heading's block id ID, its hash and the revision REV, put in
+as the bare number, with no quotes:
 
 ```
-{"ref":{"object":"node","id":"BODY"},"container":{"kind":"project","id":"DOC"},"engine":"prose","payload":{"ifRev":"REV","ops":[{"op":"delete","target":{"kind":"blocks","ids":["ID"]},"ifHash":"HASH"}]}}
+{"ref":{"object":"node","id":"BODY"},"container":{"kind":"project","id":"DOC"},"engine":"prose","payload":{"ifRev":REV,"ops":[{"op":"delete","target":{"kind":"blocks","ids":["ID"]},"ifHash":"HASH"}]}}
 ```
 
 Then the same two reads: the first block is the one that was first before the night. Where the call is denied because `only the recorder writes the notebook`, the

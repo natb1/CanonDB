@@ -108,7 +108,7 @@ class AtStore(Base):
 
     def setUp(self):
         super().setUp()
-        record.set_made_up(self.h, "store", carried={"reach": [self.project]})
+        record.set_made_up(self.h, "store", carried={"reach": self.carried()})
         G = self.made_up()
         with open(self.graph, "w", encoding="utf-8") as fh:
             json.dump(G, fh)
@@ -119,6 +119,9 @@ class AtStore(Base):
         self.uses = {(f.question, f.detail["word"]): f for f in readings.uses(model.load(self.graph))}
         self.assertEqual(set(self.uses), self.USES)
         self.live = set(self.uses) - {GONE}                      # those of the graph the check is over
+
+    def carried(self):
+        return [self.project]
 
     def key(self, question, word):
         return self.uses[question, word].detail["key"]
@@ -621,6 +624,84 @@ class FormTest(AtStore):
             out, _ = self.reach("list", "--graph", self.graph, who=TERMINAL)
             self.assertIn("unread   canon 'grade'", out)
             self.assertIn("required: --graph", self.reach("prune", code=2)[1])
+
+
+class LeftTest(AtStore):
+    """At the store, where the import found no readings of any project to take: the file is still theirs, and the batch
+    point's own lines run for a sitting, which has no graph file and may make none."""
+
+    DOC = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+
+    def setUp(self):
+        super().setUp()
+        record.set_flag(TERMINAL, frozen=self.DOC, home=self.h)
+        self.key_says(self.DOC)
+        self.file = os.path.join(self.dir, readings.FILE)
+
+    def carried(self):
+        return []
+
+    def key_says(self, doc):
+        with open(os.path.join(self.root, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "https://page.invalid/artifact/" + doc, "frozen": True}, fh)
+        core.merge_state({"projects": {state.project_key(self.root): self.dir}}, self.h)      # its key is of its notebook
+
+    def lines(self) -> list:
+        """The `principal reach` lines a sitting is given in the text, in their order."""
+        with open(os.path.join(os.path.dirname(HERE), "skills", "office-hours", "store", "batch-point.md"),
+                  encoding="utf-8") as fh:
+            return [ln.split() for ln in fh.read().split("\n") if ln.startswith("principal reach ")]
+
+    def go(self, words):
+        env = dict(self.env(), PRINCIPAL_CALL=kit.call(self.h, "sitting")["PRINCIPAL_CALL"])
+        done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "store", "cli.py"), *words[1:]], cwd=self.root,
+                              env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), words)
+        self.nothing_of_the_machine(done.stdout)
+        return done.stdout
+
+    def test_the_lines_of_the_text_run_for_a_sitting(self):
+        lines = self.lines()
+        self.assertEqual([ln[2] for ln in lines], ["unread", "take", "prune"])
+        unread, take, prune = ([self.out if w == "FILE" else "reader" if w == "WHO" else w for w in ln] for ln in lines)
+        self.assertIn("3 use(s) not yet read -> ", said := self.go(unread), said)
+        self.assertIn("2 more not shown", said)
+        with open(self.out, encoding="utf-8") as fh:
+            handed = json.load(fh)
+        self.nothing_of_the_machine(json.dumps(handed))
+        for item in handed:
+            item.update(verdict="ordinary", reason="The plain word.")
+        with open(self.out, "w", encoding="utf-8") as fh:
+            json.dump(handed, fh)
+        self.assertEqual(self.go(take).count("read: "), 3)
+        self.assertEqual(len(readings.load_file(self.file)), 3)              # in the project's file, no row of the store
+        self.assertIsNone(doc_rows.read("reach", doc_rows.FIXED_ID["reach"], self.h))
+        self.assertIn("0 use(s) not yet read", self.go(unread))
+        self.assertIn("0 reading(s) pruned", self.go(prune))
+        self.assertEqual(self.left(), [])
+
+    def test_the_reading_silences_the_check(self):
+        key = self.key("canon", "grade")
+        with self.as_(SITTING):
+            self.assertIn(key, checkcmd.check(SITTING, ["--json"], home=self.h)["text"])
+        self.add(key)
+        with self.as_(SITTING):
+            got = json.loads(checkcmd.check(SITTING, ["--json"], home=self.h)["text"])
+        self.assertNotIn(key, [f.get("key") for f in got["findings"] if f.get("severity") == "ERROR"])
+
+    def test_a_hidden_use_stays_hidden_and_the_terminal_sees_it(self):
+        self.assertIn("2 more not shown", self.reach("list")[0])
+        self.assertIn("lantern", self.reach("list", who=TERMINAL)[0])
+
+    def test_a_graph_named_is_read_as_at_the_files(self):
+        with mock.patch.object(checkcmd, "_export", side_effect=AssertionError("the store's graph")):
+            self.assertIn("use(s) not yet read", self.reach("unread", self.graph, "-o", self.out, who=TERMINAL)[0])
+
+    def test_another_notebook_s_project_names_its_graph(self):
+        for doc in ("11111111-2222-3333-4444-555555555555", ""):
+            self.key_says(doc)
+            with mock.patch.object(checkcmd, "_export", side_effect=AssertionError("the store's graph")):
+                self.assertIn("required: graph", self.reach("unread", "-o", self.out, code=2)[1])
 
 
 class FilesTest(Base):

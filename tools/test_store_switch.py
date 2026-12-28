@@ -279,58 +279,164 @@ class Machine(Base):
         self.refused("no-store", switch.machine, USER, "off")
 
 
-class Check(Base):
-    def line(self, ago, version=None, **kw):
-        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=ago)
-        text = "Base directory: /made/up/plugins/cache/mkt/principal/%s/skills/x" % version if version else "words"
-        return json.dumps({"sessionId": "x", "timestamp": at.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "text": text, **kw})
+class Harness:
+    """What the harness keeps under its own directory `conf`, made up: its list of the sessions that run, each version's
+    list of the processes that have loaded it, and the transcripts. A session is a process that waits."""
 
-    def transcript(self, where, lines, ago=None):
-        path = os.path.join(self.conf, "projects", where)
+    def __init__(self, test, conf):
+        self.test, self.conf = test, conf
+        os.makedirs(os.path.join(conf, "sessions"), exist_ok=True)
+
+    def put(self, where, words):
+        path = os.path.join(self.conf, where)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        if ago is not None:
-            t = datetime.datetime.now().timestamp() - ago * 3600
-            os.utime(path, (t, t))
+            fh.write(words if isinstance(words, str) else json.dumps(words))
+        return path
+
+    def process(self):
+        p = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        self.test.addCleanup(self.end, p)
+        return p
+
+    @staticmethod
+    def end(p):
+        p.kill()
+        p.wait()
+
+    def session(self, sid, cwd, *versions, start=None, lines=()):
+        """One that runs in `cwd`, with these versions of the plugin loaded, one after the other."""
+        p = self.process()
+        start = journal.pstart(p.pid) if start is None else start
+        self.put("sessions/%d.json" % p.pid, {"pid": p.pid, "sessionId": sid, "cwd": cwd, "procStart": start, "version": "9.9"})
+        for v in versions:
+            self.loaded(p, v, start)
+        self.transcript(sid, *([{"cwd": cwd}] if cwd else []), *lines)
+        return p
+
+    def loaded(self, p, version, start=None):
+        self.put("plugins/cache/mkt/principal/%s/.in_use/%d" % (version, p.pid),
+                 {"pid": p.pid, "procStart": start or journal.pstart(p.pid)})
+
+    def transcript(self, where, *lines, ago=0):
+        path = self.put("projects/-p/%s.jsonl" % where, "".join(json.dumps(x) + "\n" for x in lines))
+        t = datetime.datetime.now().timestamp() - ago * 3600
+        os.utime(path, (t, t))
         return path
 
     def installed(self, version):
-        os.makedirs(os.path.join(self.conf, "plugins"), exist_ok=True)
-        with open(os.path.join(self.conf, "plugins", "installed_plugins.json"), "w") as fh:
-            json.dump({"version": 2, "plugins": {
-                "principal@mkt": [{"installPath": "/made/up/plugins/cache/mkt/principal/" + version}],
-                "other@mkt": [{"installPath": "/made/up/plugins/cache/mkt/other/zz"}]}}, fh)
+        self.put("plugins/installed_plugins.json", {"version": 2, "plugins": {
+            "principal@mkt": [{"installPath": "/made/up/plugins/cache/mkt/principal/" + version}],
+            "other@mkt": [{"installPath": "/made/up/plugins/cache/mkt/other/zz"}]}})
 
-    def test_sessions_by_their_transcripts(self):
-        self.installed("bbb")
-        self.transcript("-p1/s-new.jsonl", [self.line(30, "aaa"), self.line(1, "bbb"), self.line(0)])
-        self.transcript("-p1/s-old.jsonl", [self.line(30, "aaa"), self.line(1), '{"cut off'])
-        self.transcript("-p2/s-both.jsonl", [self.line(3, "aaa"), self.line(1, "bbb")])
-        self.transcript("-p2/s-none.jsonl", [self.line(1)])
-        self.transcript("-p2/s-closed.jsonl", [self.line(30, "aaa")])                       # touched since, not written
-        self.transcript("-p2/s-long-ago.jsonl", [self.line(1, "aaa")], ago=48)
-        self.transcript("-p2/s-parent.jsonl", [self.line(40, "aaa")], ago=40)
-        self.transcript("-p2/s-parent/subagents/agent-1.jsonl", [self.line(1, "aaa")])
-        self.transcript("-p2/s-parent/tool-results/x.jsonl", [self.line(1, "ccc")])
+
+class Check(Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.setenv, "CLAUDE_CODE_SESSION_ID", os.environ.get("CLAUDE_CODE_SESSION_ID"))
+        self.setenv("CLAUDE_CODE_SESSION_ID", None)
+        self.hs = Harness(self, self.conf)
+        self.hs.installed("bbb")
+        self.other = os.path.join(self.top, "other")
+        os.makedirs(self.other)
+
+    def counts(self, **kw):
+        got = switch.check_cmd(ME, **kw)
+        return got["sessions_alive"], got["sessions_elsewhere"], got["sessions_older"], got["plugin_versions"]
+
+    def test_a_version_is_the_one_the_harness_lists(self):
+        """Nothing a transcript says is one: not a path in it, whole or cut off."""
+        said = ["/made/up/plugins/cache/mkt/principal/%s/bin" % v for v in ("aaa", "bbb.", "2.0", "82")]
+        self.hs.session("s-new", self.p, "bbb", lines=[{"text": " ".join(said)}, {"attachment": {"command": said[0]}}])
+        self.assertEqual(self.counts(), (1, 0, 0, {"bbb": 1}))
+        self.hs.session("s-old", self.p, "aaa", lines=[{"text": "/plugins/cache/mkt/principal/bbb/x"}])
+        self.assertEqual(self.counts(), (2, 0, 1, {"aaa": 1, "bbb": 1}))
+        self.hs.session("s-none", self.p, lines=[{"text": said[1]}])     # it could write, and its version cannot be told
+        self.assertEqual(self.counts(), (3, 0, 1, {"aaa": 1, "bbb": 1, "unknown": 1}))
+
+    def test_one_that_changed_its_version_while_it_ran_is_older(self):
+        self.hs.session("s", self.p, "aaa", "bbb")
+        self.assertEqual(self.counts(), (1, 0, 1, {"aaa": 1, "bbb": 1}))
+
+    def test_a_closed_session_is_told_apart(self):
+        ended = self.hs.session("s-ended", self.p, "aaa")
+        self.hs.end(ended)                                            # stopped dead: both lists still name it
+        self.hs.session("s-number-taken", self.p, "aaa", start="1")   # another process has its number now
+        self.hs.transcript("s-gone", {"cwd": self.p})
+        self.hs.transcript("s-parent/subagents/agent-1", {"cwd": self.p})
+        self.hs.transcript("s-long-ago", {"cwd": self.p}, ago=48)
         got = switch.check_cmd(ME)
-        self.assertEqual((got["sessions_alive"], got["sessions_older"]), (5, 3))
-        self.assertEqual(got["plugin_versions"], {"aaa": 3, "bbb": 2, "unknown": 1})
-        self.assertEqual(got["transcripts_unread"], 0)
-        self.assertEqual(switch.sessions(hours=50)["sessions_alive"], 7)
+        self.assertEqual((got["sessions_alive"], got["sessions_older"], got["plugin_versions"], got["sessions_closed"]),
+                         (0, 0, {}, 4))
+        self.assertEqual(switch.sessions(hours=50)["sessions_closed"], 5)
+
+    def test_a_session_of_another_project_is_told_apart(self):
+        self.hs.session("s-far", self.other, "aaa")
+        self.hs.session("s-far-too", self.other)
+        self.assertEqual(self.counts(), (0, 2, 0, {}))
+        os.makedirs(os.path.join(self.other, ".principal"))
+        with open(os.path.join(self.other, ".principal", "notebook.json"), "w", encoding="utf-8") as fh:
+            json.dump({"artifact": LINK + OTHER}, fh)
+        self.assertEqual(self.counts(), (0, 2, 0, {}))
+        with open(os.path.join(self.other, ".principal", "notebook.json"), "w", encoding="utf-8") as fh:
+            json.dump({"artifact": LINK + DOC}, fh)                   # another checkout of this notebook's
+        self.assertEqual(self.counts(), (2, 0, 1, {"aaa": 1, "unknown": 1}))
+
+    def test_one_that_could_write_the_record_is_never_put_elsewhere(self):
+        """It worked here once, or a helper of it did; or where it works cannot be told."""
+        self.hs.session("s-was-here", self.other, "aaa", lines=[{"cwd": os.path.join(self.p, "deep")}])
+        self.hs.session("s-helper", self.other, "aaa")
+        self.hs.transcript("s-helper/subagents/agent-1", {"cwd": self.p})
+        self.hs.session("s-place-gone", os.path.join(self.top, "gone"), "aaa")
+        bad = os.path.join(self.top, "bad")
+        os.makedirs(os.path.join(bad, ".principal"))
+        with open(os.path.join(bad, ".principal", "notebook.json"), "w") as fh:
+            fh.write("{half")
+        self.hs.session("s-key-unread", bad, "aaa")
+        self.assertEqual(self.counts(), (4, 0, 4, {"aaa": 4}))
+        lost = self.hs.session("s-transcript-unread", self.other, "aaa")
+        self.assertEqual(self.counts()[:2], (4, 1))
+        with mock.patch.object(switch, "_own_dirs", lambda path: None if "s-transcript-unread" in path else {self.p}):
+            got = switch.check_cmd(ME)
+        self.assertEqual((got["sessions_alive"], got["transcripts_unread"]), (5, 1))
+        self.hs.end(lost)
+
+    def test_which_notebook_is_asked_of_cannot_be_told(self):
+        self.hs.session("s-far", self.other, "aaa")
+        os.chdir(self.top)
+        self.assertEqual(self.counts(), (1, 0, 1, {"aaa": 1}))
+        os.chdir(self.p)
+        switch.freeze(ME)
+        os.chdir(self.top)                                            # the frozen one is
+        self.assertEqual(self.counts(), (0, 1, 0, {}))
+
+    def test_a_process_that_one_list_alone_names(self):
+        p = self.hs.process()                                         # it runs in this directory
+        self.hs.loaded(p, "aaa")
+        q = self.hs.process()
+        self.hs.put("sessions/%d.json" % q.pid, "{half")
+        self.assertEqual(self.counts(), (2, 0, 1, {"aaa": 1, "unknown": 1}))
+
+    def test_the_harness_s_list_cannot_be_read(self):
+        none = (None, None, None, None)
+        self.setenv("CLAUDE_CODE_SESSION_ID", "s-this")               # in a session, and nobody listed
+        self.assertEqual(self.counts(), none)
+        self.setenv("CLAUDE_CODE_SESSION_ID", None)
+        self.assertEqual(self.counts(), (0, 0, 0, {}))
+        os.rmdir(os.path.join(self.conf, "sessions"))
+        self.assertEqual(self.counts(), none)
+        self.assertTrue(switch.check_cmd(ME)["ok"])
 
     def test_what_is_installed_cannot_be_told(self):
-        self.transcript("-p1/s-1.jsonl", [self.line(1, "aaa")])
+        self.hs.session("s", self.p, "aaa")
+        os.remove(os.path.join(self.conf, "plugins", "installed_plugins.json"))
         self.assertIsNone(switch.sessions()["sessions_older"])
-
-    def test_no_transcripts(self):
-        got = switch.check_cmd(ME)
-        self.assertEqual((got["sessions_alive"], got["plugin_versions"]), (0, {}))
 
     def test_what_it_prints(self):
         got = switch.check_cmd(ME)
         self.assertEqual(set(got), {
-            "ok", "record", "frozen", "fault", "sessions_alive", "sessions_older", "plugin_versions", "transcripts_unread",
+            "ok", "record", "frozen", "fault", "sessions_alive", "sessions_elsewhere", "sessions_closed",
+            "sessions_older", "plugin_versions", "transcripts_unread",
             "open_lines", "second_machine", "left_on_files", "swap_pending", "flip_pending", "flip_begun",
             "discard_would_refuse"})
         self.assertEqual((got["ok"], got["record"], got["frozen"], got["fault"], got["open_lines"], got["left_on_files"],

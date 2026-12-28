@@ -250,7 +250,8 @@ node, until they are mended.
 
 A `reach` finding says that a word whose sense is fixed on one node stands on another that cannot reach it. The
 check cannot tell the defined term from the plain word, so each use not yet read is read, at each batch point
-and at the opening once the check has run. First they are listed to FILE:
+and at the opening once the check has run. The commands here read the store's own graph: none is named or
+exported. First they are listed to FILE:
 
 ```
 principal reach unread -o FILE

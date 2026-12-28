@@ -1363,6 +1363,25 @@ class T16Ack(Base):
         self.assertEqual(self.set(action="batch", writes=ws), 2)
         self.assertEqual(self.acked(), {"ordo/rule", "ordo/agenda", "lines/L1"})
 
+    def test_a_tool_in_its_place_is_no_ack_and_is_said(self):
+        """Its answer is of no known shape: whatever it says, nothing is acked by it. A plain read is nothing."""
+        for tool in ("db_write", "db_write_files"):
+            before = self.txns()
+            out = self.ev("post", tool_name="mcp__claude-artifacts__" + tool, tool_response={"db_write": {"committed": True}},
+                          tool_input={"slug": "u", "action": "set", "collection": "ordo", "doc_id": "rule", "data": {}})
+            self.assertIn("no ack of the page is noted", self.words(out))
+            self.assertEqual((self.txns(), self.acked()), (before, set()))
+        away, ours = os.path.join(self.tmp, "unrelated"), os.path.join(self.tmp, "ours")
+        os.makedirs(away)
+        os.makedirs(os.path.join(ours, ".principal"))
+        with open(os.path.join(ours, ".principal", "notebook.json"), "w") as fh:
+            json.dump({"artifact": "made-up"}, fh)
+        for cwd, said in ((away, False), (ours, True)):                    # the scope of the refusal before it
+            out = self.ev("post", tool_name="mcp__claude-artifacts__db_write", tool_response={}, cwd=cwd,
+                          tool_input={"slug": "u", "collection": "ordo", "doc_id": "rule"})
+            self.assertEqual("no ack of the page is noted" in self.words(out), said, cwd)
+        self.assertEqual(self.ev("post", tool_name="mcp__claude-artifacts__db_read", tool_response={}, tool_input={"slug": "u"}), {})
+
     def test_a_document_never_projected_leaves_no_line(self):
         self.assertEqual(self.set(action="set", collection="ordo", doc_id="other", data={}), 0)
         self.assertEqual([r for r in journal.lines(home=self.h) if r["session"] == "hook"], [])

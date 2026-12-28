@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -209,6 +210,29 @@ def kind_of(agent, kinds, plugin: str, cwd, env, own: str = AGENTS) -> str:
         if agent == kind and (defined_here(kind, cwd, env, own) or consumer(cwd, env)):
             return kind
     return ""
+
+
+#: the server whose tools a session may hold in `ArtifactData`'s place, under any prefix the harness gives it. The same
+#: pattern stands in hooks/hooks.json's matchers
+PAGE_SERVER = re.compile(r"^mcp__(.*_)?[Cc]laude[-_][Aa]rtifacts__")
+#: the words a tool of it is named by where it is plainly a read: one of the first, and beside it only the second
+READ_WORDS = frozenset({"read", "get", "list", "query", "search"})
+THING_WORDS = frozenset({"db", "doc", "docs", "document", "documents", "file", "files", "page", "artifact", "artifacts"})
+#: the inputs of a write; a call that gives one is no plain read
+WRITE_INPUTS = frozenset({"writes", "files", "data", "ifVersion", "if_version", "new_str", "file_path"})
+
+
+def page_stand_in(tool, given) -> str:
+    """What a call of a tool standing in `ArtifactData`'s place is: `read` where its name and its input plainly say so,
+    else `write`, what cannot be told among them; '' for every other tool. No live shape of these tools is known, so
+    none of their arguments is read for what it means."""
+    found = PAGE_SERVER.match(tool) if isinstance(tool, str) else None
+    if not found:
+        return ""
+    words = set(tool[found.end():].split("_"))
+    plain = words & READ_WORDS and words <= READ_WORDS | THING_WORDS
+    return "read" if plain and isinstance(given, dict) and not WRITE_INPUTS & set(given) \
+        and given.get("action", "read") in READ_WORDS else "write"
 
 
 def spelled(captured: bytes) -> str:

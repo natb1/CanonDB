@@ -180,7 +180,7 @@ class TheNight(gates.LineBase):
     def test_the_trial_write_of_step_4(self):
         """Either sentence, from an ordinary session too: what the text rests the freeze on where one alone is shown."""
         trial = {"ref": {"object": "node", "id": gates.BODY}, "container": {"kind": "project", "id": gates.DOC},
-                 "engine": "prose", "payload": {"ifRev": "0", "ops": []}}
+                 "engine": "prose", "payload": {"ifRev": 0, "ops": []}}
         for agent in (gates.INTERVIEWER, None):
             self.assertLessEqual({"notebook-gate", "docs-write-gate"}, self.deniers(trial, agent=agent))
         self.key(gates.DOC)

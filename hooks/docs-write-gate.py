@@ -21,13 +21,23 @@ number in base 58 (`long_id`). Either names the document, whichever of the two t
 one in another case, or cut to its first twelve letters or more, names it too (`near`): base 58 tells case apart, so no
 address of it is written so, and refusing one costs nothing.
 
+The page's stand-in tools. A session may hold tools of a `claude-artifacts` server in the place of `ArtifactData`. What
+their arguments mean and what they answer is not known, so no gate can judge such a write and no hook can note what the
+page took: each that could reach the record is refused here (`page-tool-unjudged`), frozen or not, unless it is plainly a
+read (`page_stand_in` of hooks/kinds.py). It could where the session's project holds a notebook file, or where its input
+names a notebook or a page this home knows, or that cannot be told (`reaches`); any other project's gets no word. The
+address of a notebook's own page stands in its project's file alone, so elsewhere a call that names it is not known by
+it. Of those that could, a read gets no opinion from the main thread; it is refused of a kind of this
+plugin, whose local paths and pages cannot be held, and of any other helper where it names the notebook.
+
 A `publish` with no `url` passes, though the page tool may put it at the address a file was published to before: such a
 page is never the notebook.
 
 The single opening: `principal switch line open` writes `<home>/switch/line-open.json` {session, doc, at}. The gate takes
 it (renamed `.used`) and lets one `update` of that document by that session pass, within ten minutes, unless the line of
-this freeze is done. It takes it only for a call that the notebook's own gate lets by (`line_let_by`), so that a refused
-one leaves the opening as it stands. Refusals name no id, address or path."""
+this freeze is done. It takes it only for a call that the notebook's own gate lets by (`line_let_by`) and whose `ifRev`
+is a bare integer (`bare_rev`), the one form the service takes, so that a refused one leaves the opening as it stands.
+Refusals name no id, address or path."""
 from __future__ import annotations
 
 import datetime
@@ -46,6 +56,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(os.path.dirname(HERE), "tools")
 RECORD = os.path.join(TOOLS, "hypo", "record.py")
 NOTEBOOK_GATE = os.path.join(HERE, "notebook-gate.py")
+KINDS = os.path.join(HERE, "kinds.py")
 WRITING = re.compile(r"^mcp__(.+)__(update|batch|create|delete)$")
 DOCS = re.compile(r"docs", re.I)
 PAGE = "Artifact"
@@ -62,8 +73,15 @@ FAULT = ("Where the record is cannot be told (`principal switch check` says why)
          "that is mended.")
 UNCLEAR = ("The notebook is frozen, and this call names no document the gate can read. Name another document by its "
            "container to write it.")
+LINE_REV = ("Nothing was sent, and the opening still stands: `ifRev` in the payload must be the tab's revision as a bare "
+            "integer, with no quotes around it. Send the same call so.")
 PAGE_UNCLEAR = ("The notebook is frozen, and this page call does not say plainly which page it changes. Give the page's "
                 "whole address in `url`.")
+
+STAND_IN = re.compile(r"mcp__(?:[\w-]*_)?claude[-_]artifacts__", re.I)        # wider than kinds.py's: which calls to judge
+UNJUDGED = ("page-tool-unjudged: this session holds a `claude-artifacts` tool in place of `ArtifactData`, and the plugin "
+            "cannot read what that tool sends or what it answers, so the call was refused and nothing was sent. Use "
+            "`ArtifactData`; where this session does not have it, stop, say so, and let a session that has it do this.")
 
 
 def _load(name, path):
@@ -300,6 +318,73 @@ def decide_page(call, env) -> dict:
     return deny(FAULT if fault else FROZEN if what == "frozen" else PAGE_UNCLEAR)
 
 
+# ---------------------------------------------------------------- the tools that stand in for the page's data tool
+
+def _known(env) -> list:
+    """The addresses this home knows: every document `frozen_ids` may read, each recorded project's notebook, and the
+    pages the user gave their word on. True among them for a place that stands and cannot be read."""
+    K = _load("principal_kinds", KINDS)
+    home = home_of(env)
+    out = _places(home)
+    for st in [K._read_config(os.path.join(home, "state.json"))] + K.state_configs(env):
+        projects = st.get("projects", {}) if isinstance(st, dict) else {}
+        out += [k[len("notebook:"):].rsplit("#", 1)[0] for k in (projects if isinstance(projects, dict) else ())
+                if k.startswith("notebook:")]
+        out += [True] if st is False or not isinstance(projects, dict) else []
+    try:
+        with open(os.path.join(home, "store", "page-word.json"), encoding="utf-8") as fh:
+            out += [r["address"] for r in json.load(fh)]
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        out.append(True)
+    return out
+
+
+def names_ours(text, env) -> bool:
+    """Whether a text names a notebook or a page this home knows, in either form of its address; so too where a place
+    that may name one cannot be read."""
+    known = _known(env)
+    ids = {i for i in map(_id, known) if i}
+    if len(ids) < len({k for k in known if k}):
+        return True
+    ids |= {i for v in ids for i in long_ids(v)}
+    return bool(ids) and crude(text, ids)
+
+
+def reaches(call, env) -> bool:
+    """Whether a stand-in's call could reach the record: its project has a notebook file, one not to be read among them,
+    or its input names what is ours; or that cannot be told."""
+    try:
+        cwd = call.get("cwd")
+        return not (isinstance(cwd, str) and cwd) or bool(key_files(cwd, env)) \
+            or names_ours(json.dumps(call.get("tool_input"), ensure_ascii=False), env)
+    except Exception:                                # not to be told
+        return True
+
+
+def stand_in(call, env) -> dict:
+    """A plain read as `ArtifactData`'s is held, as far as it can be told; every other call that could reach the record,
+    and any fault, refused."""
+    if not reaches(call, env):
+        return {}
+    try:
+        K = _load("principal_kinds", KINDS)
+        given, agent, cwd = call.get("tool_input"), call.get("agent_type"), call.get("cwd")
+        if K.page_stand_in(call.get("tool_name"), given) != "read":
+            return deny(UNJUDGED)
+        if agent in (None, ""):
+            return {}
+        G = _load("principal_notebook_gate", NOTEBOOK_GATE)
+        if G.own_kind(agent, G.plugin_name(), cwd, env, G.AGENTS):
+            return deny(UNJUDGED)
+        notebook = G.find_notebook(cwd if isinstance(cwd, str) and cwd else None, env)
+        ids = {notebook} | long_ids(notebook) if notebook else set()
+        return deny(UNJUDGED) if ids and crude(json.dumps(given), ids) else {}
+    except Exception:                                # what cannot be judged is not let by
+        return deny(UNJUDGED)
+
+
 # ---------------------------------------------------------------- the single opening
 
 def line_let_by(call, env) -> bool:
@@ -312,8 +397,19 @@ def line_let_by(call, env) -> bool:
         return False
 
 
-def opened(call, flag, env) -> bool:
-    """Take the opening, where one stands for this session and the flag's document: it lets one call pass."""
+def bare_rev(call) -> bool:
+    """Whether the payload's `ifRev` is an integer: the service fails any other call, after the opening is spent."""
+    try:
+        payload = call["tool_input"]["payload"]
+        payload = json.loads(payload) if isinstance(payload, str) else payload
+        return type(payload.get("ifRev")) is int
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def opened(call, flag, env, take=True) -> bool:
+    """Take the opening, where one stands for this session and the flag's document: it lets one call pass. `take` False:
+    whether one stands, and it is left."""
     d = os.path.join(home_of(env), "switch")
     path = os.path.join(d, "line-open.json")
     done = "line-done-%s.json" % hashlib.sha256(flag.freeze_id.encode()).hexdigest()[:12]   # as store/frozen.py names it
@@ -325,6 +421,8 @@ def opened(call, flag, env) -> bool:
                 and datetime.timedelta(0) <= age <= datetime.timedelta(minutes=MINUTES)) \
                 or os.path.lexists(os.path.join(d, done)):
             return False
+        if not take:
+            return True
         mine = "%s.taken-%s" % (path, secrets.token_hex(4))
         os.rename(path, mine)                        # of two calls at once, one has it
         if os.path.lexists(path + ".used"):          # an earlier opening of this freeze or another: kept
@@ -347,6 +445,8 @@ def decide(call, env=None) -> dict:
     tool = (call or {}).get("tool_name")
     if tool == PAGE:
         return decide_page(call, env)
+    if isinstance(tool, str) and STAND_IN.match(tool):
+        return stand_in(call, env)
     m = WRITING.match(tool) if isinstance(tool, str) else None
     if not m:
         return {}
@@ -361,8 +461,11 @@ def decide(call, env=None) -> dict:
     if what == "unclear":
         return deny(FAULT if fault else UNCLEAR)
     if verb == "update" and named and flag is not None and flag.frozen and named == {doc_id(flag.frozen)} \
-            and line_let_by(call, env) and opened(call, flag, env):
-        return {}
+            and line_let_by(call, env):
+        if not bare_rev(call):
+            return deny(LINE_REV if opened(call, flag, env, take=False) else FROZEN)
+        if opened(call, flag, env):
+            return {}
     return deny(FAULT if fault else FROZEN)
 
 
@@ -386,7 +489,9 @@ def main() -> int:
     else:                                            # not to be read: refused where it holds a frozen document's id
         ids, _, fault, untold = frozen_ids(os.getcwd(), os.environ)
         text = raw.decode("utf-8", "replace")
-        if '"%s"' % PAGE in text and "delete" in text and (ids or fault and untold):
+        if STAND_IN.search(text):
+            out = deny(UNJUDGED) if key_files(os.getcwd(), os.environ) or names_ours(text, os.environ) else {}
+        elif '"%s"' % PAGE in text and "delete" in text and (ids or fault and untold):
             out = deny(FAULT if fault else PAGE_UNCLEAR)
         else:
             out = deny(UNCLEAR) if crude(text, ids) else {}

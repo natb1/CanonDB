@@ -11,6 +11,10 @@ import unittest
 from test_store_hook_view import ROOT
 
 
+#: the server whose tools may stand in for ArtifactData (test_page_stand_in.py)
+PAGE_SERVER = "^mcp__(.*_)?[Cc]laude[-_][Aa]rtifacts__"
+
+
 class T6HooksJson(unittest.TestCase):
     def test_store_hooks_json(self):
         with open(os.path.join(ROOT, "hooks", "store-hooks.json")) as fh:
@@ -41,7 +45,7 @@ class T6HooksJson(unittest.TestCase):
             # by search, as a pattern may be read: a longer name of another connector starts no process
             for verb in ("read", "guide", "update_file", "create_event"):
                 self.assertFalse(re.search(gate[0], "mcp__%s__%s" % (server, verb)), (server, verb))
-        self.assertEqual(of("PostToolUse", "post"), {"Bash", "ArtifactData"})
+        self.assertEqual(of("PostToolUse", "post"), {"Bash", "ArtifactData", PAGE_SERVER})
         self.assertEqual(of("PostToolUseFailure", "failure"), {"Bash"})
 
     def test_the_live_docs_gate_takes_the_page_tool(self):
@@ -99,7 +103,7 @@ class T6HooksJson(unittest.TestCase):
                     self.assertEqual((p.returncode, p.stdout.strip() in ("", "{}"), p.stderr), (0, True, ""),
                                      (event, h["command"], p.stdout))
                     ran += 1
-        self.assertEqual(ran, 7)
+        self.assertEqual(ran, 8)
         self.assertEqual(os.listdir(tmp), [])
 
 

@@ -97,10 +97,12 @@ def _top_seq(conn) -> int:
     return conn.execute("SELECT coalesce(max(seq), 0) FROM txn").fetchone()[0]
 
 
-def _land(files: dict, d: str, rows, payload: dict, home, prune=None) -> dict:
+def _land(files: dict, d: str, rows, payload: dict, home, prune=None, awaited=True) -> dict:
     """Temp files first, then the one store write of `projection` rows, then the renames. Any failure before the
     renames leaves no file of this call behind. With `prune` (a name prefix), the `projection` rows and the files
-    under it not in this projection are removed (JUDGE S0-3 R7: a closed line leaves nothing standing)."""
+    under it not in this projection are removed (JUDGE S0-3 R7: a closed line leaves nothing standing). A row that stands waits for the page's ack; not
+    `awaited`: no hook can see these files published, so no row is left standing, and the write's own change rows alone
+    say what was given out and when."""
     tmps: list = []
     try:
         for rel, data in files.items():
@@ -109,6 +111,8 @@ def _land(files: dict, d: str, rows, payload: dict, home, prune=None) -> dict:
         def apply(t):
             for name, (seq, at) in rows.items():
                 t.put("projection", {"name": name}, {"seq": seq, "at": at})
+                if not awaited:
+                    t.drop("projection", {"name": name})
             if prune:
                 for (name,) in t.c.execute("SELECT name FROM projection WHERE name LIKE ? ORDER BY name",
                                            (prune + "%",)).fetchall():
@@ -418,7 +422,8 @@ def require_owner_alone(access, home=None) -> str:
 
 def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
     """`principal project explore DIR --access FILE`: DIR/explore.json for web/explore.html, behind
-    `require_owner_alone`. Returns {ok, seq, path, sha256, nodes, access}, `access` saying what the access rests on."""
+    `require_owner_alone`. Returns {ok, seq, path, sha256, nodes, access, published}, `access` saying what the access
+    rests on. The page tool publishes the file, which no hook reads: no ack is waited for, and none is claimed."""
     require_command(actor, "project")
     require_read(actor, ("user", "tradition"))
     d = check_dir(dirpath)
@@ -432,10 +437,11 @@ def project_explore(actor: Actor, dirpath, home=None, access=None) -> dict:
     at = _iso()
     data = _dump({"nodes": nodes, "_projection": _stamp(top, at, None, home)})
     ack = _land({"explore.json": data}, d, {"explore": (top, at)},
-                {"_actor": actor, "project": "explore", "at": at}, home)
+                {"_actor": actor, "project": "explore", "at": at}, home, awaited=False)
     return {"ok": True, "seq": ack["seq"], "path": os.path.join(d, "explore.json"),
             "sha256": hashlib.sha256(data).hexdigest(), "nodes": len(nodes),
-            "access": f"on the user's word of {word} that they alone can open the page; not on a reading"}
+            "access": f"on the user's word of {word} that they alone can open the page; not on a reading",
+            "published": "not known here: the page tool sends this file, no hook sees it, and no ack is waited for"}
 
 
 # ---------------------------------------------------------------- the inbox: acts only (item 25)

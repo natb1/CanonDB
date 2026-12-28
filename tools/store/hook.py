@@ -31,6 +31,9 @@ main(event, stdin_text, env) -> (exit, stdout_json). Always exit 0: a hook that 
   "store unreadable" is added. An unreadable journal is itself a fault (rule 8). A command that answered (refused
   before a journal line) is no "never started".
 - post of ArtifactData: each `ordo/*`, `lines/*` document of a set that succeeded is acked (`project.ack`).
+  A write by a tool standing in its place (`page_stand_in` of hooks/kinds.py), which hooks/docs-write-gate.py refuses
+  before it runs, is acked never and, where it could reach the record (that gate's `reaches`), said: what the page took
+  of it cannot be told.
 
 The writes the hook makes for itself (an epoch, a page's ack, a view's ledger) are told apart by their line's `own`: one
 that failed is no fault of the session's, bars no command, and is tried again here at each call (`own_writes`).
@@ -2378,6 +2381,9 @@ def check(event, call, env):
         return {"decision": "block", "reason": body}
     if event == "post" and call.get("tool_name") == "ArtifactData":
         extra += _ack(call, home)
+    elif event == "post" and kinds_mod().page_stand_in(call.get("tool_name"), call.get("tool_input")) == "write" \
+            and _stand_in_reaches(call, env):
+        extra.append(UNJUDGED_WRITE)
     # what goes out with the view is whole before the view is asked for: it is given the room that is left
     words = "\n".join(t for t in notes + [faults] + extra if t)
     taken = len(words) + 1 if words else 0                 # the line end between them
@@ -2394,6 +2400,22 @@ def check(event, call, env):
 
 
 # ---------------------------------------------------------------- the page's ack
+
+def _stand_in_reaches(call, env) -> bool:
+    """hooks/docs-write-gate.py's own word on whether the call could reach the record; yes where it does not load."""
+    try:
+        spec = importlib.util.spec_from_file_location("principal_docs_write_gate",
+                                                      os.path.join(ROOT, "hooks", "docs-write-gate.py"))
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        return gate.reaches(call, env)
+    except Exception:  # noqa: BLE001 - not to be told
+        return True
+
+
+UNJUDGED_WRITE = ("STORE FAULT: a `claude-artifacts` tool ran in place of `ArtifactData`, and what it wrote cannot be told: no "
+                  "ack of the page is noted. If it wrote the page, project again and send that with `ArtifactData`")
+
 
 def _acked_names(call) -> list:
     """The projections (`ordo/<name>`, `lines/<id>`) a successful ArtifactData call set, each once."""

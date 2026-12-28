@@ -129,6 +129,25 @@ class ThePage(Rig):
     def op(self):
         return next(e for e in examples("page") if "ops" in e)
 
+    def test_the_refusal_of_a_tool_in_the_data_tool_s_place(self):
+        """The text's word is the gate's, and what it says to do is what the gate says."""
+        with open(os.path.join(ROOT, "skills", "office-hours", "store", "page.md"), encoding="utf-8") as fh:
+            said = " ".join(fh.read().split("## When the projection is refused")[1].split("\n## ")[0].split())
+        with tempfile.TemporaryDirectory(prefix="page-text-") as tmp:
+            os.makedirs(os.path.join(tmp, ".principal"))
+            with open(os.path.join(tmp, ".principal", "notebook.json"), "w", encoding="utf-8") as fh:
+                json.dump({"artifact": "made-up"}, fh)
+            got = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "hooks", "docs-write-gate.py")], cwd=tmp,
+                                 input=json.dumps({"tool_name": "mcp__claude-artifacts__db_write", "tool_input": {}, "cwd": tmp}),
+                                 env=dict(self.place.env, CLAUDE_PROJECT_DIR=tmp), capture_output=True, text=True, timeout=60)
+        why = json.loads(got.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("**`%s`**" % why.split(":")[0], said)
+        for words in ("`claude-artifacts` tool in place of `ArtifactData`", "othing was sent"):
+            self.assertIn(words, said)
+            self.assertIn(words, why)
+        self.assertIn("Where it has not, the sitting stops here", said)
+        self.assertIn("where this session does not have it, stop", why)
+
     def test_the_three_acts_in_their_order(self):
         said, at = flat("page"), -1
         for words in ("By three acts, in this order, and by no other.", "**1. The row.**", "principal rows page current",
