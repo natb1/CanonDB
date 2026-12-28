@@ -82,7 +82,7 @@ likeness is said. Where two clauses conflict, the order of appeal decides, and t
 gave way and why. Where the record runs out, the draft stops there and says so in one line: a
 plausible continuation is a leak, and is never written.
 
-**4. Mark it.** The output opens with the words *a draft from the record, not the principal's
+**4. Mark it.** The output opens with the words *a draft from the record, not the user's
 answer*. Then the draft, the nodes it rests on, and how sure the record makes it, in one line with its
 ground: the clauses say it, or a likeness carries it, or one draft does. It closes with the one ask:
 confirm, or correct.

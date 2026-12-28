@@ -55,6 +55,10 @@ MARKED = (
 #: rule 9 narrowed past the user's word
 NARROWED = re.compile(r"the store alone|[Nn]o repository is a place")
 
+#: a number of questions that the user sets, or that is spent
+NUMBER = re.compile(r"number the user sets|user sets how many|number (?:set|spent)\b|questions spent|principle is counted|"
+                    r"counted as it is put")
+
 #: the sentences that carry each rule
 KEY = {
     1: ("**One session speaks.**", 'claude --bg --name <name> --agent principal:interviewer -- "/principal:office-hours"',
@@ -68,7 +72,8 @@ KEY = {
         "Nothing is kept in a file, in a page body or in the session's memory alone"),
     4: ("**An act is one of four kinds: to do, to observe, to ask, to grant.**",
         "Every act is put to the user as the next action, save an office item the Rule gives the session to run",
-        "Only a question of principle is counted", "and never on the board"),
+        "A question of principle is ranked with every other act, and the user skips what is not wanted",
+        "how many questions a sitting may spend is never asked, and no number is set or counted", "and never on the board"),
     5: ("**A share is computed; an act's weight is judgment.**", "principal reading shares",
         "each is said to be judgment where it is said.",
         "Before an act is put, what the user is expected to choose is sealed"),
@@ -117,6 +122,12 @@ class GroundRules(unittest.TestCase):
                 text = flat(text_of(STORE, name))
                 self.assertNotRegex(text, NARROWED)
                 self.assertRegex(text, r"private repository (?:holds it as before, )?only where a standing rule")
+
+    def test_no_number_of_questions_is_asked_for(self):
+        """The user's rule, in every text of the store: the questions are ranked, and none of them says a number is set."""
+        for t in S.text_files():
+            with self.subTest(file=t.path):
+                self.assertNotRegex(flat(t.text), NUMBER)
 
     def test_the_kinds_left_are_the_plugin_s(self):
         said = re.search(r"The kinds left are (.*?);", self.rules[7])[1]
@@ -198,6 +209,11 @@ class Departures(unittest.TestCase):
 
 class WrongTexts(unittest.TestCase):
     """The readers above see a wrong text."""
+
+    def test_a_number_set(self):
+        for words in ("Only a question of principle is counted, against the number the user sets at the opening.",
+                      "the questions spent against the number set"):
+            self.assertRegex(words, NUMBER)
 
     def test_a_rule_lost_or_one_too_many(self):
         text = text_of(STORE, "ground-rules.md")

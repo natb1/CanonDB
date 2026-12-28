@@ -37,10 +37,44 @@ class Gate_(docs.Base):
 
 
 class Gate(Gate_):
-    def test_each_write_is_refused_frozen_or_not_of_whoever_makes_it(self):
-        for freeze in (False, True):
-            if freeze:
-                self.freeze()
+    def setUp(self):
+        super().setUp()
+        self.freeze()
+
+    def test_before_the_switch_no_call_gets_a_word(self):
+        """At `files` with nothing frozen the plugin has no opinion of these tools, as it had none before the switch."""
+        docs.record.set_flag(docs.USER, frozen="", home=self.h)
+        for tool in WRITES + READS:
+            for agent in (None, "principal:interviewer", "principal:recorder", "general-purpose"):
+                for ti in (GIVEN[STAND_INS[0]], {"slug": docs.LINK + docs.DOC}, "text", None):
+                    got = self.g.decide({"tool_name": tool, "session_id": "s", "cwd": self.p, "agent_type": agent,
+                                         "tool_input": ti}, self.env)
+                    self.assertEqual(got, {}, (tool, agent, ti))
+        gate = os.path.join(ROOT, "hooks", "docs-write-gate.py")
+        whole = json.dumps({"tool_name": STAND_INS[0], "tool_input": GIVEN[STAND_INS[0]], "cwd": self.p})
+        for raw in (whole, whole[:-3]):
+            done = subprocess.run([sys.executable, "-B", gate], input=raw, text=True, capture_output=True, env=self.env,
+                                  cwd=self.p, timeout=60)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_a_key_file_s_mark_alone_or_one_not_to_be_read_is_the_switch_begun(self):
+        docs.record.set_flag(docs.USER, frozen="", home=self.h)
+        self.assertFalse(self.ask(STAND_INS[0]))
+        self.key(docs.DOC, frozen=True)
+        self.assertIn("page-tool-unjudged", self.ask(STAND_INS[0]))
+        with open(os.path.join(self.p, ".principal", "notebook.json"), "w") as fh:
+            fh.write("{")
+        self.assertIn("page-tool-unjudged", self.ask(STAND_INS[0]))
+
+    def test_a_flag_that_cannot_be_told_is_the_switch_begun(self):
+        docs.record.set_flag(docs.USER, frozen="", home=self.h)
+        self.state(docs_frozen=docs.DOC)                    # the two places differ
+        self.assertIn("page-tool-unjudged", self.ask(STAND_INS[0]))
+
+    def test_each_write_is_refused_frozen_or_at_store_of_whoever_makes_it(self):
+        for store in (False, True):
+            if store:
+                docs.record.set_made_up(self.h, "store")
             for tool in WRITES:
                 for agent in (None, "principal:interviewer", "principal:recorder", "general-purpose"):
                     said = self.ask(tool, agent_type=agent)
@@ -57,6 +91,12 @@ class Gate(Gate_):
         for ti in ({"slug": "a", "files": []}, {"slug": "a", "ifVersion": 1}, {"writes": []}, {"action": "set"}, "text", [], None):
             got = self.g.decide({"tool_name": READS[0], "cwd": self.p, "tool_input": ti}, self.env)
             self.assertIn("page-tool-unjudged", json.dumps(got), ti)
+
+    def test_an_action_that_is_no_word_is_a_write_and_raises_nothing(self):
+        kinds = self.g._load("made_up_kinds", self.g.KINDS)
+        for act in ([], {}, ["read"], None, 7, True):
+            self.assertEqual(kinds.page_stand_in(READS[0], {"slug": "a", "action": act}), "write", act)
+            self.assertIn("page-tool-unjudged", self.ask(READS[0], {"slug": "a", "action": act}), act)
 
     def test_a_read_no_gate_can_hold_is_refused(self):
         for agent in ("principal:interviewer", "principal:coordinator", "principal:clean-reader"):
@@ -86,6 +126,7 @@ class Elsewhere(Gate_):
         super().setUp()
         self.away = os.path.join(os.path.dirname(self.h), "unrelated")
         os.makedirs(self.away)
+        docs.record.set_made_up(self.h, "store")            # the switch done; which notebook was frozen is each test's
 
     def said(self, *names, tool=STAND_INS[0], **more):
         return self.ask(tool, {"slug": "x", "data": {"deep": [{"to": n} for n in names]}, "ifVersion": 1}, cwd=self.away,
@@ -156,6 +197,8 @@ class Capture(capture.Base):
             rec = self.record("w", self.ran(tool, {**GIVEN[tool], "action": "list"}))
             self.assertEqual((rec["kind"], rec["collections"], rec["failed"]), ("write", ["*"], False))
         self.assertTrue(self.record("w", self.ran(STAND_INS[0], GIVEN[STAND_INS[0]], event="PostToolUseFailure"))["failed"])
+        rec = self.record("w", self.ran(READS[0], {"slug": "made-up", "action": ["read"]}))      # no word: not left out
+        self.assertEqual(rec["collections"], ["*"])
         n = len(self.entries())
         self.ran(READS[0], {"slug": "made-up", "collection": "ordo"})
         self.assertEqual(len(self.entries()), n)

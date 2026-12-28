@@ -37,11 +37,12 @@ FILLED = [
     (["switch", "unfreeze"], "switch", "unfreeze", {}),
     (["switch", "machine", "--way", "gated", "--proof", "p1"], "switch", "machine", {"way": "gated", "proof": "p1"}),
     (["switch", "machine", "--way", "off"], "switch", "machine", {"way": "off", "proof": None}),
-    (["switch", "flip"], "flip", "flip", {}),
+    (["switch", "flip"], "flip", "flip", {"with_left": False}),
     (["switch", "flip-back"], "flip", "flip_back", {"page_restored": False}),
     (["switch", "flip-back", "--page-restored"], "flip", "flip_back", {"page_restored": True}),
     (["switch", "discard"], "discard", "discard", {"with_written": False}),
     (["switch", "discard", "--with-written"], "discard", "discard", {"with_written": True}),
+    (["switch", "flip", "--with-left"], "flip", "flip", {"with_left": True}),
     (["switch", "discard", "--lacks"], "ids", "lacks_cmd", {"out": None}),
     (["switch", "discard", "--lacks", "--out", "f"], "ids", "lacks_cmd", {"out": "f"}),
     (["switch", "discard", "--account", "f"], "ids", "account", {"file": "f"}),
@@ -95,8 +96,9 @@ NEW = [
      {"n": 1, "src": "f", "line": "L1", "new": False}, {"interview"}),
 ]
 TERMINAL_ONLY = (["restore", "f"], ["export", "--out", "f"], ["import", "g"], ["import-turns", "d"],
-                 ["compare", "a", "b"], ["switch", "discard", "--with-written"], ["switch", "discard", "--account", "f"],
-                 ["switch", "machine", "--way", "off"], ["page-word", "give", "https://example.invalid/p"],
+                 ["compare", "a", "b"], ["switch", "discard", "--with-written"], ["switch", "flip", "--with-left"], ["switch", "discard", "--account", "f"],
+                 ["switch", "machine", "--way", "off"],
+                 ["switch", "machine", "--way", "gated", "--proof", "p1"], ["page-word", "give", "https://example.invalid/p"],
                  ["page-word", "withdraw", "https://example.invalid/p"])
 
 

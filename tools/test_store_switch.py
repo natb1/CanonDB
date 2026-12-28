@@ -247,16 +247,22 @@ class NoStore(Base):
 
 class Machine(Base):
     def test_gated_by_the_proof_of_this_freeze(self):
-        self.refused("not-frozen", switch.machine, ME, "gated", "00000000")
+        self.refused("not-frozen", switch.machine, USER, "gated", "00000000")
         code = switch.freeze(ME)["code"]
         for p in (switch.proof_of("cd" * 8), "", None, code):
-            self.refused("wrong-proof", switch.machine, ME, "gated", p)
+            self.refused("wrong-proof", switch.machine, USER, "gated", p)
         self.assertFalse(record.second_recorded(self.h))
-        self.assertEqual(switch.machine(ME, "gated", switch.proof_of(code))["second_machine"], "gated")
+        self.assertEqual(switch.machine(USER, "gated", switch.proof_of(code))["second_machine"], "gated")
         self.assertTrue(record.second_recorded(self.h))
         n = kit.txn_count(self.h)
-        self.assertTrue(switch.machine(ME, "gated", switch.proof_of(code))["already"])
+        self.assertTrue(switch.machine(USER, "gated", switch.proof_of(code))["already"])
         self.assertEqual(kit.txn_count(self.h), n)
+
+    def test_gated_is_the_terminal_s(self):
+        """The proof can be worked out from the code, which the session has: only the user's word is that it was read there."""
+        code = switch.freeze(ME)["code"]
+        self.refused("terminal alone", switch.machine, ME, "gated", switch.proof_of(code))
+        self.assertFalse(record.second_recorded(self.h))
 
     def test_off_is_the_terminal_s(self):
         switch.freeze(ME)
@@ -272,7 +278,7 @@ class Machine(Base):
         self.assertIsNone(self.meta("second_machine"))
         self.assertNotEqual(switch.freeze(ME)["code"], old)
         self.assertFalse(record.second_recorded(self.h))
-        self.refused("wrong-proof", switch.machine, ME, "gated", switch.proof_of(old))
+        self.refused("wrong-proof", switch.machine, USER, "gated", switch.proof_of(old))
 
     def test_no_store(self):
         os.environ["PRINCIPAL_HOME"] = os.path.join(self.top, "second")
@@ -362,13 +368,54 @@ class Check(Base):
         ended = self.hs.session("s-ended", self.p, "aaa")
         self.hs.end(ended)                                            # stopped dead: both lists still name it
         self.hs.session("s-number-taken", self.p, "aaa", start="1")   # another process has its number now
-        self.hs.transcript("s-gone", {"cwd": self.p})
-        self.hs.transcript("s-parent/subagents/agent-1", {"cwd": self.p})
+        for sid in ("s-ended", "s-number-taken", "s-gone", "s-parent/subagents/agent-1"):
+            self.hs.transcript(sid, {"cwd": self.p}, ago=1)
         self.hs.transcript("s-long-ago", {"cwd": self.p}, ago=48)
         got = switch.check_cmd(ME)
         self.assertEqual((got["sessions_alive"], got["sessions_older"], got["plugin_versions"], got["sessions_closed"]),
                          (0, 0, {}, 4))
         self.assertEqual(switch.sessions(hours=50)["sessions_closed"], 5)
+
+    def test_one_in_neither_list_that_may_run_is_unknown(self):
+        """Its transcript was just written, or a process was started with its id: it bars, as a version not known does."""
+        self.hs.session("s-this", self.p, "bbb")
+        self.hs.transcript("s-writes", {"cwd": self.p})
+        got = switch.check_cmd(ME)
+        self.assertEqual((got["sessions_alive"], got["sessions_unlisted"], got["sessions_closed"], got["plugin_versions"]),
+                         (2, 1, 0, {"bbb": 1, "unknown": 1}))
+        self.hs.transcript("s-writes", {"cwd": self.p}, ago=1)          # silent since: nothing says it runs
+        self.hs.transcript("s-writes/subagents/agent-1", {"cwd": self.p}, ago=1)
+        got = switch.check_cmd(ME)
+        self.assertEqual((got["sessions_alive"], got["sessions_unlisted"], got["sessions_closed"]), (1, 0, 1))
+        self.hs.transcript("s-writes/subagents/agent-1", {"cwd": self.p})     # a helper of it writes
+        self.assertEqual(switch.check_cmd(ME)["sessions_unlisted"], 1)
+        self.hs.transcript("s-writes/subagents/agent-1", {"cwd": self.p}, ago=1)
+        for words in (["s-writes"], ["--resume=s-writes"]):
+            p = subprocess.Popen([sys.executable, "-c", "input()", *words], stdin=subprocess.PIPE)
+            try:
+                if os.path.isdir("/proc/self"):
+                    self.assertEqual((switch.check_cmd(ME)["sessions_unlisted"], switch.check_cmd(ME)["sessions_closed"]), (1, 0))
+            finally:
+                p.kill()
+                p.wait()
+                p.stdin.close()
+        self.hs.transcript("s-far", {"cwd": self.other})
+        self.assertEqual(self.counts(), (1, 1, 0, {"bbb": 1}))
+
+    def test_one_whose_old_directory_is_gone_is_named_apart(self):
+        """It works in another project now; where it once worked is gone, and may have been this notebook's."""
+        gone = os.path.join(self.top, "worktree-gone")
+        self.hs.session("s-this", self.p, "bbb")
+        self.hs.session("s-far", self.other, "aaa", lines=[{"cwd": gone}])
+        got = switch.check_cmd(ME)
+        self.assertEqual([got[k] for k in ("sessions_alive", "sessions_dir_gone", "sessions_elsewhere", "sessions_older")],
+                         [1, 1, 0, 0])
+        self.assertEqual(got["plugin_versions"], {"bbb": 1})
+        self.hs.session("s-in-it-now", gone, "aaa", lines=[{"cwd": self.other}])
+        self.hs.session("s-here-once", self.other, "aaa", lines=[{"cwd": gone}, {"cwd": self.p}])
+        self.hs.transcript("s-unlisted", {"cwd": gone}, {"cwd": self.other})   # where it is now is not known
+        got = switch.check_cmd(ME)
+        self.assertEqual((got["sessions_alive"], got["sessions_dir_gone"], got["sessions_older"]), (4, 1, 2))
 
     def test_a_session_of_another_project_is_told_apart(self):
         self.hs.session("s-far", self.other, "aaa")
@@ -435,9 +482,9 @@ class Check(Base):
     def test_what_it_prints(self):
         got = switch.check_cmd(ME)
         self.assertEqual(set(got), {
-            "ok", "record", "frozen", "fault", "sessions_alive", "sessions_elsewhere", "sessions_closed",
-            "sessions_older", "plugin_versions", "transcripts_unread",
-            "open_lines", "second_machine", "left_on_files", "swap_pending", "flip_pending", "flip_begun",
+            "ok", "record", "frozen", "fault", "sessions_alive", "sessions_dir_gone", "sessions_elsewhere",
+            "sessions_unlisted", "sessions_closed", "sessions_older", "plugin_versions", "transcripts_unread",
+            "open_lines", "second_machine", "import_this_freeze", "left_on_files", "swap_pending", "flip_pending", "flip_begun",
             "discard_would_refuse"})
         self.assertEqual((got["ok"], got["record"], got["frozen"], got["fault"], got["open_lines"], got["left_on_files"],
                           got["swap_pending"], got["flip_pending"], got["second_machine"]),
@@ -780,7 +827,7 @@ class Dispatch(Base):
         self.assertEqual((code, got["frozen"]), (0, True), err)
         self.assertEqual(self.run_cli(env, "switch", "machine", "--way", "off")[0], 4)
         code, got2, err = self.run_cli(env, "switch", "machine", "--way", "gated", "--proof", switch.proof_of(got["code"]))
-        self.assertEqual((code, got2["second_machine"]), (0, "gated"), err)
+        self.assertEqual((code, "own shell" in json.dumps(got2)), (4, True), err)
         code, got, err = self.run_cli(env, "switch", "check", "--hours", "2")
         self.assertEqual((code, got["frozen"]), (0, True), err)
         self.assertEqual(self.run_cli(env, "switch", "unfreeze")[1]["frozen"], False)

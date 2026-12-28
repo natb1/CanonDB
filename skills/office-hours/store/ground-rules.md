@@ -34,10 +34,9 @@ Read this part at the opening, and whenever a ground rule's short form in the co
    user as the next action, save an office item the Rule gives the session to run (rule 7 of the
    round), whose grant is the Rule written at the user's word, in one of the four kinds the round
    names (rule 6 of the round): an act to ask is a `question`, an act to do or to observe a `work`,
-   and a grant a `review`; an `office` is the Rule's and no act of the speaker's. Only a question of
-   principle is counted: the user sets how many the sitting may spend when it opens, and the number
-   set and the number spent stand in one entry of the work in hand (`brief.md`). An office item, a
-   review and a work action are not counted. To observe is to collect what is the case, by the user
+   and a grant a `review`; an `office` is the Rule's and no act of the speaker's. A question of
+   principle is ranked with every other act, and the user skips what is not wanted: how many
+   questions a sitting may spend is never asked, and no number is set or counted. To observe is to collect what is the case, by the user
    or by a helper, and what was observed is recorded where the project keeps such things, a
    divergence note on the node it bears on or the project's own repository, and never on the board;
    where it is sensitive, ground rule 9 says where.

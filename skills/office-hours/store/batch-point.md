@@ -370,7 +370,7 @@ hand-over, as the next thing owed.
   carried as open lines of kind `work`, and the sitting closes. Rows the user has not approved are carried the same way.
 
 Then, on the page: that the session's timed jobs end with it (`bells.md`); what stands open, jobs not done, failures by
-kind, what waits on the user, the questions spent against the number set; and the counts the opening gave, read
+kind, what waits on the user; and the counts the opening gave, read
 again, said to be counts and not driven to nothing:
 
 ```

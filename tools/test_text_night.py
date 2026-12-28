@@ -36,7 +36,7 @@ import test_store_import_fetch as fetch  # noqa: E402
 import test_store_switch as harness_made  # noqa: E402
 import test_text_store as S  # noqa: E402
 from hypo import model, record, render  # noqa: E402
-from store import core, discard, first_import, hook, s1local, s1page, view as view_  # noqa: E402
+from store import core, discard, first_import, hook, s1local, s1page, switch, view as view_  # noqa: E402
 from test_text_dictate_line import filled, flat  # noqa: E402
 
 TEXT = S._read(S.ROOT, S.SWITCH)
@@ -398,7 +398,7 @@ class Rig(test_progress.Base):
         check, init = (self.go(line) for line in ("principal switch check --hours 24", "principal init-check"))
         return {"note": self.note, "branch": health["branch"], "docs_frozen": health.get("docs_frozen"),
                 "first_import": init["first_import"]["state"],
-                **{k: check[k] for k in ("swap_pending", "flip_pending", "sessions_older", "sessions_alive", "second_machine")}}
+                **{k: check[k] for k in ("swap_pending", "flip_pending", "second_machine", "import_this_freeze", *COUNTS)}}
 
     def next(self) -> str:
         return which(self.seen())
@@ -406,18 +406,32 @@ class Rig(test_progress.Base):
 
 # ---------------------------------------------------------------- the table
 
+#: step 2's table: the counts that must be met; the others may stand at any number
+COUNTS = ("sessions_alive", "sessions_older", "plugin_versions", "transcripts_unread", "open_lines")
+
+
+def met(s) -> bool:
+    """Whether the counts are as step 2 wants them, by its own table; null is not met."""
+    must = table(step(2))
+    if tuple(must) != COUNTS or not must["plugin_versions"].startswith("one version, the installed one, with 1 |"):
+        raise AssertionError("step 2's table is of other counts: %r" % list(must))
+    versions = s["plugin_versions"] or {}
+    return list(versions.values()) == [1] and "unknown" not in versions and all(
+        s[k] == int(must[k][0]) and s[k] is not None for k in COUNTS if k != "plugin_versions")
+
+
 #: what a row says of the note, in the words it says it: whether the note is so
 NOTE = {
-    "the note says that Again or Back was begun": lambda n, s: "back" in n,
-    "the versions, the health or the backups are not looked at": lambda n, s: 1 not in n,
-    "the note has no baseline": lambda n, s: 3 not in n,
+    "the note says that Again or Back was begun, and not that it has ended": lambda n, s: "back" in n,
+    "the note has no line for step 12": lambda n, s: 12 not in n,
+    "the note has no line for step 1": lambda n, s: 1 not in n,
+    "the note has no line for step 4": lambda n, s: 4 not in n,
+    "the counts of `switch check` are not as step 2 wants them": lambda n, s: not met(s),
+    "the note has no baseline of this same evening": lambda n, s: 3 not in n,
     "the note has a baseline of this same evening": lambda n, s: 3 in n,
-    "the note names no store set aside in this freeze": lambda n, s: "kept" not in n,
-    "the note names the store set aside": lambda n, s: "kept" in n,
     "the note has no ack of the page": lambda n, s: 13 not in n,
     "the note has the ack": lambda n, s: 13 in n and 14 not in n,
     "the note has step 14 whole": lambda n, s: 14 in n,
-    "the second machine stands": lambda n, s: bool(s["second_machine"] and s["second_machine"]["this_freeze"]),
 }
 
 
@@ -442,8 +456,8 @@ def fits(cell, s) -> bool:
             ok, left = ok and test(s["note"], s), left.replace(words, "")
     took(r"`second_machine` is null or its `this_freeze` is false",
          lambda: not s["second_machine"] or not s["second_machine"]["this_freeze"])
-    took(r"`sessions_older` or `sessions_alive` counts a session", lambda: bool(s["sessions_older"] or s["sessions_alive"] > 1))
     took(r"`(branch|first_import)` (?:reads )?`([a-z-]+)`", lambda k, v: s[k] == v)
+    took(r"`import_this_freeze` is (null|false)", lambda v: s["import_this_freeze"] is {"null": None, "false": False}[v])
     took(r"`(swap_pending|flip_pending|docs_frozen)` true", lambda k: s[k] is True)
     if re.sub(r"\band\b|[,\s]", "", left):
         raise AssertionError("words of a row that are not known: %r" % left)
@@ -490,7 +504,8 @@ class Steps(Rig):
 
     def s3(self):
         """The baseline, of the made-up notebook: the graph that the old order is read with."""
-        self.graph = self.file("graph.json", self.book.graph)
+        self.assertIn("in a new directory under `$SCRATCH/speaker/`", flat(step(3)))
+        self.graph = self.file("baseline/graph.json", self.book.graph)     # and step 7's plan takes it: `Apart`
         self.note[3] = self.graph
 
     def trial(self):
@@ -508,6 +523,7 @@ class Steps(Rig):
         self.assertEqual(self.go("principal health")["branch"], "moving")
         self.assertIn("docs-write-gate", self.trial())
         self.assertIn("The notebook is frozen and is not written any more", self.words)
+        self.note[4] = T
 
     def second(self) -> dict:
         """The other machine: a home with no store, and a checkout of the same project."""
@@ -535,7 +551,7 @@ class Steps(Rig):
 
     def s6(self):
         self.assertFalse(self.go("principal switch check")["discard_would_refuse"])
-        self.note["kept"] = self.go("principal switch discard")["kept"]
+        self.note[6] = self.go("principal switch discard")["kept"]
         self.go("principal role sitting")
         self.assertEqual(self.go("principal init-check")["first_import"]["state"], "offered")
 
@@ -658,7 +674,7 @@ class Steps(Rig):
     def s11(self):
         self.go("principal switch carry --check")
         got = self.go("principal switch carry")
-        self.assertFalse(got["differing"] or got["not_carried"], got)
+        self.assertFalse(got["differing"] or got["not_carried"] or got["left_on_files"], got)
         self.assertIs(got["ok"], True)
 
     def s12(self):
@@ -678,6 +694,7 @@ class Steps(Rig):
         self.assertTrue(one.strip())
         self.assertEqual([ln.split()[0] for ln in one.splitlines()], [ln.split()[0] for ln in two.splitlines()])
         self.sh("ls " + shell(step(12), "ls ").split()[1].replace("HOME", self.go("principal init-check")["home"]))
+        self.note[12] = T
         return flip, one, two
 
     def flip(self, view=True):
@@ -831,6 +848,11 @@ class Night(Steps):
         other = self.alive("s-other")
         self.assertEqual(self.next(), "step 2")
         self.harness.end(other)                                         # closed a moment ago; its transcript stays
+        self.assertEqual(self.next(), "step 2")                         # still counted: "wait, and run the command again"
+        self.assertIn("One closed just now is counted until ten minutes after its last word", table(step(2))["sessions_alive"])
+        self.assertEqual(switch.FRESH, 10)
+        past = time.time() - (switch.FRESH + 1) * 60
+        os.utime(os.path.join(os.path.dirname(self.sess), "s-other.jsonl"), (past, past))
         self.s2()
         for i in range(3, 16):
             self.assertRegex(self.next(), r"^step %d\b" % self.TABLE[i], "before step %d" % i)
@@ -849,10 +871,10 @@ class Night(Steps):
         self.assertEqual(sorted({t for _, t in self.said} - self.ran), sorted(ELSEWHERE | NEVER))
 
 
-#: lines of the text that this order has no place for: each is run by a test of `Ways`
+#: lines of the text that this order has no place for: each is run by a test of `Ways` or `Apart`
 ELSEWHERE = {
     "principal first-import --confirmed-in-chat HOST --clean --scratch SCRATCH",
-    "principal switch discard --with-written", "principal switch flip-back", "principal switch keys --unmark",
+    "principal switch discard --with-written", "principal switch flip --with-left", "principal switch flip-back", "principal switch keys --unmark",
     "principal switch keys --unmark --root DIR", "principal switch machine --way off", "principal switch put-back",
     "principal switch put-back NAME", "principal switch unfreeze"}
 #: the smoke check wants a helper that was truly started; the two others are named by the text as not to be run
@@ -871,7 +893,7 @@ class Ways(Steps):
     def test_what_was_cut_off_and_again_from_after_the_flip(self):
         self.to(5)
         self.dead("principal switch discard", "discard-4", "step 6")    # and once the store is moved: `Apart`
-        self.note["kept"] = self.go("principal switch discard")["kept"]
+        self.note[6] = self.go("principal switch discard")["kept"]
         self.go("principal role sitting")
         self.assertRegex(self.next(), r"^step 7\b")
         for i in range(7, 12):
@@ -892,9 +914,9 @@ class Ways(Steps):
         self.assertEqual(self.go("principal health")["branch"], "moving")
         self.assertIn("not-store", self.go("principal switch flip-back", 4))
         del self.note["back"]
-        first = self.note["kept"]
+        first = self.note[6]
         self.s6()
-        self.assertNotEqual(self.note["kept"], first)
+        self.assertNotEqual(self.note[6], first)
         self.assertRegex(self.next(), r"^step 7\b")
         self.s7("imp2")
         for i in range(8, 13):
@@ -979,7 +1001,7 @@ class Ways(Steps):
         self.to(4)
         self.s5("off")
         self.s6()
-        first = self.note["kept"]
+        first = self.note[6]
         self.go("principal switch put-back")
         self.assertIn("no-name", self.go("principal switch put-back", 4))
         self.go("principal switch put-back NAME", NAME=first)
@@ -1013,10 +1035,153 @@ class Apart(Steps):
         """The first look as the text orders it, every line of **Which step is next** in its turn, none refused; what the
         table then says. The withdrawal is for a role that stood already."""
         lines = [ln.strip() for b in S.pieces(part("Which step is next"))[0] for ln in b.lines]
-        for line in lines:
+        self.assertIn("state.py scratch", lines[0])                     # the note is found before any row is read
+        self.night()
+        for line in lines[1:]:
             if not line.startswith("principal withdraw "):
                 self.go(line)
         return self.next()
+
+    def night(self) -> str:
+        """The night's sitting and its directory, by the text's own line, from any session: no role, no variable of the harness."""
+        line = shell(part("Which step is next"), "python3 ").replace("${CLAUDE_PLUGIN_ROOT}", S.ROOT)
+        said = self.sh("unset CLAUDE_CODE_SESSION_ID; " + line).splitlines()
+        self.assertEqual((said[0], os.path.realpath(said[1])), (SID, os.path.realpath(self.scratch)))
+        return os.path.join(said[1], "speaker", "night.md")
+
+    def test_the_note_is_found_and_the_import_of_tonight_stands(self):
+        """After a `/clear` past step 8: the note is found by the text's line, and no row sends to `switch discard`. With
+        no note the text runs no row at all."""
+        self.to(8)
+        with open(self.file("night.md", "\n".join("%s" % k for k in self.note)), encoding="utf-8") as fh:
+            wrote = fh.read()
+        self.ev("start", source="clear")
+        self.assertRegex(self.look(), r"^step 9\b")
+        self.assertEqual(Path(self.night()).read_text(encoding="utf-8"), wrote)
+        head = flat(part("Which step is next"))
+        self.assertIn("run no row of the table, and never `switch discard`", head)
+        self.assertLess(head.index("tools/state.py scratch"), head.index("| what is read"))
+        # the note lost for good: the store says whose the import is, and the user is not asked
+        self.assertIs(self.go(self.CHECK)["import_this_freeze"], True)
+        self.assertIn("is read and not remembered: `import_this_freeze` of `principal switch check`", head)
+        self.note = {1: T, 3: self.graph, 4: T}
+        self.assertRegex(self.next(), r"^step 9\b")
+
+    def test_an_import_of_an_older_freeze_is_set_aside_though_the_note_has_step_6(self):
+        self.to(5)
+        self.assertIs(self.go(self.CHECK)["import_this_freeze"], False)     # the rehearsal's
+        self.note[6] = "made up"
+        self.assertRegex(self.next(), r"^step 6: what stands there is not of this freeze")
+        self.assertIn("gives `import_this_freeze` true, the import that stands is tonight's", flat(step(6)))
+        self.s6()
+        self.assertIs(self.go(self.CHECK)["import_this_freeze"], False)     # none stands
+        self.assertRegex(self.next(), r"^step 7\b")
+
+    def test_the_tab_the_sentence_stands_on_is_never_one_of_the_ai_s(self):
+        """An `order` is a place among the tabs under one parent: the AI's root and what is under it may have the lowest there
+        is. The two texts choose the tab in the same words, and the gate lets the edit by on no tab of the AI's."""
+        rule = ("of the tabs at the top level, which have no `subtabOf`, leave out each that `ai_root` of", "lists, by its `tab` or its `node`",
+                "whose `order` is lowest, compared as text; of two alike, the one whose tab id is.")
+        for words in (flat(step(14)), flat(S._read(S.ROOT, S.RECORD))):
+            for w in rule:
+                self.assertIn(w.lower(), words.lower())
+            self.assertNotIn("the tab whose `order` is lowest", words)
+        with open(os.path.join(self.project, ".principal", "notebook.json"), encoding="utf-8") as fh:
+            ai = {i for e in json.load(fh)["ai_root"] for i in (e["tab"], e["node"])}
+        tabs = self.book.list()
+        for t, order in (("t1", "a1"), ("t3", "a0"), ("t4", "Zz"), ("t2", "a0")):
+            tabs[t]["order"] = order
+        got = fetch.doclist(tabs)
+        body = {f["id"]: f["content"]["id"] for f in got["files"]}
+        self.assertIn(body[min(tabs, key=lambda t: tabs[t]["order"])], ai)      # as the words were before
+        left = [t for t, m in tabs.items() if "subtabOf" not in m and not {t, body[t]} & ai]
+        self.assertEqual(body[min(left, key=lambda t: (tabs[t]["order"], t))], "n1")
+        self.to(13)
+        self.go("principal switch line open")
+        for node in ("n3", "n4"):
+            self.assertTrue(self.update(dict(self.edit(), ref={"object": "node", "id": node})), node)
+        self.assertEqual(self.update(self.edit()), set(), self.words)
+
+    def test_what_a_refused_carry_leaves(self):
+        """`carried-meanwhile` leaves a line that bars the flip: the text has it withdrawn, by a line it shows."""
+        row = table(step(11))["carried-meanwhile"]
+        self.assertIn("withdraw it, as **Which step is next** shows, and run the command again", row)
+
+    def test_a_store_that_never_held_an_import(self):
+        """Step 6 answers `no-import` and sets nothing aside: its line says so, no later row sends back to it, and where the
+        night stops there is nothing to put back."""
+        shutil.rmtree(os.path.join(self.h, "store"))
+        state = Path(self.h, "state.json")
+        got = json.loads(state.read_text())
+        state.write_text(json.dumps({k: v for k, v in got.items() if k in ("projects", "sittings", "served_root")}))
+        core.init(self.h, mode="chat")
+        self.tool("board.py", "init", "--notebook", ART) if not os.path.exists(os.path.join(self.state, "board.json")) else None
+        self.ev("start", source="clear")
+        self.to(5)
+        self.assertEqual(self.go(self.CHECK)["discard_would_refuse"], {"no-import": 1})
+        self.assertIn("or hold `no-import` alone", flat(step(6)))
+        self.assertRegex(self.next(), r"^step 7; .*where the note has no line for it, write one first, .*`no-import` where none was set aside")
+        self.note[6] = "no-import"
+        self.assertIn("no-import", self.go("principal switch discard", 4))
+        self.assertIn("no-kept", self.go(self.PUT, 4))
+        self.assertIn("`no-import`, Back alone, since no store was kept", flat(step(7)))
+        self.s7()
+        self.s8()
+        self.assertRegex(self.next(), r"^step 9\b")
+
+    def test_a_new_name_at_the_top_of_the_scratch_is_refused_and_step_3_s_place_is_not(self):
+        os.makedirs(os.path.join(self.scratch, "speaker", "baseline"))
+        Path(self.scratch, "speaker", "baseline", "graph.json").write_text("{}")
+        s1local.sweep(self.h)
+        os.makedirs(os.path.join(self.scratch, "baseline"))
+        with self.assertRaisesRegex(Exception, "local-unclassed"):
+            s1local.sweep(self.h)
+        self.assertIn("`local-unclassed`", step(3))
+        self.assertIn("moved under `$SCRATCH/speaker/`", table(step(8))["local-unclassed"])
+
+    def test_the_second_machine_is_the_user_s_word_alone(self):
+        """The proof can be worked out from the code, so the session is refused with the right one too."""
+        self.to(4)
+        self.assertIn("a session that runs it is refused", flat(step(5)))
+        for tail in (["--way", "off"], ["--way", "gated", "--proof", switch.proof_of(self.note["code"])]):
+            self.assertIn("alone", self.run_(["principal", "switch", "machine", *tail], 4).replace("own shell only", "alone"))
+
+    def test_what_the_live_rounds_asked_of_the_words(self):
+        whole = '{"ref":{"object":"node","id":"BODY"},"engine":"prose","container":{"kind":"project","id":"DOC"},' \
+                '"payload":{"kind":"view","sinceRev":0}}'
+        self.assertIn(whole, step(14))                                  # the outline cuts the heading short
+        self.assertIn("of a failed job too: write each in the note as it comes", flat(step(14)))
+        self.assertIn("the failed job's among them", table(step(14))["revs-reread"])
+        self.assertIn("Never run the board's tool by its path", flat(S._read(S.ROOT, "agents/coordinator.md")))
+
+    def test_a_file_the_store_does_not_hold(self):
+        """`carry` says it with `ok` true, the flip is refused, and the user's own line lets it stay."""
+        other = os.path.join(self.tmp, "other-state")
+        os.makedirs(other, mode=0o700)
+        path = Path(self.h, "state.json")
+        got = json.loads(path.read_text())
+        got["projects"]["made-up-other"] = other
+        path.write_text(json.dumps(got))
+        self.to(10)
+        shutil.copy(os.path.join(self.state, "inhand.json"), other)
+        got = self.go("principal switch carry")
+        self.assertEqual((got["ok"], got["left_on_files"]), (True, {"inhand": 1}))
+        self.assertIn("`left_on_files` empty. `ok` does not speak for the last", flat(step(11)))
+        self.assertIn("left-on-files", self.go("principal switch flip", 4))
+        self.assertIn("**The files that are left**", table(step(12))["left-on-files"])
+        said = flat(step(12))
+        a = said.index("**The files that are left.**")
+        for w in ("Tell the user each class and its number", "the user decides", "The session never runs the line below, which is refused to it, "
+                  "and never puts it forward as the easy way on", "only once the user has said, of the files so named, that they may stay"):
+            self.assertLess(a, said.index(w))
+            self.assertLess(said.index(w), said.index("`principal switch flip --with-left`"))
+        self.assertIn("own shell only", self.run_(["principal", "switch", "flip", "--with-left"], 4))
+        self.assertEqual(self.owner("principal switch flip --with-left")["record"], "store")
+
+    def test_the_smoke_check_comes_after_a_helper(self):
+        self.assertNotIn("principal smoke check", step(1))
+        self.assertIn("Once the first coordinator of this fetch has come back having started a helper", flat(step(3)))
+        self.assertIn("\nprincipal smoke check --since T\n", step(3))
 
     def test_the_table_s_first_command_before_step_1(self):
         self.assertIn("no kind may not run switch", self.go(self.CHECK, 4))     # the right stands: the role comes first
@@ -1051,14 +1216,15 @@ class Apart(Steps):
         with mock.patch.dict(os.environ, PRINCIPAL_FAULT="discard-5"):
             self.go("principal switch discard", KILLED)
         self.assertIn("store-gone", self.go("principal health", 2))
+        self.assertTrue(os.path.isdir(os.path.join(self.h, "store")))   # what the plain look goes by still stands
         record = S._read(S.ROOT, S.RECORD)                              # `untold` is a stop there, but for this one case
         self.assertIn("where it prints `swap_pending` true, a step of the switch night was cut off",
-                      flat(record[record.index("### `untold`"):record.index("## The opening line")]))
+                      flat(record[record.index("### `untold`"):record.index("## When the command cannot run")]))
         self.assertIn("no kind may not run switch", self.go(self.CHECK, 4))
         self.assertTrue(self.next().startswith("step 6"))
         self.assertIs(self.go("principal switch " + self.health()["swap_begun"])["ok"], True)
         self.assertNotIn("swap_pending", self.health())
-        self.note["kept"] = "made up"
+        self.note[6] = "made up"
         self.assertRegex(self.look(), r"^step 7\b")
 
     def test_a_way_back_cut_off_is_read_by_its_word(self):
@@ -1165,38 +1331,66 @@ class TheTable(unittest.TestCase):
     """**Which step is next**, by itself: every state the night can be read in has one row, and the order of the rows
     is what tells two that fit apart."""
 
-    STATE = {"note": {}, "branch": "files", "docs_frozen": False, "first_import": "closed", "swap_pending": False,
-             "flip_pending": False, "sessions_older": 0, "sessions_alive": 1, "second_machine": None}
-    HERE = {"second_machine": {"this_freeze": True}}
+    STATE = {"note": {}, "branch": "files", "docs_frozen": False, "first_import": "not-covered", "swap_pending": False,
+             "flip_pending": False, "sessions_older": 0, "sessions_alive": 1, "plugin_versions": {"2.0": 1},
+             "transcripts_unread": 0, "open_lines": 0, "second_machine": None,
+             "import_this_freeze": None}
+    HERE = {"second_machine": {"this_freeze": True}, "import_this_freeze": True}
+    OLDER = {"import_this_freeze": False}
 
     def next(self, note=(), **more):
         return which({**self.STATE, "note": dict.fromkeys(note, T), **more})
 
     def test_each_row_by_its_state(self):
-        far = {1, 3, "kept"}
+        far = {1, 3, 4, 6}
+        moving = {"branch": "moving", **self.HERE}
+        store = {"branch": "store", "docs_frozen": True, "first_import": "checked-ok", **self.HERE}
         for want, note, more in (
                 ("that section", far | {"back"}, {"swap_pending": True}),
                 ("step 6", far, {"swap_pending": True, "flip_pending": True}),
                 ("step 12", far, {"flip_pending": True}),
                 ("step 1", set(), {"sessions_alive": 3}),
                 ("step 2", {1}, {"sessions_alive": 2}), ("step 2", {1, 3}, {"sessions_older": 1}),
-                ("step 3", {1}, {}), ("step 4", {1, 3}, {}),
-                ("step 5", {1, 3}, {"branch": "moving"}),
-                ("step 5", {1, 3}, {"branch": "moving", "second_machine": {"this_freeze": False}}),
-                ("step 6", {1, 3}, {"branch": "moving", "first_import": "checked-ok", **self.HERE}),
-                ("step 7", far, {"branch": "moving", "first_import": "offered", **self.HERE}),
-                ("step 8", far, {"branch": "moving", "first_import": "committed-unchecked", **self.HERE}),
-                ("Again or Back", far, {"branch": "moving", "first_import": "checked-differing", **self.HERE}),
-                ("step 9", far, {"branch": "moving", "first_import": "checked-ok", **self.HERE}),
-                ("step 13", far, {"branch": "store", "docs_frozen": True, "first_import": "checked-ok", **self.HERE}),
-                ("step 14", far | {13}, {"branch": "store", "docs_frozen": True, "first_import": "checked-ok", **self.HERE}),
-                ("step 15", far | {13, 14}, {"branch": "store", "docs_frozen": True, "first_import": "checked-ok",
-                                             **self.HERE})):
+                ("step 2", {1}, {"plugin_versions": {"unknown": 1}}), ("step 2", {1}, {"plugin_versions": {"1.9": 1, "2.0": 1}}),
+                ("step 2", {1}, dict.fromkeys(COUNTS)), ("step 2", {1}, {"open_lines": 1}),
+                ("step 3", {1}, {}), ("step 4", {1, 3}, {}),            # this session alone is no reason for step 2
+                ("step 4, from `principal switch freeze` on", {1, 3}, {"branch": "moving"}),
+                ("step 5", {1, 3, 4}, {"branch": "moving"}),
+                ("step 5", {1, 3, 4}, {"branch": "moving", "second_machine": {"this_freeze": False}}),
+                ("step 6", {1, 3, 4}, {"first_import": "checked-ok", **moving, **self.OLDER}),
+                ("step 6", {1, 3, 4}, {"first_import": "not-covered", **moving, **self.OLDER}),
+                ("step 6", {1, 3, 4}, {"first_import": "committed-unchecked", **moving, **self.OLDER}),
+                ("step 6", far, {"first_import": "checked-ok", **moving, **self.OLDER}),       # the note says less than the store
+                ("step 7", {1, 3, 4}, {"first_import": "offered", **moving, **self.OLDER}),
+                ("step 7", far, {"first_import": "offered", **moving, **self.OLDER}),
+                ("none: the store cannot be read", far, {"first_import": "not-covered", **moving, "import_this_freeze": None}),
+                ("step 9", {1, 3, 4}, {"first_import": "checked-ok", **moving}),               # of tonight, the note lacking
+                ("step 8", far, {"first_import": "committed-unchecked", **moving}),
+                ("Again or Back", far, {"first_import": "checked-differing", **moving}),
+                ("none: stop", far, {"first_import": "not-covered", **moving}),
+                ("step 9", far, {"first_import": "checked-ok", **moving}),
+                ("step 12, from the `health` after its flip", far, store),
+                ("step 13", far | {12}, store),
+                ("step 14", far | {12, 13}, store),
+                ("step 15", far | {12, 13, 14}, store)):
             got = self.next(note, **more)
             self.assertRegex(got, r"^%s(?![0-9])" % want, (note, more))
 
+    def test_no_row_sends_to_a_discard_over_an_import_of_tonight(self):
+        """Whatever the import reads, and whether the note has a line for step 6 or was lost."""
+        for note in ({1, 3, 4, 6}, {1, 3, 4}):
+            for said in ("offered", "committed-unchecked", "checked-differing", "checked-ok", "not-covered"):
+                got = self.next(note, branch="moving", first_import=said, **self.HERE)
+                self.assertNotRegex(got, r"^step 6", said)
+
+    def test_every_count_is_named_by_step_2(self):
+        """Each of the harness's counts is in the table of those that must be met or in the list of those that may stand."""
+        may = set(re.findall(r"(?m)^- `(sessions_\w+)` counts", step(2)))
+        self.assertEqual(set(COUNTS) - {"open_lines"} | may, set(switch.SESSION_KEYS))
+        self.assertFalse(may & set(COUNTS))
+
     def test_every_row_is_reached_by_that_test(self):
-        self.assertEqual(len(rows()), 16)
+        self.assertEqual(len(rows()), 20)
         for cell, _ in rows():
             fits(cell, {**self.STATE})                                  # each cell's every word is of a known form
 

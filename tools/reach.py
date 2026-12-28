@@ -351,7 +351,7 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     try:
         store = _at_store(argv) or _own_graph(argv)
-    except (record.RecordFault, readings.Refused) as exc:
+    except (record.RecordFault, readings.Refused, OSError) as exc:  # OSError: the directory it runs in is gone
         if {"-h", "--help"} & set(argv):
             _parser(True).parse_args(argv)
         return record.say(exc) if isinstance(exc, record.RecordFault) else _refused(exc)

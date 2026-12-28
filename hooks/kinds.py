@@ -231,8 +231,8 @@ def page_stand_in(tool, given) -> str:
         return ""
     words = set(tool[found.end():].split("_"))
     plain = words & READ_WORDS and words <= READ_WORDS | THING_WORDS
-    return "read" if plain and isinstance(given, dict) and not WRITE_INPUTS & set(given) \
-        and given.get("action", "read") in READ_WORDS else "write"
+    act = given.get("action", "read") if isinstance(given, dict) else None
+    return "read" if plain and isinstance(act, str) and act in READ_WORDS and not WRITE_INPUTS & set(given) else "write"
 
 
 def spelled(captured: bytes) -> str:

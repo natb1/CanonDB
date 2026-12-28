@@ -155,9 +155,11 @@ A gate is a hook of the installed plugin. It holds only where the plugin is load
   The speaker does not write in the recorder's place. Never work around a refusal.
 - **The session's printed text.** That it is a log of operations, never repeats the page and points to it is
   the speaker's reading of its own text.
-- **The page was read as code.** That its rules let only the owner read, and that a read comes back to the
-  owner alone, is looked at in each sitting before any private data is sent. The page reads the clock every
-  thirty seconds, so a bell may ring that late.
+- **The page was read as code.** Who may open a page is shown by nothing a session reads or writes, so nothing is
+  tried on it: that the user alone can open it rests on the user's word, given in the
+  terminal (`page.md`). `principal project explore` refuses without that word, `access-no-word`; `principal project ordo` does not
+  ask for it, so that it comes before anything is sent to an address that is new, or to a page that was shared, is
+  the speaker's to keep. The page reads the clock every thirty seconds, so a bell may ring that late.
 - **Whether a question leads.** No tool decides it, and at the store no helper is started to judge it. The
   verdict on a question for the AI's record is about what it gives away, and passes one that leads and
   gives nothing away. The comparing run is where one is noticed, by meaning and after it was answered, and

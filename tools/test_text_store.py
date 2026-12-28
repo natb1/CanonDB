@@ -103,7 +103,8 @@ NEW_TEXTS = [p for ps in PACKAGES.values() for p in ps if p not in MARKED]
 #: contract §5: every file the wave adds
 NEW_FILES = sorted(NEW_TEXTS + ["tools/test_%s.py" % n for n in (
     "reach_store", "text_store", "text_opening", "text_rounds", "text_batch", "text_page", "text_lines", "text_ai",
-    "text_attenuation", "text_rules", "text_dictate_line", "text_entries", "text_night", "text_dictate", "text_run")])
+    "text_attenuation", "text_rules", "text_dictate_line", "text_entries", "text_night", "text_dictate", "text_run",
+    "page_stand_in")])
 APPLICATION = "the text of the store"
 
 #: tools/NAME.py that run at `store`, each with its reason
@@ -124,7 +125,8 @@ RECORD_SOME = {"view": "three kinds have a view", "show": "interview reads nothi
 #: spans that are words between texts and stand in no code, each with its reason
 FIXED = {"status: ok": "a helper's last line, read by the coordinator",
          "status: failed": "the same",
-         "tell me what it printed": "what the session says to the user"}
+         "tell me what it printed": "what the session says to the user",
+         "No such file or directory": "the system's words of a path where nothing stands"}
 
 HELPERS = frozenset(f[:-3] for f in os.listdir(os.path.join(ROOT, "agents"))) - {"interviewer"}
 RETIRED_KINDS = ("clean-reader", "question-reader", "grader", "import-fetcher")
@@ -756,7 +758,7 @@ def commands_check(root):
         for p in pieces(t.text, t.first)[1]:                            # a command without its first word
             for s in spans(p):
                 m = re.match(r"(export|import|import-turns|page-word|compare)\s+\S|discard --(with-written|account)|"
-                             r"machine --way off", s.text)
+                             r"machine --way (off|gated)|flip --with-left", s.text)
                 if m:
                     out.append(Fault("P0d", t.path, s.line, "a terminal line, or a part of one, by itself: %s" % s.text))
     return out
@@ -1456,6 +1458,10 @@ WRONG = [
     ("commands", SWITCH, fence("principal switch discard --with-written"), "terminal-only"),
     ("commands", SWITCH, fence("principal switch discard --account REASONFILE"), "terminal-only"),
     ("commands", SWITCH, fence("principal switch machine --way off"), "terminal-only"),
+    ("commands", SWITCH, fence("principal switch machine --way gated --proof WORDS"), "terminal-only"),
+    ("commands", SWITCH, fence("principal switch flip --with-left"), "terminal-only"),
+    ("commands", SWITCH, "\nRun `machine --way gated`.\n", "by itself"),
+    ("commands", SWITCH, "\nRun `flip --with-left`.\n", "by itself"),
     ("commands", SWITCH, fence("principal page-word give ADDRESS"), "terminal-only"),
     ("commands", SWITCH, fence("principal import-turns DIR"), "terminal-only"),
     # P0c

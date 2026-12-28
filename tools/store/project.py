@@ -258,11 +258,18 @@ def _queue(conn) -> list:
                       "ops lines` names them); nothing written")
 
 
-def _session_doc(conn, at) -> dict | None:
-    """`ordo/session` from the work in hand on its rows, where it stands on rows; else None (the stored copy goes)."""
+def _session_doc(conn, at, home) -> dict | None:
+    """`ordo/session` from the work in hand on its rows, where it stands on rows; else None (the stored copy goes).
+    Refused where it stands in a file of this notebook's project in place of the rows: the stored copy would be old."""
     from hypo import inhand as hinhand
     from . import inhand_rows
     if not inhand_rows.export(conn):
+        from . import carry, s1local
+        own = s1local.own_of(carry._state(home)[1], home)
+        if any(cls == "inhand" and not carried and s1local.may_take(own, cls, key)
+               for _, cls, key, carried in carry.state_files(home)):
+            raise Refused("session-on-files: the work in hand stands in its file and not in the store, so the page would "
+                          "show an old one; nothing written. `switch flip-back`, `switch carry` and the flip again bring it")
         return None
     return hinhand.export(inhand_rows.load(conn), at)["data"]
 
@@ -285,7 +292,7 @@ def project_ordo(actor: Actor, dirpath, home=None, page_now=None) -> dict:
                           (core.DEFAULT_OWNER,)).fetchall()
         lines = c.execute(f"SELECT id, body, seq FROM line WHERE owner=? AND ({OPEN_LINE}) ORDER BY id",
                           (core.DEFAULT_OWNER,)).fetchall()
-        queue, session = _queue(c), _session_doc(c, at)
+        queue, session = _queue(c), _session_doc(c, at, home)
         top = _top_seq(c)
     finally:
         c.close()

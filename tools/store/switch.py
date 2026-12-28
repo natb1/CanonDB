@@ -31,6 +31,7 @@ from .roles import Actor, Refused, StoreFail, Usage, require_command
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 UNKNOWN = "unknown"                                  # a session the harness lists under no version of the plugin
+FRESH = 10                                           # minutes: a transcript written since may be of a session that runs
 
 
 def _terminal(actor) -> bool:
@@ -224,12 +225,13 @@ def _second(home):
 
 def machine(actor: Actor, way, proof=None, home=None) -> dict:
     """How the second machine is held in this freeze: `gated`, by the proof its own freeze printed, or `off`, the user's
-    word at the terminal. {second_machine: way, already}."""
+    word. Both from the user's terminal alone: the proof can be worked out from the code, which the session has, so it
+    shows the other machine frozen only where the user read it there. {second_machine: way, already}."""
     require_command(actor, "switch")
     if way not in ("gated", "off"):
         raise ValueError(way)
-    if way == "off" and not _terminal(actor):
-        raise Refused("that the second machine is off is said from the user's terminal alone")
+    if not _terminal(actor):
+        raise Refused("how the second machine is held is said from the user's terminal alone")
     no_swap(home)
     flag = record.read(home)
     if not flag.store:
@@ -342,23 +344,37 @@ def _live(base, name):
     return out
 
 
-def _of_notebook(dirs, docs) -> bool:
+def _named_by_process(ids) -> set:
+    """Those of the session `ids` that a running process was started with, as a word of its command line."""
+    out = set()
+    for path in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            with open(path, "rb") as fh:
+                words = fh.read().split(b"\0")
+        except OSError:                              # ended meanwhile, or another account's
+            continue
+        out |= {os.fsdecode(w).rsplit("=", 1)[-1] for w in words} & ids
+    return out
+
+
+def _of_notebook(dirs, docs):
     """Whether a session that works in `dirs` could write one of the notebooks `docs`: one of them is under a notebook
-    file that names it. True too where that cannot be told: no directory known, one that is gone, a file not to be read."""
+    file that names it, or no directory is known, or a file is not to be read. None where nothing but a directory that
+    is gone, and is under no notebook file, keeps it from being told."""
     if not docs or not dirs:
         return True
     from . import branch
+    gone = False
     for d in dirs:
         try:
             path = branch.key_path(d)
             if path is None:
-                if not os.path.isdir(d):
-                    return True
+                gone = gone or not os.path.isdir(d)
             elif record.document_id(branch.key_says(path).get("artifact")) in docs:
                 return True
         except (OSError, ValueError, record.RecordFault):
             return True
-    return False
+    return None if gone else False
 
 
 def _docs(home) -> set:
@@ -374,16 +390,23 @@ def _docs(home) -> set:
 
 def sessions(hours=24, env=None, home=None) -> dict:
     """The sessions of this machine that run now, this one too, and the version of the plugin each has loaded, by the
-    lists the harness keeps (`_live`); never by what a transcript says. Another machine's are not seen.
+    lists the harness keeps (`_live`); never by what a transcript says. Another machine's are not seen. Each is in one
+    of the first three numbers:
 
     `sessions_alive`: those that could write this notebook: their directory, or one their transcript or a helper's gives
-    as its own, is under a notebook file that names it, or that cannot be told. `sessions_elsewhere`: the others that
-    run. `sessions_older` and `plugin_versions` are of the first alone: how many have loaded a version that is not
-    installed now (one that changed its version while it ran counts, since the older stays listed), and {version: n},
-    `unknown` for one whose version the harness did not list. `sessions_closed`: those that run no more, with a transcript
-    changed within `hours`; no other number has them. `transcripts_unread`: of those that run.
-    All are None where the harness's list cannot be read, or lists nobody though this is run in a session;
-    `sessions_older` too where what is installed cannot be told."""
+    as its own, is under a notebook file that names it; or that cannot be told, the directory they are in now gone among
+    it. `sessions_dir_gone`: those whose directory of now is another project's, and that worked once in one that is gone
+    and may have been this notebook's: no more is known of them. `sessions_elsewhere`: the others that run.
+
+    `sessions_unlisted`: those of all three that neither list names and that may run all the same: a transcript of
+    theirs was written in the last `FRESH` minutes, or a process was started with their id. One that ended is among them
+    until those minutes are over. `sessions_older` and `plugin_versions` are of `sessions_alive` alone: how many have
+    loaded a version that is not installed now (one that changed its version while it ran counts, since the older stays
+    listed), and {version: n}, `unknown` for one whose version the harness did not list, each unlisted one among them.
+    `sessions_closed`: those with a transcript changed within `hours` of which nothing says that they run: in neither
+    list, named by no process, silent for `FRESH` minutes. It is no proof that each has ended. `transcripts_unread`: of
+    those that run. All are None where the harness's list cannot be read, or lists nobody though this is run in a
+    session; `sessions_older` too where what is installed cannot be told."""
     from . import hook
     env = os.environ if env is None else env
     name = hook.kinds_mod().plugin_name() or "principal"
@@ -391,45 +414,47 @@ def sessions(hours=24, env=None, home=None) -> dict:
     live = _live(base, name)
     if live is None or not live and env.get("CLAUDE_CODE_SESSION_ID"):
         return dict.fromkeys(SESSION_KEYS)
-    since = datetime.datetime.now().timestamp() - hours * 3600
-    theirs, closed, ids = collections.defaultdict(list), set(), {s[0] for s in live.values() if isinstance(s[0], str)}
+    clock = datetime.datetime.now().timestamp()
+    theirs, written, ids = collections.defaultdict(list), {}, {s[0] for s in live.values() if isinstance(s[0], str)}
     for sid, path in _transcripts(os.path.join(base, "projects")):
-        if sid in ids:
-            theirs[sid].append(path)
-            continue
-        try:
-            if os.path.getmtime(path) >= since:
-                closed.add(sid)
-        except OSError:
-            pass
-    docs, now = _docs(home), _installed(base, name)
-    alive = elsewhere = older = unread = 0
-    versions = collections.Counter()
-    for pid, (sid, cwd, loaded) in live.items():
-        dirs, lost = {cwd} if isinstance(cwd, str) and os.path.isabs(cwd) else set(), 0
-        if not dirs:
+        theirs[sid].append(path)
+        if sid not in ids:
             try:
-                dirs = {os.readlink("/proc/%d/cwd" % pid)}
+                written[sid] = max(written.get(sid, 0), os.path.getmtime(path))
             except OSError:
                 pass
-        known = bool(dirs)
+    unlisted = {sid for sid, at in written.items() if at >= clock - FRESH * 60} | _named_by_process(set(written))
+    closed = {sid for sid, at in written.items() if at >= clock - hours * 3600} - unlisted
+    docs, now = _docs(home), _installed(base, name)
+    n, versions = collections.Counter(), collections.Counter()
+    older = unread = 0
+    for pid, (sid, cwd, loaded) in [*live.items(), *((None, (sid, None, set())) for sid in sorted(unlisted))]:
+        here, lost = {cwd} if isinstance(cwd, str) and os.path.isabs(cwd) else set(), 0
+        if not here and pid is not None:
+            try:
+                here = {os.readlink("/proc/%d/cwd" % pid)}
+            except OSError:
+                pass
+        dirs = set(here)
         for path in theirs.get(sid, ()) if isinstance(sid, str) else ():
             got = _own_dirs(path)
             lost += got is None
             dirs |= got or set()
         unread += lost
-        if known and not lost and not _of_notebook(dirs, docs):
-            elsewhere += 1
-            continue
-        alive += 1
-        versions.update(loaded or {UNKNOWN})
-        older += bool(loaded - now)
-    return {"sessions_alive": alive, "sessions_elsewhere": elsewhere, "sessions_closed": len(closed),
-            "sessions_older": older if now else None, "plugin_versions": dict(versions), "transcripts_unread": unread}
+        could = lost or (pid is not None and not here) or _of_notebook(dirs, docs)
+        if could is None and not (here and all(map(os.path.isdir, here))):
+            could = True                             # where it is now is gone, or not known
+        n["dir_gone" if could is None else "alive" if could else "elsewhere"] += 1
+        if could:
+            versions.update(loaded or {UNKNOWN})
+            older += bool(loaded - now)
+    return {"sessions_alive": n["alive"], "sessions_dir_gone": n["dir_gone"], "sessions_elsewhere": n["elsewhere"],
+            "sessions_unlisted": len(unlisted), "sessions_closed": len(closed), "sessions_older": older if now else None,
+            "plugin_versions": dict(versions), "transcripts_unread": unread}
 
 
-SESSION_KEYS = ("sessions_alive", "sessions_elsewhere", "sessions_closed", "sessions_older", "plugin_versions",
-                "transcripts_unread")
+SESSION_KEYS = ("sessions_alive", "sessions_dir_gone", "sessions_elsewhere", "sessions_unlisted", "sessions_closed",
+                "sessions_older", "plugin_versions", "transcripts_unread")
 
 
 # ---------------------------------------------------------------- the key files of this machine
@@ -629,9 +654,22 @@ def _way(home):
     return {"way": d.get("way"), "this_freeze": record.second_recorded(home)} if d else None
 
 
+def _import_this_freeze(home, flag) -> bool:
+    """Whether the import that stands here was made in the freeze that stands: `import_freeze`, which the first import
+    writes in its own transaction, against the flag's. False where none stands."""
+    c = core.open_store(home, "ro")
+    try:
+        row = c.execute("SELECT v FROM meta WHERE k='import_freeze'").fetchone()
+    finally:
+        c.close()
+    return bool(row and row[0]) and row[0] == flag.freeze_id
+
+
 def check_cmd(actor: Actor, hours=24, home=None) -> dict:
     """What stands, as counts and words. It changes nothing and refuses nothing: what cannot be told is null, and a
-    fault of the flag is `fault`, with ok false. `discard_would_refuse` is {word: n}, `written` among them where the
+    fault of the flag is `fault`, with ok false. `import_this_freeze`: whether the import that stands was made in this
+    freeze, false where none stands; null where nothing is frozen, no store is here, or that cannot be told.
+    `discard_would_refuse` is {word: n}, `written` among them where the
     store holds rows that only the user's `--with-written` goes over. `flip_begun`: `flip` or `flip-back`, the one that is
     to be run again where `flip_pending` is true."""
     require_command(actor, "switch")
@@ -647,6 +685,7 @@ def check_cmd(actor: Actor, hours=24, home=None) -> dict:
     lines = _or_none(lambda: journal.lines(open_only=True, home=home))
     out["open_lines"] = None if lines is None else len(lines)
     out["second_machine"] = _or_none(_way, home) if flag and flag.store else None
+    out["import_this_freeze"] = _or_none(_import_this_freeze, home, flag) if flag and flag.store and flag.freeze_id else None
     out["left_on_files"] = None if flag is None else {} if flag.record == record.FILES else \
         _or_none(core._left_on_files, home)
     try:

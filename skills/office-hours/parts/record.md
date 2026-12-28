@@ -16,9 +16,9 @@ prints one JSON object, on a failure too: read it whatever the exit (2 is usual 
 here). `actor` in it names the role this session holds, as `kind sitting`, or says `no kind`.
 
 **Where the call is denied, asked for and refused, not found, or cannot be made, or prints no
-`branch` that has a row below:** tell the user so in one line, with what was printed, and stop.
-Never go on by this plugin's old text or by the store's as a guess, and never read the notebook to
-find out.
+`branch`:** go by **When the command cannot run**, below, and by nothing else. Never go on by this
+plugin's old text or by the store's as a guess, and never read the notebook to find out. A `branch`
+that has no row below: tell the user so in one line, with what was printed, and stop.
 
 Read the row of the word `branch`, do it, and leave the others.
 
@@ -86,6 +86,25 @@ place, and make no new store.
 One case goes on: where it prints `swap_pending` true, a step of the switch night was cut off. Ask as
 at `moving`, and only on a yes go on by `store/switch.md`, which says what ends it.
 
+## When the command cannot run
+
+Where a store stands, nothing is done until `principal health` has said which record it is. Where none
+stands on this machine there is nothing here for it to keep, and the entry point goes on as on the
+notebook. One look tells the two apart, alone in its call; it prints no word of the record:
+
+```
+LC_ALL=C ls -ld "${PRINCIPAL_HOME:-${HOME:?}/.claude/principal}/store"
+```
+
+- **No store stands**, where all it says is `No such file or directory`, of a path that begins with `/`
+  and ends in `/store`. Tell the user in one line that `principal health` cannot run, with what was
+  printed, that this machine has no store, and that you go on as on the notebook. Then do as `files`
+  says with `store` false, **The opening line** first. One thing stops it: a `.principal/notebook.json`,
+  the one that gives DOC there, that has `frozen` true: that is `elsewhere`.
+- **Anything else**, a line that names the directory, another error, no answer, or a look that is itself
+  refused or cannot be made: a store stands, or that cannot be told. Tell the user so in one line, with
+  what both calls printed, and stop.
+
 ## The opening line
 
 Only at `files` with `store` false, and before any other call to the Docs tools: a machine that lost
@@ -100,7 +119,10 @@ after the other:
 {"ref":{"object":"project","id":"DOC"}}
 ```
 
-It lists the tabs. BODY is the body of the tab whose `order` is lowest.
+It lists the tabs; an `order` is a place among the tabs under one parent alone. Of the tabs at the top
+level, which have no `subtabOf`, leave out each that `ai_root` of that same file lists, by its `tab` or
+its `node`: those are the AI's, and nothing of them is read here. BODY is the body of the one left whose
+`order` is lowest, compared as text; of two alike, the one whose tab id is.
 
 ```
 {"ref":{"object":"node","id":"BODY"},"engine":"prose","container":{"kind":"project","id":"DOC"},"payload":{"projection":"outline"}}
@@ -116,7 +138,8 @@ THE RECORD HAS MOVED TO THE STORE. Nothing is to be written here.
   of it aside: stop. Tell the user that the notebook says the record has moved to a store and that
   this machine has none, so that nothing is read or written here. Make no new store.
 - It begins otherwise: go on, as `files` says.
-- A read failed, or showed no block: stop, and tell the user which read, and what it said.
+- A read failed, showed no block, or left no tab to read: stop, and tell the user which read, and what
+  it said.
 
 ## The role
 

@@ -704,6 +704,21 @@ class LeftTest(AtStore):
                 self.assertIn("required: graph", self.reach("unread", "-o", self.out, code=2)[1])
 
 
+class NoDirectory(Base):
+    def test_a_directory_that_is_gone_is_said_and_is_no_traceback(self):
+        for word in ("store", "files"):
+            record.set_made_up(self.h, word)
+            if word == "store":
+                record.set_flag(kit.actor("principal", "terminal"), frozen="made-up", home=self.h)
+            gone = os.path.join(self.tmp, "gone-" + word)
+            os.mkdir(gone)
+            done = subprocess.run(["/bin/sh", "-c", 'cd "$1" && rmdir "$1" && exec "$2" -B "$3" list', "sh", gone, sys.executable,
+                                   os.path.join(HERE, "reach.py")], env=self.env(), stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (1, ""), word)
+            self.assertRegex(done.stderr, r"\AREFUSED: [^\n]*No such file or directory[^\n]*\n\Z")
+
+
 class FilesTest(Base):
     """At `files`, and with no store at all, the tool is what it was, byte for byte."""
 

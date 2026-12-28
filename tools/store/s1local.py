@@ -34,7 +34,7 @@ if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 
 from hypo import atomic, board as hboard, continuity, inhand as hinhand, predictions as hpred  # noqa: E402
-from hypo import views as hviews  # noqa: E402
+from hypo import record, views as hviews  # noqa: E402
 
 from . import board_rows, doc_rows, inhand_rows, turns  # noqa: E402
 
@@ -159,6 +159,7 @@ class Sweep:
         self.boards = {}                    # project -> content (old loader's shape)
         self.inhand = None                  # the checked list imported
         self.taken = {}                     # inhand, reach, smoke -> the project whose file was taken
+        self.own = frozenset()              # the projects of the frozen notebook, where any is known
         self.files = {}                     # source sha256 by class and index (no path, R1)
         self.turns_left = {}
         self.redraw = 0
@@ -176,6 +177,28 @@ class Sweep:
 
 
 # ---------------------------------------------------------------- the sweep
+
+def own_of(projects, home=None) -> frozenset:
+    """The projects whose key names the frozen notebook, as hypo.state.project_key makes it; none where nothing is frozen
+    or that cannot be told (the import and the carry refuse then by themselves)."""
+    try:
+        doc = record.document_id(record.read(home).frozen)
+    except record.RecordFault:
+        doc = None
+    return frozenset(p for p in projects if doc and p.startswith("notebook:")
+                     and record.document_id(p[len("notebook:"):].rsplit("#", 1)[0]) == doc)
+
+
+def takes_first(own, name, has_board) -> tuple:
+    """The order in which the projects are looked at for the one file of a class that the store takes."""
+    return bool(own) and name not in own, not has_board, name
+
+
+def may_take(own, cls, name) -> bool:
+    """Whether the store may take this project's file of a class of which it holds one. The list of work in hand is what
+    the page shows as the session's, so where the notebook's own project is known no other's is taken for it."""
+    return cls != "inhand" or not own or name in own
+
 
 def sweep(home=None, graph_bytes: bytes | None = None, tmp_root=None) -> Sweep:
     """Every source read and checked (R2, R4); `graph_bytes` None at `--plan` (no owed note decided). `tmp_root`: where
@@ -196,7 +219,7 @@ def sweep(home=None, graph_bytes: bytes | None = None, tmp_root=None) -> Sweep:
     sittings = st.get("sittings") or {}
     if not isinstance(projects, dict) or not isinstance(sittings, dict):
         raise _fault("local-malformed (state)", detail="state.json projects or sittings not an object")
-    _states(sw, projects)
+    _states(sw, projects, own_of(projects, home))
     _brief(sw, os.path.join(h, "brief"))
     scr = _sittings(sw, st, sittings)
     jobs = [j for c in sw.boards.values() for j in c["jobs"].values() if isinstance(j, dict)]
@@ -209,13 +232,13 @@ def sweep(home=None, graph_bytes: bytes | None = None, tmp_root=None) -> Sweep:
     return sw
 
 
-def _states(sw, projects):
-    order = []
+def _states(sw, projects, own=frozenset()):
+    order, sw.own = [], own
     for name in sorted(projects):
         d = projects[name]
         if not isinstance(d, str) or not os.path.isdir(d):
             raise _fault("local-malformed (state)", detail="a project's state directory does not stand")
-        order.append((0 if os.path.isfile(os.path.join(d, "board.json")) else 1, name, d))
+        order.append((takes_first(own, name, os.path.isfile(os.path.join(d, "board.json"))), name, d))
     order.sort()
     for _, name, d in order:
         for f in sorted(_listdir(d, "state")):
@@ -228,8 +251,10 @@ def _states(sw, projects):
             _board(sw, name, b)
         i = os.path.join(d, "inhand.json")
         if os.path.isfile(i):
-            _inhand(sw, i, "inhand" in sw.taken)
-            sw.taken.setdefault("inhand", name)
+            other = "inhand" in sw.taken or not may_take(own, "inhand", name)
+            _inhand(sw, i, other)
+            if not other:
+                sw.taken["inhand"] = name
         for f, kind, id_ in (("reach-readings.json", "reach", "readings"), ("smoke.json", "smoke", "main")):
             p = os.path.join(d, f)
             if not os.path.isfile(p):

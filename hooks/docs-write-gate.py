@@ -23,8 +23,9 @@ address of it is written so, and refusing one costs nothing.
 
 The page's stand-in tools. A session may hold tools of a `claude-artifacts` server in the place of `ArtifactData`. What
 their arguments mean and what they answer is not known, so no gate can judge such a write and no hook can note what the
-page took: each that could reach the record is refused here (`page-tool-unjudged`), frozen or not, unless it is plainly a
-read (`page_stand_in` of hooks/kinds.py). It could where the session's project holds a notebook file, or where its input
+page took: once the notebook is frozen or the record is the store, each that could reach the record is refused here
+(`page-tool-unjudged`), unless it is plainly a read (`page_stand_in` of hooks/kinds.py). Before that, at `files` with
+nothing frozen (`at_rest`), no call of theirs gets a word, whoever makes it. It could where the session's project holds a notebook file, or where its input
 names a notebook or a page this home knows, or that cannot be told (`reaches`); any other project's gets no word. The
 address of a notebook's own page stands in its project's file alone, so elsewhere a call that names it is not known by
 it. Of those that could, a read gets no opinion from the main thread; it is refused of a kind of this
@@ -78,7 +79,7 @@ LINE_REV = ("Nothing was sent, and the opening still stands: `ifRev` in the payl
 PAGE_UNCLEAR = ("The notebook is frozen, and this page call does not say plainly which page it changes. Give the page's "
                 "whole address in `url`.")
 
-STAND_IN = re.compile(r"mcp__(?:[\w-]*_)?claude[-_]artifacts__", re.I)        # wider than kinds.py's: which calls to judge
+STAND_IN = re.compile(r"mcp__(?:[\w-]*_)?claude[-_]artifacts__", re.I)        # which calls to judge; kinds.py's PAGE_SERVER says what each is
 UNJUDGED = ("page-tool-unjudged: this session holds a `claude-artifacts` tool in place of `ArtifactData`, and the plugin "
             "cannot read what that tool sends or what it answers, so the call was refused and nothing was sent. Use "
             "`ArtifactData`; where this session does not have it, stop, say so, and let a session that has it do this.")
@@ -363,10 +364,21 @@ def reaches(call, env) -> bool:
         return True
 
 
+def at_rest(cwd, env) -> bool:
+    """Whether the record is the files and nothing is frozen, by the flag and by every key file here. No where any of it
+    cannot be told."""
+    try:
+        ids, flag, fault, _ = frozen_ids(cwd, env)
+        return not ids and not fault and flag.record == "files" \
+            and all(key and key.get("frozen") in (None, False) for key in key_files(cwd, env))
+    except Exception:
+        return False
+
+
 def stand_in(call, env) -> dict:
-    """A plain read as `ArtifactData`'s is held, as far as it can be told; every other call that could reach the record,
-    and any fault, refused."""
-    if not reaches(call, env):
+    """No word while the switch has not begun (`at_rest`). From then on a plain read as `ArtifactData`'s is held, as far
+    as it can be told; every other call that could reach the record, and any fault, refused."""
+    if at_rest(call.get("cwd"), env) or not reaches(call, env):
         return {}
     try:
         K = _load("principal_kinds", KINDS)
@@ -388,11 +400,15 @@ def stand_in(call, env) -> dict:
 # ---------------------------------------------------------------- the single opening
 
 def line_let_by(call, env) -> bool:
-    """Whether hooks/notebook-gate.py, run beside this gate, has nothing against the call: asked before the opening is
-    taken. Under a server's name that gate is not started for, or where it does not load, no."""
+    """Whether hooks/notebook-gate.py, run beside this gate, lets the call by as the one edit the frozen notebook takes:
+    asked before the opening is taken. No opinion of its own (`frozen_update` None: the flag could not be told in its
+    read, or an address could not) is no leave, for the main thread too. Under a server's name that gate is not started
+    for, or where it does not load, no."""
     try:
         G = _load("principal_notebook_gate", NOTEBOOK_GATE)
-        return call.get("tool_name") in G.UPDATES and G.decide(call, env) == {}
+        agent = call.get("agent_type")
+        kind = None if agent in (None, "") else G.own_kind(agent, G.plugin_name(), call.get("cwd"), env, G.AGENTS)
+        return call.get("tool_name") in G.UPDATES and G.decide(call, env) == {} and G.frozen_update(call, kind, env) == {}
     except Exception:
         return False
 
@@ -490,7 +506,8 @@ def main() -> int:
         ids, _, fault, untold = frozen_ids(os.getcwd(), os.environ)
         text = raw.decode("utf-8", "replace")
         if STAND_IN.search(text):
-            out = deny(UNJUDGED) if key_files(os.getcwd(), os.environ) or names_ours(text, os.environ) else {}
+            out = deny(UNJUDGED) if not at_rest(os.getcwd(), os.environ) \
+                and (key_files(os.getcwd(), os.environ) or names_ours(text, os.environ)) else {}
         elif '"%s"' % PAGE in text and "delete" in text and (ids or fault and untold):
             out = deny(FAULT if fault else PAGE_UNCLEAR)
         else:

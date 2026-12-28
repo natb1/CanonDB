@@ -5,6 +5,7 @@ refusal word named is in the file that is said to hold it; and what the part say
 so that a sentence of distrust goes red once the code has come to hold it."""
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import unittest
@@ -287,6 +288,21 @@ class WhatSlipsBy(unittest.TestCase):
         conn = core.open_store(self.h, "ro")
         self.addCleanup(conn.close)
         self.assertTrue(conn.execute("SELECT acked_at FROM projection WHERE name='ordo/current'").fetchone()[0])
+
+    def test_who_may_open_a_page_rests_on_the_user_s_word(self):
+        """As page.md says it: no session tries it. `explore` refuses without the word, `ordo` does not ask."""
+        said = flat(S._read(S.ROOT, PATH))
+        self.assertIn("Who may open a page is shown by nothing a session reads or writes, so nothing is tried on it", said)
+        self.assertNotIn("is looked at in each sitting", said)
+        self.assertIn("nothing is read, set or deleted on it as a test", flat(S._read(S.ROOT, S.OH + "store/page.md")))
+        held = os.path.join(self.h, "address")
+        with open(held, "w", encoding="utf-8") as fh:
+            fh.write("https://page.invalid/artifact/EXPLORE")
+        with self.assertRaisesRegex(roles.Refused, "access-no-word"):
+            project.require_owner_alone(held, home=self.h)
+        self.assertIn("`principal project ordo` does not ask for it", said)
+        self.assertNotIn("require_owner_alone", inspect.getsource(project.project_ordo))
+        self.assertIn("require_owner_alone", inspect.getsource(project.project_explore))
 
     def test_a_line_closed_by_a_row_is_asked_for_no_sentence(self):
         conn = core.open_store(self.h, "ro")

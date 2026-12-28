@@ -16,8 +16,7 @@ page changes only as `page.md` says: "on the page" below means its row written a
    (`${CLAUDE_PLUGIN_ROOT}/skills/dictate/store-line.md`, **How a question is worded**). Nothing
    accompanies it: no recommendation, no tradition on the question being put, no list of what is sealed, no line
    telling the user how to answer. The tradition on the last answer, already given, stands in the
-   action context above it (rule 4): it is on that answer, never on the question now put. It is
-   counted as it is put. A question the user does not understand is put again, plainer, as one case;
+   action context above it (rule 4): it is on that answer, never on the question now put. A question the user does not understand is put again, plainer, as one case;
    it is never withdrawn and decided for the user. No question is left unasked because readers agree
    on its answer.
 2. **Seals come before it.** The record's prediction is drawn and sealed before the question is put,

@@ -207,10 +207,15 @@ def _not_ready(home, flag) -> dict:
     return words
 
 
-def flip(actor: Actor, home=None) -> dict:
-    """{record, moved {class: n}, left_on_files {class: n}, by_word {table: n}, seq}. `late`: files of the store's that
+def flip(actor: Actor, home=None, with_left=False) -> dict:
+    """Refused, `left-on-files`, while a state file stands that the store does not hold: from the flip on its tool writes
+    the file and the page and the rows do not have it. `with_left`: the user's word, at the terminal, that those files
+    may stay so; it goes over nothing else.
+    {record, moved {class: n}, left_on_files {class: n}, by_word {table: n}, seq}. `late`: files of the store's that
     appeared while it ran, or stand again where one was moved; `gone`: files no longer there; either gives ok false."""
     require_command(actor, "switch")
+    if with_left and not (actor.terminal and actor.kind == "principal"):
+        raise Refused("switch flip --with-left: the principal's own shell only; nothing changed")
     carry.no_swap(home)
     try:
         flag = record.read(home)
@@ -244,6 +249,11 @@ def flip(actor: Actor, home=None) -> dict:
             _words({w: 1 for w, k in (("differing", "differing"), ("not-carried", "not_carried")) if any(diff[k].values())},
                    "the state files are not what the store holds (%d differing, %d not carried)"
                    % (sum(diff["differing"].values()), sum(diff["not_carried"].values())))
+            left = carry.left(files)
+            if left and not with_left:
+                _words({"left-on-files": 1}, "%d state files are not in the store (%s) and would be left as files that no "
+                       "page and no row shows; where the user says that they may stay so, `switch flip --with-left` from "
+                       "the terminal" % (sum(left.values()), ", ".join("%s %d" % kv for kv in left.items())))
             stamp = _stamp(home)
             todo = {"done": False, "after": seen, "by_word": by_word, "files": [
                 {"path": p, "aside": _aside(p, stamp), "class": cls, "key": key, "sha256": _sha(p)}
@@ -396,6 +406,9 @@ def _place(home, cls, key):
         st = core.read_state(home) or {}
         scr = carry._read(s1local._sittings, s1local.Sweep(), st, st.get("sittings") or {}).get(key)
         return os.path.join(scr, "speaker", "progress.json") if scr else None
+    if cls in carry.SINGLE:                          # the notebook's own project, whose list began after the flip
+        d = carry._state(home)[1].get(key)
+        return os.path.join(d, carry.SINGLE[cls]) if isinstance(d, str) and os.path.isdir(d) else None
     return None
 
 

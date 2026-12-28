@@ -300,6 +300,74 @@ class Rights(Rig):
             self.assertEqual(self.line(kind, "role"), "principal role " + kind)
 
 
+class NoHealth(unittest.TestCase):
+    """`principal health` cannot run: an entry point stops only where a store stands or that cannot be told. The look is the
+    line of record.md, run by a shell, and its answer is read by record.md's words."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp(prefix="claude-", dir=os.path.realpath("/tmp"))
+        self.addCleanup(shutil.rmtree, self.top, True)
+        self.home, self.proj = os.path.join(self.top, "account"), os.path.join(self.top, "project")
+        self.h = os.path.join(self.home, ".claude", "principal")
+        os.makedirs(self.h)
+        os.makedirs(self.proj)
+        words = S._read(ROOT, S.RECORD)
+        a = words.index("## When the command cannot run")
+        self.said = words[a:words.index("\n## ", a + 4)]
+        self.line, = [ln for b in S.pieces(self.said)[0] for ln in b.lines]
+
+    def none(self, **env) -> bool:
+        """Whether the look says, as the text reads it, that no store stands."""
+        env = {k: v for k, v in {"PATH": os.environ["PATH"], "HOME": self.home, **env}.items() if v is not None}
+        got = subprocess.run(["/bin/sh", "-c", self.line], cwd=self.proj, env=env, capture_output=True, text=True, timeout=60)
+        return not got.stdout and bool(re.fullmatch(
+            r"ls: (?:cannot access )?'?/[^\n]*/store'?: No such file or directory\n", got.stderr))
+
+    def test_the_look(self):
+        self.assertTrue(self.none())                                    # the plugin's own state and no store
+        self.assertTrue(self.none(PRINCIPAL_HOME=os.path.join(self.top, "no", "home")))
+        self.assertFalse(self.none(HOME=None))                          # where the home is cannot be told
+        self.assertFalse(self.none(PRINCIPAL_HOME="~/elsewhere"))
+        self.assertFalse(self.none(PRINCIPAL_HOME="elsewhere"))
+        os.symlink("nowhere", os.path.join(self.h, "store"))
+        self.assertFalse(self.none())
+        os.unlink(os.path.join(self.h, "store"))
+        os.mkdir(os.path.join(self.h, "store"))
+        self.assertFalse(self.none())
+        self.assertFalse(self.none(HOME=os.path.join(self.top, "x"), PRINCIPAL_HOME=self.h))
+
+    def gate(self, path) -> int:
+        """The exit of the hook that stands before the look."""
+        call = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": self.proj, "tool_name": "Bash", "tool_use_id": "t",
+                "tool_input": {"command": self.line}}
+        env = {"PATH": path, "HOME": self.home, "PYTHONDONTWRITEBYTECODE": "1"}
+        got = subprocess.run([os.path.join(ROOT, "bin", "principal"), "hook", "pre"], input=json.dumps(call), text=True,
+                             capture_output=True, env=env, cwd=self.proj, timeout=60)
+        self.assertIn(got.returncode, (0, 2), got.stderr)
+        return 2 if '"deny"' in got.stdout else got.returncode
+
+    def test_the_guard_lets_the_look_by_where_no_store_stands(self):
+        """Up or down. Where a store stands and the guard is down, the look is refused as the command was: a stop."""
+        none = os.path.join(self.top, "bin")
+        os.mkdir(none)
+        for w in ("dirname", "readlink", "cat"):
+            os.symlink(shutil.which(w), os.path.join(none, w))
+        self.assertEqual((self.gate(os.environ["PATH"]), self.gate(none)), (0, 0))
+        os.mkdir(os.path.join(self.h, "store"))
+        self.assertEqual(self.gate(none), 2)
+
+    def test_the_words(self):
+        said = " ".join(self.said.split())
+        for w in ("a store stands, or that cannot be told", "you go on as on the notebook", "with `store` false, **The opening line** first",
+                  "that has `frozen` true: that is `elsewhere`"):
+            self.assertIn(w, said)
+        self.assertIn("go by **When the command cannot run**, below, and by nothing else", " ".join(S._read(ROOT, S.RECORD).split()))
+        for name in S.ENTRIES:
+            block = S.marked(S._read(ROOT, "skills/%s/SKILL.md" % name))[0][0][1]
+            self.assertIn("Where the call is denied or cannot be made, do what record.md says of that and nothing else", block)
+            self.assertNotIn("cannot be made, tell the user so in one line and stop", block)
+
+
 class Conduct(unittest.TestCase):
     """The rules of the old files that the store text keeps."""
 
@@ -309,10 +377,18 @@ class Conduct(unittest.TestCase):
             self.assertIn(phrase, said, kind)
 
     def test_anticipate(self):
-        self.has("anticipate", "*a draft from the record, not the principal's answer*", "confirm, or correct",
+        self.has("anticipate", "*a draft from the record, not the user's answer*", "confirm, or correct",
                  "After each sentence its source", "never fills where the record runs out",
                  "plausible continuation is a leak, and is never written", "how sure the record makes it",
                  "never as an answer, never with a guess at one, and never the user's words verbatim")
+
+    def test_the_user_is_named_the_user(self):
+        """In every text of the store: "the principal" is said of the word itself alone, in quotes."""
+        texts = S.text_files()
+        self.assertGreater(len(texts), 20)
+        for t in texts:
+            with self.subTest(text=t.path):
+                self.assertEqual(re.findall(r'(?i)(?<!")\bthe principal\b', t.text), [])
 
     def test_consult(self):
         self.has("consult", "never says what to do", "**No recommendation.**", "reported as doubtful",
@@ -321,13 +397,13 @@ class Conduct(unittest.TestCase):
     def test_bootstrap(self):
         """What test_office_hours_skill.py and test_office_rounds.py hold of the old file."""
         self.has("bootstrap", "an example is invented and neutral",
-                 "commit messages, branch, tag and file names, and diff, as a reader looking for the principal, and says "
+                 "commit messages, branch, tag and file names, and diff, as a reader looking for the user, and says "
                  "that it did and what it read", "in for that reading.",
-                 "reported to the principal at once, with what its removal would take, and no history is rewritten "
-                 "without the principal's word.", "Before a merge, its own or the author's",
+                 "reported to the user at once, with what its removal would take, and no history is rewritten "
+                 "without the user's word.", "Before a merge, its own or the author's",
                  "the full tier's adversarial reviewer is briefed with this rule, never the occasion, and reads for it too",
                  "No graph is left in an error state", "never by the run's word",
-                 "**The author merges, or this run at the principal's leave.**", "those two conditions are mechanism",
+                 "**The author merges, or this run at the user's leave.**", "those two conditions are mechanism",
                  "Wait for approval.", "Nothing under `canon/` is written",
                  "being asked once licenses nothing the next time")
         self.assertNotIn("It never merges", flat("bootstrap"))

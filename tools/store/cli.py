@@ -349,11 +349,12 @@ def switch(a, args):
     if act == 'machine':
         if (args.way == 'gated') != (args.proof is not None):
             raise Usage('switch machine --way gated --proof P | --way off')
-        if args.way == 'off':
-            terminal_only(a)
+        terminal_only(a)
         return fill('switch', 'machine', name)(a, way=args.way, proof=args.proof)
     if act == 'flip':
-        return fill('flip', 'flip', name)(a)
+        if args.with_left:
+            terminal_only(a)
+        return fill('flip', 'flip', name)(a, with_left=args.with_left)
     if act == 'flip-back':
         return fill('flip', 'flip_back', name)(a, page_restored=args.page_restored)
     if act == 'discard':
@@ -621,7 +622,7 @@ def parser():
     act('unfreeze')
     s = act('machine'); s.add_argument('--way', choices=['gated', 'off'], required=True)
     s.add_argument('--proof', metavar='P')
-    act('flip')
+    act('flip').add_argument('--with-left', action='store_true')
     act('flip-back').add_argument('--page-restored', action='store_true')
     s = act('discard'); s.add_argument('--out', metavar='FILE')
     g = s.add_mutually_exclusive_group()

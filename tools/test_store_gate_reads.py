@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -372,6 +373,21 @@ class TNoStart(Home):
         self.assertEqual(self.ends("Read", {"file_path": self.proj + "/\udc00"}), 2)
         for size, code in ((900000, 0), (2100000, 2)):          # past that the harness's time could run out
             self.assertEqual(self.ends("Write", {"file_path": self.proj + "/x", "content": "\\ a" * (size // 4)}), code)
+
+    def test_no_input_outlasts_the_harness_s_time(self):
+        """A hook past its 30 s lets the call run: a long run of backslashes and too long a call are refused at once, under
+        each plain shell this machine has."""
+        slash, at = "\\", self.proj + "/x"
+        cases = [(slash * 31, 0), (slash * 32, 2), (slash * 20000, 2), (slash * 400000, 2), ("a" * 999000, 0), ("a" * 1000000, 2),
+                 ((slash * 31 + "a") * 9000, 0), ('"' * 200000, 0)]     # in JSON each is written twice
+        for shell in [[s] for s in map(shutil.which, ("sh", "dash", "bash")) if s] + [[s, "sh"] for s in [shutil.which("busybox")] if s]:
+            for text, code in cases:
+                said = json.dumps({"tool_name": "Write", "tool_input": {"file_path": at, "content": text}, "cwd": self.proj}).encode()
+                began = time.monotonic()
+                p = subprocess.run([*shell, os.path.join(ROOT, "bin", "principal"), "hook", "pre"], input=said, capture_output=True, env=self.fault, timeout=60)
+                with self.subTest(shell=shell, text=text[:3], n=len(text)):
+                    self.assertEqual(p.returncode, code, p.stderr[-300:])
+                    self.assertLess(time.monotonic() - began, 3 if code else 15)
 
     def test_a_shell_that_has_not_what_it_needs_refuses(self):
         os.remove(os.path.join(self.up, "none", "readlink"))

@@ -92,7 +92,11 @@ odd="the call could not be read"
 tool= cwd= command= file_path= notebook_path= path= pattern= seen=" "
 in= key= last= s= t=
 all=$(cat 2>/dev/null)
-[ ${#all} -le 2000000 ] || refuse "$odd"           # longer, the harness's time could run out, and the call would run
+# Past these two bounds the reading below could outlast the harness's time for a hook, and the call would run unjudged:
+# 1,000,000 characters in all, and 63 backslashes in a row (the loop that pairs them reads the text again for each pair).
+[ ${#all} -le 1000000 ] || refuse "$odd"
+long='\\\\\\\\' long=$long$long$long$long long=$long$long
+case $all in *"$long"*) refuse "$odd" ;; esac
 IFS='"'
 set -- $all
 for t do

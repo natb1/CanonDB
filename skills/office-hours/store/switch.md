@@ -7,7 +7,8 @@ fifteen steps, in this order, by one session, between sittings, with the user th
 the one above it stands as it says.
 
 - **Two ways out.** Each step says which holds where it stops: **Again** or **Back**, both at the end of
-  this file. Before step 4 there is nothing to undo: stop, and hold sittings as before.
+  this file. Before step 4 there is nothing to undo: stop, and hold sittings as before, once the night's
+  entry is off the work in hand and the night's sitting is closed, as **Back**, 5, says.
 - **What the user does** is handed over as `record.md` says under **A line for the terminal**: the line,
   what it does, what it should print, and "tell me what it printed". Wait for the answer.
 - **How a command is run** stands there too, under **Every command after**: every `principal` line here
@@ -28,10 +29,32 @@ the one above it stands as it says.
 ask the user once whether this is the night's own session, and go on only on a yes. At `store`, go on
 here, and not by `core.md`, while the night's note, below, has no line for step 15.
 
-**The night's note** is a file of this session's own, NIGHT, at `$SCRATCH/speaker/night.md`. When a step is
-done, write one line in it with the Write tool: the step's number, the time, and what a later step needs, which is
-the freeze's code, the kept store's name, the jobs' ids, the directories DIR_COPY and DIR_OLD, the backup's
-path, the fetchers' ids. Write there too that Again or Back is begun, before its first command. It holds no words of the record. It is a help and not a proof: where it and the
+**The night's sitting.** The night runs in one sitting of its own, opened before step 1 and closed at the end of the
+night: SITTING is its id, and `$SCRATCH` in this file is its directory and no other. The harness may forget it and this
+machine does not: this line finds both again after a compaction, a `/clear` or a crash, in a new session too. It needs no
+role, and is run before the table is read, whatever `health` says:
+
+```
+python3 ${CLAUDE_PLUGIN_ROOT}/tools/state.py scratch
+```
+
+**The night's note** is NIGHT, the file `night.md` in `speaker/` of the directory just printed. Read it whole, each time.
+
+- At `files`, and no sitting is open: the night has not begun. Open one, as `arrangement.md` gives it under **How it is
+  made**, and begin the note with its id and its directory.
+- At `files`, and the sitting that is open has no such note: it is a sitting under way and not the night's. The night
+  waits until that one is closed.
+- **At any other word, and no sitting is printed or it has no note: run no row of the table, and never `switch discard`**,
+  which would set tonight's own import aside. Where the directory is lost, `batch-point.md` says how it is brought back. Where
+  the note is lost for good, tell the user, and write it anew from what the user says was done and what the commands below
+  print. Whether the import that stands is of tonight is read and not remembered: `import_this_freeze` of
+  `principal switch check`.
+
+When a step is done, write one line in the note with the Write tool: the step's number, the time, and what a later step needs, which is
+the baseline's paths, the freeze's code, the kept store's name or `no-import`, the jobs' ids, the directories DIR_COPY and DIR_OLD, the backup's
+path, the fetchers' ids. Write there too that Again or Back is begun, before its first command, and that it has ended, once
+the text sends back to a step. Of two lines for one step the last counts. A line that Again is begun voids those above
+it for step 7 and every later step, a line that Back is begun those for step 2 and every later one. It holds no words of the record. It is a help and not a proof: where it and the
 commands differ, the commands stand.
 
 Then four commands, each alone in its call, the night's first look too. The first:
@@ -69,19 +92,23 @@ Read the rows from the top, and take the first that fits.
 
 | what is read | next |
 |---|---|
-| the note says that Again or Back was begun | that section, at the first of its parts the note does not have |
+| the note says that Again or Back was begun, and not that it has ended | that section, at the first of its parts the note does not have |
 | `swap_pending` true | step 6: the same command again, `principal switch discard` or `principal switch put-back`, whichever `swap_begun` of `health` names; then all of this again |
 | `flip_pending` true | step 12: what `flip_begun` names, again: `flip` is `principal switch flip`; `flip-back` is the way back, by **Back**, 1; `unknown`: stop, and tell the user |
-| `branch` `files`, and the versions, the health or the backups are not looked at | step 1 |
-| `branch` `files`, and `sessions_older` or `sessions_alive` counts a session | step 2 |
-| `branch` `files`, and the note has no baseline | step 3 |
+| `branch` `files`, and the note has no line for step 1 | step 1 |
+| `branch` `files`, and the counts of `switch check` are not as step 2 wants them | step 2 |
+| `branch` `files`, and the note has no baseline of this same evening | step 3 |
 | `branch` `files`, and the note has a baseline of this same evening | step 4 |
+| `branch` `moving`, and the note has no line for step 4 | step 4, from `principal switch freeze` on: it prints the same `code` again, and `already` true |
 | `branch` `moving`, and `second_machine` is null or its `this_freeze` is false | step 5 |
-| `branch` `moving`, the second machine stands, and the note names no store set aside in this freeze | step 6 |
-| `branch` `moving`, and `first_import` reads `offered` | step 7; step 8 where every copy job of the plan is done and the hour is not over |
-| `first_import` reads `committed-unchecked` | step 8, the import's command again |
-| `first_import` reads `checked-differing` | Again or Back |
-| `branch` `moving`, `first_import` reads `checked-ok`, and the note names the store set aside | step 9; or 10, 11 or 12, by the note. No command tells these apart: where the note does not say, begin at 9, since each may be done again |
+| `branch` `moving`, and `first_import` reads `offered` | step 7; step 8 where every copy job of the plan is done and the hour is not over. The store is empty, so step 6 is behind: where the note has no line for it, write one first, with the kept store's name, `no-import` where none was set aside, or `not known` where you cannot say, which is the case of a kept store whose name is left out. |
+| `branch` `moving`, and `import_this_freeze` is null | none: the store cannot be read. Stop, and tell the user |
+| `branch` `moving`, and `import_this_freeze` is false | step 6: what stands there is not of this freeze |
+| `branch` `moving`, and `first_import` reads `committed-unchecked` | step 8, the import's command again |
+| `branch` `moving`, and `first_import` reads `checked-differing` | Again or Back |
+| `branch` `moving`, and `first_import` reads `not-covered` | none: stop, and tell the user its `why` |
+| `branch` `moving`, and `first_import` reads `checked-ok` | step 9; or 10, 11 or 12, by the note. No command tells these apart: where the note does not say, begin at 9, since each may be done again |
+| `branch` `store`, `docs_frozen` true, and the note has no line for step 12 | step 12, from the `health` after its flip on |
 | `branch` `store`, `docs_frozen` true, and the note has no ack of the page | step 13 |
 | `branch` `store`, `docs_frozen` true, and the note has the ack | step 14; `line-done` there means that its edit is made, `revs-saved` that all of it is |
 | `branch` `store`, and the note has step 14 whole | step 15 |
@@ -93,15 +120,10 @@ after that: one that changed its plugin while it ran still counts as older.
 
 `principal health`, read again now: `ok` true, `branch` `files`, `fault` null. The plugin's versions, by
 the command above: `plugin_versions` names one version, the one just loaded, and no `unknown`. More than one, or an
-`unknown`, is a session that step 2 closes.
+`unknown`, is a session that step 2 closes, this one among them.
 
-The role is the one taken above, before the table. It is not taken again here.
-
-Once after the reload, T a time read from the clock before the last helper was started, the smoke check:
-
-```
-principal smoke check --since T
-```
+The role is the one taken above, before the table. It is not taken again here. The smoke check has nothing to read
+until a helper was started: it is run in step 3.
 
 Then the backups of today, the store's and the state directory's:
 
@@ -155,15 +177,30 @@ session reads:
 principal switch check --hours 24
 ```
 
-What must be seen: `sessions_older` 0; `sessions_alive` 1, which is this session; `transcripts_unread` 0;
-`open_lines` 0. An `unknown` among `plugin_versions` counts as an old plugin. Where these are null, the harness's list of
-its sessions could not be read: stop, and tell the user.
+What must be seen, each of these and not most of them:
 
-- `sessions_alive` counts the sessions that run now and could write this notebook, `sessions_older` those of them with
-  another plugin than the installed one.
+| the count | must be | else |
+|---|---|---|
+| `sessions_alive` | 1, which is this session | it counts the sessions that run now and could write this notebook, and those of which that cannot be told. The user closes every other one, whatever its project. One closed just now is counted until ten minutes after its last word, with an `unknown` version: wait, and run the command again |
+| `sessions_older` | 0 | it counts those of them that have loaded another plugin than the installed one, before or after a reload. Each is closed; where it is this session, the night goes on in a new one |
+| `plugin_versions` | one version, the installed one, with 1 | an `unknown` is a session whose version the harness did not list, and counts as an old plugin. This session has its version there where it was started on the installed plugin, after the reload. Where the `unknown` is this session, it runs on a plugin from a directory, or began too early: it is ended, and the night goes on in a new one |
+| `transcripts_unread` | 0 | a session that runs could not be read: close it |
+| `open_lines` | 0 | an owed line: below |
+
+A null among them says that the harness's list of its sessions could not be read: stop, and tell the user.
+
+Four counts may stand at any number, since none has a session known to be able to write this notebook that `sessions_alive` lacks:
+
 - `sessions_elsewhere` counts those that run in projects that do not name this notebook. It is best 0; tell the user the number,
   and that each stays unprompted until step 12 has ended.
-- `sessions_closed` counts those that have ended. It bars nothing.
+- `sessions_dir_gone` counts those that run in another project and worked once in a directory that is gone, which may have been
+  this notebook's. Tell the user the number, and the same.
+- `sessions_unlisted` counts those of the other numbers that the harness does not list and that may run all the same. One that
+  could write this notebook is in `sessions_alive` too, and is closed for that.
+- `sessions_closed` counts those of which nothing says that they run. It is no proof that each has ended: ask the user whether
+  any session of this account is still open that these numbers do not show, and have it closed.
+
+No count that must be met is passed over on anybody's word: what is wrong is closed, and the command is run again.
 
 The same command is run again before step 6 and before step 12, with the same result. From step 6 to
 the end of step 12 no other session is started and none is prompted, in any project: tell the user so now.
@@ -176,7 +213,15 @@ If it stops here: wait, and read again. Nothing is changed.
 
 Who: the session. Fetch every tab afresh, as the opening of a sitting does while the record is the
 notebook, by the entry point's own file below its block; run its check over the fresh graph; keep the
-graph, the counts by side and by kind, and the check's own output in `$SCRATCH`, and their paths in the note.
+graph, the counts by side and by kind, and the check's own output in a new directory under `$SCRATCH/speaker/`, and their paths in the note.
+Nothing new is made at the top of `$SCRATCH`: step 7 refuses a name there that it does not know, `local-unclassed`.
+
+Once the first coordinator of this fetch has come back having started a helper, the smoke check, T a time read from the
+clock before that coordinator was started. What it finds is told to the user, and blocks nothing:
+
+```
+principal smoke check --since T
+```
 
 What must be seen: every tab read whole, no `ERROR`, the counts saved. Step 4 follows at once: a write between
 the two makes the baseline old, and it is made again.
@@ -271,6 +316,8 @@ owner, in the terminal: `principal switch machine --way gated --proof WORDS`
 "Run it on this machine, with the proof you read on the other. It records that the other machine is
 stopped. It should print `ok` true and `second_machine`. Tell me what it printed."
 
+It is the user's word, so it is taken at the terminal alone: a session that runs it is refused.
+
 Where the plugin is switched off there, instead:
 
 owner, in the terminal: `principal switch machine --way off`
@@ -289,9 +336,14 @@ If it stops here: Back. No later step runs without it.
 
 ## 6. The store set aside
 
-Who: the session. First the check of step 2 again, `principal switch check`, as that step wants it. Read
-`discard_would_refuse`: it must be empty. `line-open` there is an owed line: each is withdrawn first by the session that made it,
-as step 1 shows. Start no helper and no session until the command has returned.
+Who: the session. Where `principal switch check` gives `import_this_freeze` true, the import that stands is tonight's,
+whatever the note has or lacks, and only **Again** sets that aside: this step is behind. First the check of step 2 again, `principal switch check`, as that step wants it. Read
+`discard_would_refuse`: it must be empty, or hold `no-import` alone. `line-open` there is an owed line: each is withdrawn first by the session that made it,
+as **Which step is next** shows. Start no helper and no session until the command has returned.
+
+`no-import` alone: the store never held an import, there is nothing to set aside, and the command below is not run. Where
+`init-check` says `offered` this step is done: write its line in the note, with `no-import`. Where it says
+anything else: stop, and tell the user its `why`.
 
 Then:
 
@@ -306,9 +358,7 @@ note. The role went with it, so take it again before anything else:
 principal role sitting
 ```
 
-What must be seen: `ok` true, and `principal init-check` with `first_import` at `offered`. `no-import` says that the
-store never held an import: there is nothing to set aside, and where `init-check` says `offered` this
-step is done.
+What must be seen: `ok` true, and `principal init-check` with `first_import` at `offered`.
 
 | the word | what it means |
 |---|---|
@@ -326,7 +376,7 @@ owner, in the terminal: `principal switch discard --with-written`
 "It sets the store aside though it holds rows of its own. The kept store has them. It should print `ok` true
 and `kept`. Tell me what it printed."
 
-If it stops here: put it back; after a first put-back the name must be given, else `no-name`. The role comes back with the
+If it stops here: where nothing was set aside, Back. Else put it back; after a first put-back the name must be given, else `no-name`. The role comes back with the
 store that had it, so none is taken; only where a command is then refused for `an actor with no kind`, as after a `/clear`, is it taken
 as above. Then Back.
 
@@ -397,7 +447,8 @@ What must be seen: every copy job done; the oldest copy under 60 minutes; the pa
 the last command without a refusal. Then step 8 at once, with no other tool call between.
 
 Its words are in the table of step 8. If it stops here: this step again from 1, with a new BATCH. Where it cannot
-be done tonight: `principal switch put-back`, as in step 6, and Back.
+be done tonight, the note's line for step 6 says which: a kept store's name, `principal switch put-back` as in step 6, and
+then Back; `no-import`, Back alone, since no store was kept and `put-back` would answer `no-kept`.
 
 ## 8. The import
 
@@ -460,7 +511,8 @@ and `account-not-lacking` are about its lines: mend the file. `account-is-the-us
 | `fetch-stale`, `written-during-fetch`, `fetch-not-whole`, `not-import-fetch`, `helper-twice`, `mixed-job`, `reply-shape` | the copies are too old, not whole or not one fetcher's: step 7 again |
 | `plan-changed`, `plan-path`, `other-freeze`, `sitting-gone` | the plan is not of this freeze, this sitting or this list: step 7 again |
 | `other-document`, `tab-name`, `duplicate-names`, `tab-unparsed`, `duplicate-ids`, `edge-to-unknown-node`, `id-in-use` | the notebook itself cannot be brought in as it stands: Back, and a sitting mends it |
-| `local-malformed`, `local-unclassed`, `local-in-use`, `history-unpaired`, `history-path`, `seal-moved` | a state file or the history: tell the user, mend it, then step 7 again; or Back |
+| `local-unclassed` | a count of what the import does not know in the places it reads: most often a file or directory of another name at the top of a sitting's `$SCRATCH`, or a link. What this night made is moved under `$SCRATCH/speaker/`, and its path in the note mended; of anything else tell the user. Then step 7 again |
+| `local-malformed`, `local-in-use`, `history-unpaired`, `history-path`, `seal-moved` | a state file or the history: tell the user, mend it, then step 7 again; or Back |
 | `not-first` | the store holds an import already: step 6 |
 | `store-fault` | `principal health`, and as **When the store cannot be reached** in `record.md` |
 
@@ -538,12 +590,16 @@ It changes nothing, and says what differs. Then:
 principal switch carry
 ```
 
-What must be seen: `ok` true, `differing` empty, `not_carried` empty.
+What must be seen: `ok` true, `differing` empty, `not_carried` empty, and `left_on_files` empty. `ok` does not speak for
+the last: it counts by class the state files that the store does not hold, a second project's list say. They stay files, no row
+and no page shows them, and the flip is refused while they stand so. Tell the user each class and its number, and what that
+means. What is done of them is the user's to decide, before step 12, which says how.
 
 | the word | what it means |
 |---|---|
-| `not_carried` names something | the state files changed in a way only an import takes in: Again |
+| `not_carried` names something | the state files changed in a way only an import takes in, or, at `inhand`, another project's list was imported in the place of this notebook's: Again |
 | `no-import` | no import stands: step 7 |
+| `carried-meanwhile` | another call took a file of the same class while this one ran. It leaves a line that would bar the flip: withdraw it, as **Which step is next** shows, and run the command again |
 | `local-malformed` | a state file cannot be read; nothing was carried: tell the user, mend it, and run it again |
 | `not-files`, `not-frozen`, `swap-pending` | the table at the top |
 
@@ -572,8 +628,8 @@ principal switch flip
 It compares the files with the tables once more, sets the record to the store, and moves the state files
 aside. It prints `record` `store`, `moved` and `left_on_files`.
 
-What must be seen: `ok` true, no `late` and no `gone`; then `principal health`: `branch` `store`, `docs_frozen` true, `left_on_files` empty or named to
-the user.
+What must be seen: `ok` true, no `late` and no `gone`; then `principal health`: `branch` `store`, `docs_frozen` true, and `left_on_files`
+empty, or no more than the user let stay by the line below.
 
 **The view.** The role that was taken while the record was the files has no view, and until it has one each prompt says `VIEW NOT
 LOADED`. At once after `health`, once:
@@ -616,11 +672,22 @@ They begin with `launch-`.
 | `unaccounted` | ids that the kept store has and this one lacks: the end of step 8 |
 | `differing`, `not-carried` | step 11 again |
 | `line-open` | an owed line: withdraw it, then again |
+| `left-on-files` | a state file stands that the store does not hold, as step 11 says: nothing was changed. Go by **The files that are left**, below the table |
 | `in-use`, `file-locked`, `written-meanwhile`, `files-moved` | something was running: find it, let it end, then step 11 and this again |
 | `file-changed` | a flip that was cut off found a file changed since: the way back from the flip, then step 11 |
 | `list-unreadable`, `disk` | tell the user the words; mend the cause; the same command again |
 | `late` or `gone` counts a file | a file came or went during the flip: tell the user which, and compare by hand before anything else |
 | `not-files` | it is done already |
+
+**The files that are left.** Tell the user each class and its number, that no page and no row will show what is in them from the flip
+on, and the two other ways: they move the files away or mend them, and it is step 11 again; or Back. Then wait: the
+user decides. The session never runs the line below, which is refused to it, and never puts it forward as the easy way on. It is
+handed over only once the user has said, of the files so named, that they may stay as they are:
+
+owner, in the terminal: `principal switch flip --with-left`
+
+"It makes the store the record though these files are not in it: they stay as they are, and nothing shows them. It goes over no other
+refusal. It should print `ok` true and `record` `store`. Tell me what it printed."
 
 If it stops here: a flip that was cut off is finished by the same command. Else the way back from the flip, which is free until step 13
 sends the page; then step 11 again, or Back:
@@ -683,6 +750,7 @@ no hook says `projected and not acked`; the exploring page opens for the user al
 | `page-moved` | the page is not as it was imported: something wrote it since. Send nothing. Find what differs; then Again or Back |
 | `lines-unsound` | the lines' ranks cannot be read: tell the user the words; the way back from the flip |
 | `record-files` | the flip does not stand: step 12 |
+| `session-on-files` | the work in hand stands in its file and not in the store, so the page would show an old one: the way back from the flip, then step 11 and step 12 again |
 | `access-unread`, `access-unreadable`, `access-no-word`, `access-word-unreadable` | FILE, or the user's word: mend it, and run it again |
 
 If it stops here: the old page's data are in DIR_COPY. Where a copy could not be made whole, nothing is projected and the old page stays: try again. From
@@ -702,7 +770,10 @@ THE RECORD HAS MOVED TO THE STORE. Nothing is to be written here.
 {"ref":{"object":"project","id":"DOC"}}
 ```
 
-BODY is the body of the tab whose `order` is lowest.
+It lists the tabs. BODY is the one that every machine with no store looks at, chosen as `record.md` says under **The opening
+line**, and never one of the AI's: of the tabs at the top level, which have no `subtabOf`, leave out each that `ai_root`
+of `.principal/notebook.json` lists, by its `tab` or its `node`; of those left, the body of the one whose `order` is lowest,
+compared as text; of two alike, the one whose tab id is.
 
 ```
 {"ref":{"object":"node","id":"BODY"},"engine":"prose","container":{"kind":"project","id":"DOC"},"payload":{"projection":"outline"}}
@@ -755,7 +826,14 @@ What came of it:
   the two reads of 1. Where the sentence stands, go on; where it does not, open again, by 2, and one more update.
 
 **4. The two reads of 1 again**, by this session. The first block must be this heading, word for word, and what was the first
-block must follow it. If it is not so there is no step 15.
+block must follow it. The outline may cut a long heading short: where it does, read this one tab whole besides, and take the
+words from there:
+
+```
+{"ref":{"object":"node","id":"BODY"},"engine":"prose","container":{"kind":"project","id":"DOC"},"payload":{"kind":"view","sinceRev":0}}
+```
+
+If it is not so there is no step 15.
 
 **5. The end of the line.** No opening is given after it:
 
@@ -785,7 +863,7 @@ principal board add --jobs FILE
 ```
 
 Then for each a lease, by the line of step 7, and a coordinator, the line above first in what it is handed. It hands back
-the fetcher's id. Once all are done, and within the hour, one `--helper` for each fetcher:
+the fetcher's id, of a failed job too: write each in the note as it comes, since the board has none of a job that failed. Once all are done, and within the hour, one `--helper` for each fetcher:
 
 ```
 principal switch revs save --helper ID --helper ID
@@ -813,7 +891,7 @@ principal ops lines late --compare FILE --at T
 | `line-done` | the line of this freeze is written: go on at 6 |
 | `no-session`, `not-frozen` | the opening needs this session's own call, and the freeze: the table at the top |
 | `line-not-done` | 5 first |
-| `revs-reread` | the last read of the tabs it names gave no revision, and nothing was saved. It names them by node id as `revs-missing` does: one more job for those, then again with its fetcher's id added |
+| `revs-reread` | the last read of the tabs it names gave no revision, and nothing was saved. It names them by node id as `revs-missing` does: one more job for those, then again with its fetcher's id added to all those before it, the failed job's among them |
 | `revs-old` | a read is over an hour old, or older than `line done`: read all again |
 | `revs-missing` | tabs were not read, or their read says no revision. It names them by node id, 40 at the most, and says how many more: write those ids, one a line, to the new `tabs` file of one more job, then again with its fetcher's id added |
 | `revs-not-whole` | the list was not read to its end: one more job, then again with its id added |
@@ -873,9 +951,10 @@ in the store.
   record: it is the store now. Show the user the list first.
 - The user runs one count, over an export, at the terminal: the seqs of the actor `sitting` that touch the user's side. None is
   expected. One that is there can no longer be undone in a sitting: it is told as it is found.
-- The last package of the switch is merged, and the user reloads the plugin. After it one smoke check is owed, as in step 1.
+- The last package of the switch is merged, and the user reloads the plugin. After it one smoke check is owed, as in step 3.
 - Never, from now on: `principal board init` after a restore of a backup made before the flip, since the board stands aside as a file
   `.aside-` with its time; a state directory made anew in any other way than empty and 0700, its rows being in the store.
+- Last, the night's sitting is closed, as `batch-point.md` gives the close.
 
 ## Again
 
@@ -883,13 +962,13 @@ The way to go on tonight with the same freeze. The freeze stays, and no sitting 
 
 1. Mend what was wrong. Nothing is written to the notebook, nor to the page, to mend it: a fault in either is Back.
 2. After the flip and before the edit of step 14: first the way back from the flip, in **Back**, 1.
-3. Where no import stands, `init-check` at `offered`: from step 7, with a new BATCH.
+3. Where no import stands, `init-check` at `offered`: 5, with a new BATCH.
 4. Else the store of tonight is set aside as well, by step 6, whole: `principal switch discard`, and the role again. It is
-   kept, as the one before it.
-5. On from step 7, and every step after it again, the backup of step 10 among them.
+   kept, as the one before it, and a new line for step 6 names it.
+5. Write in the note that Again has ended. On from step 7, and every step after it again, the backup of step 10 among them.
 
 After the edit of step 14 the sentence stands in the notebook, and an import would bring it in as words of the record.
-Then do **Back** 1 to 4, take no part of its revert, and begin again at step 2: a new freeze, a new code, a new proof.
+Then do **Back** 1 to 4, take no part of its revert, write in the note that Back has ended, and begin again at step 2, in the same sitting: a new freeze, a new code, a new proof.
 
 ## Back
 
@@ -967,7 +1046,8 @@ user has an ordinary session in this directory make this one update, or takes th
 
 **5. The old record goes on.** `principal health` says `files`, and the trial write of step 4 is no longer denied for the freeze. The
 store is not read; the kept stores stay where they are. What is written from now on goes to the notebook, and
-the import of another night reads it. The card of step 4 is taken off the page. The night's entry comes off the work in hand, by the line of step 15.
+the import of another night reads it. The card of step 4 is taken off the page. The night's entry comes off the work in hand, by the line of step 15,
+and the night's sitting is closed, by the line that `opening.md` gives under **1. What stands**.
 
 **6. The plugin.** The draft pull request made for this, "Revert wave C, the text", on the branch
 `claude/revert-text-c`, is brought up to the main branch, its tests are run, and it is merged. The user then reloads the plugin and starts a new

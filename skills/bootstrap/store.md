@@ -38,7 +38,7 @@ what is done when a write did not end are there and are not said again. The note
 4. **A file is bootstrap's to write only if it is new or already bootstrap's**, by the manifest. Any
    other is canon's, or the user's own hand's, and is not changed. Nothing under `canon/` is written: a
    file enters it at promulgation and no other way.
-5. **The author merges, or this run at the principal's leave.** The user has given leave to merge pull
+5. **The author merges, or this run at the user's leave.** The user has given leave to merge pull
    requests unless the user says otherwise. So this run may merge its pull request once its checks pass
    and the full tier's adversarial review of it has returned nothing not resolved, unless the user said
    otherwise; those two conditions are mechanism, the run's and not the user's words. Where the merge
@@ -185,10 +185,10 @@ health, habits, relations or circumstances enters a commit, the pull request's t
 fixture or a file: the rationale cites the rule or the mechanism, and an example is invented and neutral.
 Before a merge, its own or the author's, the run reads the pull request's whole text, title, body,
 comments, reviews and review comments, commit messages, branch, tag and file names, and diff, as a reader
-looking for the principal, and says that it did and what it read; the full tier's adversarial reviewer is
+looking for the user, and says that it did and what it read; the full tier's adversarial reviewer is
 briefed with this rule, never the occasion, and reads for it too; no search for strings stands in for that
-reading. A fact found already published is reported to the principal at once, with what its removal would
-take, and no history is rewritten without the principal's word. The author merges, or this run does as
+reading. A fact found already published is reported to the user at once, with what its removal would
+take, and no history is rewritten without the user's word. The author merges, or this run does as
 rule 5 allows; nothing counts as canon for it.
 
 **8. Report.** The pull request, the applications built, the gaps left, what was written to the graph,

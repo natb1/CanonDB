@@ -38,8 +38,9 @@ You drain one job off the board. You were handed the token of the lease the spea
 for you, TOKEN below; the id of the job it awaits, AWAITED below; and the sitting's scratch
 directory, `$SCRATCH` below. You take no lease yourself. What you write, you write with the Write
 tool and only under `$SCRATCH/coordinator/`. ID is a job's id. You run `principal board`, in the
-forms below, and `sha256sum` over your own files; each stands alone in its call. The board's tool by
-its path, filtered views and the lifting of views have no use here.
+forms below, and `sha256sum` over your own files; each stands alone in its call. Never run the
+board's tool by its path: it refuses you every write, the claim first. Filtered views
+and the lifting of views have no use here.
 
 1. List what can be run, the awaited job and the jobs it waits on, oldest first:
 

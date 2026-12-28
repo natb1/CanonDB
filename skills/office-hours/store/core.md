@@ -128,8 +128,9 @@ the sitting is open; `$STATE` holds what is this project's and is no row of the 
 3. Everything that must outlive the sitting is in the store, by the seq the store gave for it. Nothing
    stands only in a file, in a page body or in what this session remembers.
 4. An act is one of four kinds, to do, to observe, to ask, to grant, and every act is put to the user
-   as the next action, save an office item the Rule gives the session to run. Only a question of
-   principle is counted, against the number the user sets at the opening. What is observed is recorded
+   as the next action, save an office item the Rule gives the session to run. A question of
+   principle is ranked with every other act, and the user skips what is not wanted: how many a sitting
+   may spend is never asked, and no number is set. What is observed is recorded
    in a divergence note or the project's own repository, never on the board.
 5. A share is computed; an act's weight, order, likelihood and cost are judgment, and said to be
    judgment where they are said. What the user is expected to choose is sealed before an act is put

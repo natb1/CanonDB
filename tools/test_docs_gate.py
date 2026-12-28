@@ -329,6 +329,21 @@ class Opening(Base):
         self.assertTrue(os.path.exists(self.path))
         self.assertFalse(self.denied())
 
+    def test_no_opinion_of_the_notebook_s_gate_is_no_leave(self):
+        """The two gates each read the flag: where the other's read failed it has no opinion on the main thread's call."""
+        G = self.g._load("principal_notebook_gate", self.g.NOTEBOOK_GATE)
+        real = self.g._load
+        any_edit = edit([{"op": "delete", "target": {"kind": "blocks", "ids": ["b-1"]}}])
+        for agent in ({}, {"agent_type": ""}):
+            self.open()
+            call = {"tool_name": SERVERS[0] + "update", "session_id": "sess-now", "cwd": self.p, "tool_input": any_edit, **agent}
+            with mock.patch.object(G, "frozen_flag", lambda env: None), \
+                    mock.patch.object(self.g, "_load", lambda name, path: G if path == self.g.NOTEBOOK_GATE else real(name, path)):
+                self.assertEqual(G.decide(call, self.env), {})        # no opinion
+                self.assertEqual(self.g.decide(call, self.env)["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertTrue(os.path.exists(self.path))                # not spent
+            os.unlink(self.path)
+
     def test_not_after_done(self):
         self.open()
         frozen.line(ME, act="done", home=self.h)
