@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -624,6 +625,7 @@ class Steps(Rig):
         if code:
             return got
         self.assertEqual((got["compare"]["ok"], self.go("principal init-check")["first_import"]["state"]), (True, "checked-ok"))
+        self.counted(got)
         lacks = self.go("principal switch discard --lacks")
         self.assertLessEqual({"by_source", "by_word", "written", "unaccounted"}, set(lacks))
         if lacks["unaccounted"]:
@@ -632,6 +634,28 @@ class Steps(Rig):
             self.account(ids)
             self.assertFalse(self.go("principal switch discard --lacks")["unaccounted"])
         return got
+
+    def counted(self, got):
+        """The counts step 8 names, each worked out from the graph of step 3 as the text says, against the reply."""
+        self.assertEqual((got["compare"]["differing"], got["compare"]["counts_equal"], got["sides"]["ai"]), (0, True, "ok"))
+        words = step(8)
+        words = words[words.index("The reply counts the user's side"):words.index("Three things have no number")]
+        ai = {node for node, tab in self.book.tabs.items() if tab[2] in ("ai-root", "ai-q")}
+        with open(self.graph, encoding="utf-8") as fh:
+            mine = [q for q in json.load(fh)["questions"] if q["body"] not in ai]
+        theses = [t for q in mine for t in q["theses"]]
+        party = sum(q.get("project") == "tradition" for q in mine)
+        want = {"sides": {"user": len(mine) - party, "tradition": party},
+                "tables": {"thesis": len(theses), "application": sum(len(t["applications"]) for t in theses),
+                           "item": sum(len(q.get(k) or []) for q in mine for k in ("notes", "works", "definitions"))},
+                "edges": {k: sum(len(t.get(k + "s") or []) for t in theses) for k in ("term", "mention", "tradition")}}
+        named = {}
+        for key, more in re.findall(r"(?m)^- `(\w+)`, its ([^:]+):", words):
+            named.setdefault(key, set()).update(re.findall(r"`(\w+)`", more))
+        self.assertEqual(named, {k: set(v) for k, v in want.items()})
+        self.assertEqual({k: {w: got[k][w] for w in v} for k, v in want.items()}, want)
+        self.assertGreater(want["sides"]["user"], 0)
+        self.assertIn("the counts of it that step 8 names", flat(step(3)))
 
     def account(self, path):
         """The user's reason for each id, in the list the text's own line makes of the ids."""
@@ -868,6 +892,8 @@ class Night(Steps):
         self.assertNotIn("late-", json.dumps(self.run_(["principal", "lines"])))
         self.go("principal inhand done STATE ID", STATE=self.state, ID=self.entry())
         self.assertIn("record-written", self.go("principal switch flip-back --page-restored", 4))       # no return
+        self.assertEqual(self.go("principal measure")["counts"]["sitting_on_user_side"], {"n": 0})
+        self.assertIn("What must be seen: `sitting_on_user_side` with `n` 0.", flat(TEXT))
         # what is left are the ways back and on, below, and those that are not run
         self.assertEqual(sorted({t for _, t in self.said} - self.ran), sorted(ELSEWHERE | NEVER))
 
@@ -1330,6 +1356,45 @@ class Words(unittest.TestCase):
                 seen += 1
                 self.assertRegex(value, r"^(?:REV|\d+)$", name)
         self.assertGreaterEqual(seen, 3)
+
+    def test_a_line_for_the_terminal_names_the_program_by_its_path(self):
+        """A plain terminal has no `principal` on its path: the rule is said once, at the head of the night, and at the block of
+        step 10; and its two `ls` lines, run by a shell, print the program's path."""
+        record_ = S._read(S.ROOT, S.RECORD)
+        said = record_[record_.index("\n## A line for the terminal\n"):]
+        for words in ("the bare word `principal` stands for the program's own path, and the line is handed over with that path "
+                      "written out in its place", "never as the bare word and never with a variable",
+                      "The path to take is the one whose version, the directory above `bin`, is this session's own"):
+            self.assertIn(words, flat(said))
+        self.assertLess(said.index("stands for the"), said.index("`principal failed --all`"))
+        self.assertIn("The word `principal` in such a line stands for the program's own path, written out as that part says, on the "
+                      "other machine that machine's own.", flat(TEXT[:TEXT.index("\n## Which step is next")]))
+        ten = flat(step(10))
+        rule = "Each `principal` of these lines is handed over as the program's own path, written out"
+        self.assertIn(rule, ten)
+        self.assertLess(ten.index(rule), ten.index("principal export --out OUTFILE"))
+
+        def sh(line, **env):
+            done = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, timeout=60,
+                                  env={"PATH": os.environ["PATH"], **env})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.split("\n")[:-1]
+        self.assertEqual(sh(shell(said, "ls "), CLAUDE_PLUGIN_ROOT=S.ROOT), [os.path.join(S.ROOT, "bin", "principal")])
+        there = re.search(r"in the terminal: `(ls [^`]+)`", said)[1]
+        with tempfile.TemporaryDirectory() as top:
+            for base, env in ((".claude", {"HOME": top}), ("other", {"HOME": top, "CLAUDE_CONFIG_DIR": os.path.join(top, "other")})):
+                want = [os.path.join(top, base, "plugins", "cache", "made-up", "principal", v, "bin", "principal") for v in "ab"]
+                for p in want:
+                    os.makedirs(os.path.dirname(p))
+                    open(p, "w").close()
+                self.assertEqual(sh(there, **env), want)
+
+    def test_no_empty_line_cuts_a_table(self):
+        """A row after an empty line is a table's head, with the line of dashes below it."""
+        lines = TEXT.split("\n")
+        for i, ln in enumerate(lines):
+            if ln.startswith("|") and not lines[i - 1].startswith("|"):
+                self.assertRegex(lines[i + 1], r"^\|(?:-+\|)+$", "line %d: %s" % (i + 1, ln))
 
     def test_every_word_of_a_table_is_one_its_code_says(self):
         for at, files in TABLES.items():

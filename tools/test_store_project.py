@@ -181,15 +181,45 @@ class T1Ordo(Base):
         project.project_ordo(SITTING, self.d, home=self.h)
         self.assertEqual(jload(os.path.join(self.d, "ordo/rule.json"))["_projection"]["fault"], 1)
 
-    def test_state_with_other_keys_sitting_read_keys_untouched(self):
-        core.merge_state({"sitting": {"id": "s203001020304", "scratch": "/nowhere"}}, self.h)
-        before = core.read_state(self.h)
+    def test_the_sitting_open_is_this_project_s_as_the_state_tool_records_it(self):
+        """Opened and closed by `tools/state.py` itself, in two projects of one home; the other keys stay as they were."""
+        account = tmpdir(self)
+        home = os.path.join(account, ".claude", "principal")
+        os.makedirs(os.path.dirname(home))
+        os.rename(self.h, home)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PRINCIPAL_", "CLAUDE_"))}
+        env.update(HOME=account, PRINCIPAL_HOME=home)
+        roots = [os.path.join(account, n) for n in ("one", "two")]
+        for n, root in enumerate(roots):
+            os.makedirs(os.path.join(root, ".principal"))
+            with open(os.path.join(root, ".principal", "notebook.json"), "w", encoding="utf-8") as fh:
+                json.dump({"artifact": "made-up-%d" % n}, fh)
+
+        def state(root, *args):
+            done = subprocess.run([sys.executable, "-B", os.path.join(HERE, "state.py"), *args], cwd=root, env=env,
+                                  capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, (done.stdout, done.stderr))
+
+        def said(root):
+            here = os.getcwd()
+            try:
+                os.chdir(root)
+                with mock.patch.dict(os.environ, env, clear=True):
+                    project.project_ordo(SITTING, self.d, home=home)
+            finally:
+                os.chdir(here)
+            return jload(os.path.join(self.d, "ordo/current.json"))["_projection"]["sitting_open"]
+        jobs = os.path.join(account, ".claude", "jobs", "j1", "tmp")
+        put_rows(home, page_rows())
+        state(roots[0], "open", "s203001020304", os.path.join(jobs, "one"))
+        before = core.read_state(home)
         self.assertEqual(before["unrelated_one"], {"kept": True})
-        put_rows(self.h, page_rows())
-        project.project_ordo(SITTING, self.d, home=self.h)
-        pj = jload(os.path.join(self.d, "ordo/current.json"))["_projection"]
-        self.assertEqual(pj["sitting_open"], "s203001020304")
-        self.assertEqual(core.read_state(self.h), before)
+        self.assertEqual((said(roots[0]), said(roots[1]), said(account)), ("s203001020304", None, None))
+        self.assertEqual(core.read_state(home), before)
+        state(roots[1], "open", "s203001020405", os.path.join(jobs, "two"))
+        self.assertEqual((said(roots[0]), said(roots[1])), ("s203001020304", "s203001020405"))
+        state(roots[0], "close")
+        self.assertEqual((said(roots[0]), said(roots[1])), (None, "s203001020405"))
 
     def test_reprojection_overwrites(self):
         put_rows(self.h, page_rows())

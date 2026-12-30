@@ -139,13 +139,20 @@ def _land(files: dict, d: str, rows, payload: dict, home, prune=None, awaited=Tr
 
 # ---------------------------------------------------------------- the projection's stamp
 
+def _here() -> str | None:
+    """The key of the project this is run in, found as `principal inhand` finds it; None in no project's directory."""
+    from hypo import brief, state
+    root = brief.project_root(os.getcwd(), os.environ)
+    return state.project_key(root) if root else None
+
+
 def _sitting_open(home) -> str | None:
-    """state.json's open sitting: key `sitting`, a string id or an object with `id` (reading P2); absent: None."""
-    st = core.read_state(home) or {}
-    s = st.get("sitting")
-    if isinstance(s, dict):
-        s = s.get("id")
-    return s if isinstance(s, str) and s else None
+    """The id of the sitting open for the project this is run in, as `state.py open` records it in state.json, under
+    `sittings` by project; never another project's. None where none is open or the project cannot be told."""
+    held = (core.read_state(home) or {}).get("sittings")
+    got = held.get(_here()) if isinstance(held, dict) else None
+    sid = got.get("id") if isinstance(got, dict) else None
+    return sid if isinstance(sid, str) and sid else None
 
 
 def _fault(home) -> int | None:
@@ -259,10 +266,8 @@ def _queue(conn) -> list:
 
 
 def _project_here(home) -> str | None:
-    """The key of the project this is run in, found as `principal inhand` finds it; None where state.json records none."""
-    from hypo import brief, state
-    root = brief.project_root(os.getcwd(), os.environ)
-    key = state.project_key(root) if root else None
+    """`_here`; None where state.json records no such project."""
+    key = _here()
     got = (core.read_state(home) or {}).get("projects")
     return key if isinstance(got, dict) and key in got else None
 

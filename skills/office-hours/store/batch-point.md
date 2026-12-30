@@ -396,7 +396,8 @@ principal board fail ID --by SITTING --reason superseded
 python3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py start
 ```
 
-4. and looked at, in a call allowed more than 300 seconds:
+4. and looked at, in a call allowed more than 300 seconds. Where `start` exited 1 this step is left out: nothing was
+   started, so there is nothing to wait for:
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py check --wait 300
@@ -423,4 +424,4 @@ saved, no guess at why.
 None of the four holds the close: the store's own copy of step 2 stands, and the next opening asks how this one
 went. Exit 2, `RECORD-FAULT`, is none of them: it cannot be told where the record is. The words are given to the
 user as they stand, and `principal health` is run (`parts/record.md`) before the sitting is taken off the record.
-Where `start` itself exits 1 its sentence is repeated too, and the check is still run once.
+Where `start` itself exits 1, its own sentence is what is repeated to the user, and no check is run.

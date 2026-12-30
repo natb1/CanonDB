@@ -158,6 +158,13 @@ class Says(unittest.TestCase):
                          {offsite.SAVED, offsite.NOT_SAVED, offsite.NOT_YET, offsite.NOTHING})
         self.assertIn("Exit 2, `RECORD-FAULT`, is none of them", flat(text()))
 
+    def test_no_look_after_a_start_that_was_not_taken(self):
+        words = flat(text())
+        for said in ("Where `start` exited 1 this step is left out: nothing was started, so there is nothing to wait for",
+                     "Where `start` itself exits 1, its own sentence is what is repeated to the user, and no check is run."):
+            self.assertIn(said, words)
+        self.assertNotIn("the check is still run once", words)
+
     def test_no_op_thesis_moves_anything(self):
         for block in shown_ops(text()):
             self.assertNotIn('"op": "thesis"', block)

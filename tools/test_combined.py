@@ -272,6 +272,16 @@ class ViewTest(Base):
         self.assertNotIn("s1-b1", json.dumps(write))
 
 
+def in_store(said, state, board_too=True):
+    """What a view at `files` says, as it is said of a list, and a board, that the store keeps."""
+    out = said.replace("kept at %s " % inhand.path_of(state), "kept in the store ")
+    if board_too:
+        path = os.path.join(state, board.FILE)
+        out = out.replace("read from %s without its lock" % path, "read from the store").replace(
+            "none stands at %s." % path, "none stands in the store.")
+    return out
+
+
 class RecordTest(Base):
     """The view by the record's flag."""
 
@@ -319,8 +329,13 @@ class RecordTest(Base):
         to_store(self.env(), {"notebook:x#": self.state}, self.brief)
         for name in (board.FILE, inhand.NAME):
             self.assertFalse(os.path.exists(os.path.join(self.state, name)))
-        self.assertEqual(self.at(), want)
+        self.assertNotEqual(in_store(want, self.state), want)
+        self.assertEqual(self.at(), in_store(want, self.state))
         listed = self.tool("list", self.state)
+        self.assertIn("Work in hand of the project, kept in the store (", listed)
+        self.assertIn("read from the store, rev 7:", listed)
+        for name in (board.FILE, inhand.NAME):
+            self.assertNotIn(name, listed)
         self.assertIn("release note", listed)
         self.assertIn("h1 principal:coordinator", listed)
         self.assertIn("release note", self.hook("inhand-precompact.py"))
@@ -333,7 +348,13 @@ class RecordTest(Base):
         want = self.at()
         self.assertIn("The board: none stands at", want)
         to_store(self.env(), {"notebook:x#": self.state}, self.brief)
-        self.assertEqual(self.at(), want)
+        self.assertEqual(self.at(), in_store(want, self.state))
+        self.assertIn("The board: none stands in the store.", self.at())
+        absent = "No work in hand is kept in %s yet." % self.state           # as the hooks hand it over
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            said = combined.view(inhand.path_of(self.state), SESSION, absent=absent)
+        self.assertIn("\nNo work in hand is kept in the store yet.\n", said)
+        self.assertNotIn(absent, said)
 
     def test_a_board_s_file_mark_is_not_read_beside_the_store_s_board(self):
         to_store(self.env(), {"notebook:x#": self.state}, self.brief)
@@ -349,7 +370,9 @@ class RecordTest(Base):
         self.assertIn("A list session sess-b kept apart", want)
         carried = {"board": ["notebook:x#"], "inhand": ["notebook:y#"], "launches": ["*"]}
         to_store(self.env(), states, self.brief, carried)
-        self.assertEqual(self.at(), want)
+        # the list of this one was not carried: its file is still the list
+        self.assertEqual(self.at(), want.replace("read from %s without its lock" % os.path.join(self.state, board.FILE),
+                                                 "read from the store"))
 
     def test_a_list_gone_from_a_session_s_own_directory_is_no_fault(self):
         with open(inhand.pointer(self.brief, "sess-b"), "w") as fh:
@@ -357,7 +380,7 @@ class RecordTest(Base):
         want = self.at()
         self.assertNotIn("could not be read", want)
         to_store(self.env(), {"notebook:x#": self.state}, self.brief)
-        self.assertEqual(self.at(), want)
+        self.assertEqual(self.at(), in_store(want, self.state))
 
     def test_a_second_project_s_view_shows_its_own_file(self):
         """B2: what the flip left in its place is read from it, and no other's row."""
@@ -369,7 +392,7 @@ class RecordTest(Base):
         one, two = self.at(), self.at(other)
         carried = {"board": ["notebook:x#"], "inhand": ["notebook:x#"], "launches": ["*"]}
         to_store(self.env(), states, self.brief, carried)
-        self.assertEqual((self.at(), self.at(other)), (one, two))
+        self.assertEqual((self.at(), self.at(other)), (in_store(one, self.state), two))
         self.assertIn("the second project's own errand", two)
         self.assertIn("s9-b1-r9-check", two)
         self.assertNotIn("release note", two)

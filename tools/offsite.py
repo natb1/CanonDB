@@ -11,7 +11,9 @@ waiting for it. `check` looks at the job's status once, or until it is
 settled or `--wait` seconds are over (the job's contract looks for up to
 600), and says saved only where the copy that went is proved to hold that
 write (`hypo/offsite.py`, the freshness rule); where a run ended that could
-not have carried it, it starts the job once more, never twice. `last`, at
+not have carried it, it starts the job once more, never twice. Where `start`
+was refused, `check` looks once, waits for nothing and says the start's own
+sentence. A job that is not installed is said as that. `last`, at
 the next sitting's open, says whether what the last close asked went; it
 starts and writes nothing.
 
