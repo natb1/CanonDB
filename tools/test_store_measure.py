@@ -64,6 +64,29 @@ class TWholeSide(unittest.TestCase):
             self.packet()
         self.assertGreater(self.counts()["whole_side"]["chars"], 0)
 
+    def test_the_sitting_s_writes_on_the_user_s_side(self):
+        """Seqs and not rows, of that actor alone; the AI's side, the traditions and what is of no side are none of them."""
+        def by(kind, what, *rows):
+            def apply(t):
+                for tbl, key, vals in rows:
+                    t.put(tbl, key, vals)
+            core.attempt("write", K.actor(kind), json.dumps({"made-up": what}).encode(), apply, home=self.h)
+
+        def n():
+            return self.counts()["sitting_on_user_side"]
+        note = {"body": json.dumps("made up")}
+        user, ai = self.r["u-water"], self.r["a-one"]
+        self.assertEqual(n(), {"n": 0})
+        by("import", "import", ("item", {"node": user, "kind": "note", "ord": 7}, note))
+        by("sitting", "elsewhere", ("item", {"node": ai, "kind": "note", "ord": 7}, note),
+           ("owed", {"id": "ow-made-up"}, {"kind": "requirement", "text": "made up"}))
+        self.assertEqual(n(), {"n": 0})
+        by("sitting", "two rows", ("item", {"node": user, "kind": "note", "ord": 8}, note),
+           ("thesis", {"node": user, "ord": 8}, {"text": "made up", "voice": "draft"}))
+        self.assertEqual(n(), {"n": 1})
+        by("sitting", "a third", ("item", {"node": user, "kind": "note", "ord": 8}, {"body": json.dumps("again")}))
+        self.assertEqual(n(), {"n": 2})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,8 @@ the one above it stands as it says.
   this file. Before step 4 there is nothing to undo: stop, and hold sittings as before, once the night's
   entry is off the work in hand and the night's sitting is closed, as **Back**, 5, says.
 - **What the user does** is handed over as `record.md` says under **A line for the terminal**: the line,
-  what it does, what it should print, and "tell me what it printed". Wait for the answer.
+  what it does, what it should print, and "tell me what it printed". Wait for the answer. The word `principal` in such a
+  line stands for the program's own path, written out as that part says, on the other machine that machine's own.
 - **How a command is run** stands there too, under **Every command after**: every `principal` line here
   alone in its call, no path left as a variable. Its output is JSON; read it whole, and take no number and
   no word from memory.
@@ -213,7 +214,7 @@ If it stops here: wait, and read again. Nothing is changed.
 
 Who: the session. Fetch every tab afresh, as the opening of a sitting does while the record is the
 notebook, by the entry point's own file below its block; run its check over the fresh graph; keep the
-graph, the counts by side and by kind, and the check's own output in a new directory under `$SCRATCH/speaker/`, and their paths in the note.
+graph, the counts of it that step 8 names, and the check's own output in a new directory under `$SCRATCH/speaker/`, and their paths in the note.
 Nothing new is made at the top of `$SCRATCH`: step 7 refuses a name there that it does not know, `local-unclassed`.
 
 Once the first coordinator of this fetch has come back having started a helper, the smoke check, T a time read from the
@@ -482,9 +483,22 @@ principal first-import --confirmed-in-chat HOST --jobs JOB
 Where the harness moves it to the background, wait for its end. It is never stopped, and never started a
 second time while it runs.
 
-What must be seen: exit 0 and 0 differing, `first_import` of `init-check` at `checked-ok`, and the counts by side and
-by kind equal to those of step 3. The equality is with the notebook as it stood at the freeze. Tell
-the user the counts.
+What must be seen: exit 0; in the reply's `compare`, `ok` true, `differing` 0 and `counts_equal` true; `first_import` of
+`init-check` at `checked-ok`; and the counts below equal to those of step 3's graph. The equality is with the notebook as
+it stood at the freeze. Tell the user the counts.
+
+The reply counts the user's side and the traditions, never the AI's. So each of these is set against the questions of
+step 3's graph that stand on no tab of the AI's:
+
+- `sides`, its `user` and `tradition`: the questions, those of the project `tradition` apart from the others;
+- `tables`, its `thesis` and `application`: their `theses`, and the `applications` of those;
+- `edges`, its `term`, `mention` and `tradition`: the `terms`, `mentions` and `traditions` of those theses;
+- `tables`, its `item`: the `notes`, `works` and `definitions` together.
+
+Three things have no number there. `sides` gives the AI's side as the word `ok`: an import that brings in another number of
+its questions than stand on its tabs is refused. Its links and applications are in `counts_equal`, which is true where those of both
+sides together, by kind, are as many in the store as in what was copied. The cases are in no count, on either side:
+`differing` 0 says that they are the same, word for word, as in what was copied.
 
 Then what the kept store holds and the new one lacks, ids alone:
 
@@ -570,7 +584,8 @@ the backup held is in the store still.
 The user now starts the offsite job of this store by hand, sees it end well, and brings the
 copy of today back from it into a new directory. FILE is the file brought back, DIR a new, empty, private
 directory, OUTFILE and BACKFILE two new files beside it. In one fresh terminal, in this order, and not in the window that runs
-the plugin:
+the plugin. Each `principal` of these lines is handed over as the program's own path, written out, as `record.md` says under
+**A line for the terminal**:
 
 ```
 owner, in the terminal:
@@ -623,7 +638,6 @@ shows them and the flip is refused while they stand so, and ask as step 4 does, 
 |---|---|
 | `not_carried` names something | the state files changed in a way only an import takes in, a file taken before is gone, or the rows are of an older import that named no project: Again |
 | `no-import` | no import stands: step 7 |
-
 | `local-malformed` | a state file cannot be read; nothing was carried: tell the user, mend it, and run it again |
 | `not-files`, `not-frozen`, `swap-pending` | the table at the top |
 
@@ -976,8 +990,15 @@ in the store.
   every other worktree takes that commit before any session is started there.
 - One line in each project's instruction file, and in each of the assistant's memory notes, that calls the notebook the
   record: it is the store now. Show the user the list first.
-- The user runs one count, over an export, at the terminal: the seqs of the actor `sitting` that touch the user's side. None is
-  expected. One that is there can no longer be undone in a sitting: it is told as it is found.
+- One count, of the writes of the actor `sitting` that touch the user's side. The session runs it, or the user at the
+  terminal; it writes nothing:
+
+  ```
+  principal measure
+  ```
+
+  What must be seen: `sitting_on_user_side` with `n` 0. The other counts it prints are not of the night. A write counted there
+  can no longer be undone in a sitting: the number is told to the user as it is found.
 - The last package of the switch is merged, and the user reloads the plugin. After it one smoke check is owed, as in step 3.
 - Never, from now on: `principal board init` after a restore of a backup made before the flip, since the board stands aside as a file
   `.aside-` with its time; a state directory made anew in any other way than empty and 0700, its rows being in the store.

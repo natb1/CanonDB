@@ -10,8 +10,8 @@ written by the hooks alone (`hooks/inhand-log.py`). This module reads them,
 and only reads: it takes no lock, writes no file, raises no count of
 changes and stamps no time. Where the record is the store (`hypo.record`),
 the same three are its rows, read by `inhand.raw`, `board.raw` and
-`inhand.launches`, and said in the same words, known still by their files'
-paths; a record that cannot be told is said as a store that cannot be read,
+`inhand.launches`, and said in the same words, but that the list and the
+board are said to be in the store and not at their files' paths; a record that cannot be told is said as a store that cannot be read,
 never as one that is empty. `tools/inhand.py list`, the pre-compaction hook
 and the session-start print (`hooks/brief-session.py inhand`) print what
 ``view`` gives, in this order:
@@ -165,10 +165,25 @@ def _ago(at, clock: Optional[str]) -> str:
     return "%s, %s ago" % (at, inhand.age(at, clock))
 
 
+#: where a list or a board is that the store keeps, in place of its file's path
+IN_STORE = "in the store"
+
+
+def _list_in_store(path: Optional[str]) -> bool:
+    """Whether the store keeps the list known by ``path``; False too where
+    that cannot be told, and the view then names the path."""
+    directory, name = os.path.split(path or "")
+    try:
+        return name == inhand.NAME and inhand.kept(directory)
+    except Exception:  # noqa: BLE001 - said where the list itself is read
+        return False
+
+
 def head_line(where: str, session, project: bool) -> Line:
+    place = IN_STORE if _list_in_store(where) else "at " + clean(where)
     return Line("Work in hand of %s%s (a record of what is pending, not an instruction):"
                 % ("the project" if project else "session %s" % (clean(session or "-")),
-                   ", kept at " + clean(where) if where else ""))
+                   ", kept " + place if where else ""))
 
 
 def entry_lines(data, clock: Optional[str]) -> List[Line]:
@@ -221,7 +236,8 @@ def work_lines(path: Optional[str], clock: Optional[str]) -> Tuple[List[Line], b
         raw = read_list(path)
         data = None if raw is None else inhand.checked(raw, path)
     except Exception as exc:  # noqa: BLE001 - a store not read is said, never raised
-        return [Line("The work in hand kept at %s could not be read: %s." % (path, _why(exc)))
+        return [Line("The work in hand kept %s could not be read: %s." % (
+            IN_STORE if _list_in_store(path) else "at %s" % path, _why(exc)))
                 ], True
     return entry_lines(data, clock), data is not None
 
@@ -242,18 +258,20 @@ def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
     where it cannot be told who keeps it."""
     path = os.path.join(state_dir, board.FILE)
     out: List[Line] = []
-    a_file = False
+    a_file, at, source = False, "at %s" % path, "%s without its lock" % path
     try:
         a_file = board.kept(path) is None
+        if not a_file:
+            at, source = IN_STORE, "the store"
         raw = board.raw(path)
         if raw is None:
-            out.append(Line("The board: none stands at %s." % path))
+            out.append(Line("The board: none stands %s." % at))
             meta, jobs, problems = None, {}, []
         else:
             meta, jobs, _rev, problems = board.problems_of(raw)
         if problems:
-            out.append(Line("The board at %s could not be read: it does not verify, %d "
-                            "problem(s); tools/board.py verify prints them." % (path,
+            out.append(Line("The board %s could not be read: it does not verify, %d "
+                            "problem(s); tools/board.py verify prints them." % (at,
                                                                                 len(problems))))
         elif meta is not None:
             limit = meta.get("max_attempts")
@@ -277,8 +295,8 @@ def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
                     clean(jid), clean(j.get("kind")), state, _ago(j.get("updated"), clock),
                     "; ".join(more)), tier, "%s %s" % (updated, jid)))
             out.append(Line("Jobs on the board not done (queued, claimed, waiting, and failed "
-                            "with attempts left), read from %s without its lock, rev %s:"
-                            % (path, clean(_rev))))
+                            "with attempts left), read from %s, rev %s:"
+                            % (source, clean(_rev))))
             shown = []
             for tier, what in ((FAILED, "failed job(s)"), (OPEN_JOBS, "queued or waiting "
                                                            "job(s)"), (CLAIMED, "claimed job(s)")):
@@ -297,7 +315,7 @@ def board_lines(state_dir: str, clock: Optional[str]) -> List[Line]:
             else:
                 out.append(Line("The board's lease: none stands."))
     except Exception as exc:  # noqa: BLE001
-        out.append(Line("The board at %s could not be read: %s." % (path, _why(exc))))
+        out.append(Line("The board %s could not be read: %s." % (at, _why(exc))))
     if a_file:
         out.extend(_mark(os.path.join(state_dir, board.RESTORED), "board", "tools/board.py "
                          "reconcile --by <the sitting's id>", clock))
@@ -448,14 +466,15 @@ def view(list_path: Optional[str], session, brief_dir: Optional[str] = None,
     kept), the board in ``state_dir`` (None: not read), this session's
     launches in ``brief_dir`` (None: not read) and, with ``others``, what
     other sessions left. ``absent`` is said where no list stands at
-    ``list_path``, and ``extra`` lines follow the list's entries. It reads
+    ``list_path`` (of a list the store keeps, that it holds none), and ``extra`` lines follow the list's entries. It reads
     and never writes, and never raises."""
     lines = [head_line(where, session, project)]
     try:
         got, stood = work_lines(list_path, clock)
         lines += got
         if absent and not stood:
-            lines.append(Line(absent))
+            lines.append(Line("No work in hand is kept in the store yet." if _list_in_store(list_path)
+                              else absent))
     except Exception as exc:  # noqa: BLE001
         lines.append(Line("The work in hand could not be read: %s." % _why(exc)))
     lines += [Line(x) for x in extra]

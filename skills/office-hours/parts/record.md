@@ -279,7 +279,27 @@ holds no role: from **Which record** on again.
 
 What the user alone may run is handed over whole and exact, never described: the line, what it
 does, what it should print, and "tell me what it printed". Nothing that rests on it is done before
-the answer. So:
+the answer.
+
+**The program's own path.** A plain terminal does not find `principal`: the plugin's `bin` is on the path inside a
+session alone. In every line that these texts give for the terminal the bare word `principal` stands for the
+program's own path, and the line is handed over with that path written out in its place, each time the word begins
+a command, never as the bare word and never with a variable. On this machine the path is what this prints:
+
+```
+ls "${CLAUDE_PLUGIN_ROOT}/bin/principal"
+```
+
+For a line to be run on another machine the user first finds the path there, since its home and the plugin's
+version may be others:
+
+owner, in the terminal: `ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/principal/*/bin/principal`
+
+"Run it on the other machine. It should print one path for each version of the plugin kept there. Tell me what it
+printed." The path to take is the one whose version, the directory above `bin`, is this session's own. Where none is, or
+none is printed, that version is not there: say so, and hand over no line for that machine until it is.
+
+So, the bare word standing for the path:
 
 owner, in the terminal: `principal failed --all`
 

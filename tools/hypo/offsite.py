@@ -11,7 +11,8 @@ Its times are strings of whole nanoseconds since the epoch, compared as integers
 could pass a copy made just before a write as made after it.
 
 What a close asked is kept in `$STATE/offsite.json`: `t0`, taken after the sitting's last write returned; that write
-(`seq`, `client`) and the store's id; `again`, the time of the one more start, where it was made; `saved`, once proved.
+(`seq`, `client`) and the store's id; `again`, the time of the one more start, where it was made; `refused`, the
+sentence said, where the start was not taken; `saved`, once proved.
 
 The freshness rule. A status is **new** where `finished` is not before `t0` (after the one more start, not before
 that). The close is **saved** where a status is new, its result `ok`, its copy's `mtime` not before `t0`, and the copy
@@ -51,6 +52,11 @@ NANOS = re.compile(r"[0-9]{1,20}")
 FINAL = {"3": "the copy was sent, but a file in the folder of copies could not be read",
          "20": "the job refused the folder of copies: something in it is not a dated copy",
          "21": "the job refused the folder of copies: it is over the job's size limit"}
+
+
+#: a unit that systemd does not know
+ABSENT = "absent"
+NOT_INSTALLED = "the offsite job is not installed on this machine"
 
 
 class Refused(Exception):
@@ -97,13 +103,22 @@ def start(unit: str) -> Optional[str]:
     return "systemctl exit %d" % done.returncode if done.returncode else None
 
 
+def _start_words(unit: str, why: str, once_more: str = "") -> str:
+    """What is said of a start that was not taken."""
+    if unit_state(unit) == ABSENT:
+        return "not offsite: %s" % NOT_INSTALLED
+    return "not offsite: the job could not be started%s (%s)" % (once_more, why)
+
+
 def unit_state(unit: str) -> str:
-    """`busy`, `idle`, or `unknown`. A start that waits for the store's copy leaves the unit `inactive` with a job
+    """`busy`, `idle`, `absent` (no such unit is installed), or `unknown`. A start that waits for the store's copy leaves the unit `inactive` with a job
     queued, so the job is asked for beside the state."""
-    done = _systemctl("show", "-p", "ActiveState", "-p", "Job", unit)
+    done = _systemctl("show", "-p", "LoadState", "-p", "ActiveState", "-p", "Job", unit)
     if done is None or done.returncode:
         return "unknown"
     got = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+    if got.get("LoadState", "").strip() == "not-found":  # `systemctl show` exits 0 on it, and says `inactive`
+        return ABSENT
     if got.get("Job", "").strip() not in ("", "0"):
         return "busy"
     active = got.get("ActiveState", "").strip()
@@ -203,6 +218,8 @@ def read_kept(directory: str) -> Optional[dict]:
             _nanos(d["again"])
         if d.get("saved") is not None:
             _nanos(d["saved"])
+        if not isinstance(d.get("refused", ""), str):
+            raise ValueError("no sentence")
         if not isinstance(d["store"], str) or "seq" not in d or "client" not in d:
             raise ValueError("no last write")
         return d
@@ -231,7 +248,9 @@ def ask(directory: str, unit: str, home=None) -> Verdict:
     keep(directory, kept)
     why = start(unit)
     if why:
-        return Verdict(NOT_SAVED, "not offsite: the job could not be started (%s)" % why)
+        kept["refused"] = _start_words(unit, why)        # a look after it says the same, and waits for nothing
+        keep(directory, kept)
+        return Verdict(NOT_SAVED, kept["refused"])
     return Verdict(SAVED, "asked: the offsite copy is started, not yet offsite")
 
 
@@ -249,6 +268,8 @@ def judge(kept: dict, status: Optional[Status], bad: bool, state: str, copies: s
     if status is None or status.finished < int(again or t0):
         if state == "busy":
             return Verdict(NOT_YET, "still running, not yet offsite", wait=True)
+        if state == ABSENT:
+            return Verdict(NOT_SAVED, "not offsite: %s" % NOT_INSTALLED)
         tail = "; its status file cannot be read" if bad else ""
         if state == "unknown":
             return Verdict(NOT_SAVED, "not known to be offsite: the job's state cannot be read" + tail, wait=True)
@@ -256,7 +277,7 @@ def judge(kept: dict, status: Optional[Status], bad: bool, state: str, copies: s
             return Verdict(NOT_SAVED, "not known to be offsite" + tail)
         return Verdict(NOT_SAVED, "not offsite: the job did not run (it may not be started from here, or its limit "
                                   "of starts is reached)")
-    if not again and (status.started < t0 or status.result == "ok"):
+    if not again and state != ABSENT and (status.started < t0 or status.result == "ok"):
         return Verdict(NOT_YET, "not yet offsite: started once more", again=True)
     if status.result == "skipped":
         return Verdict(NOTHING, "nothing sent: there is no folder of copies")
@@ -278,7 +299,9 @@ def judge(kept: dict, status: Optional[Status], bad: bool, state: str, copies: s
 
 
 def check(directory: str, unit: str, status_dir: str, copies: str, wait: float = 0, every: float = 5) -> Verdict:
-    """Look until something is settled or `wait` seconds are over, making the one more start where it is due."""
+    """Look until something is settled or `wait` seconds are over, making the one more start where it is due. Where the
+    close's own start was not taken there is nothing to wait for: one look, and the start's sentence again, unless the
+    copy went all the same."""
     kept = read_kept(directory)
     if kept is None:
         return Verdict(NOTHING, "no close here has asked for an offsite copy")
@@ -293,12 +316,14 @@ def check(directory: str, unit: str, status_dir: str, copies: str, wait: float =
             kept["saved"] = str(status.finished)
             keep(directory, kept)
             return got
+        if kept.get("refused"):
+            return Verdict(NOT_SAVED, kept["refused"])
         if got.again:
             kept["again"] = str(time.time_ns())          # kept first: once, whatever comes of it
             keep(directory, kept)
             why = start(unit)
             if why:
-                return Verdict(NOT_SAVED, "not offsite: the job could not be started once more (%s)" % why)
+                return Verdict(NOT_SAVED, _start_words(unit, why, " once more"))
             continue
         left = end - time.monotonic()
         if not got.wait or left <= 0:

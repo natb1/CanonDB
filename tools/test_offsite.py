@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
 from unittest import mock
 
 import store_testkit as kit
@@ -34,8 +35,12 @@ sys.exit(said["code"])
 """ % sys.executable
 IDLE, FAILED = "ActiveState=inactive\nJob=\n", "ActiveState=failed\nJob=\n"
 BUSY, QUEUED = "ActiveState=activating\nJob=\n", "ActiveState=inactive\nJob=1234\n"
+#: as `systemctl show` prints a unit it does not know (exit 0), and one it does
+GONE, LOADED = "LoadState=not-found\n" + IDLE, "LoadState=loaded\n" + IDLE
 UNIT = "made-up-close.service"
 MIN = 60 * 10 ** 9
+#: the clock of a look that must not wait
+NO_NAP = SimpleNamespace(monotonic=time.monotonic, time_ns=time.time_ns, sleep=mock.Mock(side_effect=AssertionError("it waits")))
 
 
 class Base(unittest.TestCase):
@@ -138,6 +143,38 @@ class StartTest(Base):
         os.remove(os.path.join(self.bin, "systemctl"))
         self.assertIn("systemctl is not here", self.run_tool("start", code=1))
         self.assertIn("never went offsite", self.run_tool("last", code=1))
+
+    def test_a_look_after_a_refused_start_waits_for_nothing(self):
+        self.stub("start", code=4)
+        for show in (IDLE, BUSY):
+            self.stub("show", show)
+            said = self.run_tool("start", code=1)
+            starts = len(self.calls())
+            with mock.patch.object(offsite, "time", NO_NAP):
+                self.assertEqual(self.run_tool("check", "--wait", "300", code=1), said)
+            self.assertEqual(len(self.calls()), starts)                         # nor is it started once more
+        self.say(time.time_ns(), copy=self.copy())                              # it went all the same: another start's
+        self.assertIn("saved offsite", self.run_tool("check", "--wait", "300", code=0))
+        self.stub("start")
+        self.asked()                                                            # the next close's start is taken
+        self.stub("show", BUSY)
+        self.assertIn("still running", self.run_tool("check", code=3))
+
+    def test_a_job_that_is_not_installed_is_said_as_that(self):
+        said = "not offsite: the offsite job is not installed on this machine"
+        self.asked()
+        self.stub("show", GONE)                                                 # taken away after the start
+        with mock.patch.object(offsite, "time", NO_NAP):
+            self.assertEqual(self.run_tool("check", "--wait", "300", code=1), said)
+        t0 = int(self.kept()["t0"])
+        self.say(t0 + 1, started=t0 - 1, result="failed", exit="1")             # and none is started once more
+        self.run_tool("check", code=1)
+        self.assertEqual(len(self.calls()), 1)
+        self.stub("start", code=5)
+        self.assertEqual(self.run_tool("start", code=1), said)
+        self.assertEqual(self.run_tool("check", "--wait", "300", code=1), said)
+        self.stub("show", LOADED)
+        self.assertEqual(offsite.unit_state(UNIT), "idle")
 
     def test_nothing_is_started_where_the_record_is_not_the_store(self):
         record.set_made_up(self.home, "files")
@@ -278,7 +315,7 @@ class OutcomeTest(Base):
         for out in (BUSY, QUEUED):
             self.stub("show", out)
             self.assertEqual(self.run_tool("check", code=3), "still running, not yet offsite")
-        self.assertEqual(self.calls("show")[0], ["show", "-p", "ActiveState", "-p", "Job", UNIT])
+        self.assertEqual(self.calls("show")[0], ["show", "-p", "LoadState", "-p", "ActiveState", "-p", "Job", UNIT])
 
     def test_a_run_that_ends_between_the_two_looks_is_seen(self):
         """The unit is asked first: the other way round, this run would be said not to have run."""

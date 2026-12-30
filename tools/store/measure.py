@@ -15,12 +15,17 @@ counts(conn, home=None) -> dict:
   faults           (6) open journal lines of state failed; view_not_loaded and store_unreachable are recorded nowhere
                    yet: 0, with `faults_note`
   corrected_again  (7) owed rows of kind correction whose text was opened twice or more: texts, rows
+  sitting_on_user_side  the seqs of the actor `sitting` that touch the user's side: a node of side user, or what
+                   stands on one (core._side_token). None is expected: a sitting has no right to that side, and undoes
+                   no such seq (store/switch.md, the end of the night)
   triage           triage.counts(conn)
 A counted subject is one whose text is not `unknown` (RELEVANCE §1: such acts move no count); a log row naming a
 seal counts only once that seal is opened (as rank.log_order). Each number is a dict of integers with `n`."""
 from __future__ import annotations
 
+import json
 from collections import deque
+from types import SimpleNamespace
 
 from . import journal, rank
 
@@ -185,6 +190,15 @@ def corrected_again(conn) -> dict:
     return {"n": len(rows), "texts": len(rows), "rows": sum(r[0] for r in rows)}
 
 
+def sitting_on_user_side(conn) -> dict:
+    from . import core
+    on = SimpleNamespace(c=conn)
+    seqs = {seq for seq, tbl, old, new in conn.execute(
+        "SELECT c.seq, c.tbl, c.old, c.new FROM change c JOIN txn t ON t.seq = c.seq WHERE t.actor = 'sitting'").fetchall()
+        if any(core._side_token(on, tbl, json.loads(img)) == SIDE for img in (old, new) if img)}
+    return {"n": len(seqs)}
+
+
 def whole_side(conn) -> dict:
     """The size of the reader's `whole` packet, measured even where a stored text would have the packet refused."""
     from . import upacket
@@ -204,6 +218,7 @@ def counts(conn, home=None) -> dict:
         "held_twice": held_twice(conn),
         "faults": faults(home), "faults_note": FAULTS_NOTE,
         "corrected_again": corrected_again(conn),
+        "sitting_on_user_side": sitting_on_user_side(conn),
         "triage": triage.counts(conn),
         "subjects": len(subjects),
     }
