@@ -151,7 +151,12 @@ Ask the user, one at a time, and write each answer in the note:
 
 - whether the sentence of step 14 was run through the convention gate, by the line there, and passed. It is
   run before the night; where it was not, it is run now, before anything else;
-- whether the rehearsal of the offsite restore passed;
+- whether the rehearsal of the offsite restore passed. In it an earlier night's copy of the store is brought back from
+  the nightly backup's repository into a new, private directory that the user's own account can write, restored and
+  compared by the lines of step 10, 0 differing.
+  It is done once, on any day after a nightly run that ended well, with nothing written to the store since that copy;
+  how a file is brought back is in the user's own notes on the machine. After it that whole directory is
+  removed, with the other three: they hold the record in the clear. Where it was not done or did not pass, stop;
 - whether the exploring page is served and opens for the user alone;
 - whether `PRINCIPAL_CONFIG_DIR` is set in the shell this session runs in; where it is, the user says the
   directory is the right one. A swap that was killed is otherwise refused later, `holds no store`.
@@ -571,7 +576,7 @@ the record itself: Back, and a sitting mends it.
 
 ## 10. The backup, brought back
 
-Who: the session makes the backup; the user does the rest, as root and at the terminal.
+Who: the session makes the backup; the user does the rest at the terminal, under their own account and not as root.
 
 ```
 principal backup
@@ -581,11 +586,10 @@ It prints `path`. On the same day it has the name of step 1's backup and takes i
 where step 6 set the store aside, that backup was copied first into the kept store NAME; where it set nothing aside, all that
 the backup held is in the store still.
 
-The user now starts the offsite job of this store by hand, sees it end well, and brings the
-copy of today back from it into a new directory. FILE is the file brought back, DIR a new, empty, private
-directory, OUTFILE and BACKFILE two new files beside it. In one fresh terminal, in this order, and not in the window that runs
-the plugin. Each `principal` of these lines is handed over as the program's own path, written out, as `record.md` says under
-**A line for the terminal**:
+That copy, on this machine, is the one restored and compared tonight: nothing offsite is started or waited for. FILE is the
+`path` just printed, DIR a new, empty, private directory, OUTFILE and BACKFILE two new files beside it. In one fresh
+terminal, in this order, and not in the window that runs the plugin. Each `principal` of these lines is handed over as the
+program's own path, written out, as `record.md` says under **A line for the terminal**:
 
 ```
 owner, in the terminal:
@@ -602,9 +606,12 @@ Then the copy is put there, that is written out, and the last compares the two. 
 `differing` 0. Tell me what the last one printed."
 
 Then the user closes that terminal, so that nothing later looks at the wrong home, and removes OUTFILE,
-BACKFILE, DIR and the file brought back: they hold the whole record in the clear.
+BACKFILE and DIR: they hold the whole record in the clear. FILE is not removed: it is the machine's own dated copy.
+The restore leaves two files beside it, FILE-wal and FILE-shm, which hold nothing of the record. The user
+removes those two as well, and nothing else there.
 
-What must be seen: 0 differing, against the copy of this same day, and the user's word that the four are removed.
+What must be seen: 0 differing, against the copy of this same day, and the user's word that the three are removed, and the two beside FILE.
+The day's copy is off this machine after the next nightly run that ends well; the next opening looks at that (`opening.md`, 2).
 
 `other-generation` says that the backup is not one this version reads; `swap-pending`, that a swap is begun: step 6.
 

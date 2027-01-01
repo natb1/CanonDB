@@ -181,7 +181,9 @@ class TheText(unittest.TestCase):
                       "one",
                       "may place a kept answer, set aside one so placed and leave a report, `ai-recorder-op` for anything "
                       "else; a `comparer` and a `reviewer`, which read both sides, write nothing there.",
-                      "On a tradition's node the `recorder` may add a note and nothing else."):
+                      "On a tradition's node the `recorder` may add a note and nothing else.",
+                      "that this backup takes in the folder of the store's copies, and that a copy can be brought back from "
+                      "it, is the user's word. No close is told that its own copy went."):
             self.assertIn(words, self.flat)
 
     def test_the_lacks(self):

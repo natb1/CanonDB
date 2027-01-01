@@ -36,7 +36,7 @@ detail "no work at the store", or the status names it as the next step for ever.
 | section below | the steps it marks |
 |---|---|
 | 1. What stands | `agents`, `card`, `open-lines`, `board`, `session`, `predictions` |
-| 2. The last close's copy | none; its answer is said |
+| 2. The nightly backup | none; its answer is said |
 | 3. The check and the readings | `check`, `shares`, `residue`, `divergence`, `reach-read`, `lines` |
 | 4. Late writes | `tab-list` once the look is compared, `tabs` once each late write is read or given to a reviewer |
 | 5. Smoke, timed jobs, comments | `smoke`, `timed`, `comments` |
@@ -171,18 +171,21 @@ the check found. `no`: the action stands. `REFUSED`: it stands too, and why the 
 needs it whole: go on. Where it is not whole when the first question is prepared, tell the user which part
 is not loaded, and read what the question rests on with `principal show ID`.
 
-## 2. The last close's copy
+## 2. The nightly backup
 
-Before this session starts any copy of its own:
+The store's copies go offsite with the machine's own nightly backup. How its last run ended:
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py last
 ```
 
-It starts and writes nothing, and prints one line, which is told to the user as it stands. Exit 0, the copy
-the last close asked for went. Exit 1, it did not, or is not known to have. Exit 4, there was nothing to ask
-after. Exit 2, it could not be told where the record is: `principal health`, and go by its word. None of
-the first three holds the opening, and nothing is started to mend one: the next close asks for a new copy.
+It starts and writes nothing, and prints one line, which is told to the user as it stands. Exit 0, the last run
+ended well, and the copies made before it began went with it. Two times are printed, the run's end first and then
+its beginning: the last close's copy is among them where that close was before the second, when the run began,
+and not where it was only before the end. Exit 1, it did not end well, or that is not known. Exit 3, a run
+is under way. Exit 4, there is nothing to look for. Exit 2, it could not be told where the record is:
+`principal health`, and go by its word. None of the other four holds the opening, and nothing is started to
+mend one: the nightly backup runs by itself, and a failed one is the user's to mend.
 
 ## 3. The check and the readings
 

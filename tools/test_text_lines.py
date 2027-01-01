@@ -15,6 +15,7 @@ import unittest
 
 import test_inhand_store
 import test_text_store as S
+from hypo import offsite
 from store import paths
 from test_lines import T, T1, rec
 from test_store_frozen import COMPARED
@@ -347,6 +348,12 @@ class Said(unittest.TestCase):
                   "the user's answers as restated, never word for word",
                   "The recorder's write lands first, then the speaker's row that names its seq.",
                   "never what the user reported of the user's own life")
+
+    def test_the_offsite_copy_is_the_nightly_backup_s(self):
+        self.held(ARRANGEMENT, "| the machine's own nightly backup, with everything else it carries; no sitting starts it, and "
+                  "`tools/offsite.py` only looks at how its last run ended | each night |",
+                  "one `%s` names in the environment, or else the one `tools/hypo/offsite.py` names." % offsite.UNIT_ENV)
+        self.assertNotIn("the last copy sent off this machine", flat(ARRANGEMENT))
 
     def test_the_names_the_gates_keep(self):
         spec = importlib.util.spec_from_file_location("kinds_here", os.path.join(ROOT, "hooks", "kinds.py"))

@@ -1,56 +1,40 @@
 #!/usr/bin/env python3
-"""offsite.py start|check|last: start the offsite copy of the store at a sitting's close, and say whether it went.
+"""offsite.py check|last: say how the machine's nightly backup, which carries the store's copies offsite, last ended.
 
-    offsite.py start [--unit U] [--state DIR]
-    offsite.py check [--wait S] [--every S] [--unit U] [--status-dir DIR] [--copies DIR] [--state DIR]
-    offsite.py last  [--status-dir DIR] [--copies DIR] [--state DIR]
+    offsite.py check
+    offsite.py last
 
-`start` is run after the sitting's last write has returned. It keeps the
-time and that write in `$STATE/offsite.json` and starts the job without
-waiting for it. `check` looks at the job's status once, or until it is
-settled or `--wait` seconds are over (the job's contract looks for up to
-600), and says saved only where the copy that went is proved to hold that
-write (`hypo/offsite.py`, the freshness rule); where a run ended that could
-not have carried it, it starts the job once more, never twice. Where `start`
-was refused, `check` looks once, waits for nothing and says the start's own
-sentence. A job that is not installed is said as that. `last`, at
-the next sitting's open, says whether what the last close asked went; it
-starts and writes nothing.
+The machine's own nightly backup takes the folder of the store's dated copies
+offsite with everything else it carries. Nothing here starts it, waits for it
+or writes anything: each mode looks once at its unit, by `systemctl show`
+(`hypo/offsite.py`), and prints one line. `check` is a sitting's close: how the
+last run ended and when, and that this close's copy goes with the next run; it
+never says that this close's copy went. `last` is the next sitting's open: the
+copies made before the last good run began went with it.
 
-`$STATE` is the project's state directory (`tools/state.py where`) unless
-`--state` names it; the unit, its status directory and the folder of copies
-are the contract's unless named. Each prints one line. No outcome is a
-reason to hold a close: the machine's nightly backup carries the same copies.
+The unit is the one named in `hypo/offsite.py`, or the one the environment's
+`PRINCIPAL_NIGHTLY_UNIT` names. No outcome is a reason to hold a close.
 
-Exit 0: `start`, the job is started; `check` and `last`, it went offsite.
-Exit 1: it did not, or is not known to have; or `REFUSED:`, on stderr. Every
-mode refuses where it is run, or is given a path, under an absent mount.
-Exit 2: it cannot be told where the record is (`RECORD-FAULT`), nothing done.
-Exit 3: `check`, not yet: it runs, or is tried again; look again later.
-Exit 4: there is nothing to send or to ask after: the record is not the
-store, there is no folder of copies, or no close has asked.
+Exit 0: the last run ended well, no more than 36 hours ago.
+Exit 1: it failed, or none ended or has gone on for 36 hours, or none is
+known, or the unit is not installed or cannot be read; or `REFUSED:`, on stderr.
+Every mode refuses where it is run under an absent mount.
+Exit 2: it cannot be told where the record is (`RECORD-FAULT`).
+Exit 3: a run is under way.
+Exit 4: there is nothing to look for: the record is not the store.
 """
 
 from __future__ import annotations
 
 import argparse
-import math
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hypo import brief, cli, offsite, record, state  # noqa: E402
-from store import paths  # noqa: E402
+from hypo import cli, offsite, record  # noqa: E402
 
 cli.quiet_pipe()
-
-
-def seconds(text: str) -> float:
-    got = float(text)
-    if not math.isfinite(got) or got < 0:
-        raise ValueError(text)
-    return got
 
 
 def main(argv=None) -> int:
@@ -58,36 +42,17 @@ def main(argv=None) -> int:
         return 1
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="mode", required=True)
-    for mode in ("start", "check", "last"):
-        p = sub.add_parser(mode)
-        p.add_argument("--state")
-        if mode != "last":
-            p.add_argument("--unit", default=offsite.UNIT)
-        if mode != "start":
-            p.add_argument("--status-dir", default=offsite.STATUS_DIR)
-            p.add_argument("--copies")
-        if mode == "check":
-            p.add_argument("--wait", type=seconds, default=0)
-            p.add_argument("--every", type=seconds, default=5)
+    for mode in ("check", "last"):
+        sub.add_parser(mode)
     args = ap.parse_args(argv)
     try:
-        if args.mode != "last":
-            offsite.unit_name(args.unit)
-        at_store = record.which() == record.STORE       # a fault stops every mode before it does anything
-        if args.mode == "start" and not at_store:
-            print("nothing sent: the record is not the store")
+        if record.which() != record.STORE:
+            print("nothing to look for: the record is not the store")
             return offsite.NOTHING
-        home = args.state or state.where(brief.project_root(os.getcwd(), os.environ), os.environ)
-        if args.mode == "start":
-            got = offsite.ask(home, args.unit)
-        elif args.mode == "check":
-            got = offsite.check(home, args.unit, args.status_dir, args.copies or paths.backup_dir(), args.wait,
-                                args.every)
-        else:
-            got = offsite.last(home, args.status_dir, args.copies or paths.backup_dir())
+        got = (offsite.check if args.mode == "check" else offsite.last)(offsite.look(offsite.unit()))
     except record.RecordFault as exc:
         return record.say(exc)
-    except (offsite.Refused, state.Refused, OSError) as exc:
+    except (offsite.Refused, OSError) as exc:
         print("REFUSED: %s" % exc, file=sys.stderr)
         return 1
     print(got.text)

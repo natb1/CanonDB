@@ -108,7 +108,7 @@ NEW_FILES = sorted(NEW_TEXTS + ["tools/test_%s.py" % n for n in (
 APPLICATION = "the text of the store"
 
 #: tools/NAME.py that run at `store`, each with its reason
-ALLOWED = {"offsite": "looks at the copy off this machine, which no command of the store does",
+ALLOWED = {"offsite": "looks at the machine's nightly backup, which no command of the store does",
            "persist": "keeps the state directory, which is not the record",
            "state": "says where the state directory is",
            "card": "checks a card of the page before it is sent",
@@ -1358,7 +1358,7 @@ GOOD = {
     "```\nprincipal ops inplace note insert READ --after PART --text-file FILE\n```\n\nThe file is, for a record job:\n\n"
     "```\n{\"ops\": [{\"op\": \"edge\", \"src\": \"NODE\", \"dst\": \"NODE\", \"kind\": \"term\", \"if_seq\": SEQ}]}\n```\n\n"
     "Its own row:\n\n```\n{\"ops\": [{\"op\": \"row\", \"table\": \"case\", \"key\": {\"id\": \"CASE\"}, \"fields\": {}}]}\n"
-    "```\n\n```\npython3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py start\n```\n\n"
+    "```\n\n```\npython3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py check\n```\n\n"
     "```\nprincipal owed\nprincipal lines\n```\n",
     "agents/ai-recorder.md": "\n```\nprincipal write --from - <<'NAME'\n{\"ops\": [{\"op\": \"place\", \"turn\": T}]}\n"
     "NAME\n```\n",

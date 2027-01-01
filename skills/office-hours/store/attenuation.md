@@ -197,8 +197,9 @@ A gate is a hook of the installed plugin. It holds only where the plugin is load
 - **Continuity.** No tool compares what a sitting leaves with what the next one needs. That the backup is run
   at each batch point and at the close, that what it printed is read whole, that timed jobs named still
   stand in the scheduler, that a line's pull request is written on it, and that the page's comments are
-  read, are the speaker's. `tools/offsite.py` says that a copy went only where it is proved to hold the
-  sitting's last write; anything else it says is not a yes.
+  read, are the speaker's. `tools/offsite.py` says how the machine's nightly backup last
+  ended, read off its unit, and no more: that this backup takes in the folder of the store's copies, and that
+  a copy can be brought back from it, is the user's word. No close is told that its own copy went.
 - **`$STATE` and `$SCRATCH`.** That the harness never removes the sitting's scratch directory is untested;
   what changed after the last copy is lost with it. A directory brought back by a road that no tool ran is
   known by the user's word alone. Where a served root is set, that it is backed up, how often, and who may
