@@ -85,10 +85,10 @@ python3 ${CLAUDE_PLUGIN_ROOT}/tools/state.py where
 ```
 
 At `store` the board, the work in hand, the opening's progress, the readings and the smoke check are rows, and
-their files are not there: `$STATE` keeps what is this project's and is no row, the times of its last copy and
-of the last copy sent off this machine among them. It is still what `principal inhand` is given to name the
-project. It is written by the tools alone, never with the Write tool, and an entry of anything kept for it
-names an act and never what the user reported of the user's own life.
+their files are not there: `$STATE` keeps what is this project's and is no row, the time of its last copy
+among them. It is still what `principal inhand` is given to name the project. It is written by the tools
+alone, never with the Write tool, and an entry of anything kept for it names an act and never what the user
+reported of the user's own life.
 
 It is recorded once, outside every repository, by `state.py set` and an absolute directory, or `--default`. One
 that is gone while the store stands has lost no row: `batch-point.md` says how the directory is made again.
@@ -107,8 +107,10 @@ of these tools refuses, and nothing is written there by any other way.
 | what | copied by | when |
 |---|---|---|
 | the store | the speaker, `principal backup`, to a dated copy beside it on this machine | at each batch point and at the close |
-| the store's copies, off this machine | the speaker starts it with `tools/offsite.py`; the machine's own nightly backup carries the same copies | at the close |
+| the store's copies, off this machine | the machine's own nightly backup, with everything else it carries; no sitting starts it, and `tools/offsite.py` only looks at how its last run ended | each night |
 | `$STATE` and `$SCRATCH` | the speaker, `tools/persist.py`; under a served root, that root's own backup, and nothing is copied | at each batch point and at the close |
 
-How, and what is done when one fails, is in `batch-point.md`. A copy is kept for recovery, is read by no helper,
-and is never a store that a prediction or anything else of the sitting is read from.
+The nightly backup's unit is the one `PRINCIPAL_NIGHTLY_UNIT` names in the environment, or else the one
+`tools/hypo/offsite.py` names. How each copy is made or looked at, and what is done when one fails, is in
+`batch-point.md`. A copy is kept for recovery, is read by no helper, and is never a store that a prediction or
+anything else of the sitting is read from.

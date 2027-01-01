@@ -673,6 +673,8 @@ class Steps(Rig):
 
     def s10(self):
         copy = self.go("principal backup")["path"]
+        self.assertIn("FILE is the `path` just printed", flat(step(10)))
+        held = Path(copy).read_bytes()
         out, back, there = (os.path.join(self.tmp, "%s-%d-" % (n, self.n)) for n in ("out", "back", "restored"))
         block = next(b.lines for b in S.pieces(step(10))[0] if b.lines[0].startswith("owner"))
         for i, more in enumerate(({}, {"PRINCIPAL_CONFIG_DIR": self.h})):       # a terminal without the variable, and one with it
@@ -688,6 +690,13 @@ class Steps(Rig):
                 else:
                     env[m[1]] = place[m[2]]
             self.assertEqual((got["ok"], got["differing"]), (True, 0))
+        self.assertEqual(Path(copy).read_bytes(), held)                 # the day's copy stands as it was made
+        beside = sorted(p.name for p in Path(copy).parent.glob(Path(copy).name + "?*"))
+        self.assertIn("leaves two files beside it, %s and %s, which" % tuple(
+            n.replace(Path(copy).name, "FILE") for n in reversed(beside)), flat(step(10)))
+        for name in beside:                                             # the user removes them, and the copy is whole
+            os.remove(os.path.join(os.path.dirname(copy), name))
+        self.assertEqual(Path(copy).read_bytes(), held)
 
         # the backup of step 1, whose name this one took, is as it was: in the kept store, or under its own day
         name, was = self.first_backup
@@ -1388,6 +1397,25 @@ class Words(unittest.TestCase):
                     os.makedirs(os.path.dirname(p))
                     open(p, "w").close()
                 self.assertEqual(sh(there, **env), want)
+
+    def test_the_night_starts_nothing_offsite(self):
+        """Step 10 takes the day's copy on this machine; the road from offsite was walked before, and step 1 asks."""
+        ten, asked = flat(step(10)), flat(step(1))
+        for words in ("nothing offsite is started or waited for", "under their own account and not as root",
+                      "removes OUTFILE, BACKFILE and DIR: they hold", "FILE is not removed", "that the three are removed, and the two beside FILE",
+                      "which hold nothing of the record. The user removes those two as well, and nothing else there",
+                      "the next opening looks at that (`opening.md`, 2)",
+                      "off this machine after the next nightly run that ends well"):
+            self.assertIn(words, ten)
+        for words in ("whether the rehearsal of the offsite restore passed. In it an earlier night's copy of the store is "
+                      "brought back from the nightly backup's repository into a new, private directory that the user's own "
+                      "account can write, restored and compared by the lines of step 10, 0 differing.", "with nothing written to the store since that copy",
+                      "After it that whole directory is removed, with the other three",
+                      "Where it was not done or did not pass, stop"):
+            self.assertIn(words, asked)
+        for gone in ("offsite job", "brought back from it", "file brought back", "the four are removed"):
+            self.assertNotIn(gone, flat(TEXT))
+        self.assertIn("tools/offsite.py last", S._read(S.ROOT, "skills/office-hours/store/opening.md"))
 
     def test_no_empty_line_cuts_a_table(self):
         """A row after an empty line is a table's head, with the line of dashes below it."""

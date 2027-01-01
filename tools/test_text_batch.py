@@ -13,13 +13,13 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
-import offsite as offsite_tool
 import test_offsite
 import test_ops_inplace as ops_inplace
 import test_store_resend
 import test_text_store as S
-from hypo import offsite, persist
+from hypo import offsite, persist, record
 from store import checkcmd, cli, core, journal, paths, reading
 from store.roles import Actor, Refused, Stale
 
@@ -28,7 +28,7 @@ DICTATE = os.path.join(S.ROOT, "skills", "dictate", "store.md")
 RECORDER = ops_inplace.RECORDER
 SITTING = Actor(kind="sitting", session="s1", call="made-up")
 HEADLINE = "Each side owes the other what only it can give."
-BACKUP, START, CHECK, OFF = ("principal backup", "offsite.py start", "offsite.py check --wait 300", "state.py close")
+BACKUP, CHECK, OFF = ("principal backup", "offsite.py check\n", "state.py close")
 REFUSED_UNDO = {"later": "a later write touched a row of seq",
                 "made": "undo would delete a node; withdraw it instead",
                 "right": "a recorder writes it: give the ops to a record job",
@@ -113,6 +113,9 @@ SAYS = (
     ("Closing", "Nothing is written to the store after it"),
     ("Closing", "None of the four holds the close"),
     ("Closing", "The speaker repeats it to the user as it is printed"),
+    ("Closing", "The sitting starts no backup job and waits for none"),
+    ("Closing", "never that this close is saved offsite"),
+    ("Closing", "is off the machine after the next nightly run that ends well, not at its close"),
     ("Closing", "that the session's timed jobs end with it"),
 )
 
@@ -122,11 +125,12 @@ def says_faults(words) -> list:
 
 
 def order_faults(words) -> list:
-    """The close: the last write, the store's copy, the copy off the machine asked for, looked at, the sitting off."""
+    """The close: the last write, the store's copy, the nightly backup looked at, the sitting off; no backup job."""
     said = section(words, "Closing")
     said = said[said.index("**The order of the close**"):]
-    at = [said.find(w) for w in ("1. the last write", BACKUP, START, CHECK, OFF)]
-    return [] if -1 not in at and at == sorted(at) else [at]
+    at = [said.find(w) for w in ("1. the last write", BACKUP, CHECK, OFF)]
+    out = [] if -1 not in at and at == sorted(at) else [at]
+    return out + re.findall(r"offsite\.py (?!check\n)[^\n]*", said)
 
 
 def exits_of(words) -> dict:
@@ -149,21 +153,16 @@ class Says(unittest.TestCase):
     def test_the_order_of_the_close(self):
         words = text()
         self.assertEqual(order_faults(words), [])
-        swapped = words.replace(START, "@@").replace(CHECK, START).replace("@@", CHECK)
-        self.assertTrue(order_faults(swapped))
+        self.assertTrue(order_faults(words.replace(CHECK, "@@").replace(OFF, CHECK).replace("@@", OFF)))
+        for other in ("offsite.py start\n", "offsite.py check --wait 300\n"):
+            self.assertTrue(order_faults(words.replace(CHECK, other)))
+            self.assertTrue(order_faults(words.replace(CHECK, CHECK + other)))
         self.assertTrue(order_faults(words.replace("1. the last write", "1. the last look")))
 
     def test_the_four_exits_are_the_tool_s(self):
         self.assertEqual(set(exits_of(text())),
-                         {offsite.SAVED, offsite.NOT_SAVED, offsite.NOT_YET, offsite.NOTHING})
+                         {offsite.WELL, offsite.NOT_WELL, offsite.RUNNING, offsite.NOTHING})
         self.assertIn("Exit 2, `RECORD-FAULT`, is none of them", flat(text()))
-
-    def test_no_look_after_a_start_that_was_not_taken(self):
-        words = flat(text())
-        for said in ("Where `start` exited 1 this step is left out: nothing was started, so there is nothing to wait for",
-                     "Where `start` itself exits 1, its own sentence is what is repeated to the user, and no check is run."):
-            self.assertIn(said, words)
-        self.assertNotIn("the check is still run once", words)
 
     def test_no_op_thesis_moves_anything(self):
         for block in shown_ops(text()):
@@ -524,25 +523,25 @@ class Exits(test_offsite.Base):
 
     def test_each_exit_of_the_text_is_reached(self):
         said = exits_of(text())
-        self.run_tool("check", code=offsite.NOTHING)                    # no close has asked
-        t0 = self.asked()
-        self.stub("show", test_offsite.BUSY)
-        self.run_tool("check", code=offsite.NOT_YET)
-        self.stub("show", test_offsite.IDLE)
-        copy = self.copy()
-        self.say(t0 + 1, started=t0 + 1, copy=copy)
-        self.assertIn("saved offsite at", self.run_tool("check", code=offsite.SAVED))
-        t0 = self.asked()
-        self.say(t0 + 2, started=t0 + 1, result="failed", exit="21")
-        self.assertIn("not offsite", self.run_tool("check", code=offsite.NOT_SAVED))
-        self.assertIn("holds the last write", said[offsite.SAVED])
-        self.assertIn("not yet", said[offsite.NOT_YET])
-        self.assertIn("did not go, or is not known", said[offsite.NOT_SAVED])
-        self.assertIn("nothing", said[offsite.NOTHING])
-
-    def test_the_wait_parses(self):
-        self.assertEqual(offsite_tool.seconds("300"), 300.0)
-
+        self.assertIn("goes with the next run", self.run_tool("check", offsite.WELL))
+        self.assertIn("this close's copy goes with the next one", said[offsite.WELL])
+        self.shows(began=1, ActiveState="activating")
+        self.assertIn("running now", self.run_tool("check", offsite.RUNNING))
+        self.assertIn("a run is under way", said[offsite.RUNNING])
+        for kw, printed, row in ((dict(test_offsite.GOOD, ActiveState="failed"), "last run failed", "the last run failed"),
+                                 (dict(began=50, ended=47), "36 hours", "none ended in the last 36 hours"),
+                                 ({}, "no run", "none is known"),
+                                 (dict(LoadState="not-found"), "not installed", "no such unit is installed here"),
+                                 (dict(ActiveState=""), "cannot be read", "it cannot be read")):
+            self.shows(**kw)
+            self.assertIn(printed, self.run_tool("check", offsite.NOT_WELL))
+            self.assertIn(row, said[offsite.NOT_WELL])
+        with mock.patch.dict(os.environ, {offsite.UNIT_ENV: "x"}):
+            self.assertIn("REFUSED:", self.run_tool("check", offsite.NOT_WELL))
+        self.assertIn("`REFUSED:`", said[offsite.NOT_WELL])
+        record.set_made_up(self.home, "files")
+        self.assertIn("nothing to look for", self.run_tool("check", offsite.NOTHING))
+        self.assertIn("nothing to look for", said[offsite.NOTHING])
 
 
 if __name__ == "__main__":

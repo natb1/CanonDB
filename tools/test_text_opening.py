@@ -21,6 +21,7 @@ if HERE not in sys.path:
 
 import store_testkit as kit  # noqa: E402
 import test_docs_gate as gates  # noqa: E402
+import test_offsite  # noqa: E402
 import test_progress  # noqa: E402  (the modules, not their classes: their tests are not this file's)
 import test_store_frozen as made  # noqa: E402
 import test_text_store as S  # noqa: E402
@@ -48,7 +49,12 @@ WORDS = ("revs-reread", "revs-old", "revs-missing", "revs-no-transcript", "revs-
 RULES = ("never from what a session before it held in its context",
          "No step is marked done that was not, nor from what an earlier session is remembered to have done.",
          "Resume at the first step the status names not done, a blocked one among them, and do again nothing it shows done.",
-         "Before this session starts any copy of its own", "None of the first three holds the opening",
+         "The store's copies go offsite with the machine's own nightly backup.", "None of the other four holds the opening",
+         "It starts and writes nothing", "nothing is started to mend one",
+         "Exit 0, the last run ended well, and the copies made before it began went with it. Two times are printed, the run's "
+         "end first and then its beginning: the last close's copy is among them where that close was before the second, when "
+         "the run began, and not where it was only before the end. Exit 1, it did not end well, or that is not known. Exit 3, a "
+         "run is under way. Exit 4, there is nothing to look for. Exit 2, it could not be told where the record is:",
          "Exit 1 means findings, not a failure.", "This session reads no tab itself.", "It is done once a day",
          "until two sittings have been held and `days`, which the comparison prints, is 14 or more; both must hold",
          "the end is never read off it", "A second comparison on the same day adds nothing.", "at most 40 tabs a file",
@@ -73,9 +79,8 @@ def faults(text) -> list:
             at = got
     out += ["word: " + w for w in WORDS if "`%s`" % w not in text]
     out += ["rule: " + r for r in RULES if r not in flat(text)]
-    first = re.search(r"offsite\.py (?:start|check)", text)
-    if first:
-        out.append("a copy is started or waited for at the opening")
+    if re.search(r"offsite\.py (?!last\b)", text):
+        out.append("the nightly backup is looked at as a close does")
     out += ["docs: " + m for m in re.findall(r"mcp__\w+|\bDocs\b|\bsinceRev\b", text)]
     for m in re.finditer(r"`fetch` job", text):
         if not re.search(r"`purpose` `(?:revs|late)`", flat(text[m.start():m.start() + 60])):
@@ -96,7 +101,7 @@ class Words(unittest.TestCase):
 
     def test_a_wrong_text_is_seen(self):
         for old, new, want in (
-                ("tools/offsite.py last", "tools/offsite.py start", "a copy is started"),
+                ("tools/offsite.py last", "tools/offsite.py check", "the nightly backup is looked at as"),
                 ("\nprincipal rows intent\n", "\n", "order: principal rows intent"),
                 ("\nprincipal check\n", "\n", "order: principal check"),
                 ("`revs-reread`", "a word", "word: revs-reread"), ("`late-ai`", "a word", "word: late-ai"),
@@ -317,8 +322,10 @@ class Run(test_progress.Base):
         card = json.loads(go("principal rows page ordo/current").stdout)["row"]["body"]["next"]
         asked = self.tool("reload.py", "check", card["reload"], "--put-at", card["put_at"], code=2)
         self.assertTrue(asked.stderr.startswith("REFUSED"), asked.stderr)
-        # 2. the last copy
-        self.tool("offsite.py", "last", code=4)
+        # 2. the nightly backup, by a stand-in: no real unit is reached
+        d = test_offsite.stub_dir(self, test_offsite.unit_shows(**test_offsite.GOOD))
+        said = self.tool("offsite.py", "last", env=dict(self.env, PATH=d)).stdout
+        self.assertRegex(said, r"ended well at \S+; .* made before it began, at \S+, went with it")      # the end, then the beginning
         # 3. the check and the readings
         found = go("principal check", self.check_exit())
         self.assertLessEqual({"text", "side_ai", "errors"}, set(json.loads(found.stdout)))

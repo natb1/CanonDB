@@ -390,38 +390,32 @@ principal board fail ID --by SITTING --reason superseded
 1. the last write: the sitting's own last rows, the hand-over, and the page's last projection. Nothing is written to the
    store after it;
 2. `principal backup`, alone, and `persist.py backup`, both as above;
-3. the copy off this machine is asked for:
+3. one look at the machine's own nightly backup, which carries the store's copies offsite with everything else it
+   takes. The sitting starts no backup job and waits for none:
 
 ```
-python3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py start
+python3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py check
 ```
 
-4. and looked at, in a call allowed more than 300 seconds. Where `start` exited 1 this step is left out: nothing was
-   started, so there is nothing to wait for:
-
-```
-python3 ${CLAUDE_PLUGIN_ROOT}/tools/offsite.py check --wait 300
-```
-
-5. the sitting is taken off this machine's record. A hand-over leaves this step out, and the next session resumes the
+4. the sitting is taken off this machine's record. A hand-over leaves this step out, and the next session resumes the
    sitting:
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/tools/state.py close
 ```
 
-**What the check of step 4 says.** It prints one sentence. The speaker repeats it to the user as it is printed, in the
-session's text, since the page is no longer written, and adds nothing to it: no "saved" where it does not say
-saved, no guess at why.
+**What the look of step 3 says.** It prints one sentence. The speaker repeats it to the user as it is printed, in the
+session's text, since the page is no longer written, and adds nothing to it: never that this close is saved offsite,
+which no close can know, and no guess at why a run failed.
 
 | exit | what it means |
 |---|---|
-| 0 | the copy that went holds the last write |
-| 1 | it did not go, or is not known to have |
-| 3 | not yet: it runs, or is tried again. It may be looked at once more, and no more than that |
-| 4 | there was nothing to send, or nothing was asked |
+| 0 | the last run ended well, and this close's copy goes with the next one |
+| 1 | the last run failed, or none ended in the last 36 hours, or none is known, or no such unit is installed here, or it cannot be read, or the look was refused, `REFUSED:` |
+| 3 | a run is under way. It is not waited for, and not looked at again |
+| 4 | there is nothing to look for |
 
-None of the four holds the close: the store's own copy of step 2 stands, and the next opening asks how this one
-went. Exit 2, `RECORD-FAULT`, is none of them: it cannot be told where the record is. The words are given to the
-user as they stand, and `principal health` is run (`parts/record.md`) before the sitting is taken off the record.
-Where `start` itself exits 1, its own sentence is what is repeated to the user, and no check is run.
+None of the four holds the close: the store's own copy of step 2 stands, and the next opening looks again. What this
+sitting recorded is off the machine after the next nightly run that ends well, not at its close. Exit 2,
+`RECORD-FAULT`, is none of them: it cannot be told where the record is. The words are given to the user as they stand,
+and `principal health` is run (`parts/record.md`) before the sitting is taken off the record.
